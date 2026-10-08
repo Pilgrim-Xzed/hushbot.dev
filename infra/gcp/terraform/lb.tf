@@ -35,18 +35,29 @@ resource "google_certificate_manager_dns_authorization" "app" {
   depends_on = [google_project_service.enabled["certificatemanager.googleapis.com"]]
 }
 
-# The origin certificate Cloudflare validates (SSL mode Full (strict)).
+locals {
+  origin_domains = [var.site_hostname, var.app_hostname]
+}
+
+# The origin certificate Cloudflare validates (SSL mode Full (strict)). Its
+# name follows its domains, so a change creates the new certificate first,
+# moves the map entries to it, and only then deletes the old one; it checks
+# its DNS authorizations when created, so create it after their CNAMEs exist.
 resource "google_certificate_manager_certificate" "origin" {
-  name     = "${var.name}-origin"
+  name     = "${var.name}-origin-${substr(sha256(join(",", local.origin_domains)), 0, 8)}"
   location = "global"
   labels   = local.labels
 
   managed {
-    domains = [var.site_hostname, var.app_hostname]
+    domains = local.origin_domains
     dns_authorizations = [
       google_certificate_manager_dns_authorization.site.id,
       google_certificate_manager_dns_authorization.app.id,
     ]
+  }
+
+  lifecycle {
+    create_before_destroy = true
   }
 }
 

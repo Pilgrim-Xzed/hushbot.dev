@@ -146,7 +146,7 @@ Run everything from the repository root.
    `name_servers` output and leave `cloudflare_only` off.)
 
    ```bash
-   gcloud certificate-manager certificates describe hush-pilot-origin --location global --format='value(managed.state)'
+   gcloud certificate-manager certificates list --location global --format='table(name,managed.state)'
    ```
 
    Once both hostnames answer through Cloudflare, lock the origin. New projects have no Cloud Armor
