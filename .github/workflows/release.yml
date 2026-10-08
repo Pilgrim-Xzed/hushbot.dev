@@ -76,7 +76,10 @@ jobs:
             exit 0
           fi
 
-          latest="$(gh release view --repo "$RELEASES_REPO" --json tagName --jq .tagName 2>/dev/null || true)"
+          # Read with the token itself, so a missing or expired token fails here
+          # instead of looking like a repository with no releases yet.
+          latest="$(gh api "repos/$RELEASES_REPO/releases?per_page=100" \
+            --jq '[.[] | select(.draft | not) | select(.prerelease | not)][0].tag_name // ""')"
           latest="${latest#v}"
           if [ -n "$latest" ] && ! [[ "$latest" =~ $semver ]]; then
             echo "::error::The latest release in $RELEASES_REPO is '$latest', not major.minor.patch"
