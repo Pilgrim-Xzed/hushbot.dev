@@ -27,11 +27,20 @@ import {
   petSupported,
   petUrl,
 } from "./pet.js";
-import { isAllowedUrl, isSameOrigin, resolveWebUrl } from "./url-policy.js";
+import { isAllowedUrl, isSameOrigin, packagedWebUrl, resolveWebUrl } from "./url-policy.js";
 import { appIconPath, browserWindowOptions, petWindowOptions } from "./window-options.js";
 import { readWindowPaper } from "./window-theme.js";
 
-const webUrl = resolveWebUrl(process.env.HUSH_WEB_URL);
+/** Packaging writes the web app's address into the app's package.json. */
+function readPackagedWebUrl(): string | undefined {
+  try {
+    return packagedWebUrl(readFileSync(join(app.getAppPath(), "package.json"), "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+const webUrl = resolveWebUrl(process.env.HUSH_WEB_URL, readPackagedWebUrl());
 const iconPath = appIconPath(process.platform, app.getAppPath());
 /** macOS shows the icon in the Dock; elsewhere each window carries it. */
 const windowIcon = process.platform === "darwin" ? undefined : iconPath;

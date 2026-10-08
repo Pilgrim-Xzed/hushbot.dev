@@ -1,0 +1,42 @@
+# Packaging for the desktop shell (electron-builder 26.17.0; pinned because
+# 26.15.3, npm's "latest", breaks signing from a .p12). Builds one universal
+# macOS DMG. Signing, notarizing and stapling run in
+# .github/workflows/desktop-mac.yml, which also bakes in the web app's
+# address (-c.extraMetadata.hushWebUrl); without it the app opens the local
+# development server.
+appId: io.oaksignal.hush
+productName: Hush bot
+directories:
+  output: release
+  buildResources: signing
+files:
+  - dist/**/*
+  - "!dist/**/*.map"
+  - "!dist/**/*.d.ts"
+  - "!dist/**/*.d.cts"
+  - assets/icon.png
+asar: true
+npmRebuild: false
+publish: null
+mac:
+  target:
+    - target: dmg
+      arch: [universal]
+  icon: assets/icon.icns
+  category: public.app-category.productivity
+  minimumSystemVersion: "13.0"
+  hardenedRuntime: true
+  # Only what Electron needs (JIT for V8), for the app and every helper;
+  # the packager's default would also allow unsigned executable memory and
+  # foreign libraries.
+  entitlements: signing/entitlements.mac.plist
+  entitlementsInherit: signing/entitlements.mac.plist
+  # Uses APPLE_API_KEY (a path to the .p8), APPLE_API_KEY_ID and
+  # APPLE_API_ISSUER, then staples the app; without them it only warns.
+  notarize: true
+dmg:
+  # The workflow signs the finished DMG with a timestamp, then notarizes and
+  # staples it; stapling rewrites the file, so no update blockmap.
+  sign: false
+  writeUpdateInfo: false
+  artifactName: Hush-${buildVersion}-${arch}.${ext}

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_WEB_URL, isAllowedUrl, isSameOrigin, resolveWebUrl } from "./url-policy.js";
+import {
+  DEFAULT_WEB_URL,
+  isAllowedUrl,
+  isSameOrigin,
+  packagedWebUrl,
+  resolveWebUrl,
+} from "./url-policy.js";
 
 describe("isAllowedUrl", () => {
   it("allows http on loopback hosts", () => {
@@ -51,5 +57,23 @@ describe("resolveWebUrl", () => {
   it("falls back on values that fail the policy", () => {
     expect(resolveWebUrl("http://example.com")).toBe(DEFAULT_WEB_URL);
     expect(resolveWebUrl("file:///index.html")).toBe(DEFAULT_WEB_URL);
+  });
+
+  it("uses a packaged build's address unless HUSH_WEB_URL overrides it", () => {
+    expect(resolveWebUrl(undefined, "https://app.example")).toBe("https://app.example");
+    expect(resolveWebUrl("  ", "https://app.example")).toBe("https://app.example");
+    expect(resolveWebUrl("http://localhost:5175", "https://app.example")).toBe(
+      "http://localhost:5175",
+    );
+    expect(resolveWebUrl(undefined, "http://app.example")).toBe(DEFAULT_WEB_URL);
+  });
+});
+
+describe("packagedWebUrl", () => {
+  it("reads hushWebUrl from a package.json, and nothing else", () => {
+    expect(packagedWebUrl('{"hushWebUrl":"https://app.example"}')).toBe("https://app.example");
+    expect(packagedWebUrl('{"name":"@hush/desktop"}')).toBeUndefined();
+    expect(packagedWebUrl('{"hushWebUrl":42}')).toBeUndefined();
+    expect(packagedWebUrl("not json")).toBeUndefined();
   });
 });

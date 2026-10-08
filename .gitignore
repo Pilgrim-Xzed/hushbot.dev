@@ -16,3 +16,6 @@ __pycache__/
 # Credentials the GitHub Actions auth steps write into the workspace
 gha-creds-*.json
 gha-kubeconfig-*
+
+# Packaged desktop builds
+apps/desktop/release/

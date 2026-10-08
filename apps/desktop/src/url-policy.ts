@@ -33,9 +33,22 @@ export function isSameOrigin(targetUrl: string, appUrl: string): boolean {
   }
 }
 
-/** `HUSH_WEB_URL` when it passes the policy; otherwise the loopback default. */
-export function resolveWebUrl(env: string | undefined): string {
-  const candidate = env?.trim();
+/**
+ * The web app to open: `HUSH_WEB_URL`, else the address a packaged build was
+ * given at packaging, when it passes the policy; otherwise the loopback default.
+ */
+export function resolveWebUrl(env: string | undefined, packaged?: string): string {
+  const candidate = env?.trim() || packaged?.trim();
   if (!candidate) return DEFAULT_WEB_URL;
   return isAllowedUrl(candidate) ? candidate : DEFAULT_WEB_URL;
+}
+
+/** The `hushWebUrl` a packaged build carries in its package.json, if any. */
+export function packagedWebUrl(manifest: string): string | undefined {
+  try {
+    const value: unknown = JSON.parse(manifest).hushWebUrl;
+    return typeof value === "string" ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
