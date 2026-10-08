@@ -145,8 +145,9 @@ Run everything from the repository root.
    Repeat for `E2B_CONTROL_SECRET` (`openssl rand -hex 32`), `AI_GATEWAY_API_KEY`,
    `NEAR_AI_API_KEY` and `HUSH_ACCESS_CODE`. Plans activate without payment (`HUSH_BILLING=local`),
    so keep sign-up behind the access code: anyone with the hostname could otherwise create an
-   account and spend the E2B and model keys. Share the code with pilot users out of band; changing
-   it locks out only people who have not signed up yet. A provider you do not use still needs a version: `secrets.sh unset NAME`
+   account and spend the E2B and model keys. Share the code with pilot users out of band. A new
+   code takes effect on the next deploy or pod restart and locks out only people who have not
+   signed up yet. A provider you do not use still needs a version: `secrets.sh unset NAME`
    stores an empty line, which the API treats as unset. `secrets.sh list` shows what is missing.
    The pod cannot start while any listed secret has no version.
 

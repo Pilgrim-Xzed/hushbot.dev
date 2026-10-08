@@ -7,6 +7,12 @@ describe("resolveAccessCode", () => {
     expect(resolveAccessCode({ HUSH_ACCESS_CODE: " " })).toBeNull();
     expect(resolveAccessCode({ HUSH_ACCESS_CODE: " quiet-harbor-7\n" })).toBe("quiet-harbor-7");
   });
+
+  it("refuses a code no one could enter", () => {
+    expect(() => resolveAccessCode({ HUSH_ACCESS_CODE: "a".repeat(201) })).toThrow(
+      /HUSH_ACCESS_CODE/,
+    );
+  });
 });
 
 describe("accessCodeMatches", () => {

@@ -51,6 +51,9 @@ import {
 } from "./teams.js";
 
 const ok = z.object({ ok: z.literal(true) });
+
+/** The longest access code onboarding accepts; the API refuses to boot with a longer one. */
+export const ACCESS_CODE_MAX = 200;
 const botTarget = z.object({ botId: Id });
 /**
  * A bot plus which computer surface the call targets ("own" default, "local"
@@ -111,7 +114,7 @@ export const appContract = {
      * the operator requires an access code and this is not it.
      */
     onboard: oc
-      .input(z.object({ accessCode: z.string().max(200).optional() }).optional())
+      .input(z.object({ accessCode: z.string().max(ACCESS_CODE_MAX).optional() }).optional())
       .output(z.object({ accountNumber: AccountNumberSchema })),
     login: oc.input(z.object({ accountNumber: AccountNumberInput })).output(ok),
     logout: oc.output(ok),

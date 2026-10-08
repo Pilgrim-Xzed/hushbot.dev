@@ -299,6 +299,38 @@ test("an invite-only server asks for the access code before revealing the new ac
   expect(screen.getByText("Shown once. We can’t recover it for you.")).toBeTruthy();
 });
 
+test("another tab signing in while a code is checked cannot replace the new number", async () => {
+  auth.onboard.mockRejectedValueOnce(new ORPCError("FORBIDDEN"));
+  const tab = otherTab();
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "New account" }));
+  const input = await screen.findByLabelText("Access code");
+
+  let finishOnboard: ((value: { accountNumber: string }) => void) | undefined;
+  auth.onboard.mockImplementationOnce(
+    () =>
+      new Promise<{ accountNumber: string }>((resolve) => {
+        finishOnboard = resolve;
+      }),
+  );
+  let finishMe: ((value: Me) => void) | undefined;
+  auth.me.mockImplementationOnce(
+    () =>
+      new Promise<Me>((resolve) => {
+        finishMe = resolve;
+      }),
+  );
+  fireEvent.change(input, { target: { value: "quiet-harbor-7" } });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await act(async () => tab.channel.postMessage("changed"));
+  await act(async () => finishOnboard?.({ accountNumber: FAKE_ACCOUNT_NUMBER }));
+  // The other tab's account answers only after this one was created.
+  await act(async () => finishMe?.(TEAM_ME));
+
+  expect(screen.getByLabelText<HTMLInputElement>("Account number").value).toBe(FAKE_ACCOUNT_NUMBER);
+  expect(screen.queryByRole("main", { name: "Test home" })).toBeNull();
+});
+
 test("leaving the access code returns to the welcome choices", async () => {
   auth.onboard.mockRejectedValueOnce(new ORPCError("FORBIDDEN"));
   render(<App />);

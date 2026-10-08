@@ -384,7 +384,9 @@ export function App() {
       const { accountNumber } = await (accessCode === undefined
         ? rpc.auth.onboard()
         : rpc.auth.onboard({ accessCode }));
-      // Onboarding already signed this tab in.
+      // Onboarding already signed this tab in. A route another tab's change
+      // started meanwhile must not replace the only display of the number.
+      routeRequest.current += 1;
       armSignedOut();
       broadcastAuthChange();
       setView({ name: "reveal", accountNumber });

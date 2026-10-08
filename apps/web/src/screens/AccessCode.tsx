@@ -56,8 +56,8 @@ export function AccessCode({ onSubmit, onBack }: AccessCodeProps) {
         Back
       </button>
       <div className="entrance-heading">
-        <h1>Invite only.</h1>
-        <p>Enter your access code to create an account.</p>
+        <h1>Access code required.</h1>
+        <p>Enter it to create an account.</p>
       </div>
       <div className="entrance-input-label">
         <label htmlFor="access-code">Access code</label>
