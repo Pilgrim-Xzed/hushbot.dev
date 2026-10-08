@@ -2,12 +2,33 @@
 
 The Electron shell around the web app. `pnpm dev` runs it against the local development server.
 
-## Signed macOS builds
+## Releases
 
-Every push to `dev` runs `.github/workflows/desktop-mac.yml`: one universal (Apple silicon and Intel)
-DMG for macOS 13 or later. The app and the disk image are each signed with the Developer ID
-certificate, notarized by Apple and stapled, so they open offline without a Gatekeeper warning. The
-DMG is kept as a workflow artifact for two days (each is about 230 MB). The app opens the deployed web app
+Every merge to `main` runs `.github/workflows/release.yml`, which publishes a release to the public
+[Pilgrim-Xzed/Hushbot-releases](https://github.com/Pilgrim-Xzed/Hushbot-releases) repository:
+
+- **Version:** the newest release there plus a patch (`0.1.4` → `0.1.5`). Run the workflow by hand
+  (Actions → release → Run workflow, on `main`) to bump minor or major instead, or to name a
+  version; it must be newer than the latest. The first release takes this package's `version`.
+- **Build:** the universal DMG is built, signed, notarized and stapled with that version, which the
+  workflow checks in the app's Info.plist.
+- **Publish:** the DMG and its `.sha256` go into a draft release `vX.Y.Z`, which becomes public and
+  *latest* only once complete. This repository is tagged `vX.Y.Z` at the released commit, and a
+  commit is released once (merging something already released does nothing).
+
+The permanent download link is `https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest`.
+
+## Development builds
+
+Every push to `dev` runs `.github/workflows/desktop-mac.yml`: the same signed, notarized and stapled
+DMG, versioned `<version>.<run number>` and kept as a workflow artifact for two days (each is about
+230 MB). Both workflows build through `.github/workflows/desktop-build.yml`.
+
+## What every build does
+
+One universal (Apple silicon and Intel) DMG for macOS 13 or later. The app and the disk image are
+each signed with the Developer ID certificate, notarized by Apple and stapled, so they open offline
+without a Gatekeeper warning. The app opens the deployed web app
 (`APP_HOSTNAME` from the `HUSH_DEPLOY_CONFIG` variable), written into its `package.json` as
 `hushWebUrl` at packaging; `HUSH_WEB_URL` still overrides it.
 
@@ -24,7 +45,10 @@ On-device dictation would also need `com.apple.security.device.audio-input` and 
 | `APPLE_API_KEY_ID` | That key's ID |
 | `APPLE_API_ISSUER` | The team's issuer ID (Users and Access → Integrations) |
 
-The build fails at once if any is missing. No Apple ID password is involved.
+Releases also need `RELEASES_REPO_TOKEN`: a fine-grained personal access token with access to
+**Pilgrim-Xzed/Hushbot-releases only** and the **Contents: Read and write** permission (this
+repository's own token cannot write to another one). Each build fails at once if a secret it needs
+is missing. No Apple ID password is involved.
 
 ### Rotating
 
