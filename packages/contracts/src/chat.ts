@@ -1,18 +1,53 @@
 import * as z from "zod";
-import { Id, IsoDate } from "./domain.js";
+import { BotSchema, Id, IsoDate } from "./domain.js";
 
 export const MESSAGE_TEXT_MAX_LENGTH = 4000;
 export const RUN_ERROR_MAX_LENGTH = 300;
 
+/**
+ * Identifies a block within its message, so live updates can address it.
+ * Messages written before blocks had ids carry none.
+ */
+export const BlockId = z.string().min(1).max(64);
+
+/**
+ * A bot reply is an ordered list of blocks written as the model works: prose
+ * and tool calls in the order they happened, then any shared screenshots.
+ * A block's `status` is "streaming" only on the in-memory copy of a running
+ * reply; the stored copy is written at block boundaries, finished.
+ */
+export const BlockStatusSchema = z.enum(["streaming", "done"]);
+export type BlockStatus = z.infer<typeof BlockStatusSchema>;
+
 /** Durable prose. */
 export const TextBlockSchema = z.object({
   kind: z.literal("text"),
+  id: BlockId.optional(),
   text: z.string(),
+  status: BlockStatusSchema.optional(),
+});
+
+export const TOOL_STATUSES = ["running", "complete", "error", "stopped"] as const;
+export const ToolStatusSchema = z.enum(TOOL_STATUSES);
+export type ToolStatus = z.infer<typeof ToolStatusSchema>;
+
+/**
+ * One tool call, in the position it happened: its name, outcome and timing
+ * only. Never arguments or results (privacy invariant #3).
+ */
+export const ToolBlockSchema = z.object({
+  kind: z.literal("tool"),
+  id: BlockId,
+  name: z.string().min(1).max(64),
+  callId: Id,
+  status: ToolStatusSchema,
+  durationMs: z.number().int().min(0).optional(),
 });
 
 /**
- * Audit-only tool activity, never tool arguments or results. Older messages
- * can contain aggregated counts; new entries identify each call and outcome.
+ * Audit-only tool activity, never tool arguments or results. Written by
+ * earlier versions, which summarized a reply's tool calls in one block; new
+ * replies record each call as a `tool` block where it happened.
  */
 export const StepsBlockSchema = z.object({
   kind: z.literal("steps"),
@@ -31,6 +66,7 @@ export const StepsBlockSchema = z.object({
 /** An owner-requested capture; bytes are served separately behind session/ownership checks. */
 export const ImageBlockSchema = z.object({
   kind: z.literal("image"),
+  id: BlockId.optional(),
   imageId: z.string().uuid(),
   width: z.number().int().min(1).max(16384),
   height: z.number().int().min(1).max(16384),
@@ -41,10 +77,13 @@ export const ImageBlockSchema = z.object({
 
 export const MessageBlockSchema = z.discriminatedUnion("kind", [
   TextBlockSchema,
+  ToolBlockSchema,
   StepsBlockSchema,
   ImageBlockSchema,
 ]);
 export type MessageBlock = z.infer<typeof MessageBlockSchema>;
+export type TextBlock = z.infer<typeof TextBlockSchema>;
+export type ToolBlock = z.infer<typeof ToolBlockSchema>;
 
 export const MessageRoleSchema = z.enum(["user", "bot"]);
 export type MessageRole = z.infer<typeof MessageRoleSchema>;
@@ -213,31 +252,18 @@ export const ComputerInputInput = z.object({
 const seq = z.number().int().min(1);
 
 /**
- * Per-bot event stream. `seq` is monotonic per bot; clients resume from the
- * highest seq they have seen. `heartbeat` is liveness-only (seq 0, never
- * stored). Tool events carry names only — never arguments or results.
+ * A bot's durable events. `seq` is monotonic per bot and allocated without
+ * gaps; clients resume from the highest seq they have seen and the server
+ * replays everything after it. Every event is stored, so none carries prose
+ * in flight: the running reply streams through `LiveEventSchema` instead.
+ * Tool events carry names only — never arguments or results.
  */
 export const BotEventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("heartbeat"), seq: z.literal(0) }),
   z.object({ type: z.literal("run.started"), seq, runId: Id }),
+  /** A user message, or the bot's reply when its run claims it (blocks still empty). */
   z.object({ type: z.literal("message.created"), seq, message: MessageSchema }),
-  z.object({ type: z.literal("progress"), seq, runId: Id, delta: z.string() }),
-  z.object({
-    type: z.literal("tool.called"),
-    seq,
-    runId: Id,
-    name: z.string(),
-    callId: Id.optional(),
-  }),
-  z.object({
-    type: z.literal("tool.completed"),
-    seq,
-    runId: Id,
-    name: z.string(),
-    callId: Id.optional(),
-    outcome: z.enum(["ok", "error"]),
-    durationMs: z.number().int().min(0),
-  }),
+  /** The bot's reply as settled: every block finished, in order. */
+  z.object({ type: z.literal("message.updated"), seq, message: MessageSchema }),
   z.object({ type: z.literal("run.completed"), seq, runId: Id }),
   z.object({
     type: z.literal("run.failed"),
@@ -280,10 +306,80 @@ export const BotEventSchema = z.discriminatedUnion("type", [
 export type BotEvent = z.infer<typeof BotEventSchema>;
 
 /** Run-scoped events that only matter live; dropped once the run has settled. */
-export const TRANSIENT_EVENT_TYPES: ReadonlySet<BotEvent["type"]> = new Set([
-  "progress",
-  "computer.action",
+export const TRANSIENT_EVENT_TYPES: ReadonlySet<BotEvent["type"]> = new Set(["computer.action"]);
+
+/** The in-memory copy of a running reply: its message with the blocks so far. */
+export const LiveRunSchema = z.object({
+  runId: Id,
+  message: MessageSchema,
+});
+export type LiveRun = z.infer<typeof LiveRunSchema>;
+
+/**
+ * What a running reply says while it runs. Never stored, never sequenced:
+ * a client that missed any of these is healed by the next `run.live`
+ * snapshot (sent when it connects) or by the block's finished copy. Every
+ * event names its run, message and block, so replies of different bots on
+ * one stream can never mix.
+ */
+export const LiveEventSchema = z.discriminatedUnion("type", [
+  /** The whole reply so far; sent to each new subscriber for each run in progress. */
+  z.object({ type: z.literal("run.live"), runId: Id, message: MessageSchema }),
+  /** A block created or finished: the full block, which replaces any streamed text. */
+  z.object({
+    type: z.literal("block.updated"),
+    runId: Id,
+    messageId: Id,
+    block: MessageBlockSchema,
+  }),
+  /** More text for a streaming block, to append in order. */
+  z.object({
+    type: z.literal("block.delta"),
+    runId: Id,
+    messageId: Id,
+    blockId: BlockId,
+    delta: z.string(),
+  }),
+  /** The model call failed and will be retried; `nextAt` is when. */
+  z.object({
+    type: z.literal("run.retry"),
+    runId: Id,
+    attempt: z.number().int().min(1),
+    nextAt: IsoDate,
+  }),
 ]);
+export type LiveEvent = z.infer<typeof LiveEventSchema>;
+
+/** The most bots one stream subscription may resume at once. */
+export const STREAM_CURSORS_MAX = 128;
+
+/**
+ * Where to resume each bot's durable events: the highest `seq` the client has
+ * applied. A bot that is absent gets no replay (the client loads its history
+ * with `chat.get`, which reads the cursor first).
+ */
+export const StreamCursorsInput = z
+  .record(Id, z.number().int().min(0))
+  .refine((cursors) => Object.keys(cursors).length <= STREAM_CURSORS_MAX, {
+    message: "Too many cursors",
+  });
+export type StreamCursors = z.infer<typeof StreamCursorsInput>;
+
+/**
+ * One stream per account carries every bot the account owns, task sessions
+ * included: durable events tagged with their bot and seq, live events that
+ * are never stored, bots as they appear or change, and liveness frames.
+ * `connected` is always first; `heartbeat` follows silence.
+ */
+export const StreamFrameSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("connected") }),
+  z.object({ kind: z.literal("heartbeat") }),
+  z.object({ kind: z.literal("event"), botId: Id, event: BotEventSchema }),
+  z.object({ kind: z.literal("live"), botId: Id, event: LiveEventSchema }),
+  /** A bot created, named or otherwise changed; the full wire bot. */
+  z.object({ kind: z.literal("bot"), bot: BotSchema }),
+]);
+export type StreamFrame = z.infer<typeof StreamFrameSchema>;
 
 export const SendMessageInput = z.object({
   botId: Id,

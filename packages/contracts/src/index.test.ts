@@ -25,11 +25,13 @@ import {
   findPlan,
   isValidTimeZone,
   LIMITS,
+  LiveEventSchema,
   LocalGrantStateSchema,
   limitErrors,
   lowestPlanWith,
   MESSAGE_TEXT_MAX_LENGTH,
   MeSchema,
+  MessageBlockSchema,
   MessageSchema,
   PAGE_AUTHORS,
   PAGE_BODY_MAX_LENGTH,
@@ -59,6 +61,9 @@ import {
   SPACES_PER_BOT_MAX,
   SpaceNameInput,
   SpaceSchema,
+  STREAM_CURSORS_MAX,
+  StreamCursorsInput,
+  StreamFrameSchema,
   SUBSCRIPTION_REQUIRED_REASONS,
   SubscriptionRequiredReasonSchema,
   SubscriptionSchema,
@@ -1150,6 +1155,7 @@ describe("appContract", () => {
       "billing",
       "bots",
       "chat",
+      "events",
       "computer",
       "schedules",
       "spaces",
@@ -1183,7 +1189,8 @@ describe("appContract", () => {
       "create",
       "createSession",
     ]);
-    expect(Object.keys(appContract.chat)).toEqual(["previews", "get", "send", "stop", "subscribe"]);
+    expect(Object.keys(appContract.chat)).toEqual(["previews", "get", "send", "stop"]);
+    expect(Object.keys(appContract.events)).toEqual(["subscribe"]);
     expect(Object.keys(appContract.computer)).toEqual([
       "status",
       "start",
@@ -1237,7 +1244,7 @@ describe("appContract", () => {
     for (const open of [
       appContract.bots.list,
       appContract.chat.get,
-      appContract.chat.subscribe,
+      appContract.events.subscribe,
       appContract.computer.status,
       appContract.computer.takeOver,
       appContract.schedules.list,
@@ -1272,5 +1279,77 @@ describe("appContract", () => {
     }
     expect(data.safeParse({ limit: "bots" }).success).toBe(false);
     expect(data.safeParse({}).success).toBe(false);
+  });
+});
+
+describe("reply blocks and live events", () => {
+  it("orders prose and tool calls as blocks with ids, never tool arguments", () => {
+    const tool = { kind: "tool", id: "b2", name: "shell", callId: "c1", status: "running" };
+    expect(
+      MessageBlockSchema.parse({ ...tool, input: { command: "rm -rf" }, output: "x" }),
+    ).toEqual(tool);
+    expect(
+      MessageBlockSchema.parse({ kind: "text", id: "b1", text: "Hi", status: "streaming" }),
+    ).toEqual({ kind: "text", id: "b1", text: "Hi", status: "streaming" });
+    // Messages written before blocks had ids still parse.
+    expect(MessageBlockSchema.parse({ kind: "text", text: "old" })).toEqual({
+      kind: "text",
+      text: "old",
+    });
+    expect(MessageBlockSchema.safeParse({ ...tool, id: "" }).success).toBe(false);
+    expect(MessageBlockSchema.safeParse({ ...tool, status: "pending" }).success).toBe(false);
+  });
+
+  it("keeps streamed text out of the durable event log", () => {
+    const names = BotEventSchema.options.map((option) => option.shape.type.value);
+    expect(names).toEqual([
+      "run.started",
+      "message.created",
+      "message.updated",
+      "run.completed",
+      "run.failed",
+      "run.cancelled",
+      "computer.status",
+      "computer.control",
+      "computer.action",
+      "space.changed",
+    ]);
+    expect(
+      BotEventSchema.safeParse({ type: "progress", seq: 1, runId: "r1", delta: "x" }).success,
+    ).toBe(false);
+    expect([...TRANSIENT_EVENT_TYPES]).toEqual(["computer.action"]);
+  });
+
+  it("addresses every live event to its run, message and block", () => {
+    const delta = { type: "block.delta", runId: "r1", messageId: "m1", blockId: "b1", delta: "He" };
+    expect(LiveEventSchema.parse(delta)).toEqual(delta);
+    expect(LiveEventSchema.safeParse({ ...delta, blockId: undefined }).success).toBe(false);
+    expect(LiveEventSchema.safeParse({ ...delta, seq: 3 }).success).toBe(true);
+    expect("seq" in LiveEventSchema.parse({ ...delta, seq: 3 })).toBe(false);
+    const retry = {
+      type: "run.retry",
+      runId: "r1",
+      attempt: 2,
+      nextAt: "2026-01-02T03:04:05.000Z",
+    };
+    expect(LiveEventSchema.parse(retry)).toEqual(retry);
+    expect(LiveEventSchema.safeParse({ ...retry, attempt: 0 }).success).toBe(false);
+  });
+
+  it("frames one account stream with per-bot cursors", () => {
+    expect(StreamFrameSchema.parse({ kind: "connected" })).toEqual({ kind: "connected" });
+    const frame = {
+      kind: "event",
+      botId: "bot-1",
+      event: { type: "run.started", seq: 4, runId: "r1" },
+    };
+    expect(StreamFrameSchema.parse(frame)).toEqual(frame);
+    expect(StreamFrameSchema.safeParse({ kind: "event", event: frame.event }).success).toBe(false);
+    expect(StreamCursorsInput.safeParse({ "bot-1": 4, "bot-2": 0 }).success).toBe(true);
+    expect(StreamCursorsInput.safeParse({ "bot-1": -1 }).success).toBe(false);
+    const many = Object.fromEntries(
+      Array.from({ length: STREAM_CURSORS_MAX + 1 }, (_, i) => [`bot-${i}`, 0]),
+    );
+    expect(StreamCursorsInput.safeParse(many).success).toBe(false);
   });
 });
