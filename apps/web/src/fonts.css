@@ -1,0 +1,54 @@
+/* Locally bundled product faces; OFL licenses accompany each font. */
+@font-face {
+  font-family: "Hush IBM Plex Mono";
+  src: url("/assets/fonts/opencode/IBMPlexMono-Text.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 440;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Hush Inter";
+  src: url("/assets/fonts/onsell/inter-latin-v20.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Hush Geist Mono";
+  src: url("/assets/fonts/onsell/geist-mono-latin-797e433a.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Hush Instrument Sans";
+  src: url("/assets/fonts/onsell/instrument-sans-latin-f06bf9da.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Hush Noto Sans Arabic";
+  src: url("/assets/fonts/onsell/noto-sans-arabic-arabic-3fd1b3ed.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range:
+    U+0600-06FF, U+0750-077F, U+0870-089F, U+08A0-08FF, U+200C-200F, U+FB50-FDFF, U+FE70-FEFC,
+    U+102E0-102FB, U+10E60-10E7F, U+1EE00-1EEFF;
+}
+
+@font-face {
+  font-family: "Hush Noto Sans Arabic";
+  src: url("/assets/fonts/onsell/noto-sans-arabic-latin-14a9d893.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}

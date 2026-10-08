@@ -1,0 +1,59 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "hush-dev",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["dev"],
+      "port": 5175
+    },
+    {
+      "name": "hush-site",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@hush/site", "dev"],
+      "port": 5186
+    },
+    {
+      "name": "hush-dev-alt",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "API_PORT=3202 API_URL=http://127.0.0.1:3202 WEB_PORT=5285 HUSH_AGENT_RUNTIME=scripted pnpm dev"
+      ],
+      "port": 5285
+    },
+    {
+      "name": "hush-dev-local",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "API_PORT=3502 API_URL=http://127.0.0.1:3502 WEB_PORT=5585 HUSH_AGENT_RUNTIME=scripted HUSH_COMPUTER_HOST=fake pnpm dev"
+      ],
+      "port": 5585
+    },
+    {
+      "name": "hush-dev-near",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "API_PORT=3502 API_URL=http://127.0.0.1:3502 WEB_PORT=5585 HUSH_COMPUTER_HOST=fake pnpm dev"
+      ],
+      "port": 5585
+    },
+    {
+      "name": "hush-dev-review",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "API_PORT=3302 API_URL=http://127.0.0.1:3302 WEB_PORT=5385 pnpm dev"],
+      "port": 5385
+    },
+    {
+      "name": "hush-dev-attest",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "API_PORT=3402 API_URL=http://127.0.0.1:3402 WEB_PORT=5485 HUSH_COMPUTER=microsandbox pnpm dev"
+      ],
+      "port": 5485
+    }
+  ]
+}

@@ -1,0 +1,750 @@
+.hush-workspace {
+  --sidebar: 268px;
+  --rail: 52px;
+  display: flow-root;
+  min-block-size: 100dvh;
+  background: var(--chrome);
+}
+.hush-workspace .sidebar {
+  flex-direction: row;
+  padding: 0;
+  border-inline-end: 0;
+  background: var(--chrome);
+}
+.side-rail {
+  inline-size: var(--rail);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding-block: 8px 12px;
+  background: var(--chrome);
+  border-inline-end: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.side-rail > * {
+  flex-shrink: 0;
+}
+.side-rail-tools {
+  display: grid;
+  gap: 6px;
+  padding-block-start: 12px;
+  border-block-start: 0;
+}
+.side-rail-tool {
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--muted);
+}
+.side-rail-tool svg {
+  inline-size: 17px;
+  block-size: 17px;
+  stroke-width: 1.5;
+}
+.side-rail-tool:hover:not(:disabled),
+.side-rail-tool[aria-current] {
+  color: var(--ink);
+  background: transparent;
+}
+.side-rail-tool[aria-current] {
+  color: var(--ink);
+  background: transparent;
+  border-color: transparent;
+}
+.side-rail-icon {
+  display: grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: var(--radius-control);
+}
+.side-rail-tool:hover .side-rail-icon,
+.side-rail-tool[aria-current] .side-rail-icon {
+  background: var(--emphasis);
+}
+.side-rail-brand {
+  inline-size: 24px;
+  block-size: 24px;
+}
+.side-rail-current {
+  display: grid;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.side-rail-current svg {
+  inline-size: 16px;
+  block-size: 16px;
+}
+.side-rail-bottom {
+  margin-block-start: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.side-rail-bottom .icon-btn {
+  inline-size: 34px;
+  block-size: 34px;
+}
+/* The conversation panel sits inside the shared titlebar and icon-rail chrome. */
+.side-panel {
+  container-type: inline-size;
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  padding-block: 0 14px;
+  margin: 0;
+  border: 0;
+  border-start-start-radius: var(--radius-card);
+  border-end-start-radius: var(--radius-card);
+  background: var(--sidebar-surface);
+}
+.side-panel-head {
+  padding-inline: 20px;
+  block-size: 44px;
+  flex-shrink: 0;
+  border-block-end: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+}
+.side-panel-head .brand {
+  padding: 0;
+  gap: 8px;
+}
+.side-panel-head .brand-icon {
+  inline-size: 20px;
+  block-size: 20px;
+}
+.side-panel-head .wordmark {
+  font-size: 18px;
+  letter-spacing: -0.5px;
+}
+.side-panel .nav {
+  margin: 12px 0 0;
+  padding: 0 0 12px;
+  border-block-start: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+}
+/* Only the chat list runs full bleed; the failure line keeps the gutter. */
+.side-panel .nav > p {
+  padding-inline: 14px;
+}
+/* Compact conversation rows: portrait, name and time, then the latest message. */
+.bot-chat-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  min-block-size: 64px;
+  border-radius: var(--radius-control);
+  margin: 2px 8px;
+  transition: background var(--duration);
+}
+.bot-chat-item::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  block-size: 1px;
+  background: color-mix(in srgb, var(--line) 45%, transparent);
+  pointer-events: none;
+}
+.bot-chat-item:hover,
+.bot-chat-item[data-menu-open] {
+  background: var(--canvas);
+}
+.bot-chat-item[data-selected] {
+  background: color-mix(in srgb, var(--emphasis) 48%, var(--sidebar-surface));
+  box-shadow: none;
+}
+.bot-chat-item[data-selected]::after {
+  background: transparent;
+}
+.nav-group .bot-chat-select {
+  display: block;
+  min-inline-size: 0;
+  min-block-size: 64px;
+  padding: 11px 12px;
+  margin: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  text-align: start;
+  font-weight: 400;
+}
+.nav-group .bot-chat-select:hover,
+.nav-group .bot-chat-select[aria-current] {
+  background: transparent;
+  /* app.css bolds [aria-current] nav buttons; the name alone carries weight here. */
+  font-weight: 400;
+}
+/* The bot portrait opens its story; its ring carries the unseen state. */
+.nav-group .bot-chat-dp {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 42px;
+  block-size: 42px;
+  margin-inline-start: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+.bot-chat-avatar {
+  display: grid;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface);
+  overflow: hidden;
+}
+.bot-chat-avatar img {
+  inline-size: 30px;
+  block-size: 34px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+/* The status ring is always there: accent while unseen, muted once viewed. */
+.bot-chat-ring {
+  position: absolute;
+  inset: 0;
+  inline-size: 42px;
+  block-size: 42px;
+  opacity: 0.75;
+  pointer-events: none;
+}
+.bot-chat-ring circle {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: stroke var(--duration);
+}
+.bot-chat-dp[data-unseen] .bot-chat-ring circle {
+  stroke: var(--accent);
+}
+.bot-chat-copy {
+  display: grid;
+  gap: 5px;
+  min-inline-size: 0;
+  align-self: center;
+}
+.bot-chat-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-inline-size: 0;
+}
+.bot-chat-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+.bot-chat-heading strong {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 550;
+  letter-spacing: -0.015em;
+}
+.bot-chat-pinned {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--ink-muted);
+}
+.bot-chat-pinned svg {
+  inline-size: 10px;
+  block-size: 10px;
+}
+.bot-chat-heading time {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.bot-chat-preview {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-inline-size: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.bot-chat-preview {
+  padding-inline-end: 22px;
+}
+.bot-chat-preview[data-working] {
+  color: var(--accent);
+}
+.bot-chat-snippet {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-chat-draft {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.bot-chat-receipt {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.bot-chat-receipt svg {
+  inline-size: 16px;
+  block-size: 12px;
+}
+.bot-chat-receipt[data-delivery="read"] {
+  color: var(--accent);
+}
+.bot-chat-receipt[data-failed] {
+  color: var(--danger);
+}
+.bot-chat-unread {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 18px;
+  block-size: 18px;
+  padding-inline: 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--inverse);
+  font-size: 10px;
+  font-weight: 600;
+}
+/* Unread rows speak up: the metadata leaves the muted register. */
+.bot-chat-item[data-unread] .bot-chat-heading time {
+  color: var(--ink);
+}
+.bot-chat-item[data-unread] .bot-chat-heading strong {
+  font-weight: 600;
+}
+.bot-chat-item[data-unread] .bot-chat-preview {
+  color: var(--ink);
+}
+.bot-chat-item[data-unread] .bot-chat-snippet {
+  font-weight: 500;
+}
+.bot-chat-item button:focus-visible {
+  outline: 1px solid var(--ink-muted);
+  outline-offset: -1px;
+}
+.bot-chat-item:has(.bot-chat-select:focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--ink-muted);
+}
+.bot-chat-item .bot-chat-select:focus-visible {
+  outline: none;
+}
+/* The sidebar's inline-end seam: invisible until hovered or focused. */
+.sidebar-resize {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: -5px;
+  inline-size: 10px;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+}
+.sidebar-resize::after {
+  content: "";
+  position: absolute;
+  inset-block: 12px;
+  inset-inline-start: 4px;
+  inline-size: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--line-strong);
+  opacity: 0;
+  transition: opacity var(--duration);
+}
+.sidebar-resize:hover::after,
+.sidebar-resize:focus-visible::after {
+  opacity: 1;
+}
+.sidebar-resize:focus-visible {
+  outline: none;
+}
+.sidebar-resize:focus-visible::after {
+  background: var(--accent);
+}
+
+.side-rail-home {
+  display: grid;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  border: 0;
+  padding: 5px;
+  border-radius: 10px;
+  background: transparent;
+}
+.side-rail-home:hover,
+.side-rail-home[aria-pressed="true"] {
+  background: var(--accent-soft);
+}
+.side-rail-current {
+  color: var(--muted);
+  border-color: transparent;
+  background: transparent;
+}
+.side-rail-current[data-active] {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+}
+.side-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-block-size: 24px;
+}
+.side-team {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  border: 0;
+  background: transparent;
+  padding: 4px 0;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.side-team svg {
+  inline-size: 12px;
+  block-size: 12px;
+  color: var(--muted);
+}
+.side-panel-head .side-plan {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.side-quick-actions {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  justify-items: center;
+}
+.side-overview,
+.side-new-bot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 34px;
+  block-size: 34px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  padding: 0;
+  text-align: start;
+  font-size: 12px;
+  font-weight: 500;
+}
+.side-overview svg,
+.side-new-bot svg {
+  inline-size: 16px;
+  block-size: 16px;
+}
+.side-overview {
+  color: var(--muted);
+}
+.side-overview:hover,
+.side-overview[aria-current] {
+  background: var(--surface);
+  color: var(--ink);
+}
+.side-new-bot {
+  background: var(--canvas);
+  border-color: var(--line);
+  color: var(--ink);
+  box-shadow: none;
+}
+.side-new-bot:hover {
+  opacity: 0.88;
+}
+.side-new-plus {
+  margin-inline-start: auto;
+  font-size: 16px;
+  font-weight: 400;
+  opacity: 0.7;
+}
+.side-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 12px 8px;
+  padding: 3px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--muted);
+}
+.side-search svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
+.side-search input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  background: transparent;
+  border: 0;
+  padding: 5px 0;
+  font-size: 12px;
+}
+.side-search input::placeholder {
+  color: var(--muted);
+}
+.side-search:focus-within {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+.side-list-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-inline: 16px;
+  color: var(--muted);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  font-weight: 550;
+}
+.side-list-label > span:last-child {
+  letter-spacing: 0;
+}
+.side-search-empty {
+  color: var(--muted);
+  font-size: 12px;
+  padding-block: 18px;
+}
+.side-private {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-inline: 14px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+  color: var(--muted);
+  font-size: 10px;
+}
+.side-private .side-team {
+  flex: 1;
+  min-block-size: 32px;
+  padding-inline: 4px;
+  font-size: 12px;
+}
+.side-team > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.side-private .side-plan {
+  flex-shrink: 0;
+  min-block-size: 32px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+.side-private button:hover {
+  background: var(--emphasis);
+}
+.side-bot-group-title {
+  margin: 12px 0 4px;
+  padding-inline: 12px;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+  font-weight: 500;
+}
+.nav-group .bot-chat-more {
+  position: absolute;
+  inset-inline-end: 7px;
+  inset-block-end: 7px;
+  display: grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  margin: 0;
+  padding: 0;
+  color: var(--ink-muted);
+  opacity: 0;
+  border-radius: 4px;
+  transition:
+    opacity var(--duration),
+    background var(--duration);
+}
+.bot-chat-more svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
+.bot-chat-item:hover .bot-chat-more,
+.bot-chat-item:focus-within .bot-chat-more,
+.bot-chat-item[data-menu-open] .bot-chat-more {
+  opacity: 1;
+}
+.nav-group .bot-chat-more:hover,
+.nav-group .bot-chat-more[aria-expanded="true"] {
+  background: var(--emphasis);
+  color: var(--ink);
+}
+.bot-chat-menu {
+  position: fixed;
+  z-index: 100;
+  display: grid;
+  min-inline-size: min(220px, calc(100vw - 16px));
+  max-inline-size: calc(100vw - 16px);
+  max-block-size: calc(100dvh - 16px);
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-panel);
+  font-family: var(--font);
+  font-size: 12px;
+  line-height: 18px;
+}
+.bot-chat-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 34px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  text-align: start;
+}
+.bot-chat-menu button:hover,
+.bot-chat-menu button:focus-visible {
+  outline: none;
+  background: var(--canvas);
+}
+.bot-chat-menu button:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.bot-chat-menu svg {
+  inline-size: 15px;
+  block-size: 15px;
+  color: var(--ink-muted);
+}
+.bot-chat-menu hr {
+  border: 0;
+  block-size: 1px;
+  margin: 4px 8px;
+  background: var(--line);
+}
+.bot-chat-menu-notice {
+  padding: 3px 9px 6px;
+  color: var(--ink-muted);
+  font-size: 10px;
+}
+.bot-chat-menu-notice:empty {
+  display: none;
+}
+@media (hover: none) {
+  .nav-group .bot-chat-more {
+    opacity: 1;
+  }
+}
+.side-private svg {
+  inline-size: 12px;
+  block-size: 12px;
+}
+
+@container (max-width: 210px) {
+  .nav-group .bot-chat-dp,
+  .bot-chat-ring {
+    inline-size: 36px;
+    block-size: 36px;
+  }
+  .bot-chat-avatar {
+    inline-size: 30px;
+    block-size: 30px;
+  }
+  .bot-chat-avatar img {
+    inline-size: 26px;
+    block-size: 28px;
+  }
+  .nav-group .bot-chat-select {
+    padding-inline: 9px 10px;
+  }
+  .bot-chat-heading {
+    gap: 6px;
+  }
+  .bot-chat-heading strong {
+    font-size: 13px;
+  }
+  .bot-chat-heading time {
+    font-size: 10px;
+  }
+}
+
+.side-create-bot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 12px 0;
+  min-block-size: 36px;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  text-align: start;
+}
+.side-create-bot:hover {
+  background: var(--surface-hover);
+}
+.side-create-bot svg {
+  inline-size: 15px;
+  block-size: 15px;
+}
+.workspace-spaces {
+  display: flex;
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+  background: var(--surface);
+}
+.workspace-spaces[hidden] {
+  display: none;
+}

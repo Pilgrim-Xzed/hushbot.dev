@@ -1,0 +1,193 @@
+import type { Inference } from "@hush/contracts";
+import type {
+  AgentRunRequest,
+  AgentRuntime,
+  AgentToolResult,
+  AgentToolResultPart,
+} from "@hush/core";
+import type { LanguageModel, ModelMessage, Tool, ToolSet } from "ai";
+import { stepCountIs, streamText, tool } from "ai";
+
+const DEFAULT_MAX_STEPS = 40;
+
+export interface ModelRuntimeOptions {
+  /** The AI SDK model this runtime drives; providers construct it. */
+  model: LanguageModel;
+  /** Whether the provider runs this model inside hardware enclaves; set by the provider factory. */
+  inference: Inference;
+  /** Upper bound on model <-> tool loop steps, unless a request sets its own. */
+  maxSteps?: number;
+  /** Test seam; defaults to the real streamText. */
+  streamTextImpl?: typeof streamText;
+}
+
+type ModelToolOutput = Awaited<ReturnType<NonNullable<Tool["toModelOutput"]>>>;
+
+/**
+ * Model runtime over any AI SDK language model. The SDK owns the multi-step
+ * tool loop; every tool call is delegated back through `request.executeTool`,
+ * so this adapter never touches computers or repositories. Provider factories
+ * (gateway, NEAR AI) only construct the model.
+ */
+export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
+  // The SDK exposes only a process-wide warning logger. Provider warning
+  // details may contain request content, so Hush disables that logger.
+  globalThis.AI_SDK_LOG_WARNINGS = false;
+  const streamTextImpl = options.streamTextImpl ?? streamText;
+  const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
+
+  return {
+    inference: options.inference,
+    async *run(request) {
+      const durations = new Map<string, number>();
+      const result = streamTextImpl({
+        model: options.model,
+        system: request.system,
+        messages: buildMessages(request),
+        tools: buildTools(request, durations),
+        stopWhen: stepCountIs(request.maxSteps ?? maxSteps),
+        abortSignal: request.signal,
+        // The SDK otherwise logs provider errors, which can carry prompts,
+        // tool results and screenshot bytes. The stream below owns errors.
+        onError: () => {},
+      });
+
+      const stepTexts: string[] = [];
+      let text = "";
+      let separateNextText = false;
+      try {
+        for await (const part of result.fullStream) {
+          switch (part.type) {
+            case "text-delta":
+              if (part.text.length === 0) break;
+              if (separateNextText) {
+                yield { type: "text" as const, delta: "\n\n" };
+                separateNextText = false;
+              }
+              text += part.text;
+              yield { type: "text" as const, delta: part.text };
+              break;
+            case "finish-step":
+              // Keep step texts separated so the persisted message does not
+              // run the narration of consecutive tool steps together.
+              if (text.trim().length > 0) {
+                stepTexts.push(text.trim());
+                separateNextText = true;
+              }
+              text = "";
+              break;
+            case "tool-call":
+              yield { type: "tool.called" as const, name: part.toolName, callId: part.toolCallId };
+              break;
+            case "tool-result": {
+              const output = part.output as AgentToolResult | undefined;
+              yield {
+                type: "tool.completed" as const,
+                name: part.toolName,
+                callId: part.toolCallId,
+                outcome: output?.isError ? ("error" as const) : ("ok" as const),
+                durationMs: takeDuration(durations, part.toolCallId),
+              };
+              break;
+            }
+            case "tool-error":
+              yield {
+                type: "tool.completed" as const,
+                name: part.toolName,
+                callId: part.toolCallId,
+                outcome: "error" as const,
+                durationMs: takeDuration(durations, part.toolCallId),
+              };
+              break;
+            case "abort":
+              return;
+            case "error":
+              throw part.error instanceof Error ? part.error : new Error(String(part.error));
+            case "finish": {
+              const remainder = text.trim();
+              yield {
+                type: "done" as const,
+                text: [...stepTexts, ...(remainder ? [remainder] : [])].join("\n\n"),
+              };
+              break;
+            }
+            default:
+              break;
+          }
+        }
+      } catch (error) {
+        if (request.signal.aborted || isAbortError(error)) return;
+        throw error;
+      }
+    },
+  };
+}
+
+function buildMessages(request: AgentRunRequest): ModelMessage[] {
+  return [
+    ...request.history.map(
+      (message): ModelMessage => ({ role: message.role, content: message.text }),
+    ),
+    { role: "user", content: request.prompt },
+  ];
+}
+
+function buildTools(request: AgentRunRequest, durations: Map<string, number>): ToolSet {
+  const tools: ToolSet = {};
+  for (const def of request.tools) {
+    tools[def.name] = tool({
+      description: def.description,
+      inputSchema: def.inputSchema,
+      execute: async (input, { toolCallId }) => {
+        const startedAt = Date.now();
+        try {
+          return await request.executeTool(def.name, input);
+        } finally {
+          durations.set(toolCallId, Date.now() - startedAt);
+        }
+      },
+      toModelOutput: ({ output }) => toModelOutput(output),
+    });
+  }
+  return tools;
+}
+
+/** Converts a core tool result into what the model sees. */
+function toModelOutput(result: AgentToolResult): ModelToolOutput {
+  const text = joinText(result.parts);
+  if (result.isError) {
+    return { type: "error-text", value: text.length > 0 ? text : "Tool failed." };
+  }
+  if (result.parts.some((part) => part.type === "image")) {
+    return {
+      type: "content",
+      value: result.parts.map((part) =>
+        part.type === "text"
+          ? { type: "text" as const, text: part.text }
+          : {
+              type: "file" as const,
+              mediaType: part.mediaType,
+              data: { type: "data" as const, data: part.base64 },
+            },
+      ),
+    };
+  }
+  return { type: "text", value: text };
+}
+
+function joinText(parts: readonly AgentToolResultPart[]): string {
+  return parts
+    .filter((part): part is Extract<AgentToolResultPart, { type: "text" }> => part.type === "text")
+    .map((part) => part.text)
+    .join("\n");
+}
+
+function takeDuration(durations: Map<string, number>, toolCallId: string): number {
+  const duration = durations.get(toolCallId) ?? 0;
+  durations.delete(toolCallId);
+  return duration;
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}

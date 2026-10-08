@@ -1,0 +1,237 @@
+.side-private .side-connect-apps {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-inline-size: 0;
+  min-block-size: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+}
+.connect-app-stack {
+  display: inline-flex;
+  padding-inline-end: 4px;
+}
+.connect-app-stack > span {
+  display: grid;
+  place-items: center;
+  inline-size: 19px;
+  block-size: 19px;
+  margin-inline-end: -4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--surface);
+}
+.app-logo {
+  display: grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  flex-shrink: 0;
+}
+.app-logo img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+.app-logo .app-logo-dark {
+  display: none;
+}
+:root[data-theme="dark"] .app-logo .app-logo-light {
+  display: none;
+}
+:root[data-theme="dark"] .app-logo .app-logo-dark {
+  display: block;
+}
+.connect-app-stack .app-logo {
+  inline-size: 14px;
+  block-size: 14px;
+}
+.connect-apps-dialog {
+  inline-size: min(480px, calc(100vw - 32px));
+  max-block-size: min(660px, calc(100dvh - 40px));
+  margin: auto;
+  padding: 22px;
+  overflow-y: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-panel);
+}
+.connect-apps-dialog::backdrop {
+  background: var(--scrim);
+}
+.connect-apps-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.connect-apps-heading h2 {
+  font-size: 24px;
+  line-height: 32px;
+  letter-spacing: -0.035em;
+}
+.connect-apps-description {
+  max-inline-size: 360px;
+  margin-block-start: 6px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+.connect-apps-toolbar {
+  display: grid;
+  gap: 12px;
+  margin-block: 20px 8px;
+}
+.connect-apps-bot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.connect-apps-bot select {
+  min-inline-size: 0;
+  flex: 1;
+  min-block-size: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.connect-apps-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--paper);
+}
+.connect-apps-search:focus-within {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.connect-apps-search svg {
+  inline-size: 16px;
+  block-size: 16px;
+  color: var(--ink-muted);
+}
+.connect-apps-search input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+}
+.connect-apps-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.connect-apps-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-block-size: 65px;
+  padding-block: 10px;
+  border-block-end: 1px solid var(--line);
+}
+.connect-apps-list li:last-child {
+  border-block-end: 0;
+}
+.connect-app-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  inline-size: 34px;
+  block-size: 34px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+}
+.connect-app-copy {
+  display: grid;
+  flex: 1;
+  min-inline-size: 0;
+  gap: 3px;
+}
+.connect-app-copy strong {
+  font-size: 12px;
+  font-weight: 550;
+}
+.connect-app-copy > span {
+  color: var(--ink-muted);
+  font-size: 10px;
+  line-height: 16px;
+}
+.connect-app-action {
+  flex-shrink: 0;
+  min-block-size: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 10px;
+}
+.connect-app-action:hover {
+  background: var(--canvas);
+}
+.connect-apps-empty {
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+  padding-block: 32px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.connect-app-notice {
+  position: fixed;
+  z-index: 40;
+  inset-inline-end: 20px;
+  inset-block-end: 20px;
+  display: flex;
+  align-items: start;
+  gap: 10px;
+  inline-size: min(340px, calc(100vw - 40px));
+  padding: 14px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-card);
+}
+.connect-app-notice-copy {
+  display: grid;
+  flex: 1;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 18px;
+}
+.connect-app-notice-copy strong {
+  font-size: 12px;
+  font-weight: 550;
+}
+.connect-app-notice-copy .text-btn {
+  justify-self: start;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.connect-app-notice .icon-btn {
+  inline-size: 22px;
+  block-size: 22px;
+  flex-shrink: 0;
+}

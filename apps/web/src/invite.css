@@ -1,0 +1,64 @@
+.invite-accept {
+  min-block-size: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+}
+.invite-accept-main {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  inline-size: min(100% - 48px, 440px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.invite-accept-main .entrance-step {
+  margin-block-end: 0;
+}
+.invite-accept-main h1 {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 32px;
+  letter-spacing: -0.035em;
+}
+.invite-accept-main h1:focus {
+  outline: none;
+}
+.invite-accept-main p {
+  font-size: 13px;
+  color: var(--ink-muted);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.invite-accept-main .invite-accept-error {
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+.invite-accept-main .btn {
+  inline-size: 100%;
+  margin-block-start: 8px;
+}
+.entrance-invite-notice {
+  padding: 10px 12px;
+  margin-block-end: 20px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+@media (max-width: 520px), (max-height: 650px) {
+  .invite-accept-main {
+    inline-size: min(100% - 32px, 440px);
+    margin-block: 32px;
+    padding: 0;
+  }
+}

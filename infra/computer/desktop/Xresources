@@ -1,0 +1,34 @@
+Xft.dpi: 144
+Xft.antialias: 1
+Xft.hinting: 1
+Xft.hintstyle: hintslight
+Xft.rgba: none
+
+XTerm*termName: xterm-256color
+XTerm*utf8: 1
+XTerm*metaSendsEscape: true
+XTerm*faceName: JetBrains Mono
+XTerm*faceSize: 11
+XTerm*scrollBar: false
+XTerm*internalBorder: 16
+XTerm*background: #1b1b1e
+XTerm*foreground: #e8e8ea
+XTerm*cursorColor: #e8e8ea
+XTerm*selectBackground: #3c3c48
+XTerm*selectForeground: #ffffff
+XTerm*color0: #1b1b1e
+XTerm*color1: #ff6b6b
+XTerm*color2: #7ad88f
+XTerm*color3: #f0c674
+XTerm*color4: #6fa8ff
+XTerm*color5: #c698e8
+XTerm*color6: #6fd3d9
+XTerm*color7: #d0d0d4
+XTerm*color8: #5c5c66
+XTerm*color9: #ff8a8a
+XTerm*color10: #95e6a6
+XTerm*color11: #f7d58f
+XTerm*color12: #8dbbff
+XTerm*color13: #d8b4f2
+XTerm*color14: #8fe1e6
+XTerm*color15: #f3f3f5

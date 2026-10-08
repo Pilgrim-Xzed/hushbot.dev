@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Files</title>
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3f93f2"/>
+      <stop offset="1" stop-color="#2369d4"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8fcbff"/>
+      <stop offset="1" stop-color="#4a9af6"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(64 64) scale(1.14) translate(-64 -64)">
+    <path d="M12 32c0-5 4-9 9-9h26c3 0 5.8 1.2 7.8 3.3l6.4 6.7H107c5 0 9 4 9 9v53c0 5-4 9-9 9H21c-5 0-9-4-9-9z" fill="url(#back)"/>
+    <path d="M12 50c0-4.4 3.6-8 8-8h88c4.4 0 8 3.6 8 8v45c0 5-4 9-9 9H21c-5 0-9-4-9-9z" fill="url(#front)"/>
+    <path d="M20 43h88" stroke="#ffffff" stroke-opacity="0.55" stroke-width="1.5"/>
+  </g>
+</svg>

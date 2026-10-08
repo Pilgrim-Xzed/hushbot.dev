@@ -1,0 +1,262 @@
+.quick-setup {
+  position: relative;
+  block-size: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--ink);
+  overflow-y: auto;
+}
+.quick-setup-main {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  inline-size: min(44%, 520px);
+  margin-block: auto;
+  margin-inline-start: clamp(32px, 5vw, 80px);
+  padding-block: 72px 28px;
+}
+.quick-setup .entrance-artwork {
+  position: fixed;
+  inline-size: 48%;
+}
+.quick-setup .entrance-identity {
+  margin-block-end: 24px;
+}
+.quick-setup-intro {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-block-end: 20px;
+}
+.quick-setup-intro img {
+  object-fit: contain;
+}
+.quick-setup-intro h1 {
+  font-family: var(--font-display), var(--font-sans), sans-serif;
+  font-size: 28px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+}
+.quick-setup-intro h1:focus {
+  outline: none;
+}
+.quick-setup-intro p {
+  margin-block-start: 8px;
+  color: var(--muted);
+  font-family: var(--font);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.quick-setup-device {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+}
+.quick-setup-device > legend {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.quick-setup-computers legend {
+  margin-block-end: 8px;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 500;
+}
+.quick-setup-name {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+  font-size: 12px;
+}
+.quick-setup-computers {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+  display: grid;
+  gap: 6px;
+}
+.quick-setup-computer-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.quick-setup-computer-option[data-selected] {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.quick-setup-computer-option[data-disabled] {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.quick-setup-computer-option:has(input:focus-visible) {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.quick-setup-computer-option input {
+  flex-shrink: 0;
+  margin: 0;
+  inline-size: 16px;
+  block-size: 16px;
+  accent-color: var(--primary);
+}
+.quick-setup-computer-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 10px;
+}
+.quick-setup-computer-option strong {
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.quick-setup-computer-hint {
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+.quick-setup-device .input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  block-size: 40px;
+  border-radius: 100px;
+  font-family: var(--font);
+  font-size: 12px;
+}
+.quick-setup-computer-note,
+.quick-setup-unavailable {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.quick-setup-unavailable {
+  color: var(--warning);
+}
+.quick-setup-error {
+  font-size: 12px;
+  margin-block-start: 12px;
+}
+.quick-setup-checkout {
+  display: grid;
+  gap: 10px;
+  margin-block-start: 20px;
+}
+.quick-setup-requirement {
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+.quick-setup-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.quick-setup-actions > .text-btn {
+  margin-inline-start: auto;
+  font-size: 12px;
+}
+.quick-setup-actions .btn {
+  min-block-size: 36px;
+  border-radius: 100px;
+  font-family: var(--font);
+  font-size: 11px;
+}
+.quick-setup .pricing-selection-summary {
+  font-size: 12px;
+}
+.quick-setup .plan-option-body {
+  min-block-size: 70px;
+  padding: 10px 12px;
+  gap: 8px;
+}
+.quick-setup .plan-stamp,
+.quick-setup .plan-amount {
+  font-size: 12px;
+}
+.quick-setup .plan-includes,
+.quick-setup .plan-currency,
+.quick-setup .plan-per {
+  font-size: 10px;
+  line-height: 16px;
+}
+.quick-setup .pricing-selection-price,
+.quick-setup-requirement {
+  font-size: 10px;
+  line-height: 17px;
+}
+@media (max-width: 1000px) {
+  .quick-setup-main {
+    inline-size: 50%;
+    margin-inline-start: 32px;
+  }
+  .quick-setup .entrance-artwork {
+    inline-size: 42%;
+  }
+}
+@media (max-width: 760px) {
+  .quick-setup-main {
+    inline-size: min(100% - 48px, 520px);
+    margin-inline: auto;
+  }
+}
+@media (max-width: 560px) {
+  .quick-setup-main {
+    inline-size: calc(100% - 36px);
+    padding-block: 72px 24px;
+  }
+  .quick-setup-intro {
+    align-items: start;
+    gap: 12px;
+  }
+  .quick-setup-intro h1 {
+    font-size: 22px;
+  }
+  .quick-setup-intro img {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+  .quick-setup-device {
+    grid-template-columns: 1fr;
+  }
+  .quick-setup-actions {
+    flex-wrap: wrap;
+  }
+  .quick-setup-actions > .btn {
+    flex-basis: 100%;
+  }
+  .quick-setup-actions > .text-btn {
+    margin-inline-start: auto;
+  }
+}
+@media (max-height: 720px) {
+  .quick-setup-main {
+    padding-block: 64px 20px;
+  }
+  .quick-setup .entrance-identity {
+    margin-block-end: 16px;
+  }
+  .quick-setup-intro {
+    margin-block-end: 16px;
+  }
+  .quick-setup-checkout {
+    margin-block-start: 16px;
+    gap: 8px;
+  }
+}

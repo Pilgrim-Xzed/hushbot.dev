@@ -1,0 +1,333 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id                String       @id
+  accountHash       String       @unique
+  createdAt         DateTime
+  /// When the owner saved the account number (or proved it by logging in).
+  backupConfirmedAt DateTime?
+  sessions          Session[]
+  bots              Bot[]
+  team              Team?
+  memberships       TeamMember[]
+  cardAccounts      AgentCardAccount[]
+  mailBinding       AgentMailBinding?
+}
+
+model Session {
+  tokenHash String   @id
+  userId    String
+  createdAt DateTime
+  expiresAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// A workspace and billing unit; one per owner for now. The name is user content.
+model Team {
+  id           String        @id
+  ownerId      String        @unique
+  name         String
+  createdAt    DateTime
+  owner        User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  subscription Subscription?
+  members      TeamMember[]
+  invites      TeamInvite[]
+  spaces       Space[]
+  pages        Page[]
+}
+
+// Anonymous membership; owning a team remains separate from joining another.
+model TeamMember {
+  id       String   @id
+  teamId   String
+  userId   String
+  joinedAt DateTime
+  team     Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, userId])
+  @@index([userId])
+  @@index([teamId, joinedAt])
+}
+
+// Shareable secrets are returned once, persisted only as a hash, and consumed atomically.
+model TeamInvite {
+  id        String    @id
+  teamId    String
+  tokenHash String    @unique
+  createdAt DateTime
+  expiresAt DateTime
+  revokedAt DateTime?
+  usedAt    DateTime?
+  team      Team      @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@index([teamId, expiresAt])
+}
+
+// A team's purchased plan term. Never auto-renews; no payment details are kept.
+model Subscription {
+  teamId           String   @id
+  planId           String
+  term             String
+  provider         String
+  currentPeriodEnd DateTime
+  createdAt        DateTime
+  updatedAt        DateTime
+  team             Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+}
+
+model Bot {
+  id             String              @id
+  userId         String
+  name           String
+  description    String              @default("")
+  character      BotCharacter        @default(hush)
+  computerType   BotComputerType     @default(confidential)
+  /// Task sessions retain the parent bot's identity, with separate runs and history.
+  parentBotId    String?
+  task           String?
+  nextMessageSeq Int                 @default(0)
+  nextEventSeq   Int                 @default(0)
+  createdAt      DateTime
+  user           User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parentBot      Bot?                @relation("BotTaskSessions", fields: [parentBotId], references: [id], onDelete: Cascade)
+  taskSessions   Bot[]               @relation("BotTaskSessions")
+  assignedCards  AgentCardAssignment[]
+  messages       Message[]
+  runs           Run[]
+  events         Event[]
+  localGrant     LocalComputerGrant?
+  schedules      Schedule[]
+  skills         BotSkill[]
+
+  @@index([userId])
+  @@index([parentBotId])
+}
+
+/// A provider mailbox is represented only by its SHA-256 handle, never its address.
+model AgentMailBinding {
+  workspaceId String @id
+  mailboxId   String
+  workspace   User   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+/// Opaque provider bindings only; no contact information, credentials or card details.
+model AgentCardAccount {
+  id                String   @id
+  userId            String
+  organizationId    String
+  testMode          Boolean
+  providerAccountId String?
+  setupSessionId    String?
+  setupStatus       String?
+  createdAt         DateTime
+  updatedAt         DateTime
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cards             AgentCardRecord[]
+
+  @@index([userId])
+  @@unique([userId, organizationId, testMode])
+}
+
+/// Idempotent creation/assignment; never contains PAN, CVC, card art or provider tokens.
+model AgentCardRecord {
+  id             String   @id
+  accountId      String
+  providerCardId String?
+  cardType       String?
+  requestHash    String?
+  createdAt      DateTime
+  updatedAt      DateTime
+  account        AgentCardAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  assignments    AgentCardAssignment[]
+
+  @@index([accountId])
+  @@unique([accountId, providerCardId])
+}
+
+/// A shared card budget can be assigned to multiple parent bots.
+model AgentCardAssignment {
+  cardRecordId String
+  botId        String
+  cardRecord   AgentCardRecord @relation(fields: [cardRecordId], references: [id], onDelete: Cascade)
+  bot          Bot @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@id([cardRecordId, botId])
+  @@index([botId])
+}
+
+model Message {
+  id          String     @id
+  botId       String
+  seq         Int
+  role        String
+  blocks      Json
+  runId       String?
+  clientNonce String?
+  /// Set only on the user message a schedule fired. A plain column, not a foreign key.
+  scheduleId  String?
+  /// Set on bot messages when written: whether the model ran confidentially.
+  inference   Inference?
+  createdAt   DateTime
+  bot         Bot        @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@unique([botId, seq])
+  @@unique([botId, clientNonce])
+  @@index([botId])
+}
+
+model Run {
+  id         String    @id
+  botId      String
+  status     String
+  error      String?
+  createdAt  DateTime
+  finishedAt DateTime?
+  bot        Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@index([botId, status])
+  @@index([botId, createdAt])
+}
+
+model Event {
+  id        String   @id @default(cuid())
+  botId     String
+  seq       Int
+  type      String
+  runId     String?
+  payload   Json
+  createdAt DateTime
+  bot       Bot      @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@unique([botId, seq])
+  @@index([botId, runId, type])
+}
+
+// The owner's consent for a bot to use their own machine. Keyed on an opaque,
+// device-generated id — never a hostname or any other PII. One per bot;
+// revokedAt set ends access at once.
+model LocalComputerGrant {
+  botId     String    @id
+  deviceId  String
+  createdAt DateTime
+  revokedAt DateTime?
+  bot       Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+}
+
+// A bot's recurring task, fired at most once a day. The instruction is user
+// content and the time zone coarse location data: neither is ever logged.
+model Schedule {
+  id          String    @id
+  botId       String
+  instruction String
+  /// Local weekdays as a bitmask: Mon=1, Tue=2 … Sun=64 (31 weekdays, 127 every day).
+  days        Int
+  /// Local wall time in minutes after midnight, 0..1439.
+  minuteOfDay Int
+  /// IANA zone, stored per schedule only.
+  timeZone    String
+  enabled     Boolean
+  /// Null while disabled.
+  nextRunAt   DateTime?
+  lastRunAt   DateTime?
+  /// ran | busy | needs_plan | missed
+  lastOutcome String?
+  /// Off: its runs get no computer tools and never boot the bot's computer.
+  useComputer Boolean   @default(true)
+  /// On: each run starts without the chat's earlier history.
+  freshStart  Boolean   @default(false)
+  /// low | medium | high: each run's step budget.
+  effort      String    @default("medium")
+  createdAt   DateTime
+  updatedAt   DateTime
+  bot         Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@index([enabled, nextRunAt])
+  @@index([botId, createdAt])
+}
+
+// A workspace's knowledge zone: nested markdown pages its owner and bots share.
+// The name is user content: never logged.
+model Space {
+  id        String   @id
+  teamId    String
+  name      String
+  createdAt DateTime
+  updatedAt DateTime
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  pages     Page[]
+
+  @@index([teamId, createdAt])
+}
+
+// A markdown page in a space, nested through parentId. The title and body are
+// user content, whoever wrote them: never logged or evented.
+model Page {
+  id        String   @id
+  /// The space's workspace, kept on the page so every query can scope by it.
+  teamId    String
+  spaceId   String
+  /// Null for a page at the top of its space.
+  parentId  String?
+  title     String
+  body      String
+  /// Order among the pages under the same parent.
+  position  Int
+  /// Starts at 1 and bumps on every edit; the owner's saves are checked against it.
+  revision  Int
+  /// owner | bot
+  updatedBy String
+  createdAt DateTime
+  updatedAt DateTime
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  space     Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  parent    Page?    @relation("PageTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children  Page[]   @relation("PageTree")
+
+  @@index([spaceId, parentId, position])
+  @@index([teamId, updatedAt])
+}
+
+// A skill from the built-in library on a bot. Holds no user content: the
+// skill id names first-party catalog text. A disabled skill stays on the bot.
+model BotSkill {
+  botId     String
+  /// An id from the built-in skill library.
+  skillId   String
+  enabled   Boolean
+  /// When the owner added it; a bot's skills list in this order.
+  createdAt DateTime
+  updatedAt DateTime
+  bot       Bot      @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@id([botId, skillId])
+  @@index([botId, createdAt])
+}
+
+enum BotCharacter {
+  hush
+  lens
+  scout
+  patch
+}
+
+enum BotComputerType {
+  confidential
+  cloud
+  container
+}
+
+enum Inference {
+  confidential
+  standard
+}

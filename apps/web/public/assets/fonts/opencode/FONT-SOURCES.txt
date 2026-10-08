@@ -1,0 +1,36 @@
+Default typography preset (OpenCode desktop reference)
+
+The visible font option is named Default. Its stored key remains "opencode" so
+existing local choices are preserved. Hush remains the initial font preset.
+Conversation prose and the composer use the selected interface face; document
+reading and code retain their own typography roles.
+
+Verified against the installed OpenCode desktop 2.0.24 application's public
+packaged styles, read without launching or changing the app:
+/Applications/OpenCode.app/Contents/Resources/app.asar
+  out/renderer/assets/main-CAcLwR6c.css
+  out/renderer/assets/IBMPlexMono-Text-BtGO5jh3.woff2
+
+Its UI and reading face is Inter; its code face is IBM Plex Mono Text, weight 440.
+Hush reuses the existing locally bundled Inter face; see ../onsell/FONT-SOURCES.md.
+The complete IBM Plex Mono Text font below comes directly from IBM, not from an
+installed app's bundle. It may differ in version or glyph coverage from that
+bundle while preserving the same family and weight.
+
+IBM Plex Mono Text:
+  Source revision: 763c36ef9117782905ae010056dfbe8fd2653a25
+  https://github.com/IBM/plex/blob/763c36ef9117782905ae010056dfbe8fd2653a25/packages/plex-mono/fonts/complete/woff2/IBMPlexMono-Text.woff2
+  SHA-256: 1c8bbf160e9ffae6981a8a472a5f1b187116a8dff21018dc24c02a48ef7f73f8
+  Copyright 2017 IBM Corp.; SIL Open Font License 1.1.
+  The original license is included in LICENSE-IBM-Plex.txt.
+
+The inspected desktop differs from upstream v1.18.35's System Sans/System Mono
+defaults. The preset intentionally follows the installed desktop reference:
+https://github.com/anomalyco/opencode/blob/v1.18.35/packages/app/src/context/settings.tsx
+
+macOS uses its native system font through CSS system-ui/-apple-system, with
+platform fallbacks elsewhere. No Apple font files are redistributed:
+https://developer.apple.com/fonts/
+
+All fonts used by the product are local assets or operating-system fonts.
+These URLs are source documentation only; the application never requests them.

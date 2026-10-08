@@ -1,0 +1,33 @@
+# Applies to builds that use infra/api/Dockerfile (BuildKit reads the
+# Dockerfile-adjacent ignore file). The context is the repository root.
+**/node_modules
+**/dist
+**/.turbo
+**/coverage
+**/*.tsbuildinfo
+**/*.log
+**/.DS_Store
+**/__pycache__
+.git
+.claude
+.env
+.env.*
+data
+design
+docs
+infra/compose
+infra/computer
+infra/computer-host
+infra/daytona
+infra/e2b
+infra/gcp
+infra/microsandbox
+apps/desktop/assets
+apps/desktop/scripts
+apps/desktop/src
+apps/site/src
+apps/site/*.html
+apps/worker/src
+packages/db/src/generated
+gha-creds-*.json
+gha-kubeconfig-*

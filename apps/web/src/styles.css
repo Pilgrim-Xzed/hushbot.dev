@@ -1,0 +1,100 @@
+@import "tailwindcss";
+@import "./tokens.css";
+@import "./fonts.css";
+@import "./app.css";
+@import "./setup-chrome.css";
+@import "./invite.css";
+@import "./auth.css";
+@import "./bot-setup.css";
+@import "./quick-setup.css";
+@import "./choice.css";
+@import "./computer-picker.css";
+@import "./composer.css";
+@import "./chat.css";
+@import "./chat-activity.css";
+@import "./workspace.css";
+@import "./dashboard.css";
+@import "./schedule.css";
+@import "./spaces.css";
+@import "./skills.css";
+@import "./settings.css";
+@import "./team.css";
+@import "./computer.css";
+@import "./agent-panel.css";
+@import "./workspace-bar.css";
+@import "./bot-chat-list.css";
+@import "./bot-sessions.css";
+@import "./workspace-assistant.css";
+@import "./bot-view-tabs.css";
+@import "./command-palette.css";
+@import "./connect-apps.css";
+@import "./agent-resources.css";
+@import "./workspace-cards.css";
+@import "./computer-account.css";
+@import "./workspace-mailbox.css";
+@import "./bot-status.css";
+@import "./pet.css";
+@import "./plans.css";
+@import "./setup-capabilities.css";
+
+@source "./";
+
+@font-face {
+  font-family: "Inter";
+  src: url("/assets/fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-canvas: var(--canvas);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-inverse: var(--inverse);
+}
+
+html,
+body,
+#root {
+  min-block-size: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+html {
+  font-synthesis: none;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+/* Home stays mounted under the plans page it opened; the host adds no box. */
+.home-host {
+  display: contents;
+}
+.home-host[hidden] {
+  display: none;
+}

@@ -1,0 +1,29 @@
+{
+  "name": "@hush/api",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.1",
+    "@hush/adapters": "workspace:*",
+    "@hush/contracts": "workspace:*",
+    "@hush/core": "workspace:*",
+    "@hush/db": "workspace:*",
+    "@orpc/server": "1.15.0",
+    "dotenv": "17.4.2",
+    "hono": "4.13.7",
+    "tsx": "4.23.13"
+  },
+  "devDependencies": {
+    "@orpc/client": "1.15.0",
+    "@orpc/contract": "1.15.0",
+    "typescript": "7.0.2",
+    "vitest": "4.1.11"
+  }
+}

@@ -1,0 +1,42 @@
+# The cluster-side spending cap. Autopilot bills Pod requests, so a quota on
+# requests is a ceiling on compute cost whatever anyone later applies here:
+# the API (0.5 vCPU, 2 GiB) plus one migration job (0.25 vCPU, 512 MiB) fit;
+# a second API replica does not. One claim of 30 GiB is all the disk there is.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: hush-cap
+  namespace: hush
+spec:
+  hard:
+    requests.cpu: 900m
+    requests.memory: 3Gi
+    requests.ephemeral-storage: 3Gi
+    pods: "3"
+    persistentvolumeclaims: "1"
+    requests.storage: 30Gi
+    services.loadbalancers: "0"
+    services.nodeports: "0"
+---
+# Anything applied without explicit requests gets small ones, so it counts
+# against the quota at a known size rather than Autopilot's defaults.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: hush-defaults
+  namespace: hush
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 250m
+        memory: 512Mi
+        ephemeral-storage: 1Gi
+      default:
+        cpu: 250m
+        memory: 512Mi
+        ephemeral-storage: 1Gi
+      max:
+        cpu: "1"
+        memory: 2Gi
+        ephemeral-storage: 2Gi

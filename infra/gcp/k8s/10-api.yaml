@@ -1,0 +1,167 @@
+# The Hush API: one Pod, serving the web app, the API and the scheduler. A
+# StatefulSet because there must never be two: Kubernetes replaces ordinal 0
+# only after the old one is gone, and the data disk attaches to one node at
+# a time. (A database-backed ownership guard inside the API is still the
+# application's job; this is the platform's half.)
+apiVersion: v1
+kind: Service
+metadata:
+  name: hush-api
+  namespace: hush
+  labels:
+    app.kubernetes.io/name: hush-api
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: hush-api
+  ports:
+    - name: http
+      port: 3102
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: hush-api
+  namespace: hush
+  labels:
+    app.kubernetes.io/name: hush-api
+spec:
+  serviceName: hush-api
+  replicas: 1
+  # Parallel, not OrderedReady: a pod that never became ready must not block
+  # the next rollout. With one replica there is still never more than one pod.
+  # Immutable after creation.
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hush-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hush-api
+    spec:
+      serviceAccountName: hush-api
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: __IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3102
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: API_HOST
+              value: 0.0.0.0
+            - name: API_PORT
+              value: "3102"
+            - name: HUSH_WEB_DIST
+              value: /app/web
+            - name: HUSH_WEB_ORIGINS
+              value: https://__HOSTNAME__
+            - name: HUSH_TRUSTED_PROXY
+              value: gclb
+            - name: HUSH_REPOS
+              value: prisma
+            - name: DATA_DIR
+              value: /data
+            - name: HUSH_SECRETS_DIR
+              value: /var/run/secrets/hush
+            - name: HUSH_BILLING
+              value: local
+            # Computers run on E2B only; no Docker or microVMs on the cluster.
+            - name: HUSH_COMPUTER
+              value: none
+            - name: HUSH_COMPUTER_CLOUD
+              value: e2b
+            - name: E2B_TEMPLATE
+              value: hush-computer
+            - name: HUSH_COMPUTER_IDLE_MINUTES
+              value: "30"
+            - name: NODE_OPTIONS
+              value: --max-old-space-size=1536
+            - name: TMPDIR
+              value: /tmp
+          resources:
+            requests:
+              cpu: 500m
+              memory: 2Gi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: 500m
+              memory: 2Gi
+              ephemeral-storage: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          # Liveness stays independent of the database on purpose.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                # Lets the load balancer stop sending before SIGTERM arrives.
+                command: ["sleep", "5"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            - name: secrets
+              mountPath: /var/run/secrets/hush
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: secrets
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: hush-api
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        storageClassName: hush-pd-retain
+        resources:
+          requests:
+            storage: 30Gi

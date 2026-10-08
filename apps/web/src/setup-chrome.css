@@ -1,0 +1,100 @@
+/* The setup path uses the same compact chrome as the workspace. */
+.setup-loading {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 100dvh;
+  background: var(--paper);
+}
+.setup-loading-body {
+  flex: 1;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 32px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.setup-loading-body img {
+  inline-size: 36px;
+  block-size: 36px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.setup-chrome {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  min-block-size: 56px;
+  padding: 10px 24px;
+  border-block-end: 1px solid var(--line);
+  background: var(--paper);
+}
+.setup-chrome .brand {
+  padding: 0;
+  gap: 7px;
+}
+.setup-chrome .brand-icon {
+  inline-size: 22px;
+  block-size: 22px;
+}
+.setup-chrome .wordmark {
+  font-size: 18px;
+  letter-spacing: -0.04em;
+}
+.setup-chrome-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.setup-chrome-tools .icon-btn {
+  inline-size: 32px;
+  block-size: 32px;
+  color: var(--ink-muted);
+}
+.setup-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 32px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.setup-back:hover:not(:disabled) {
+  background: var(--canvas);
+  color: var(--ink);
+}
+.setup-back svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
+.setup-chrome-tools .icon-btn svg {
+  inline-size: 15px;
+  block-size: 15px;
+}
+.is-desktop .setup-chrome {
+  -webkit-app-region: drag;
+  padding-inline-start: 92px;
+}
+.is-desktop .setup-chrome-tools {
+  -webkit-app-region: no-drag;
+}
+@media (max-width: 520px) {
+  .setup-chrome {
+    gap: 12px;
+    padding-inline: 16px;
+  }
+  .is-desktop .setup-chrome {
+    padding-inline-start: 80px;
+  }
+}

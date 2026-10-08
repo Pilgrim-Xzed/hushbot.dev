@@ -1,0 +1,35 @@
+{
+  "name": "@hush/db",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "development": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "generate": "prisma generate",
+    "migrate": "prisma migrate deploy",
+    "migrate:dev": "prisma migrate dev",
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --test-timeout=60000"
+  },
+  "dependencies": {
+    "@hush/contracts": "workspace:*",
+    "@hush/core": "workspace:*",
+    "@prisma/adapter-pg": "7.10.0",
+    "@prisma/client": "7.10.0",
+    "dotenv": "17.4.2",
+    "pg": "8.23.0",
+    "prisma": "7.10.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.4.3",
+    "@types/pg": "8.23.1",
+    "typescript": "7.0.2",
+    "vitest": "4.1.11"
+  }
+}

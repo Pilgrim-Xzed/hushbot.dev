@@ -1,0 +1,249 @@
+/* The bot's status story: a full-screen stage over the workspace with
+   segmented progress bars, like WhatsApp Status. Colors resolve only
+   through tokens.css. */
+
+.bot-status {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  max-inline-size: none;
+  max-block-size: none;
+  inline-size: 100dvw;
+  block-size: 100dvh;
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  background: var(--canvas);
+  color: var(--ink);
+}
+
+.bot-status:not([open]) {
+  display: none;
+}
+
+.bot-status-stage {
+  inline-size: min(92vw, 460px);
+  block-size: min(82vh, 600px);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* One 2px track per story item; the active fill walks it in item time. */
+
+.bot-status-tracks {
+  display: flex;
+  gap: 6px;
+}
+
+.bot-status-track {
+  flex: 1;
+  block-size: 3px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.bot-status-fill {
+  display: block;
+  block-size: 100%;
+  inline-size: 0;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.bot-status-fill[data-done] {
+  inline-size: 100%;
+}
+
+.bot-status-fill[data-active] {
+  animation: bot-status-fill 5s linear forwards;
+}
+
+.bot-status-fill[data-active][data-paused] {
+  animation-play-state: paused;
+}
+
+.bot-status-fill[data-active][data-static] {
+  animation: none;
+  inline-size: 100%;
+}
+
+@keyframes bot-status-fill {
+  from {
+    inline-size: 0;
+  }
+
+  to {
+    inline-size: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-status-fill[data-active] {
+    animation: none;
+    inline-size: 100%;
+  }
+}
+
+.bot-status-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-inline: 2px;
+}
+
+.bot-status-head strong {
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-status-head time {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.bot-status-dp {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.bot-status-dp img {
+  inline-size: 25px;
+  block-size: 29px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.bot-status-close {
+  margin-inline-start: auto;
+  inline-size: 32px;
+  block-size: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 22px;
+  line-height: 1;
+}
+
+.bot-status-close:hover {
+  color: var(--ink);
+  background: var(--canvas);
+}
+
+/* The card: one story item at a time on a calm canvas. */
+
+.bot-status-card {
+  flex: 1;
+  min-block-size: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: 20px;
+  padding: 32px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 8px 28px var(--shadow);
+  text-align: center;
+  color: var(--ink);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+button.bot-status-mood {
+  font: inherit;
+}
+
+.bot-status-art {
+  inline-size: 120px;
+  block-size: auto;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.bot-status-quip {
+  font-size: 24px;
+  line-height: 1.45;
+  max-inline-size: 28ch;
+  letter-spacing: -0.035em;
+  font-weight: 500;
+}
+
+.bot-status-working {
+  margin: 0;
+  color: var(--accent);
+}
+
+.bot-status-snippet {
+  margin: 0;
+  max-inline-size: 36ch;
+  overflow-wrap: anywhere;
+  line-height: 1.75;
+  font-size: 14px;
+}
+
+.bot-status-card time {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.bot-status-screen {
+  inline-size: 100%;
+  aspect-ratio: 16 / 10;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--canvas);
+  overflow: hidden;
+}
+
+.bot-status-screen img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+.bot-status-screen svg {
+  inline-size: 40px;
+  block-size: 40px;
+  color: var(--muted);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
+.bot-status-computer figcaption {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 480px) {
+  .bot-status-stage {
+    block-size: min(84dvh, 600px);
+  }
+  .bot-status-card {
+    padding: 24px;
+  }
+  .bot-status-quip {
+    font-size: 22px;
+  }
+}

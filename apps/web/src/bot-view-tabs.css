@@ -1,0 +1,55 @@
+/* Workspace links share the sidebar's compact New bot menu. */
+.bot-view-tabs {
+  display: grid;
+  flex-shrink: 0;
+  gap: 2px;
+  margin: 2px 12px 0;
+}
+.bot-view-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  min-block-size: 34px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  text-align: start;
+  transition:
+    background var(--motion-fast),
+    color var(--motion-fast);
+}
+.bot-view-tab svg {
+  flex-shrink: 0;
+  inline-size: 16px;
+  block-size: 16px;
+  stroke-width: 1.5;
+}
+.bot-view-tab:hover:not(:disabled),
+.bot-view-tab[aria-current="page"] {
+  background: var(--primary-soft);
+  color: var(--ink);
+}
+.bot-view-tab:focus-visible {
+  outline-offset: -2px;
+}
+.bot-view-tab:disabled {
+  opacity: 0.45;
+}
+.bot-view-tab-count {
+  margin-inline-start: auto;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: reduce) {
+  .bot-view-tab {
+    transition: none;
+  }
+}

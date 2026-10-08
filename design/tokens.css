@@ -1,0 +1,75 @@
+/* HUSH — semantic tokens. All component colors resolve here. */
+:root {
+  color-scheme: light;
+  --paper: #f3f1eb;
+  --surface: #e9e6dd;
+  --canvas: #faf9f5;
+  --ink: #252525;
+  --muted: #68665f;
+  --line: #d6d3ca;
+  --line-strong: #aaa79e;
+  --accent: #00798b;
+  --accent-soft: #dceff0;
+  --success: #3e684f;
+  --success-soft: #e3ece1;
+  --warning: #84601e;
+  --warning-soft: #f0e7d1;
+  --danger: #a33c35;
+  --danger-soft: #f5e3df;
+  --inverse: #f3f1eb;
+  --scrim: #25252566;
+  --shadow: #25252515;
+  --font: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --font-ar: "Geeza Pro", Tahoma, Arial, sans-serif;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.75rem;
+  --text-2xl: 2.5rem;
+  --text-display: clamp(2rem, 3.2vw, 3rem);
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4rem;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --duration: 140ms;
+  --sidebar: 244px;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #242423;
+  --surface: #30302e;
+  --canvas: #292927;
+  --ink: #f0eee6;
+  --muted: #b8b5ab;
+  --line: #494943;
+  --line-strong: #77776e;
+  --accent: #78cfdb;
+  --accent-soft: #223f43;
+  --success: #a7c8ab;
+  --success-soft: #2e3b30;
+  --warning: #dec28a;
+  --warning-soft: #413b2d;
+  --danger: #f0a59d;
+  --danger-soft: #482f2d;
+  --inverse: #252525;
+  --scrim: #00000088;
+  --shadow: #00000030;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration: 0ms;
+  }
+}
+:root {
+  --brand-paper: #f3f1eb;
+  --brand-ink: #252525;
+  --brand-muted: #68665f;
+}

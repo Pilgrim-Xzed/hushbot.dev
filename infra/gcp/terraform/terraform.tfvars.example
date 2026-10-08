@@ -1,0 +1,15 @@
+# Copy to terraform.tfvars (ignored by git) and fill in.
+project_id   = "my-hush-pilot"
+app_hostname = "app.example.com"
+
+# Host the domain in Cloud DNS (optional; otherwise publish the `dns_records`
+# output at your DNS provider).
+# dns_zone_domain = "example.com"
+
+# Budget alerts need the billing account and someone to tell.
+# billing_account_id  = "XXXXXX-XXXXXX-XXXXXX"
+# budget_alert_emails = ["ops@example.com"]
+
+# Reach the cluster's public IP endpoint from these CIDRs; empty keeps it
+# closed and kubectl uses the IAM-authenticated DNS endpoint instead.
+# kubectl_authorized_cidrs = ["203.0.113.0/24"]

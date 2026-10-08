@@ -1,0 +1,862 @@
+/* The bot's computer: chip, side panel, live screen, control bar, agent cursor
+   and expanded workspace. Colors resolve only through tokens.css. */
+
+.computer-chip svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+button.computer-chip {
+  transition:
+    background var(--duration),
+    border-color var(--duration);
+}
+
+button.computer-chip:hover {
+  border-color: var(--line-strong);
+}
+
+.computer-chip[data-state="error"] {
+  color: var(--danger);
+}
+
+/* Side panel: a working surface beside the chat, collapsed to nothing when closed. */
+
+.computer-side {
+  flex-shrink: 0;
+  inline-size: 0;
+  overflow: hidden;
+  transition:
+    inline-size 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color var(--duration);
+  border-inline-start: 0;
+  min-block-size: 0;
+  background: var(--surface);
+}
+
+.computer-side[data-open] {
+  inline-size: var(--computer-share, 32%);
+  max-inline-size: calc(100% - 420px);
+  border: 0;
+  border-inline-start: 1px solid var(--line);
+  border-radius: 0;
+  margin-inline-start: 0;
+}
+
+.workspace[data-resizing] .computer-side {
+  transition: none;
+}
+
+.workspace[data-resizing] {
+  user-select: none;
+  cursor: col-resize;
+}
+
+/* The seam between chat and computer: invisible until hovered or focused. */
+
+.computer-resize {
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+  inline-size: 10px;
+  margin-inline: -5px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.computer-resize::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 4px;
+  inline-size: 2px;
+  background: var(--line-strong);
+  opacity: 0;
+  transition: opacity var(--duration);
+}
+
+.computer-resize:hover::after,
+.computer-resize:focus-visible::after,
+.workspace[data-resizing] .computer-resize::after {
+  opacity: 1;
+}
+
+.computer-resize:focus-visible {
+  outline: none;
+}
+
+.computer-resize:focus-visible::after {
+  background: var(--accent);
+}
+
+.computer-side-inner {
+  inline-size: 100%;
+  block-size: 100%;
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.computer-tabs {
+  display: flex;
+  padding: 0 16px 8px;
+  gap: 4px;
+  background: var(--surface);
+}
+
+.computer-tab {
+  border: 1px solid transparent;
+  color: var(--muted);
+  font-weight: 500;
+  max-inline-size: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition:
+    color var(--duration),
+    background var(--duration);
+  background: transparent;
+  padding: 6px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+}
+
+.computer-tab:hover {
+  color: var(--ink);
+}
+
+.computer-tab[data-active="true"] {
+  color: var(--ink);
+  border-color: var(--line);
+  border-block-end-color: var(--line);
+  background: var(--canvas);
+}
+
+.computer-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-block-size: 80px;
+  flex-shrink: 0;
+  padding: 18px 16px 12px;
+  background: var(--surface);
+}
+
+.computer-pane-title {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+  gap: 10px;
+}
+
+.computer-profile-avatar {
+  display: grid;
+  place-items: center;
+  inline-size: 38px;
+  block-size: 42px;
+  flex-shrink: 0;
+  color: var(--ink-muted);
+}
+
+.computer-profile-avatar > img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+.computer-profile-avatar > svg {
+  inline-size: 24px;
+  block-size: 24px;
+}
+
+.computer-pane-title > div {
+  display: grid;
+  min-inline-size: 0;
+  gap: 2px;
+}
+
+.computer-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.computer-pane-title strong {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.computer-side-state {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.computer-pane-title .computer-side-state {
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.computer-side-state[data-state="error"] {
+  color: var(--danger);
+}
+
+.computer-side-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.computer-side-actions .text-btn {
+  font-size: var(--text-xs);
+}
+
+.computer-side-close {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    color var(--duration),
+    background var(--duration);
+  inline-size: 30px;
+  block-size: 30px;
+  border-radius: var(--radius-pill);
+}
+
+.computer-side-close svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+.computer-side-close:hover {
+  color: var(--ink);
+  background: var(--canvas);
+}
+
+.computer-side-empty {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 6px;
+  inline-size: 100%;
+  aspect-ratio: 16 / 10;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  text-align: center;
+  font-size: 10px;
+  color: var(--muted);
+  background: var(--paper);
+}
+
+.computer-side-empty strong {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.computer-empty-glyph {
+  display: grid;
+  place-items: center;
+  margin-block-end: 6px;
+  inline-size: 34px;
+  block-size: 34px;
+  color: var(--ink-muted);
+}
+
+.computer-empty-glyph svg {
+  inline-size: 26px;
+  block-size: 26px;
+}
+
+.computer-preview-loading {
+  inline-size: min(112px, 60%);
+  margin-block-start: 10px;
+}
+
+.computer-boot-details {
+  flex-shrink: 0;
+  border-block-end: 1px solid var(--line);
+}
+
+.computer-boot-details summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0 12px;
+  list-style: none;
+  cursor: pointer;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.computer-boot-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.computer-details-chevron {
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+.computer-boot-details[open] .computer-details-chevron {
+  transform: rotate(180deg);
+}
+
+/* Boot: a thin bar, the step in progress with its timer, the steps checked off. */
+
+.computer-boot {
+  display: grid;
+  inline-size: 100%;
+  gap: 12px;
+  padding: 4px 0 16px;
+}
+
+.computer-boot-track {
+  block-size: 4px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.computer-boot-fill {
+  display: block;
+  block-size: 100%;
+  inline-size: 0;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: inline-size 1s linear;
+}
+
+.computer-boot-track[data-indeterminate] .computer-boot-fill {
+  inline-size: 30%;
+  transition: none;
+  animation: computer-boot-sweep 1.4s ease-in-out infinite;
+}
+
+@keyframes computer-boot-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(340%);
+  }
+}
+
+.computer-boot-status {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--ink);
+}
+
+.computer-boot-elapsed {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.computer-boot-steps {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.computer-boot-steps li {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.computer-boot-steps li[data-state="active"] {
+  color: var(--ink);
+}
+
+.computer-boot-mark {
+  flex-shrink: 0;
+  inline-size: 1ch;
+  text-align: center;
+  color: var(--line-strong);
+}
+
+.computer-boot-steps li:not([data-state="pending"]) .computer-boot-mark {
+  color: var(--accent);
+}
+
+/* The preview sits directly below the profile, with control immediately below it. */
+
+.computer-preview {
+  flex: 1;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 16px 20px;
+  overflow-y: auto;
+  background: var(--surface);
+  container-type: inline-size;
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+/* Size containment lets the frame fit both axes: as wide as the stage allows,
+   never taller than it (the desktop is 16:10). */
+.computer-stage {
+  min-block-size: 0;
+  container-type: size;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  block-size: calc(100cqi / 1.6);
+}
+
+.computer-frame {
+  position: relative;
+  inline-size: 100%;
+}
+
+@supports (inline-size: 1cqb) {
+  .computer-frame {
+    inline-size: min(100%, calc(100cqb * 1.6));
+  }
+}
+
+.computer-screen {
+  position: relative;
+  inline-size: 100%;
+  aspect-ratio: 16 / 10;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  transition:
+    border-color var(--duration),
+    box-shadow var(--duration);
+  border-radius: 12px;
+  background: var(--paper);
+}
+
+/* The canvas holds the frame at its own size; contain letterboxes it like an image. */
+.computer-screen canvas {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+  transition: opacity var(--duration);
+}
+
+/* Reconnecting: the bot's last frame stays, dimmed under the pill. */
+.computer-screen canvas[data-dim] {
+  opacity: 0.4;
+}
+
+/* Connection pill, centered on the screen; empty means nothing to say. */
+.computer-screen-status {
+  position: absolute;
+  inset: 0;
+  inline-size: max-content;
+  block-size: max-content;
+  margin: auto;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--muted);
+  line-height: 1.5;
+  pointer-events: none;
+  animation: computer-status-in var(--duration) ease-out;
+  padding: 7px 12px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+
+.computer-screen-status:empty {
+  display: none;
+}
+
+@keyframes computer-status-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Under owner control the frame takes focus and forwards input. */
+
+.computer-screen[data-interactive] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  cursor: default;
+}
+
+.computer-screen[data-interactive]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.computer-expand {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  transition:
+    color var(--duration),
+    background var(--duration),
+    border-color var(--duration);
+  inline-size: 30px;
+  block-size: 30px;
+  border: 1px solid var(--line);
+  background: transparent;
+}
+.computer-expand:hover,
+.computer-expand[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+}
+.computer-expand svg {
+  inline-size: 15px;
+  block-size: 15px;
+}
+
+/* Control bar: who holds the desktop, and the one way to change that. */
+
+.computer-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  max-inline-size: 100%;
+  align-self: center;
+  flex-direction: row;
+  text-align: start;
+  inline-size: 100%;
+  padding: 0;
+  background: transparent;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Holds the bar's room while the state is unknown, so the screen never resizes. */
+.computer-bar[data-placeholder] {
+  visibility: hidden;
+}
+
+.computer-bar-text {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+  position: relative;
+  padding-inline-start: 13px;
+}
+
+.computer-bar-text strong {
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.computer-bar[data-holder="owner"] .computer-bar-text {
+  color: var(--ink);
+}
+
+.computer-bar-reason {
+  max-inline-size: 52ch;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.computer-bar-button {
+  font-weight: 500;
+  line-height: 1.5;
+  transition:
+    background var(--duration),
+    border-color var(--duration),
+    filter var(--duration);
+  font-size: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-block-size: 30px;
+  padding: 5px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.computer-bar-button:hover:not(:disabled) {
+  background: var(--canvas);
+  border-color: var(--ink-muted);
+}
+
+.computer-bar[data-holder="owner"] .computer-bar-button {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--inverse);
+}
+
+.computer-input-hint {
+  color: var(--ink-muted);
+  font-size: 10px;
+  line-height: 18px;
+}
+
+.computer-input-hint kbd {
+  font: inherit;
+  color: var(--ink);
+}
+
+.computer-bar[data-request] .computer-bar-button {
+  color: var(--inverse);
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+.computer-bar[data-request] .computer-bar-button:hover:not(:disabled) {
+  filter: brightness(0.9);
+}
+
+/* Agent cursor: drawn in the image's own pixel space, which never mirrors, so
+   its offsets are physical. */
+
+.computer-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  transition: transform 180ms ease-out;
+  will-change: transform;
+}
+
+.computer-cursor-halo,
+.computer-cursor-ripple {
+  position: absolute;
+  left: -14px;
+  top: -14px;
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.computer-cursor-halo {
+  opacity: 0.28;
+}
+
+.computer-cursor-ripple {
+  opacity: 0;
+  animation: computer-ripple 520ms ease-out;
+}
+
+.computer-cursor-arrow {
+  position: absolute;
+  left: -4px;
+  top: -3px;
+  inline-size: 24px;
+  block-size: 24px;
+  fill: var(--ink);
+  stroke: var(--inverse);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 1px 2px var(--shadow));
+}
+
+@keyframes computer-ripple {
+  from {
+    opacity: 0.55;
+    transform: scale(0.5);
+  }
+
+  to {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+
+/* Expansion fills the working area; the app's sidebar and top bar stay available. */
+.computer-side[data-open][data-expanded] {
+  inline-size: 100%;
+  max-inline-size: none;
+  margin-inline-start: 0;
+  border-inline-start: 0;
+}
+.computer-side[data-expanded] .computer-preview {
+  padding: 12px clamp(16px, 3vw, 40px) 20px;
+  gap: 14px;
+}
+.computer-side[data-expanded] .computer-stage {
+  flex: 1 1 auto;
+  min-block-size: 120px;
+}
+.is-desktop .computer-side-head {
+  -webkit-app-region: drag;
+}
+.is-desktop .computer-side-head button {
+  -webkit-app-region: no-drag;
+}
+
+@media (min-width: 761px) and (max-width: 1200px) {
+  .workspace[data-computer-open] .workspace-topbar-actions .computer-chip {
+    font-size: 0;
+    gap: 0;
+    padding-inline: 8px;
+  }
+
+  .computer-side-head {
+    padding-inline: 12px;
+  }
+
+  .computer-side-actions {
+    gap: 4px;
+  }
+}
+
+@media (max-width: 1100px) {
+  .computer-side[data-open]:not([data-expanded]) {
+    position: fixed;
+    inset: calc(var(--workspace-bar-height) + 8px) 8px 8px;
+    z-index: 30;
+    inline-size: auto;
+    max-inline-size: none;
+    margin-inline-start: 0;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px var(--shadow);
+  }
+
+  .computer-resize {
+    display: none;
+  }
+}
+
+/* At laptop widths, use the working area without squeezing the live screen. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .computer-side[data-open]:not([data-expanded]) {
+    inset-inline-start: calc(var(--sidebar) + 8px);
+  }
+
+  .hush-workspace[data-sidebar-collapsed] .computer-side[data-open]:not([data-expanded]) {
+    inset-inline-start: calc(var(--rail) + 8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .computer-side {
+    transition: none;
+  }
+  .computer-cursor {
+    transition: none;
+  }
+
+  .computer-cursor-ripple {
+    animation: none;
+  }
+
+  .computer-boot-fill {
+    transition: none;
+  }
+
+  .computer-screen canvas {
+    transition: none;
+  }
+
+  .computer-screen-status {
+    animation: none;
+  }
+
+  /* No sweep: an unmeasured boot shows the bare track, never a full bar. */
+  .computer-boot-track[data-indeterminate] .computer-boot-fill {
+    inline-size: 0;
+    animation: none;
+  }
+}
+
+/* Text carries the state; the quiet dot makes the live session easy to recognize. */
+.computer-side-state[data-state="running"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.computer-side-state[data-state="running"]::before {
+  content: "";
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: var(--success);
+}
+/* A request keeps its reason readable beneath the handoff row. */
+.computer-bar:has(.computer-bar-reason) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 16px;
+  text-align: start;
+  inline-size: 100%;
+  padding: 0;
+}
+.computer-bar-reason {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+.computer-bar:has(.computer-bar-reason) .computer-bar-button {
+  grid-column: 2;
+  grid-row: 1;
+}
+@media (max-width: 480px) {
+  .computer-preview,
+  .computer-side[data-expanded] .computer-preview {
+    padding: 12px 10px 16px;
+  }
+  .computer-bar {
+    gap: 8px;
+  }
+  .computer-side-head {
+    padding-inline: 12px;
+  }
+}
+
+.computer-side[data-expanded] .computer-bar {
+  inline-size: fit-content;
+  justify-content: center;
+  gap: 12px;
+}
+.computer-side[data-expanded] .computer-bar:has(.computer-bar-reason) {
+  inline-size: min(100%, 420px);
+}
+
+/* Ownership is explicit in text; the small indicator helps distinguish handoffs at a glance. */
+.computer-bar-text::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: 0.5em;
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.computer-bar[data-holder="owner"] .computer-bar-text::before {
+  background: var(--accent);
+}
+.computer-bar[data-request] .computer-bar-text::before {
+  background: var(--warning);
+}
+.computer-bar[data-holder="owner"] .computer-bar-button:hover:not(:disabled) {
+  background: var(--ink-strong);
+}

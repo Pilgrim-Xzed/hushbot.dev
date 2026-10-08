@@ -1,0 +1,233 @@
+import { createHash, randomUUID } from "node:crypto";
+import type {
+  CreateBotInput as BotCreationInput,
+  CreateBotSessionInput as BotSessionCreationInput,
+} from "@hush/contracts";
+import { BOT_SESSION_LIMIT, CreateBotInput, CreateBotSessionInput } from "@hush/contracts";
+import { BotNotFoundError, requireBot } from "./chat.js";
+import type { Bot, Session, User } from "./domain.js";
+import { requireEntitlement } from "./entitlements.js";
+import { LimitReachedError } from "./errors.js";
+import {
+  generateAccountNumber,
+  generateSessionToken,
+  hashAccountNumber,
+  hashSessionToken,
+  InvalidAccountNumberError,
+  isSessionRenewalDue,
+  normalizeAccountNumber,
+  SESSION_TTL_MS,
+} from "./identity.js";
+import type { BotLocks } from "./locks.js";
+import type { Repos } from "./repos.js";
+
+export interface ServiceDeps {
+  repos: Repos;
+  now: () => Date;
+}
+
+export interface IssuedSession {
+  /** The bearer secret; only its hash is stored. Never logged. */
+  token: string;
+  expiresAt: Date;
+}
+
+function issueSession(userId: string, createdAt: Date): { session: Session; token: string } {
+  const token = generateSessionToken();
+  return {
+    token,
+    session: {
+      tokenHash: hashSessionToken(token),
+      userId,
+      createdAt,
+      expiresAt: new Date(createdAt.getTime() + SESSION_TTL_MS),
+    },
+  };
+}
+
+/**
+ * Creates an anonymous user and its first session in one atomic write. The
+ * returned accountNumber is shown once and never stored or logged. A presented
+ * `revokeToken` (the caller's previous session) is revoked first.
+ */
+export async function onboard(
+  deps: ServiceDeps,
+  opts: { revokeToken?: string } = {},
+): Promise<{ user: User; accountNumber: string; session: IssuedSession }> {
+  if (opts.revokeToken) await deps.repos.sessions.delete(hashSessionToken(opts.revokeToken));
+  const accountNumber = generateAccountNumber();
+  const createdAt = deps.now();
+  const user: User = {
+    id: randomUUID(),
+    accountHash: hashAccountNumber(normalizeAccountNumber(accountNumber)),
+    createdAt,
+    backupConfirmedAt: null,
+  };
+  const { session, token } = issueSession(user.id, createdAt);
+  await deps.repos.users.createWithSession(user, session);
+  return { user, accountNumber, session: { token, expiresAt: session.expiresAt } };
+}
+
+/**
+ * Null on malformed or unknown account numbers — callers learn nothing more.
+ * On success the presented `revokeToken` is revoked, and the backup counts as
+ * confirmed: the caller just proved they hold the number.
+ */
+export async function login(
+  deps: ServiceDeps,
+  accountNumber: string,
+  opts: { revokeToken?: string } = {},
+): Promise<IssuedSession | null> {
+  let normalized: string;
+  try {
+    normalized = normalizeAccountNumber(accountNumber);
+  } catch (error) {
+    if (error instanceof InvalidAccountNumberError) {
+      return null;
+    }
+    throw error;
+  }
+  const user = await deps.repos.users.findByAccountHash(hashAccountNumber(normalized));
+  if (!user) {
+    return null;
+  }
+  const createdAt = deps.now();
+  const { session, token } = issueSession(user.id, createdAt);
+  if (opts.revokeToken) await deps.repos.sessions.delete(hashSessionToken(opts.revokeToken));
+  await deps.repos.sessions.create(session);
+  await deps.repos.users.markBackupConfirmed(user.id, createdAt);
+  return { token, expiresAt: session.expiresAt };
+}
+
+/**
+ * A session is valid strictly before expiresAt; expired sessions are removed.
+ * A valid session slides to a fresh SESSION_TTL_MS at most once per day;
+ * `renewed` tells the caller to re-issue its cookie with the new `expiresAt`.
+ */
+export async function authenticate(
+  deps: ServiceDeps,
+  token: string,
+): Promise<{ user: User; expiresAt: Date; renewed: boolean } | null> {
+  const session = await deps.repos.sessions.findByTokenHash(hashSessionToken(token));
+  if (!session) {
+    return null;
+  }
+  const now = deps.now();
+  if (now.getTime() >= session.expiresAt.getTime()) {
+    await deps.repos.sessions.delete(session.tokenHash);
+    return null;
+  }
+  const user = await deps.repos.users.findById(session.userId);
+  if (!user) {
+    return null;
+  }
+  if (!isSessionRenewalDue(session.expiresAt, now)) {
+    return { user, expiresAt: session.expiresAt, renewed: false };
+  }
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+  await deps.repos.sessions.touch(session.tokenHash, expiresAt);
+  return { user, expiresAt, renewed: true };
+}
+
+/**
+ * Whether a session is still valid, without deleting or renewing it. Open
+ * streams re-check with this: they cannot re-issue the cookie a renewal must
+ * carry, so renewing there would slide the session past its cookie.
+ */
+export async function isSessionValid(deps: ServiceDeps, token: string): Promise<boolean> {
+  const session = await deps.repos.sessions.findByTokenHash(hashSessionToken(token));
+  if (!session || deps.now().getTime() >= session.expiresAt.getTime()) return false;
+  return (await deps.repos.users.findById(session.userId)) !== null;
+}
+
+export async function logout(deps: ServiceDeps, token: string): Promise<void> {
+  await deps.repos.sessions.delete(hashSessionToken(token));
+}
+
+/** Marks the account number as saved; the first confirmation wins. */
+export async function confirmBackup(deps: ServiceDeps, userId: string): Promise<void> {
+  await deps.repos.users.markBackupConfirmed(userId, deps.now());
+}
+
+/** Deletes every expired session; returns how many were removed. */
+export async function sweepExpiredSessions(deps: ServiceDeps): Promise<number> {
+  return deps.repos.sessions.deleteExpired(deps.now());
+}
+
+export async function createBot(
+  deps: ServiceDeps & { locks: BotLocks },
+  input: { userId: string } & BotCreationInput,
+): Promise<Bot> {
+  const parsed = CreateBotInput.safeParse(input);
+  if (!parsed.success) throw new Error("Invalid bot settings");
+  // One create per user at a time, so the bot limit's count and the insert
+  // it guards cannot interleave with another create.
+  return deps.locks.withLock(`user:${input.userId}`, async () => {
+    // Gate before anything is written: plan, bot limit and computer type.
+    await requireEntitlement(deps, input.userId, {
+      kind: "create_bot",
+      computerType: parsed.data.computerType,
+    });
+    const bot: Bot = {
+      id: randomUUID(),
+      userId: input.userId,
+      ...parsed.data,
+      createdAt: deps.now(),
+    };
+    await deps.repos.bots.create(bot);
+    return bot;
+  });
+}
+
+export async function listBots(deps: ServiceDeps, userId: string): Promise<Bot[]> {
+  return deps.repos.bots.listByUserId(userId);
+}
+
+/** A task session is independently runnable, while inheriting its parent bot's settings. */
+export async function createBotSession(
+  deps: ServiceDeps & { locks: BotLocks },
+  input: { userId: string } & BotSessionCreationInput,
+): Promise<Bot> {
+  const parsed = CreateBotSessionInput.safeParse(input);
+  if (!parsed.success) throw new Error("Invalid task settings");
+  return deps.locks.withLock(`user:${input.userId}`, async () => {
+    const parent = await requireBot(deps, input.userId, parsed.data.botId);
+    if (parent.parentBotId) throw new BotNotFoundError();
+    await requireEntitlement(deps, input.userId, {
+      kind: "send",
+      computerType: parent.computerType,
+    });
+    const id = parsed.data.clientNonce
+      ? createHash("sha256")
+          .update(
+            JSON.stringify(["hush-subtask", input.userId, parent.id, parsed.data.clientNonce]),
+          )
+          .digest("hex")
+      : randomUUID();
+    const existing = await deps.repos.bots.findById(id);
+    if (existing) {
+      if (existing.userId !== input.userId || existing.parentBotId !== parent.id)
+        throw new BotNotFoundError();
+      return existing;
+    }
+    const bots = await deps.repos.bots.listByUserId(input.userId);
+    if (bots.filter((bot) => bot.parentBotId === parent.id).length >= BOT_SESSION_LIMIT) {
+      throw new LimitReachedError("sessions");
+    }
+    const session: Bot = {
+      id,
+      userId: parent.userId,
+      parentBotId: parent.id,
+      name: parsed.data.name,
+      task: parsed.data.task,
+      description: parent.description,
+      character: parent.character,
+      computerType: parent.computerType,
+      createdAt: deps.now(),
+    };
+    const saved = await deps.repos.bots.createTaskSession(session);
+    if (saved.userId !== input.userId || saved.parentBotId !== parent.id)
+      throw new BotNotFoundError();
+    return saved;
+  });
+}

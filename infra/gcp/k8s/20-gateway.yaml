@@ -1,0 +1,106 @@
+# The HTTPS load balancer: one global external Application Load Balancer,
+# on the address and with the certificate map Terraform created. Plain HTTP
+# only redirects. Backend policies raise the response timeout for the live
+# screen streams, drain connections on rollout, and keep request logging
+# off, since those logs would carry client addresses and URLs.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: hush
+  namespace: hush
+  annotations:
+    networking.gke.io/certmap: __CERTMAP__
+spec:
+  gatewayClassName: gke-l7-global-external-managed
+  addresses:
+    - type: NamedAddress
+      value: __STATIC_IP_NAME__
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: https
+      protocol: HTTPS
+      port: 443
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hush-app
+  namespace: hush
+spec:
+  parentRefs:
+    - name: hush
+      sectionName: https
+  hostnames:
+    - __HOSTNAME__
+  rules:
+    - backendRefs:
+        - name: hush-api
+          port: 3102
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hush-redirect
+  namespace: hush
+spec:
+  parentRefs:
+    - name: hush
+      sectionName: http
+  hostnames:
+    - __HOSTNAME__
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301
+---
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: hush-api
+  namespace: hush
+spec:
+  targetRef:
+    group: ""
+    kind: Service
+    name: hush-api
+  default:
+    timeoutSec: 3600
+    connectionDraining:
+      # Inside the pod's 30 s grace period, after its 5 s preStop.
+      drainingTimeoutSec: 25
+    logging:
+      enabled: false
+---
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: hush-api
+  namespace: hush
+spec:
+  targetRef:
+    group: ""
+    kind: Service
+    name: hush-api
+  default:
+    checkIntervalSec: 15
+    timeoutSec: 5
+    healthyThreshold: 1
+    unhealthyThreshold: 3
+    logConfig:
+      enabled: false
+    config:
+      type: HTTP
+      httpHealthCheck:
+        portSpecification: USE_FIXED_PORT
+        port: 3102
+        requestPath: /healthz

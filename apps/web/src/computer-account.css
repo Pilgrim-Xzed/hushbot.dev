@@ -1,0 +1,255 @@
+/* A compact companion surface below the live screen, revealed only with the computer panel. */
+.computer-side[data-companion] .computer-preview {
+  overscroll-behavior-y: contain;
+}
+.computer-side[data-companion]:not([data-expanded]) .computer-stage {
+  block-size: min(calc(100cqi / 1.6), 220px);
+}
+.computer-side[data-companion]:not([data-expanded]) .computer-side-empty {
+  padding: 12px;
+  gap: 4px;
+}
+
+.computer-side[data-companion]:not([data-expanded]) .computer-empty-glyph {
+  margin-block-end: 2px;
+  block-size: 25px;
+  inline-size: 25px;
+}
+.computer-account {
+  flex-shrink: 0;
+  margin-block-start: 8px;
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--line);
+}
+.computer-account svg {
+  inline-size: 16px;
+  block-size: 16px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.computer-account-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-block-end: 12px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.computer-account-heading .text-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  font-size: 10px;
+}
+.computer-account-heading svg {
+  inline-size: 12px;
+  block-size: 12px;
+}
+.computer-account-profile {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.computer-account-profile > img {
+  inline-size: 25px;
+  block-size: 30px;
+  object-fit: contain;
+}
+.computer-account-profile > div {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-inline-size: 0;
+}
+.computer-account-profile strong {
+  font-size: 12px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.computer-account-profile :where(div > span) {
+  color: var(--ink-muted);
+  font-size: 9px;
+}
+.computer-account-test {
+  color: var(--ink-muted);
+  border: 1px solid var(--line);
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.computer-wallet-balance {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-block: 16px 6px;
+  padding-block-end: 14px;
+  border-block-end: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}
+.computer-wallet-balance > span {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+.computer-wallet-balance > strong {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.computer-wallet-balance > small {
+  color: var(--ink-muted);
+  font-size: 9px;
+  grid-column: 1 / -1;
+}
+.computer-wallet-balance > .computer-wallet-empty {
+  grid-column: 1 / -1;
+  margin-block-start: 4px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.computer-wallet-balance .text-btn {
+  padding: 0;
+  justify-self: start;
+  font-size: 10px;
+}
+.computer-wallet-cards {
+  display: grid;
+  gap: 2px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.computer-wallet-cards button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  inline-size: 100%;
+  padding: 9px 4px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ink);
+  background: transparent;
+  text-align: start;
+}
+.computer-wallet-cards button:hover {
+  background: var(--canvas);
+}
+.computer-wallet-card-icon {
+  display: grid;
+  place-items: center;
+  inline-size: 22px;
+  block-size: 28px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+.computer-wallet-card-title {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-inline-size: 0;
+}
+.computer-wallet-card-title strong {
+  font-size: 11px;
+  font-weight: 500;
+}
+.computer-wallet-card-title small {
+  font-size: 8px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+.computer-wallet-card-value {
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+.computer-wallet-card-value small {
+  font-size: 8px;
+  color: var(--ink-muted);
+  text-transform: capitalize;
+}
+.computer-wallet-available {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 4px;
+  margin-block-start: 6px;
+  inline-size: 100%;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  text-align: start;
+}
+.computer-wallet-available > span {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  color: var(--ink);
+  font-size: 10px;
+}
+.computer-wallet-available small {
+  color: var(--ink-muted);
+  font-size: 9px;
+}
+.computer-wallet-available > svg:last-child {
+  inline-size: 12px;
+  block-size: 12px;
+}
+.computer-account-mailbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  padding: 13px 4px 3px;
+  margin-block-start: 8px;
+  color: var(--ink-muted);
+  background: transparent;
+  border: 0;
+  text-align: start;
+  font-size: 11px;
+}
+.computer-account-mailbox > span {
+  color: var(--ink);
+  flex: 1;
+}
+.computer-account-mailbox small {
+  font-size: 9px;
+}
+.computer-account-mailbox > svg:last-child {
+  inline-size: 12px;
+  block-size: 12px;
+}
+
+.computer-side[data-companion]:not([data-expanded]) .computer-side-empty strong {
+  font-size: 12px;
+}
+
+.computer-wallet-available:hover {
+  background: var(--canvas);
+}
+.computer-account-mailbox:hover {
+  color: var(--ink);
+}
+.computer-account :where(button) {
+  cursor: pointer;
+}
+.computer-account :where(button):focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}

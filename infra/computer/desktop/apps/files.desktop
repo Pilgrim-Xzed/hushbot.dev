@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Exec=pcmanfm
+Icon=/opt/hush/desktop/icons/files.png
+StartupNotify=false

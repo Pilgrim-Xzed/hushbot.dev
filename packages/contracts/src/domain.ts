@@ -1,0 +1,122 @@
+import * as z from "zod";
+import { PLAN_IDS, PLAN_TERMS } from "./plans.js";
+
+export const Id = z.string().min(1);
+export const IsoDate = z.string().datetime({ offset: true });
+
+export const BOT_NAME_MAX_LENGTH = 64;
+export const BOT_DESCRIPTION_MAX_LENGTH = 280;
+export const BOT_TASK_MAX_LENGTH = 4000;
+export const BOT_SESSION_LIMIT = 20;
+export const DEFAULT_TASK_SESSION_NAME = "Sub task";
+export const BOT_CHARACTERS = ["hush", "lens", "scout", "patch"] as const;
+export const BOT_COMPUTER_TYPES = ["confidential", "cloud", "container"] as const;
+
+export const BotCharacterSchema = z.enum(BOT_CHARACTERS);
+export type BotCharacter = z.infer<typeof BotCharacterSchema>;
+export const BotComputerTypeSchema = z.enum(BOT_COMPUTER_TYPES);
+export type BotComputerType = z.infer<typeof BotComputerTypeSchema>;
+export const BotDescriptionSchema = z.string().trim().max(BOT_DESCRIPTION_MAX_LENGTH);
+
+export const DEFAULT_BOT_CHARACTER: BotCharacter = "hush";
+export const DEFAULT_BOT_COMPUTER_TYPE: BotComputerType = "confidential";
+
+/**
+ * Canonical display form of an account number: six dash-joined groups of four
+ * Crockford base32 characters (no I, L, O, U).
+ */
+export const ACCOUNT_NUMBER_PATTERN = /^[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){5}$/;
+
+export const AccountNumberSchema = z.string().regex(ACCOUNT_NUMBER_PATTERN);
+export type AccountNumber = z.infer<typeof AccountNumberSchema>;
+
+/** Raw login input; normalization (case, O/I/L mapping, separators) happens server-side. */
+export const AccountNumberInput = z.string().trim().min(1).max(64);
+
+/** Wire bot — never carries userId. */
+export const BotSchema = z.object({
+  id: Id,
+  name: z.string().min(1).max(BOT_NAME_MAX_LENGTH),
+  description: BotDescriptionSchema,
+  character: BotCharacterSchema,
+  computerType: BotComputerTypeSchema,
+  /** Task sessions retain separate conversations and runs beneath their parent bot. */
+  parentBotId: Id.optional(),
+  task: z.string().trim().min(1).max(BOT_TASK_MAX_LENGTH).optional(),
+  createdAt: IsoDate,
+  /** Set by the server only for the account's canonical workspace assistant. */
+  isWorkspaceAssistant: z.boolean().optional(),
+});
+export type Bot = z.infer<typeof BotSchema>;
+
+export const TEAM_NAME_MAX_LENGTH = 48;
+/** Raw team-name input; trimmed. Team names are user content: never logged. */
+export const TeamNameInput = z.string().trim().min(1).max(TEAM_NAME_MAX_LENGTH);
+
+/** Wire team — never carries ownerId. */
+export const TeamSchema = z.object({
+  id: Id,
+  name: z.string().min(1).max(TEAM_NAME_MAX_LENGTH),
+  createdAt: IsoDate,
+});
+export type Team = z.infer<typeof TeamSchema>;
+
+export const PlanIdSchema = z.enum(PLAN_IDS);
+export const PlanTermSchema = z.enum(PLAN_TERMS);
+
+export const SUBSCRIPTION_STATUSES = ["active", "expired"] as const;
+export const SubscriptionStatusSchema = z.enum(SUBSCRIPTION_STATUSES);
+export type SubscriptionStatus = z.infer<typeof SubscriptionStatusSchema>;
+
+/** A team's plan. `status` is computed at read time from `currentPeriodEnd`. */
+export const SubscriptionSchema = z.object({
+  planId: PlanIdSchema,
+  term: PlanTermSchema,
+  status: SubscriptionStatusSchema,
+  currentPeriodEnd: IsoDate,
+});
+export type Subscription = z.infer<typeof SubscriptionSchema>;
+
+export const SUBSCRIPTION_REQUIRED_REASONS = [
+  "no_team",
+  "no_subscription",
+  "expired",
+  "bot_limit",
+  "computer_type",
+] as const;
+export const SubscriptionRequiredReasonSchema = z.enum(SUBSCRIPTION_REQUIRED_REASONS);
+export type SubscriptionRequiredReason = z.infer<typeof SubscriptionRequiredReasonSchema>;
+
+export const MeSchema = z.object({
+  userId: Id,
+  createdAt: IsoDate,
+  /** Whether the account number has been confirmed as saved (or proven by a login). */
+  backupConfirmed: z.boolean(),
+  team: TeamSchema.nullable(),
+  subscription: SubscriptionSchema.nullable(),
+});
+export type Me = z.infer<typeof MeSchema>;
+
+export const CreateBotInput = z.object({
+  name: z.string().trim().min(1).max(BOT_NAME_MAX_LENGTH),
+  description: BotDescriptionSchema.default(""),
+  character: BotCharacterSchema.default(DEFAULT_BOT_CHARACTER),
+  computerType: BotComputerTypeSchema.default(DEFAULT_BOT_COMPUTER_TYPE),
+});
+export type CreateBotInput = z.input<typeof CreateBotInput>;
+
+export const CreateBotSessionInput = z
+  .object({
+    botId: Id,
+    name: z.string().trim().min(1).max(BOT_NAME_MAX_LENGTH).default(DEFAULT_TASK_SESSION_NAME),
+    task: z.string().trim().min(1).max(BOT_TASK_MAX_LENGTH).optional(),
+    /** Retry key for opening a blank conversation, never persisted as a credential. */
+    clientNonce: z.string().min(1).max(64).optional(),
+  })
+  .refine(
+    (input) => !input.clientNonce || (!input.task && input.name === DEFAULT_TASK_SESSION_NAME),
+    {
+      message: "Creation retry keys are only supported for blank sub tasks",
+    },
+  );
+export type CreateBotSessionInput = z.input<typeof CreateBotSessionInput>;

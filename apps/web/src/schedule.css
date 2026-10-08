@@ -1,0 +1,693 @@
+/* Schedule: the bot's recurring tasks, filling the stage and scrolling inside it. */
+.schedule-view {
+  --schedule-gutter: 24px;
+  container: schedule / inline-size;
+  grid-row: 1 / -1;
+  align-self: stretch;
+  justify-self: stretch;
+  inline-size: 100%;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+}
+.schedule-view [hidden] {
+  display: none;
+}
+.schedule-head,
+.schedule-content {
+  inline-size: calc(100% - 2 * var(--schedule-gutter));
+  margin-inline: auto;
+}
+.schedule-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 24px 22px;
+}
+.schedule-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+.schedule-head h2 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+}
+.schedule-summary {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.schedule-head h2:focus-visible {
+  outline: none;
+}
+.schedule-new {
+  min-block-size: 34px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: var(--text-xs);
+  gap: 6px;
+  font-weight: 500;
+}
+.schedule-new svg {
+  inline-size: 15px;
+  block-size: 15px;
+}
+.schedule-body {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-block-end: 24px;
+}
+.schedule-content {
+  display: grid;
+  gap: 16px;
+}
+
+/* One muted line: the plan gate with its way out, or the cap. */
+.schedule-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.schedule-note .text-btn {
+  padding: 0;
+  color: var(--ink);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.schedule-empty,
+.schedule-load-error {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+  padding: 32px 0;
+  border-block-start: 1px solid var(--line);
+  font-size: 13px;
+}
+.schedule-empty p {
+  color: var(--ink);
+  font-weight: 500;
+}
+.schedule-empty span {
+  display: block;
+  margin-block-start: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.schedule-empty svg {
+  inline-size: 24px;
+  block-size: 24px;
+  margin-block-start: 1px;
+  color: var(--muted);
+}
+.schedule-load-error {
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+.schedule-load-error .btn {
+  min-block-size: 34px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: var(--text-xs);
+}
+.schedule-loading {
+  padding-block: 24px;
+  border-block-start: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* The list: a library table. Each row opens its task; the switch sits above that hit area. */
+.schedule-table {
+  inline-size: 100%;
+  border-collapse: separate;
+  font-size: var(--text-xs);
+  border-spacing: 0;
+  background: var(--surface);
+}
+.schedule-table th {
+  padding: 10px 12px;
+  border-block-end: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  text-align: start;
+  white-space: nowrap;
+}
+.schedule-col-switch {
+  border-block-end: 1px solid var(--line);
+}
+.schedule-row {
+  position: relative;
+}
+.schedule-row td {
+  padding: 20px 12px;
+  border-block-end: 1px solid var(--line);
+  vertical-align: middle;
+  transition: background var(--duration);
+}
+.schedule-row:hover td {
+  background: var(--canvas);
+}
+/* Instructions take the remaining width and stay readable across two lines. */
+.schedule-cell-task {
+  inline-size: 100%;
+  max-inline-size: 0;
+}
+.schedule-cell-repeat,
+.schedule-cell-next {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.schedule-cell-next span {
+  display: block;
+}
+.schedule-next-value {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.schedule-row[data-off] .schedule-next-value {
+  color: var(--muted);
+}
+.schedule-cell-switch {
+  position: relative;
+  z-index: 1;
+  text-align: end;
+}
+.schedule-row-open {
+  display: block;
+  inline-size: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.65;
+  text-align: start;
+  font-weight: 500;
+}
+.schedule-row-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.schedule-row-open:focus-visible {
+  outline: none;
+}
+.schedule-row-open:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+.schedule-row-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.schedule-row[data-off] .schedule-row-open {
+  color: var(--muted);
+}
+.schedule-row-sub {
+  display: none;
+  margin-block-start: 6px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.schedule-row-outcome {
+  margin-block-start: 2px;
+  color: var(--warning);
+  font-size: var(--text-xs);
+}
+.schedule-row-error {
+  margin-block-start: 2px;
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+/* With the computer open the stage is narrow: Repeat moves under the task. */
+@container schedule (width < 760px) {
+  .schedule-col-repeat,
+  .schedule-cell-repeat {
+    display: none;
+  }
+  .schedule-row-sub {
+    display: block;
+  }
+}
+
+.schedule-table th:first-child,
+.schedule-row td:first-child {
+  padding-inline-start: 0;
+}
+.schedule-row td:last-child {
+  padding-inline-end: 0;
+}
+
+/* On/off switch: an invisible checkbox over a drawn track. */
+.schedule-switch {
+  position: relative;
+  display: inline-grid;
+  vertical-align: middle;
+}
+.schedule-switch input {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.schedule-switch input:disabled {
+  cursor: not-allowed;
+}
+.schedule-switch-track {
+  position: relative;
+  inline-size: 34px;
+  block-size: 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--canvas);
+  transition:
+    background var(--duration),
+    border-color var(--duration);
+}
+.schedule-switch-track::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  inline-size: 14px;
+  block-size: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition:
+    inset-inline-start var(--duration),
+    background var(--duration);
+}
+.schedule-switch input:checked + .schedule-switch-track {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+.schedule-switch input:checked + .schedule-switch-track::before {
+  inset-inline-start: 16px;
+  background: var(--surface);
+}
+.schedule-switch input:focus-visible + .schedule-switch-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.schedule-switch input:disabled + .schedule-switch-track {
+  opacity: 0.4;
+}
+
+/* Schedule a task / Edit task: a modal with a fixed head and foot around a scrolling body. */
+.schedule-dialog {
+  inline-size: min(520px, 100% - 32px);
+  max-inline-size: none;
+  max-block-size: calc(100% - 32px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 24px 80px var(--shadow);
+}
+.schedule-dialog[open] {
+  display: flex;
+}
+.schedule-dialog::backdrop {
+  background: var(--scrim);
+}
+.schedule-dialog-form {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+}
+.schedule-dialog-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 18px 18px 24px;
+  border-block-end: 1px solid var(--line);
+}
+.schedule-dialog-head h2 {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.schedule-dialog-close {
+  border-radius: 6px;
+  color: var(--muted);
+}
+.schedule-dialog-close:hover {
+  color: var(--ink);
+}
+.schedule-dialog-close svg {
+  inline-size: 16px;
+  block-size: 16px;
+}
+.schedule-dialog-body {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  padding: 24px;
+}
+.schedule-editor-field {
+  display: grid;
+  gap: 10px;
+}
+.schedule-editor-field > label {
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+.schedule-instructions {
+  display: block;
+  inline-size: 100%;
+  min-block-size: 112px;
+  max-block-size: 240px;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.7;
+  resize: vertical;
+}
+.schedule-instructions::placeholder {
+  color: var(--muted);
+}
+.schedule-instructions:focus-visible {
+  border-color: var(--line-strong);
+  outline-offset: 2px;
+}
+
+/* Grouped rows: the label at the start, its value at the end, hairlines between. */
+.schedule-card {
+  border-block: 1px solid var(--line);
+}
+.schedule-card-row,
+.schedule-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  min-block-size: 50px;
+  padding-block: 7px;
+  font-size: var(--text-xs);
+}
+.schedule-card-row + .schedule-card-row {
+  border-block-start: 1px solid var(--line);
+}
+/* A fieldset row: the legend floats out of the border into the row like any label. */
+.schedule-fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding-inline: 0;
+  border-inline: 0;
+  border-block-end: 0;
+}
+.schedule-fieldset:first-child,
+.schedule-dialog-foot.schedule-fieldset {
+  border-block-start: 0;
+}
+.schedule-fieldset legend {
+  float: inline-start;
+  padding: 0;
+}
+.schedule-option {
+  border-block-end: 1px solid var(--line);
+}
+.schedule-option:last-child {
+  border-block-end: 0;
+}
+label.schedule-option {
+  cursor: pointer;
+}
+.schedule-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: auto;
+}
+.schedule-select select {
+  field-sizing: content;
+  min-block-size: 34px;
+  padding-block: 6px;
+  padding-inline: 10px 30px;
+  border: 0;
+  border-radius: 5px;
+  appearance: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-xs);
+  text-align: end;
+  text-align-last: end;
+  cursor: pointer;
+  transition:
+    background var(--duration),
+    color var(--duration);
+}
+.schedule-select select:hover:not(:disabled) {
+  background: var(--canvas);
+  color: var(--ink);
+}
+.schedule-select select:focus-visible {
+  outline-offset: 0;
+}
+.schedule-select select:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+.schedule-select option {
+  background: var(--surface);
+  color: var(--ink);
+}
+.schedule-select svg {
+  position: absolute;
+  inset-inline-end: 8px;
+  inline-size: 15px;
+  block-size: 15px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.schedule-time {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px 8px;
+  margin-inline-start: auto;
+  color: var(--muted);
+}
+.schedule-time-input {
+  min-block-size: 34px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-xs);
+  transition:
+    background var(--duration),
+    color var(--duration);
+}
+.schedule-time-input:hover:not(:read-only) {
+  background: var(--canvas);
+  color: var(--ink);
+}
+.schedule-time-input:focus-visible {
+  outline-offset: 0;
+}
+.schedule-zone {
+  max-inline-size: 18em;
+  font-size: var(--text-xs);
+  text-align: end;
+}
+.schedule-days {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+.schedule-day {
+  inline-size: 32px;
+  block-size: 32px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  transition:
+    background var(--duration),
+    border-color var(--duration),
+    color var(--duration);
+}
+.schedule-day:hover {
+  border-color: var(--line-strong);
+}
+.schedule-day[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--inverse);
+}
+
+/* A live timing summary confirms the form's local selections before saving. */
+.schedule-timing-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: -6px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+.schedule-timing-preview svg {
+  flex-shrink: 0;
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+/* Advanced run options stay out of the way until requested. */
+.schedule-advanced {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 30px;
+  padding: 6px 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  transition: color var(--duration);
+}
+.schedule-advanced:hover {
+  color: var(--ink);
+}
+.schedule-advanced svg {
+  inline-size: 14px;
+  block-size: 14px;
+  transition: transform var(--duration);
+}
+.schedule-advanced[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.schedule-options {
+  display: grid;
+  margin-block-start: -12px;
+}
+
+/* The gate, the cap and failures sit just above the buttons. */
+.schedule-dialog-lines {
+  flex-shrink: 0;
+  display: grid;
+  gap: 4px;
+  padding: 12px 24px 0;
+}
+.schedule-error {
+  color: var(--danger);
+  font-size: 13px;
+}
+.schedule-dialog-foot {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 16px 24px;
+  border-block-start: 1px solid var(--line);
+}
+.schedule-dialog-foot .btn {
+  min-block-size: 34px;
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: var(--text-xs);
+}
+.schedule-dialog-foot .btn.quiet {
+  border-color: var(--line);
+  background: var(--surface);
+}
+.schedule-delete-open {
+  margin-inline-end: auto;
+  padding-inline: 0;
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+.schedule-delete-open:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.schedule-confirm legend {
+  margin-inline-end: auto;
+  font-size: 12px;
+}
+.schedule-confirm-delete {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--inverse);
+}
+
+@container schedule (width < 420px) {
+  .schedule-head,
+  .schedule-content {
+    inline-size: calc(100% - 32px);
+  }
+  .schedule-row td {
+    padding-inline: 8px;
+  }
+  .schedule-table th {
+    padding-inline: 8px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .schedule-view *,
+  .schedule-dialog * {
+    transition: none;
+  }
+}
+@media (max-width: 480px) {
+  .schedule-dialog-body {
+    padding-inline: 18px;
+  }
+  .schedule-dialog-head,
+  .schedule-dialog-foot {
+    padding-inline: 18px;
+  }
+  .schedule-dialog-lines {
+    padding-inline: 18px;
+  }
+}

@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# Host-side smoke test for the hush computer image. Humans/CI only, not vitest.
+# Builds the image, boots a disposable container with a random token, and
+# exercises every control endpoint on the default screen and on two named
+# screens, then the browsers and the cookie bridge between screens. Prints
+# PASS/FAIL per step.
+set -uo pipefail
+cd "$(dirname "$0")"
+
+IMAGE=hush/computer:local
+NAME="hush-computer-smoke-$$"
+PORT=$(( (RANDOM % 2000) + 17070 ))
+if command -v openssl >/dev/null 2>&1; then
+  TOKEN=$(openssl rand -hex 16)
+else
+  TOKEN=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+fi
+BASE="http://127.0.0.1:$PORT"
+FAILED=0
+WORK=$(mktemp -d)
+STREAM_FILE="$WORK/stream"
+
+cleanup() {
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+report() {
+  if [[ "$2" -eq 0 ]]; then
+    echo "PASS $1"
+  else
+    echo "FAIL $1"
+    FAILED=1
+  fi
+}
+
+req() { # req <path> <json-body>
+  curl -fsS -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    -X POST --data "$2" "$BASE$1"
+}
+
+echo "building $IMAGE"
+if ! docker build -t "$IMAGE" . ; then
+  echo "FAIL build"
+  exit 1
+fi
+echo "PASS build"
+
+# Mirror the adapter's hardened HostConfig (docker-computer.ts) so the smoke
+# desktop proves it runs under the same flags the app uses.
+docker run -d --name "$NAME" \
+  --cap-drop ALL \
+  --security-opt no-new-privileges \
+  --init \
+  --pids-limit 2048 \
+  --memory 2g \
+  --memory-swap 2g \
+  --shm-size 1g \
+  -e HUSH_CONTROL_TOKEN="$TOKEN" \
+  -p "127.0.0.1:$PORT:7070" \
+  "$IMAGE" >/dev/null
+report "run" $?
+
+# /healthz is deliberately unauthenticated (platform liveness probes carry no
+# token), so the readiness poll doubles as the no-auth assertion.
+ok=1
+for _ in $(seq 1 60); do
+  if curl -fsS "$BASE/healthz" 2>/dev/null | grep -q '"ok":true'; then
+    ok=0
+    break
+  fi
+  sleep 0.5
+done
+report "healthz without token" "$ok"
+
+# Every /v1 route must still refuse a tokenless request.
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Content-Type: application/json" \
+  -X POST --data '{}' "$BASE/v1/observe" 2>/dev/null)
+[[ "$code" == "401" ]]; report "v1 auth required" $?
+
+out=$(req /v1/shell '{"command":"echo hush-$((40+2))"}' 2>/dev/null)
+echo "$out" | grep -q 'hush-42'; report "shell" $?
+
+out=$(req /v1/observe '{}' 2>/dev/null)
+# A PNG's base64 always starts with iVBORw0KGgo.
+echo "$out" | grep -q '"pngBase64":"iVBORw0KGgo'; report "observe" $?
+echo "$out" | grep -q '"screen":{"width":1920,"height":1200}'; report "observe screen" $?
+
+out=$(req /v1/observe '{"maxWidth":640}' 2>/dev/null)
+echo "$out" | grep -q '"width":640,"height":400,"screen":{"width":1920,"height":1200}'; report "observe maxWidth" $?
+
+# The stream never ends on its own: read it for a bounded time, keep a prefix,
+# and ignore curl's timeout status.
+curl --max-time 3 -s -H "Authorization: Bearer $TOKEN" "$BASE/v1/stream" 2>/dev/null \
+  | head -c 65536 > "$STREAM_FILE" || true
+grep -a -q "Content-Type: image/jpeg" "$STREAM_FILE"; report "stream" $?
+
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$BASE/v1/stream" 2>/dev/null)
+[[ "$code" == "401" ]]; report "stream auth required" $?
+
+out=$(req /v1/act '{"actions":[{"type":"move","x":200,"y":200},{"type":"click","x":200,"y":200,"button":"left","double":false},{"type":"key","keys":"ctrl+l"},{"type":"type","text":"hush"},{"type":"scroll","x":200,"y":200,"direction":"down","amount":2},{"type":"wait","ms":100}]}' 2>/dev/null)
+echo "$out" | grep -q '"ok":true'; report "act" $?
+
+out=$(req /v1/fs/write '{"path":"smoke/hello.txt","content":"hi from smoke"}' 2>/dev/null)
+echo "$out" | grep -q '"ok":true'; report "fs write" $?
+
+out=$(req /v1/fs/read '{"path":"smoke/hello.txt"}' 2>/dev/null)
+echo "$out" | grep -q 'hi from smoke'; report "fs read" $?
+
+out=$(req /v1/fs/list '{"path":"smoke"}' 2>/dev/null)
+echo "$out" | grep -q '"name":"hello.txt"'; report "fs list" $?
+
+# A rejected escape must be the server's own 400, not a crash or auth error.
+code=$(curl -sS -o /dev/null -w '%{http_code}' \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -X POST --data '{"path":"../etc/passwd"}' "$BASE/v1/fs/read" 2>/dev/null)
+[[ "$code" == "400" ]]; report "fs escape rejected" $?
+
+# Named screens: a bot's own display with the same desktop, started on first
+# use. The id is validated before anything starts.
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -X POST --data '{"screen":"../x"}' "$BASE/v1/observe" 2>/dev/null)
+[[ "$code" == "400" ]]; report "invalid screen rejected" $?
+
+# Two screens' first observes race: each starts its own display, once.
+req /v1/observe '{"screen":"smoke-a","maxWidth":640}' >"$WORK/observe-a" 2>/dev/null &
+pid_a=$!
+req /v1/observe '{"screen":"smoke-b","maxWidth":640}' >"$WORK/observe-b" 2>/dev/null &
+pid_b=$!
+wait "$pid_a"; status_a=$?
+wait "$pid_b"; status_b=$?
+size='"width":640,"height":400,"screen":{"width":1920,"height":1200}'
+[[ "$status_a" -eq 0 && "$status_b" -eq 0 ]] \
+  && grep -q "$size" "$WORK/observe-a" && grep -q "$size" "$WORK/observe-b"
+report "named screens observe in parallel" $?
+
+# Each shell runs on its screen's display; only a named screen sets HUSH_SCREEN.
+WHERE='printf %s/%s \"$DISPLAY\" \"${HUSH_SCREEN:-none}\"'
+stdout_of() { sed -n 's/.*"stdout":"\([^"]*\)".*/\1/p'; }
+on_default=$(req /v1/shell '{"command":"'"$WHERE"'"}' 2>/dev/null | stdout_of)
+on_a=$(req /v1/shell '{"screen":"smoke-a","command":"'"$WHERE"'"}' 2>/dev/null | stdout_of)
+on_b=$(req /v1/shell '{"screen":"smoke-b","command":"'"$WHERE"'"}' 2>/dev/null | stdout_of)
+[[ "$on_default" == ":1/none" && "$on_a" == :*/smoke-a && "$on_b" == :*/smoke-b \
+  && "${on_a%/*}" != ":1" && "${on_b%/*}" != ":1" && "${on_a%/*}" != "${on_b%/*}" ]]
+report "shell runs on its screen's display" $?
+
+req /v1/shell '{"screen":"smoke-a","command":"echo shared-$((6*7)) > smoke/shared.txt"}' >/dev/null 2>&1
+out=$(req /v1/shell '{"screen":"smoke-b","command":"cat smoke/shared.txt"}' 2>/dev/null)
+echo "$out" | grep -q 'shared-42'; report "screens share the home" $?
+
+curl --max-time 3 -s -H "Authorization: Bearer $TOKEN" "$BASE/v1/stream?screen=smoke-b" 2>/dev/null \
+  | head -c 65536 > "$STREAM_FILE" || true
+grep -a -q "Content-Type: image/jpeg" "$STREAM_FILE"; report "named screen stream" $?
+
+out=$(req /v1/act '{"screen":"smoke-b","actions":[{"type":"move","x":10,"y":10},{"type":"key","keys":"ctrl+l"}]}' 2>/dev/null)
+echo "$out" | grep -q '"ok":true'; report "named screen act" $?
+
+# The managed policy is what keeps owner sign-ins out of the bot-readable
+# home; the image must install it where Debian's chromium reads it.
+out=$(req /v1/shell '{"command":"cat /etc/chromium/policies/managed/hush.json"}' 2>/dev/null)
+echo "$out" | grep -q '"exitCode":0' && echo "$out" | grep -q 'PasswordManagerEnabled'
+report "chromium policy installed" $?
+
+# Chromium must come up under the hardened flags (CapDrop ALL, 1g shm) with
+# the policy in place: launch it detached, then poll for its window.
+req /v1/shell '{"command":"setsid chromium >/dev/null 2>&1 &"}' >/dev/null 2>&1
+ok=1
+for _ in $(seq 1 60); do
+  out=$(req /v1/shell '{"command":"xdotool search --class chromium"}' 2>/dev/null)
+  if echo "$out" | grep -q '"exitCode":0'; then
+    ok=0
+    break
+  fi
+  sleep 0.5
+done
+report "chromium starts" "$ok"
+
+# The browser is an ordinary one: no DevTools pipe or port (either marks it
+# automated, and sign-in pages refuse it), and the hush extension's native
+# host has joined the cookie bridge. (The brackets keep pgrep from matching
+# this shell's own command line.)
+out=$(req /v1/shell '{"command":"! pgrep -f -- \"--remote-debugging-(pip[e]|por[t])\""}' 2>/dev/null)
+echo "$out" | grep -q '"exitCode":0'; report "browser has no debugging channel" $?
+ok=1
+for _ in $(seq 1 40); do
+  out=$(req /v1/shell '{"command":"pgrep -f -- \"cookie-hos[t].py\""}' 2>/dev/null)
+  if echo "$out" | grep -q '"exitCode":0'; then
+    ok=0
+    break
+  fi
+  sleep 0.5
+done
+report "browser joins the cookie bridge" "$ok"
+
+# A bot's screen gets a browser and profile of its own, on its own display.
+req /v1/shell '{"screen":"smoke-a","command":"setsid chromium >/dev/null 2>&1 &"}' >/dev/null 2>&1
+ok=1
+for _ in $(seq 1 60); do
+  out=$(req /v1/shell '{"screen":"smoke-a","command":"xdotool search --class chromium && test -d .config/chromium-screens/smoke-a"}' 2>/dev/null)
+  if echo "$out" | grep -q '"exitCode":0'; then
+    ok=0
+    break
+  fi
+  sleep 0.5
+done
+report "chromium starts on a named screen" "$ok"
+out=$(req /v1/shell '{"screen":"smoke-b","command":"xdotool search --class chromium"}' 2>/dev/null)
+echo "$out" | grep -q '"exitCode":1'; report "screens keep their own windows" $?
+
+# Cookie bridge: a cookie a page sets on the default screen reaches a browser
+# started on smoke-b, whose page keeps reporting what it sees to a local
+# server's request log.
+req /v1/fs/write '{"path":"smoke/www/set.html","content":"<script>document.cookie=\"hush_smoke=signed-in; max-age=3600; path=/\"</script>"}' >/dev/null 2>&1
+req /v1/fs/write '{"path":"smoke/www/check.html","content":"<script>setInterval(() => fetch(\"/seen?\" + document.cookie), 500)</script>"}' >/dev/null 2>&1
+req /v1/shell '{"command":"cd smoke/www && setsid python3 -m http.server 8765 --bind 127.0.0.1 >/tmp/smoke-http.log 2>&1 &"}' >/dev/null 2>&1
+sleep 1
+req /v1/shell '{"command":"setsid chromium http://127.0.0.1:8765/set.html >/dev/null 2>&1 &"}' >/dev/null 2>&1
+sleep 3
+req /v1/shell '{"screen":"smoke-b","command":"setsid chromium http://127.0.0.1:8765/check.html >/dev/null 2>&1 &"}' >/dev/null 2>&1
+ok=1
+for _ in $(seq 1 60); do
+  out=$(req /v1/shell '{"command":"grep -q \"GET /seen?hush_smoke=signed-in\" /tmp/smoke-http.log"}' 2>/dev/null)
+  if echo "$out" | grep -q '"exitCode":0'; then
+    ok=0
+    break
+  fi
+  sleep 0.5
+done
+report "sign-in reaches another screen" "$ok"
+
+if [[ "$FAILED" -eq 0 ]]; then
+  echo "smoke: all steps passed"
+else
+  echo "smoke: some steps FAILED"
+fi
+exit "$FAILED"

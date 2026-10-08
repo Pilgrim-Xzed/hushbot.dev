@@ -1,0 +1,21 @@
+App logos bundled locally for identification in the Connect apps picker.
+The trademarks and artwork belong to their respective owners.
+Retrieved 2026-10-08; original brand colors are retained.
+
+Google Workspace: https://workspace.google.com/
+Gmail: https://www.gstatic.com/images/branding/productlogos/gmail_2026/v2/web/192px.svg
+Calendar: https://www.gstatic.com/images/branding/productlogos/calendar_2026/v2/web/192px.svg
+Drive: https://www.gstatic.com/images/branding/productlogos/drive_2026/v2/web/192px.svg
+Calendar and Drive include a 192 x 192 viewBox for responsive sizing; paths are unchanged.
+
+Slack: https://brandfolder.com/slack/logos
+Asset: https://cdn.brandfolder.io/5H442O3W/at/pl546j-7le8zk-6gwiyo/Slack_Mark.svg
+The viewBox trims excess whitespace for consistent icon sizing; paths are unchanged.
+
+Notion: https://www.notion.so/images/notion-logo-block-main.svg
+
+GitHub: https://brand.github.com/foundations/logo
+Download: https://brand.github.com/GitHub_Logos.zip
+Files: GitHub Logos/SVG/GitHub_Invertocat_Black.svg
+       GitHub Logos/SVG/GitHub_Invertocat_White.svg
+Black artwork is used in light mode, white artwork in dark mode.

@@ -1,0 +1,13 @@
+{
+  "PasswordManagerEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "AutofillAddressEnabled": false,
+  "BrowserSignin": 0,
+  "MetricsReportingEnabled": false,
+  "SearchSuggestEnabled": false,
+  "SafeBrowsingProtectionLevel": 0,
+  "UrlKeyedAnonymizedDataCollectionEnabled": false,
+  "AlternateErrorPagesEnabled": false,
+  "BackgroundModeEnabled": false,
+  "PromotionsEnabled": false
+}

@@ -1,0 +1,4012 @@
+import { createFakeComputerProvider, createFakeHostComputerProvider } from "@hush/adapters";
+import type {
+  appContract,
+  BootProgress,
+  BotComputerType,
+  BotEvent,
+  ComputerState,
+  ComputerStatus,
+  Inference,
+  PlanId,
+} from "@hush/contracts";
+import {
+  BOT_COMPUTER_TYPES,
+  BOT_CONTROL,
+  BOT_SESSION_LIMIT,
+  findSkill,
+  PAGE_DEPTH_MAX,
+  PAGE_SEARCH_RESULTS_MAX,
+  PAGES_PER_SPACE_MAX,
+  SCHEDULE_DAYS,
+  SCHEDULES_PER_BOT_MAX,
+  SPACES_PER_WORKSPACE_MAX,
+} from "@hush/contracts";
+import type {
+  AgentRunRequest,
+  AgentRuntime,
+  AgentToolResult,
+  BillingProvider,
+  Computer,
+  ComputerFrame,
+  ComputerProvider,
+  ComputerProviders,
+  EnsureRunningOptions,
+  Repos,
+} from "@hush/core";
+import {
+  ComputerFrameUnsupportedError,
+  createMemoryRepos,
+  hashSessionToken,
+  IDLE_SWEEP_MS,
+  SCHEDULED_PROMPT_PREFIX,
+  sharedMachineId,
+} from "@hush/core";
+import { createORPCClient } from "@orpc/client";
+import { RPCLink } from "@orpc/client/fetch";
+import type { ContractRouterClient } from "@orpc/contract";
+import type { Hono } from "hono";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createApp } from "./app.js";
+import { SCHEDULE_TICK_MS } from "./scheduler.js";
+
+/** Plain-http cookies carry the API port; the harness runs on the default one. */
+const SESSION_COOKIE_NAME = "hush_session_3102";
+const SESSION_COOKIE_PREFIX = `${SESSION_COOKIE_NAME}=`;
+const ACCOUNT_NUMBER_PATTERN = /^[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){5}$/;
+const UNKNOWN_ACCOUNT_NUMBER = "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA";
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+interface CookieJar {
+  cookie: string | null;
+  lastSetCookie: string | null;
+}
+
+/** New bots default to confidential, so most tests serve that slot alone. */
+function confidentialOnly(provider: ComputerProvider): ComputerProviders {
+  return { confidential: provider, cloud: null, container: null };
+}
+
+/** Serves one computer type's slot alone. */
+function servedAs(type: BotComputerType, provider: ComputerProvider): ComputerProviders {
+  return { confidential: null, cloud: null, container: null, [type]: provider };
+}
+
+function createHarness(
+  options: {
+    secureCookies?: boolean;
+    port?: number;
+    allowedOrigins?: readonly string[];
+    billing?: BillingProvider;
+    sessionRecheckMs?: number;
+    accessCode?: string;
+    runtime?: AgentRuntime | null;
+    /** Confidential bots' model; the same runtime as everyone else's unless given. */
+    privateRuntime?: AgentRuntime | null;
+    computers?: ComputerProviders | null;
+    localComputers?: ComputerProvider | null;
+    model?: string | null;
+    repos?: Repos;
+    now?: () => Date;
+    computerIdleMs?: number;
+    /** Off unless a test drives schedules, so timer counts stay the app's own. */
+    scheduleTickMs?: number;
+  } = {},
+) {
+  const repos = options.repos ?? createMemoryRepos();
+  const app = createApp({
+    repos,
+    secureCookies: options.secureCookies ?? false,
+    scheduleTickMs: options.scheduleTickMs ?? 0,
+    runtime: options.runtime ?? null,
+    privateRuntime:
+      options.privateRuntime === undefined ? (options.runtime ?? null) : options.privateRuntime,
+    computers: options.computers ?? null,
+    localComputers: options.localComputers ?? null,
+    model: options.model ?? null,
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.computerIdleMs !== undefined ? { computerIdleMs: options.computerIdleMs } : {}),
+    ...(options.port !== undefined ? { port: options.port } : {}),
+    ...(options.allowedOrigins ? { allowedOrigins: options.allowedOrigins } : {}),
+    ...(options.billing ? { billing: options.billing } : {}),
+    ...(options.accessCode !== undefined ? { accessCode: options.accessCode } : {}),
+    ...(options.sessionRecheckMs !== undefined
+      ? { sessionRecheckMs: options.sessionRecheckMs }
+      : {}),
+  });
+  return { app, repos, ...connect(app) };
+}
+
+/** A client with its own cookie jar, so one app can serve several accounts. */
+function connect(app: Hono, headers: Record<string, string> = {}) {
+  const jar: CookieJar = { cookie: null, lastSetCookie: null };
+  const link = new RPCLink({
+    url: "http://hush.test/rpc",
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      for (const [name, value] of Object.entries(headers)) request.headers.set(name, value);
+      if (jar.cookie) request.headers.set("cookie", jar.cookie);
+      const response = await app.request(request);
+      const setCookie = response.headers.getSetCookie().at(-1);
+      if (setCookie !== undefined) {
+        jar.lastSetCookie = setCookie;
+        const pair = setCookie.split(";", 1)[0] ?? "";
+        const value = pair.slice(pair.indexOf("=") + 1);
+        jar.cookie = value.length > 0 ? pair : null;
+      }
+      return response;
+    },
+  });
+  const client: ContractRouterClient<typeof appContract> = createORPCClient(link);
+  return { client, jar };
+}
+
+function sessionTokenFrom(jar: CookieJar): string {
+  const cookie = jar.cookie;
+  if (!cookie?.startsWith(SESSION_COOKIE_PREFIX)) throw new Error("expected a session cookie");
+  return cookie.slice(SESSION_COOKIE_PREFIX.length);
+}
+
+const TEAM_NAME = "Night Shift";
+const TEST_REPLY = "Checked the island map and tidied the files.";
+
+/**
+ * Inline scripted runtime: emits a delta, runs one shell tool call through
+ * the computer, then finishes. Defined here to keep the test self-contained.
+ */
+function createTestRuntime(inference: Inference = "standard"): AgentRuntime {
+  return {
+    inference,
+    async *run({ executeTool, tools }) {
+      yield { type: "text", delta: "Looking around. " };
+      if (tools.some((tool) => tool.name === "shell")) {
+        yield { type: "tool.called", name: "shell" };
+        const started = Date.now();
+        const result = await executeTool("shell", { command: "echo ready" });
+        yield {
+          type: "tool.completed",
+          name: "shell",
+          outcome: result.isError ? "error" : "ok",
+          durationMs: Date.now() - started,
+        };
+      }
+      yield { type: "done", text: TEST_REPLY };
+    },
+  };
+}
+
+type AppClient = ContractRouterClient<typeof appContract>;
+
+/** A new account with a team on the largest plan, so every gated action passes. */
+async function signIn(
+  client: AppClient,
+  planId: PlanId = "top_secret",
+): Promise<{ accountNumber: string }> {
+  const { accountNumber } = await client.auth.onboard();
+  await client.auth.confirmBackup();
+  await client.teams.create({ name: TEAM_NAME });
+  await client.billing.subscribe({ planId, term: "month" });
+  return { accountNumber };
+}
+
+/** Follows the bot's event stream from seq 0 until the run settles. */
+async function consumeRun(client: AppClient, botId: string): Promise<BotEvent[]> {
+  const controller = new AbortController();
+  const collected: BotEvent[] = [];
+  try {
+    const stream = await client.chat.subscribe({ botId, cursor: 0 }, { signal: controller.signal });
+    for await (const event of stream) {
+      if (event.type === "heartbeat") continue;
+      collected.push(event);
+      if (
+        event.type === "run.completed" ||
+        event.type === "run.failed" ||
+        event.type === "run.cancelled"
+      ) {
+        break;
+      }
+    }
+  } finally {
+    controller.abort();
+  }
+  return collected;
+}
+
+/** Waits until the bot's chat holds `count` messages and no run is live. */
+async function untilSettled(client: AppClient, botId: string, count: number) {
+  const settled = async () => {
+    const { messages, run } = await client.chat.get({ botId });
+    return messages.length >= count && run?.status !== "queued" && run?.status !== "running";
+  };
+  while (!(await settled())) await sleep(1);
+}
+
+/** Waits until the computer reports `state`; new bots boot their computer on their own. */
+async function untilComputer(client: AppClient, botId: string, state: ComputerState) {
+  while ((await client.computer.status({ botId })).status.state !== state) await sleep(1);
+}
+
+/** A live screen's first chunk as text; then lets go of the stream, which never ends on its own. */
+async function firstChunk(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("expected a body");
+  try {
+    const { value } = await reader.read();
+    return Buffer.from(value ?? []).toString("latin1");
+  } finally {
+    await reader.cancel();
+  }
+}
+
+/** Every computer.status the bot's stream has carried, oldest first. */
+async function computerStatuses(repos: Repos, botId: string): Promise<ComputerStatus[]> {
+  return (await repos.events.listSince(botId, 0))
+    .filter(
+      (event): event is Extract<BotEvent, { type: "computer.status" }> =>
+        event.type === "computer.status",
+    )
+    .map((event) => event.status);
+}
+
+/** Holds each ensureRunning call at its gate until released; counts calls. */
+function createGatedProvider(
+  hold: (call: number, options?: EnsureRunningOptions) => Promise<void>,
+) {
+  const inner = createFakeComputerProvider();
+  const calls = { status: 0, ensureRunning: 0 };
+  const provider: ComputerProvider = {
+    kind: "fake",
+    computer(screen) {
+      const computer = inner.computer(screen);
+      return {
+        ...computer,
+        async status() {
+          calls.status += 1;
+          return computer.status();
+        },
+        async ensureRunning(options) {
+          calls.ensureRunning += 1;
+          await hold(calls.ensureRunning, options);
+          await computer.ensureRunning(options);
+        },
+      } satisfies Computer;
+    },
+  };
+  return { provider, inner, calls };
+}
+
+function gate() {
+  let open: () => void = () => {};
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { opened, open };
+}
+
+function renderLogArg(arg: unknown): string {
+  if (typeof arg === "string") return arg;
+  try {
+    return JSON.stringify(arg) ?? String(arg);
+  } catch {
+    return String(arg);
+  }
+}
+
+describe("healthz", () => {
+  it("responds without auth", async () => {
+    const { app } = createHarness();
+    const response = await app.request("/healthz");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+  });
+});
+
+describe("rpc", () => {
+  it("pings", async () => {
+    const { client } = createHarness();
+    expect(await client.health.ping()).toEqual({ ok: true });
+  });
+
+  it("runs onboard, login, me, team, plan, bot create and bot list end to end", async () => {
+    const { client, jar } = createHarness();
+    const { accountNumber } = await client.auth.onboard();
+    expect(accountNumber).toMatch(ACCOUNT_NUMBER_PATTERN);
+    // Onboarding signs the new account in at once.
+    expect(jar.cookie).toMatch(new RegExp(`^${SESSION_COOKIE_NAME}=.+`));
+    expect(jar.lastSetCookie).toContain("HttpOnly");
+    expect(jar.lastSetCookie).toContain("SameSite=Lax");
+    expect(jar.lastSetCookie).toContain("Path=/");
+    // The session's own 30 days, less the moment the request took.
+    expect(jar.lastSetCookie).toMatch(/Max-Age=259(?:2000|1999)(?:;|$)/);
+    expect(jar.lastSetCookie).toMatch(/Expires=\w{3}, /);
+    expect(jar.lastSetCookie).not.toContain("Secure");
+    expect(await client.auth.me()).toMatchObject({
+      backupConfirmed: false,
+      team: null,
+      subscription: null,
+    });
+
+    expect(await client.auth.login({ accountNumber })).toEqual({ ok: true });
+    expect(jar.cookie).toMatch(new RegExp(`^${SESSION_COOKIE_NAME}=.+`));
+
+    const me = await client.auth.me();
+    expect(me.userId).toBeTruthy();
+    expect(Number.isNaN(Date.parse(me.createdAt))).toBe(false);
+    // Logging in proves the number was saved.
+    expect(me.backupConfirmed).toBe(true);
+
+    await client.teams.create({ name: "Night Shift" });
+    await client.billing.subscribe({ planId: "top_secret", term: "month" });
+
+    const { bot } = await client.bots.create({ name: "Scout" });
+    expect(bot).toMatchObject({
+      name: "Scout",
+      description: "",
+      character: "hush",
+      computerType: "confidential",
+    });
+    expect(Number.isNaN(Date.parse(bot.createdAt))).toBe(false);
+
+    const { bots } = await client.bots.list();
+    expect(bots).toEqual([bot]);
+  });
+
+  it("preserves the chosen character and computer type and trims bot text", async () => {
+    const { client } = createHarness();
+    await signIn(client);
+
+    const { bot } = await client.bots.create({
+      name: "  Navigator  ",
+      description: "  Organize a collection of fictional maps.  ",
+      character: "lens",
+      computerType: "container",
+    });
+
+    expect(bot).toMatchObject({
+      name: "Navigator",
+      description: "Organize a collection of fictional maps.",
+      character: "lens",
+      computerType: "container",
+    });
+    expect(await client.bots.list()).toEqual({ bots: [bot] });
+  });
+
+  it("rejects invalid bot configuration without creating bots", async () => {
+    const { client } = createHarness();
+    await signIn(client);
+
+    await expect(
+      // @ts-expect-error Exercise runtime validation of an unsupported character.
+      client.bots.create({ name: "Scout", character: "unknown" }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", status: 400 });
+    await expect(
+      // @ts-expect-error Exercise runtime validation of an unsupported computer type.
+      client.bots.create({ name: "Scout", computerType: "unknown" }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", status: 400 });
+    await expect(
+      client.bots.create({ name: "Scout", description: "a".repeat(281) }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", status: 400 });
+    expect(await client.bots.list()).toEqual({ bots: [] });
+  });
+
+  it("creates owned task sessions that inherit settings and survive app reconstruction", async () => {
+    // A clock that never repeats a millisecond, so the parent always lists first.
+    let tick = Date.now();
+    const { client, repos } = createHarness({ now: () => new Date(tick++) });
+    const { accountNumber } = await signIn(client);
+    const { bot: parent } = await client.bots.create({
+      name: "Sample assistant",
+      description: "Keep fictional campaign plans organized.",
+      character: "lens",
+      computerType: "container",
+    });
+    const { bot: session } = await client.bots.createSession({
+      botId: parent.id,
+      name: "  Sample campaign  ",
+      task: "  Draft a fictional campaign without publishing.  ",
+    });
+    expect(session).toMatchObject({
+      parentBotId: parent.id,
+      name: "Sample campaign",
+      task: "Draft a fictional campaign without publishing.",
+      description: parent.description,
+      character: parent.character,
+      computerType: parent.computerType,
+    });
+    expect(parent).not.toHaveProperty("parentBotId");
+    expect(session).not.toHaveProperty("userId");
+    expect(await client.bots.list()).toEqual({ bots: [parent, session] });
+    expect((await client.chat.get({ botId: session.id })).messages).toEqual([]);
+
+    const restarted = createHarness({ repos }).client;
+    await restarted.auth.login({ accountNumber });
+    expect(await restarted.bots.list()).toEqual({ bots: [parent, session] });
+  });
+
+  it("opens a retry-safe blank sub task and returns its first-message title on send", async () => {
+    const { client } = createHarness();
+    await signIn(client);
+    const { bot: parent } = await client.bots.create({ name: "Parent helper" });
+    const open = { botId: parent.id, clientNonce: "open-sub-task" };
+    const { bot: child } = await client.bots.createSession(open);
+    expect(child.name).toBe("Sub task");
+    expect(child).not.toHaveProperty("task");
+    expect(child).not.toHaveProperty("userId");
+    expect((await client.chat.get({ botId: child.id })).messages).toEqual([]);
+    expect(await client.bots.createSession(open)).toEqual({ bot: child });
+    const sent = await client.chat.send({
+      botId: child.id,
+      text: "Manage my Instagram account",
+      clientNonce: "first-message",
+    });
+    expect(sent.bot).toMatchObject({
+      id: child.id,
+      parentBotId: parent.id,
+      name: "Manage my Instagram account",
+      task: "Manage my Instagram account",
+    });
+    expect(sent.bot).not.toHaveProperty("userId");
+    expect((await client.bots.createSession(open)).bot).toEqual(sent.bot);
+    const replay = await client.chat.send({
+      botId: child.id,
+      text: "Changed retry",
+      clientNonce: "first-message",
+    });
+    expect(replay.runId).toBe(sent.runId);
+    expect(replay.bot).toEqual(sent.bot);
+    expect((await client.bots.list()).bots).toHaveLength(2);
+  });
+
+  it("gates task session creation by authentication, parent ownership and subscription", async () => {
+    const { app, client } = createHarness();
+    const input = { botId: "missing", name: "Sample task", task: "Draft a fictional plan." };
+    await expect(client.bots.createSession(input)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await signIn(client);
+    const { bot: parent } = await client.bots.create({ name: "Sample bot" });
+    const other = connect(app).client;
+    await signIn(other);
+    await expect(other.bots.createSession({ ...input, botId: parent.id })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      defined: true,
+    });
+    const { bot: session } = await client.bots.createSession({ ...input, botId: parent.id });
+    await expect(client.bots.createSession({ ...input, botId: session.id })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      defined: true,
+    });
+    await expect(
+      client.bots.createSession({ ...input, botId: parent.id, task: " " }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    await expect(
+      client.bots.createSession({ ...input, botId: parent.id, task: "x".repeat(4001) }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    expect(await other.bots.list()).toEqual({ bots: [] });
+    const free = connect(app).client;
+    await free.auth.onboard();
+    await free.teams.create({ name: "Sample workspace" });
+    const { bot: assistant } = await free.bots.workspaceAssistant();
+    await expect(free.bots.createSession({ ...input, botId: assistant.id })).rejects.toMatchObject(
+      subscriptionRequired("no_subscription"),
+    );
+  });
+
+  it("caps sessions per parent atomically without spending another bot allowance", async () => {
+    const { client } = createHarness();
+    await signIn(client, "restricted");
+    const { bot: parent } = await client.bots.create({ name: "Sample bot", computerType: "cloud" });
+    const results = await Promise.allSettled(
+      Array.from({ length: BOT_SESSION_LIMIT + 1 }, (_, index) =>
+        client.bots.createSession({
+          botId: parent.id,
+          name: `Task ${index}`,
+          task: "Draft a fictional plan.",
+        }),
+      ),
+    );
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(
+      BOT_SESSION_LIMIT,
+    );
+    const rejected = results.find((result) => result.status === "rejected");
+    expect(rejected?.status === "rejected" ? rejected.reason : null).toMatchObject(
+      limitReached("sessions"),
+    );
+    expect((await client.bots.list()).bots).toHaveLength(BOT_SESSION_LIMIT + 1);
+  });
+
+  it("runs sibling tasks concurrently with separate histories, screens, streams and cancellation", async () => {
+    const ready = gate();
+    const finish = gate();
+    const requests: AgentRunRequest[] = [];
+    const computers = createFakeComputerProvider();
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run(request) {
+        await request.executeTool("shell", { command: `echo ${request.prompt}` });
+        requests.push(request);
+        if (requests.length === 2) ready.open();
+        await Promise.race([
+          finish.opened,
+          new Promise<void>((resolve) =>
+            request.signal.addEventListener("abort", () => resolve(), { once: true }),
+          ),
+        ]);
+        request.signal.throwIfAborted();
+        yield { type: "done", text: `Finished ${request.prompt}.` };
+      },
+    };
+    const { client } = createHarness({
+      runtime,
+      computers: confidentialOnly(computers),
+      computerIdleMs: 0,
+    });
+    await signIn(client);
+    const { bot: parent } = await client.bots.create({ name: "Sample bot" });
+    const { bot: first } = await client.bots.createSession({
+      botId: parent.id,
+      name: "First task",
+      task: "Draft the first fictional plan.",
+    });
+    const { bot: second } = await client.bots.createSession({
+      botId: parent.id,
+      name: "Second task",
+      task: "Draft the second fictional plan.",
+    });
+    try {
+      const [firstRun, secondRun] = await Promise.all([
+        client.chat.send({ botId: first.id, text: "first", clientNonce: "same-nonce" }),
+        client.chat.send({ botId: second.id, text: "second", clientNonce: "same-nonce" }),
+      ]);
+      await ready.opened;
+      expect(firstRun.runId).not.toBe(secondRun.runId);
+      expect(requests.map((request) => request.history)).toEqual([[], []]);
+      expect(requests.find((request) => request.prompt === "first")?.system).toContain(first.task);
+      expect(requests.find((request) => request.prompt === "second")?.system).toContain(
+        second.task,
+      );
+      expect(computers.inspect(parent.id).screens.get(first.id)?.execs).toEqual(["echo first"]);
+      expect(computers.inspect(parent.id).screens.get(second.id)?.execs).toEqual(["echo second"]);
+      expect((await client.chat.get({ botId: parent.id })).messages).toEqual([]);
+      expect(
+        (await client.chat.previews()).previews.filter(
+          (preview) => preview.run?.status === "running",
+        ),
+      ).toHaveLength(2);
+
+      await client.chat.stop({ botId: first.id });
+      expect((await consumeRun(client, first.id)).at(-1)?.type).toBe("run.cancelled");
+      expect((await client.chat.get({ botId: second.id })).run?.status).toBe("running");
+      finish.open();
+      const events = await consumeRun(client, second.id);
+      expect(events.at(-1)?.type).toBe("run.completed");
+      expect(
+        events
+          .filter((event) => "runId" in event)
+          .every((event) => event.runId === secondRun.runId),
+      ).toBe(true);
+      expect((await client.chat.get({ botId: first.id })).messages).toHaveLength(1);
+      expect((await client.chat.get({ botId: second.id })).messages.at(-1)?.blocks).toEqual([
+        { kind: "text", text: "Finished second." },
+      ]);
+    } finally {
+      finish.open();
+    }
+  });
+
+  it("provisions a persistent workspace assistant explicitly without a subscription", async () => {
+    const { client } = createHarness();
+    await client.auth.onboard();
+    await client.teams.create({ name: "Sample workspace" });
+    expect(await client.bots.list()).toEqual({ bots: [] });
+    const { bot } = await client.bots.workspaceAssistant();
+    expect(bot).toMatchObject({
+      name: "Hush",
+      description: "Your workspace assistant.",
+      character: "hush",
+      computerType: "container",
+      isWorkspaceAssistant: true,
+    });
+    expect(bot).not.toHaveProperty("userId");
+    expect(await client.bots.workspaceAssistant()).toEqual({ bot });
+    expect(await client.bots.list()).toEqual({ bots: [bot] });
+    await expect(
+      client.bots.create({ name: "Hush", computerType: "container" }),
+    ).rejects.toMatchObject({ code: "SUBSCRIPTION_REQUIRED", data: { reason: "no_subscription" } });
+    await client.billing.subscribe({ planId: "restricted", term: "month" });
+    const { bot: ordinary } = await client.bots.create({ name: "Hush", computerType: "container" });
+    expect(ordinary.id).not.toBe(bot.id);
+    expect(ordinary).not.toHaveProperty("isWorkspaceAssistant");
+    const { bots } = await client.bots.list();
+    expect(bots.filter((item) => item.isWorkspaceAssistant)).toEqual([bot]);
+    expect(bots).toContainEqual(ordinary);
+  });
+
+  it("protects workspace assistant creation and conversations with the existing owner boundary", async () => {
+    const { app, client } = createHarness();
+    await expect(client.bots.workspaceAssistant()).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+      status: 401,
+    });
+    await client.auth.onboard();
+    await expect(client.bots.workspaceAssistant()).rejects.toMatchObject({
+      code: "SUBSCRIPTION_REQUIRED",
+      data: { reason: "no_team" },
+    });
+    await client.teams.create({ name: "First workspace" });
+    const { bot: first } = await client.bots.workspaceAssistant();
+    const other = connect(app).client;
+    await other.auth.onboard();
+    await other.teams.create({ name: "Second workspace" });
+    const { bot: second } = await other.bots.workspaceAssistant();
+    expect(second.id).not.toBe(first.id);
+    expect(await other.bots.list()).toEqual({ bots: [second] });
+    expect((await client.chat.get({ botId: first.id })).messages).toEqual([]);
+    await expect(other.chat.get({ botId: first.id })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      status: 404,
+    });
+    await expect(
+      other.chat.send({
+        botId: first.id,
+        text: "A sample request.",
+        clientNonce: "foreign-parent",
+      }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
+  });
+
+  it("does not start a computer or a run when provisioning the workspace assistant", async () => {
+    const { provider, calls } = createGatedProvider(async () => {});
+    const { client, repos } = createHarness({
+      computers: servedAs("container", provider),
+      runtime: createTestRuntime(),
+    });
+    await client.auth.onboard();
+    await client.teams.create({ name: "Sample workspace" });
+    const { bot } = await client.bots.workspaceAssistant();
+    await client.bots.workspaceAssistant();
+    expect(calls.ensureRunning).toBe(0);
+    expect(await repos.messages.listByBot(bot.id)).toEqual([]);
+    expect(await repos.events.listSince(bot.id, 0)).toEqual([]);
+  });
+
+  it("blocks all compute after skipping setup, including the canonical assistant, without queue writes", async () => {
+    const { provider, calls } = createGatedProvider(async () => {});
+    const { client, repos } = createHarness({
+      computers: servedAs("container", provider),
+      runtime: createTestRuntime(),
+    });
+    await client.auth.onboard();
+    await client.teams.create({ name: "Sample workspace" });
+    const { bot } = await client.bots.workspaceAssistant();
+    for (const request of [
+      () =>
+        client.chat.send({ botId: bot.id, text: "A sample request.", clientNonce: "skip-no-run" }),
+      () => client.computer.start({ botId: bot.id }),
+      () => client.computer.start({ botId: bot.id, surface: "local" }),
+      () =>
+        client.schedules.create({
+          botId: bot.id,
+          instruction: "Sample task.",
+          days: ["mon"],
+          time: "09:00",
+          timeZone: "UTC",
+        }),
+      () => client.bots.create({ name: "Regular", computerType: "container" }),
+    ]) {
+      await expect(request()).rejects.toMatchObject(subscriptionRequired("no_subscription"));
+    }
+    expect(calls.ensureRunning).toBe(0);
+    expect(await repos.messages.listByBot(bot.id)).toEqual([]);
+    expect(await repos.runs.findLatestByBot(bot.id)).toBeNull();
+    expect(await repos.schedules.listByBot(bot.id)).toEqual([]);
+    expect((await client.chat.get({ botId: bot.id })).messages).toEqual([]);
+    expect((await client.computer.status({ botId: bot.id })).status.state).toBe("off");
+    expect(await client.chat.stop({ botId: bot.id })).toEqual({ ok: true });
+  });
+
+  it("never provisions the workspace assistant through a GET request", async () => {
+    const { app, client, jar } = createHarness();
+    await client.auth.onboard();
+    await client.teams.create({ name: "Sample workspace" });
+    const response = await app.request("/rpc/bots/workspaceAssistant", {
+      method: "GET",
+      headers: { cookie: jar.cookie ?? "" },
+    });
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(await client.bots.list()).toEqual({ bots: [] });
+  });
+
+  it("requires authentication to create and list bots", async () => {
+    const { client } = createHarness();
+    await expect(
+      client.bots.create({
+        name: "Scout",
+        description: "Organize fictional maps.",
+        character: "scout",
+        computerType: "confidential",
+      }),
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED", status: 401 });
+    await expect(client.bots.list()).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+      status: 401,
+    });
+  });
+
+  it("marks the session cookie Secure and host-only when configured", async () => {
+    const { client, jar } = createHarness({ secureCookies: true });
+    await signIn(client);
+    expect(jar.lastSetCookie).toMatch(/^__Host-hush_session=.+/);
+    expect(jar.lastSetCookie).toContain("Secure");
+    expect(jar.lastSetCookie).toContain("Path=/");
+    expect(jar.lastSetCookie).not.toContain("Domain");
+    expect((await client.auth.me()).userId).toBeTruthy();
+  });
+
+  it("names the plain-http session cookie after the API port", async () => {
+    const { app, client, jar } = createHarness({ port: 3202 });
+    await client.auth.onboard();
+    expect(jar.cookie).toMatch(/^hush_session_3202=.+/);
+    expect((await client.auth.me()).userId).toBeTruthy();
+    // Another local stack's cookie is someone else's session.
+    const token = (jar.cookie ?? "").slice("hush_session_3202=".length);
+    const response = await app.request("/rpc/auth/me", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: `${SESSION_COOKIE_NAME}=${token}` },
+    });
+    expect(response.status).toBe(401);
+  });
+
+  it("rejects a wrong account number", async () => {
+    const { client, jar } = createHarness();
+    await client.auth.onboard();
+    const session = jar.cookie;
+    await expect(
+      client.auth.login({ accountNumber: UNKNOWN_ACCOUNT_NUMBER }),
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED", status: 401 });
+    await expect(client.auth.login({ accountNumber: "not a number" })).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+      status: 401,
+    });
+    // A failed login leaves the presented session alone.
+    expect(jar.cookie).toBe(session);
+    expect((await client.auth.me()).userId).toBeTruthy();
+  });
+
+  it("accepts lowercase and O/I/L-confused account numbers", async () => {
+    const { client } = createHarness();
+    const { accountNumber } = await client.auth.onboard();
+    const lowercase = accountNumber.toLowerCase().replaceAll("0", "o").replaceAll("1", "l");
+    expect(await client.auth.login({ accountNumber: lowercase })).toEqual({ ok: true });
+    const spaced = accountNumber.replaceAll("-", " ").replaceAll("0", "O").replaceAll("1", "I");
+    expect(await client.auth.login({ accountNumber: spaced })).toEqual({ ok: true });
+    expect((await client.auth.me()).userId).toBeTruthy();
+  });
+
+  it("rejects me without a cookie", async () => {
+    const { client } = createHarness();
+    await expect(client.auth.me()).rejects.toMatchObject({ code: "UNAUTHORIZED", status: 401 });
+  });
+
+  it("ends the session on logout", async () => {
+    const { client, jar } = createHarness();
+    await signIn(client);
+    await client.auth.me();
+    expect(await client.auth.logout()).toEqual({ ok: true });
+    expect(jar.cookie).toBeNull();
+    await expect(client.auth.me()).rejects.toMatchObject({ code: "UNAUTHORIZED", status: 401 });
+  });
+
+  it("streams tool activity and one final reply without publishing unused prose deltas", async () => {
+    const ready = gate();
+    const finish = gate();
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run() {
+        yield { type: "text", delta: "Partial " };
+        yield { type: "text", delta: "reply" };
+        yield { type: "tool.called", name: "spaces_list", callId: "activity-1" };
+        yield {
+          type: "tool.completed",
+          name: "spaces_list",
+          callId: "activity-1",
+          outcome: "ok",
+          durationMs: 1,
+        };
+        ready.open();
+        await finish.opened;
+        yield { type: "done", text: "Final reply" };
+      },
+    };
+    const repos = createMemoryRepos();
+    const written: BotEvent[] = [];
+    const append = repos.events.append.bind(repos.events);
+    vi.spyOn(repos.events, "append").mockImplementation(async (botId, build) => {
+      const event = await append(botId, build);
+      written.push(event);
+      return event;
+    });
+    const { client } = createHarness({ runtime, repos, computerIdleMs: 0 });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await client.chat.send({ botId: bot.id, text: "Look around.", clientNonce: "atomic-reply" });
+    await ready.opened;
+    expect(written.some((event) => event.type === "progress")).toBe(false);
+    expect((await client.chat.get({ botId: bot.id })).run?.status).toBe("running");
+    const reading = consumeRun(client, bot.id);
+    finish.open();
+    const events = await reading;
+    expect(
+      events
+        .filter((event) => event.type === "tool.called" || event.type === "tool.completed")
+        .map((event) => event.callId),
+    ).toEqual(["activity-1", "activity-1"]);
+    expect(events.slice(-2).map((event) => event.type)).toEqual([
+      "message.created",
+      "run.completed",
+    ]);
+    expect(written.some((event) => event.type === "progress")).toBe(false);
+    const replies = (await client.chat.get({ botId: bot.id })).messages.filter(
+      (message) => message.role === "bot",
+    );
+    expect(replies).toHaveLength(1);
+    expect(replies[0]?.blocks).toContainEqual({ kind: "text", text: "Final reply" });
+    const replayed = await consumeRun(client, bot.id);
+    expect(replayed).toEqual(events);
+  });
+
+  it("runs chat with a computer end to end", async () => {
+    const { app, client, jar } = createHarness({
+      runtime: createTestRuntime(),
+      computers: confidentialOnly(createFakeComputerProvider()),
+      model: "scripted",
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    // The new bot's computer boots on its own: "starting", then "running".
+    await untilComputer(client, bot.id, "running");
+
+    expect(await client.chat.get({ botId: bot.id })).toEqual({
+      messages: [],
+      cursor: 2,
+      run: null,
+    });
+
+    const { runId } = await client.chat.send({
+      botId: bot.id,
+      text: "Tidy the home directory.",
+      clientNonce: "nonce-1",
+    });
+    expect(runId).toBeTruthy();
+
+    const events = await consumeRun(client, bot.id);
+    const types = events.map((event) => event.type);
+    expect(types).toContain("run.started");
+    expect(types).toContain("tool.called");
+    expect(types).toContain("tool.completed");
+    expect(types.at(-1)).toBe("run.completed");
+    expect(types).not.toContain("run.failed");
+    expect(events.filter((event) => event.type === "message.created")).toHaveLength(2);
+
+    const after = await client.chat.get({ botId: bot.id });
+    expect(after.run).toMatchObject({ id: runId, status: "done" });
+    expect(after.messages).toHaveLength(2);
+    expect(after.messages[0]).toMatchObject({
+      role: "user",
+      blocks: [{ kind: "text", text: "Tidy the home directory." }],
+    });
+    expect(after.messages[1]?.role).toBe("bot");
+    expect(after.messages[1]?.inference).toBe("standard");
+    expect(after.messages[1]?.blocks).toMatchObject([
+      { kind: "steps", steps: [{ label: "Shell", count: 1 }] },
+      { kind: "text", text: TEST_REPLY },
+    ]);
+
+    expect(await client.computer.status({ botId: bot.id })).toEqual({
+      status: { state: "running" },
+      control: BOT_CONTROL,
+    });
+
+    const screen = await app.request(`/computers/${bot.id}/screen.png`, {
+      headers: { cookie: jar.cookie ?? "" },
+    });
+    expect(screen.status).toBe(200);
+    expect(screen.headers.get("content-type")).toBe("image/png");
+    expect(screen.headers.get("cache-control")).toBe("no-store");
+    expect((await screen.arrayBuffer()).byteLength).toBeGreaterThan(0);
+    expect((await app.request(`/computers/${bot.id}/screen.png`)).status).toBe(401);
+
+    expect(await client.system.status()).toEqual({
+      modelConnected: true,
+      privateModelConnected: true,
+      model: "scripted",
+      computers: { confidential: "e2b", cloud: "none", container: "none", host: "none" },
+    });
+  });
+
+  it("puts a bot message's recorded inference on the wire, never a user message's", async () => {
+    const { client } = createHarness({
+      runtime: createTestRuntime("confidential"),
+      model: "scripted",
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await client.chat.send({ botId: bot.id, text: "Look around.", clientNonce: "nonce-1" });
+
+    const created = (await consumeRun(client, bot.id)).filter(
+      (event): event is Extract<BotEvent, { type: "message.created" }> =>
+        event.type === "message.created",
+    );
+    expect(created.map((event) => [event.message.role, event.message.inference])).toEqual([
+      ["user", undefined],
+      ["bot", "confidential"],
+    ]);
+    expect(created[0]?.message).not.toHaveProperty("inference");
+
+    const [prompt, reply] = (await client.chat.get({ botId: bot.id })).messages;
+    expect(prompt).toMatchObject({ role: "user" });
+    expect(prompt).not.toHaveProperty("inference");
+    expect(reply).toMatchObject({ role: "bot", inference: "confidential" });
+
+    const { previews } = await client.chat.previews();
+    expect(previews).toEqual([
+      expect.objectContaining({
+        botId: bot.id,
+        message: expect.objectContaining({ role: "bot", inference: "confidential" }),
+      }),
+    ]);
+  });
+
+  it("runs Confidential bots on the private model and every other bot on the standard one", async () => {
+    const standard = createTestRuntime("standard");
+    const privateModel = createTestRuntime("confidential");
+    const standardRuns = vi.spyOn(standard, "run");
+    const privateRuns = vi.spyOn(privateModel, "run");
+    const { client } = createHarness({
+      runtime: standard,
+      privateRuntime: privateModel,
+      model: "scripted",
+    });
+    await signIn(client);
+    expect(await client.system.status()).toMatchObject({
+      modelConnected: true,
+      privateModelConnected: true,
+    });
+    const { bot: confidential } = await client.bots.create({ name: "Scout" });
+    expect(confidential.computerType).toBe("confidential");
+    await client.chat.send({ botId: confidential.id, text: "Go.", clientNonce: "nonce-private" });
+    expect((await consumeRun(client, confidential.id)).at(-1)?.type).toBe("run.completed");
+    expect(privateRuns).toHaveBeenCalledOnce();
+    expect(standardRuns).not.toHaveBeenCalled();
+
+    const { bot: cloud } = await client.bots.create({ name: "Lens", computerType: "cloud" });
+    await client.chat.send({ botId: cloud.id, text: "Go.", clientNonce: "nonce-standard" });
+    expect((await consumeRun(client, cloud.id)).at(-1)?.type).toBe("run.completed");
+    expect(standardRuns).toHaveBeenCalledOnce();
+    expect(privateRuns).toHaveBeenCalledOnce();
+
+    // Each reply records the inference of the model that wrote it.
+    expect((await client.chat.get({ botId: confidential.id })).messages.at(-1)).toMatchObject({
+      role: "bot",
+      inference: "confidential",
+    });
+    expect((await client.chat.get({ botId: cloud.id })).messages.at(-1)).toMatchObject({
+      role: "bot",
+      inference: "standard",
+    });
+  });
+
+  it("fails a Confidential bot's run without a private model, never falling back", async () => {
+    const standard = createTestRuntime();
+    const standardRuns = vi.spyOn(standard, "run");
+    const { client } = createHarness({
+      runtime: standard,
+      privateRuntime: null,
+      model: "scripted",
+    });
+    await signIn(client);
+    expect(await client.system.status()).toMatchObject({
+      modelConnected: true,
+      privateModelConnected: false,
+    });
+    const { bot: confidential } = await client.bots.create({ name: "Scout" });
+    await client.chat.send({ botId: confidential.id, text: "Go.", clientNonce: "nonce-private" });
+    expect((await consumeRun(client, confidential.id)).at(-1)).toMatchObject({
+      type: "run.failed",
+      error: "No private model connected.",
+    });
+    expect(standardRuns).not.toHaveBeenCalled();
+
+    const { bot: cloud } = await client.bots.create({ name: "Lens", computerType: "cloud" });
+    await client.chat.send({ botId: cloud.id, text: "Go.", clientNonce: "nonce-standard" });
+    expect((await consumeRun(client, cloud.id)).at(-1)?.type).toBe("run.completed");
+    expect(standardRuns).toHaveBeenCalledOnce();
+  });
+
+  it("routes each bot to the provider serving its computer type", async () => {
+    const providers = {
+      confidential: createFakeComputerProvider(),
+      cloud: createFakeComputerProvider(),
+      container: createFakeComputerProvider(),
+    } satisfies ComputerProviders;
+    const { client } = createHarness({
+      runtime: createTestRuntime(),
+      computers: providers,
+      model: "scripted",
+    });
+    await signIn(client);
+    const { userId } = await client.auth.me();
+    const { bot: defaulted } = await client.bots.create({ name: "Scout" });
+    expect(defaulted.computerType).toBe("confidential");
+    const bots = {
+      confidential: defaulted,
+      cloud: (await client.bots.create({ name: "Lens", computerType: "cloud" })).bot,
+      container: (await client.bots.create({ name: "Patch", computerType: "container" })).bot,
+    };
+    // A confidential bot's machine is its own; the others live on the owner's shared one.
+    const machines = {
+      confidential: defaulted.id,
+      cloud: sharedMachineId(userId, "cloud"),
+      container: sharedMachineId(userId, "container"),
+    };
+
+    for (const type of BOT_COMPUTER_TYPES) await client.computer.start({ botId: bots[type].id });
+    for (const served of BOT_COMPUTER_TYPES) {
+      for (const type of BOT_COMPUTER_TYPES) {
+        expect(providers[served].inspect(machines[type]).state).toBe(
+          served === type ? "running" : "off",
+        );
+      }
+    }
+
+    for (const type of BOT_COMPUTER_TYPES) {
+      await client.chat.send({ botId: bots[type].id, text: "Go.", clientNonce: `nonce-${type}` });
+      await consumeRun(client, bots[type].id);
+    }
+    for (const served of BOT_COMPUTER_TYPES) {
+      for (const type of BOT_COMPUTER_TYPES) {
+        expect(providers[served].inspect(machines[type]).execs).toEqual(
+          served === type ? ["echo ready"] : [],
+        );
+      }
+    }
+    // Each ran on its bot's own screen: the default one only on a machine of its own.
+    expect([...providers.confidential.inspect(machines.confidential).screens.keys()]).toEqual([
+      null,
+    ]);
+    expect(providers.cloud.inspect(machines.cloud).screens.get(bots.cloud.id)?.execs).toEqual([
+      "echo ready",
+    ]);
+    expect(
+      providers.container.inspect(machines.container).screens.get(bots.container.id)?.execs,
+    ).toEqual(["echo ready"]);
+
+    expect(await client.system.status()).toEqual({
+      modelConnected: true,
+      privateModelConnected: true,
+      model: "scripted",
+      computers: { confidential: "e2b", cloud: "e2b", container: "docker", host: "none" },
+    });
+  });
+
+  it("hands the desktop between the owner and a working bot", async () => {
+    let toolStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      toolStarted = resolve;
+    });
+    const observingRuntime: AgentRuntime = {
+      inference: "standard",
+      async *run({ executeTool }) {
+        yield { type: "tool.called", name: "computer_observe" };
+        toolStarted?.();
+        const result = await executeTool("computer_observe", {});
+        yield {
+          type: "tool.completed",
+          name: "computer_observe",
+          outcome: result.isError ? "error" : "ok",
+          durationMs: 1,
+        };
+        yield { type: "done", text: result.isError ? "Could not look." : "Looked around." };
+      },
+    };
+    const computers = createFakeComputerProvider();
+    const { client } = createHarness({
+      runtime: observingRuntime,
+      computers: confidentialOnly(computers),
+      model: "scripted",
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const escapeKey = { botId: bot.id, actions: [{ type: "key" as const, keys: "Escape" }] };
+    await untilComputer(client, bot.id, "running");
+    computers.inspect(bot.id).state = "off";
+
+    // Nothing to take over or drive while the computer is off.
+    await expect(client.computer.takeOver({ botId: bot.id })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await expect(client.computer.input(escapeKey)).rejects.toMatchObject({ code: "CONFLICT" });
+
+    await client.computer.start({ botId: bot.id });
+    expect(await client.computer.status({ botId: bot.id })).toEqual({
+      status: { state: "running" },
+      control: BOT_CONTROL,
+    });
+    const events = await client.chat.get({ botId: bot.id });
+    expect(events.cursor).toBeGreaterThan(0);
+
+    // The bot holds the desktop until the owner takes over explicitly.
+    await expect(client.computer.input(escapeKey)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await client.computer.takeOver({ botId: bot.id })).toEqual({
+      control: { holder: "owner", request: null },
+    });
+    expect(await client.computer.status({ botId: bot.id })).toEqual({
+      status: { state: "running" },
+      control: { holder: "owner", request: null },
+    });
+    await client.computer.input({
+      botId: bot.id,
+      actions: [
+        { type: "click", x: 120, y: 80 },
+        { type: "type", text: "ls" },
+        { type: "key", keys: "Return" },
+      ],
+    });
+    expect(computers.inspect(bot.id).actions).toEqual([
+      [
+        { type: "click", x: 120, y: 80, button: "left", double: false },
+        { type: "type", text: "ls" },
+        { type: "key", keys: "Return" },
+      ],
+    ]);
+
+    // A run that starts meanwhile waits at its first computer tool; the
+    // owner keeps driving until they hand the desktop back.
+    await client.chat.send({ botId: bot.id, text: "Carry on.", clientNonce: "nonce-1" });
+    await started;
+    await client.computer.input(escapeKey);
+    expect(computers.inspect(bot.id).actions).toHaveLength(2);
+    expect((await client.chat.get({ botId: bot.id })).run?.status).toBe("running");
+
+    expect(await client.computer.returnControl({ botId: bot.id })).toEqual({
+      control: BOT_CONTROL,
+    });
+    const run = await consumeRun(client, bot.id);
+    expect(run.at(-1)?.type).toBe("run.completed");
+    expect(
+      run
+        .filter(
+          (event): event is Extract<BotEvent, { type: "computer.control" }> =>
+            event.type === "computer.control",
+        )
+        .map((event) => event.control),
+    ).toEqual([
+      { holder: "owner", request: null },
+      { holder: "bot", request: null },
+    ]);
+    const after = await client.chat.get({ botId: bot.id });
+    expect(after.messages.at(-1)?.blocks).toContainEqual({ kind: "text", text: "Looked around." });
+
+    // Back with the bot: the owner's input is refused again.
+    await expect(client.computer.input(escapeKey)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(computers.inspect(bot.id).actions).toHaveLength(2);
+  });
+
+  it("keeps the owner's hold across transient status probes", async () => {
+    const computers = createFakeComputerProvider();
+    const { client } = createHarness({ computers: confidentialOnly(computers) });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await client.computer.start({ botId: bot.id });
+    await client.computer.takeOver({ botId: bot.id });
+
+    // Transient probe results never revoke the owner's hold.
+    computers.inspect(bot.id).state = "error";
+    expect(await client.computer.status({ botId: bot.id })).toEqual({
+      status: { state: "error" },
+      control: { holder: "owner", request: null },
+    });
+    // A provider still booting is carried on to its end, hold intact.
+    computers.inspect(bot.id).state = "starting";
+    expect(await client.computer.status({ botId: bot.id })).toEqual({
+      status: { state: "starting" },
+      control: { holder: "owner", request: null },
+    });
+    await untilComputer(client, bot.id, "running");
+    expect((await client.computer.status({ botId: bot.id })).control).toEqual({
+      holder: "owner",
+      request: null,
+    });
+
+    // Authoritatively stopped: the desktop is gone and the bot takes it back.
+    computers.inspect(bot.id).state = "off";
+    expect(await client.computer.status({ botId: bot.id })).toEqual({
+      status: { state: "off" },
+      control: BOT_CONTROL,
+    });
+  });
+
+  it("previews each bot's desktop control without asking its provider", async () => {
+    const reason = "Sign in to the store.";
+    const askingRuntime: AgentRuntime = {
+      inference: "standard",
+      async *run({ executeTool }) {
+        yield { type: "tool.called", name: "ask_owner" };
+        const result = await executeTool("ask_owner", { reason });
+        yield {
+          type: "tool.completed",
+          name: "ask_owner",
+          outcome: result.isError ? "error" : "ok",
+          durationMs: 1,
+        };
+        yield { type: "done", text: "Signed in." };
+      },
+    };
+    const { provider, inner, calls } = createGatedProvider(async () => {});
+    const { client } = createHarness({
+      runtime: askingRuntime,
+      computers: confidentialOnly(provider),
+      model: "scripted",
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const { bot: other } = await client.bots.create({ name: "Lens" });
+    await untilComputer(client, bot.id, "running");
+    await untilComputer(client, other.id, "running");
+    /** Each bot's previewed control; asserts the read never reached the provider. */
+    const controls = async () => {
+      const probes = calls.status;
+      const { previews } = await client.chat.previews();
+      expect(calls.status).toBe(probes);
+      return Object.fromEntries(previews.map((preview) => [preview.botId, preview.control]));
+    };
+
+    expect(await controls()).toEqual({ [bot.id]: BOT_CONTROL, [other.id]: BOT_CONTROL });
+
+    // The bot asks for its owner: only its preview carries the request.
+    await client.chat.send({ botId: bot.id, text: "Buy the book.", clientNonce: "nonce-1" });
+    const pending = async () =>
+      (await client.chat.previews()).previews.some((preview) => preview.control.request);
+    while (!(await pending())) await sleep(1);
+    expect(await controls()).toEqual({
+      [bot.id]: { holder: "bot", request: { reason } },
+      [other.id]: BOT_CONTROL,
+    });
+
+    // Taking over answers the request. A preview never resets the hold, even
+    // with the provider reporting the desktop stopped.
+    await client.computer.takeOver({ botId: bot.id });
+    inner.inspect(bot.id).state = "off";
+    expect(await controls()).toEqual({
+      [bot.id]: { holder: "owner", request: null },
+      [other.id]: BOT_CONTROL,
+    });
+    inner.inspect(bot.id).state = "running";
+
+    await client.computer.returnControl({ botId: bot.id });
+    expect((await consumeRun(client, bot.id)).at(-1)?.type).toBe("run.completed");
+    expect(await controls()).toEqual({ [bot.id]: BOT_CONTROL, [other.id]: BOT_CONTROL });
+  });
+
+  it("keeps chat responsive during a slow boot and shares one boot across starts", async () => {
+    const inner = createFakeComputerProvider();
+    let ensureCalls = 0;
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const computers: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        const computer = inner.computer(screen);
+        return {
+          ...computer,
+          async ensureRunning() {
+            ensureCalls += 1;
+            await gate;
+            await computer.ensureRunning();
+          },
+        };
+      },
+    };
+    const { client } = createHarness({ computers: confidentialOnly(computers) });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+
+    const firstStart = client.computer.start({ botId: bot.id });
+    while (ensureCalls === 0) await sleep(1);
+
+    // The boot holds no bot lock: a send lands while it is still in flight.
+    await client.chat.send({ botId: bot.id, text: "Hello.", clientNonce: "nonce-boot" });
+    expect((await client.chat.get({ botId: bot.id })).messages).toHaveLength(1);
+
+    // A second start joins the in-flight boot instead of booting again.
+    const secondStart = client.computer.start({ botId: bot.id });
+    await sleep(5);
+    expect(ensureCalls).toBe(1);
+
+    release?.();
+    expect(await firstStart).toEqual({ status: { state: "running" } });
+    expect(await secondStart).toEqual({ status: { state: "running" } });
+    expect(ensureCalls).toBe(1);
+  });
+
+  it("streams the live screen to its owner while the computer runs", async () => {
+    const computers = createFakeComputerProvider();
+    const { app, client, jar } = createHarness({ computers: confidentialOnly(computers) });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const url = `/computers/${bot.id}/stream`;
+    const cookie = jar.cookie ?? "";
+    await untilComputer(client, bot.id, "running");
+    computers.inspect(bot.id).state = "off";
+
+    expect((await app.request(url)).status).toBe(401);
+    expect(
+      (await app.request(url, { headers: { cookie: `${SESSION_COOKIE_NAME}=bogus` } })).status,
+    ).toBe(401);
+    const off = await app.request(url, { headers: { cookie } });
+    expect(off.status).toBe(404);
+    expect(await off.json()).toEqual({ error: "off" });
+    expect(off.headers.get("cache-control")).toBe("no-store");
+
+    // A booting computer is worth retrying; looking at it never boots anything.
+    computers.inspect(bot.id).state = "starting";
+    const boots = computers.inspect(bot.id).boots.length;
+    for (const path of [url, `/computers/${bot.id}/screen.png`]) {
+      const starting = await app.request(path, { headers: { cookie } });
+      expect(starting.status).toBe(409);
+      expect(await starting.json()).toEqual({ error: "starting" });
+      expect(starting.headers.get("cache-control")).toBe("no-store");
+    }
+    expect(computers.inspect(bot.id)).toMatchObject({ state: "starting", streams: 0 });
+    expect(computers.inspect(bot.id).boots).toHaveLength(boots);
+
+    await client.computer.start({ botId: bot.id });
+    const live = await app.request(url, { headers: { cookie } });
+    expect(live.status).toBe(200);
+    expect(live.headers.get("content-type")).toBe("multipart/x-mixed-replace; boundary=hushframe");
+    expect(live.headers.get("cache-control")).toBe("no-store");
+    expect(await firstChunk(live)).toContain("--hushframe");
+  });
+
+  it("paces frames through owner auth without a provider status round trip", async () => {
+    const fake = createFakeComputerProvider();
+    const pixels: ComputerFrame = {
+      meta: { revision: "test_1", width: 640, height: 400, screen: { width: 1280, height: 800 } },
+      contentType: "image/png",
+      bytes: new Uint8Array([1, 2, 3]),
+    };
+    const frame = vi.fn<NonNullable<Computer["frame"]>>().mockResolvedValue(pixels);
+    const status = vi.fn(async () => "running" as const);
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer: (screen) => ({ ...fake.computer(screen), status, frame }),
+    };
+    const { app, client, jar } = createHarness({
+      computers: confidentialOnly(provider),
+      computerIdleMs: 0,
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+    status.mockClear();
+    const url = `/computers/${bot.id}/frame?maxWidth=640`;
+    const headers = { cookie: jar.cookie ?? "" };
+    expect((await app.request(url)).status).toBe(401);
+    expect(
+      (await app.request(url, { headers: { ...headers, origin: "https://untrusted.test" } }))
+        .status,
+    ).toBe(403);
+    const other = connect(app);
+    await signIn(other.client);
+    expect((await app.request(url, { headers: { cookie: other.jar.cookie ?? "" } })).status).toBe(
+      404,
+    );
+    expect((await app.request(`${url}&after=invalid!`, { headers })).status).toBe(400);
+    expect((await app.request(`${url}0`, { headers })).status).toBe(400);
+    expect(frame).not.toHaveBeenCalled();
+
+    const first = await app.request(url, { headers });
+    expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    expect(first.headers.get("x-hush-frame")).toBe(JSON.stringify(pixels.meta));
+    expect(new Uint8Array(await first.arrayBuffer())).toEqual(pixels.bytes);
+    expect(frame).toHaveBeenLastCalledWith({ maxWidth: 640 }, expect.any(AbortSignal));
+    frame.mockResolvedValueOnce(null);
+    const unchanged = await app.request(`${url}&after=test_1`, { headers });
+    expect(unchanged.status).toBe(204);
+    expect(await unchanged.text()).toBe("");
+    expect(frame).toHaveBeenLastCalledWith(
+      { after: "test_1", maxWidth: 640 },
+      expect.any(AbortSignal),
+    );
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it("falls back for older frame providers and rejects invalid frame metadata", async () => {
+    const fake = createFakeComputerProvider();
+    const frame = vi
+      .fn<NonNullable<Computer["frame"]>>()
+      .mockRejectedValueOnce(new ComputerFrameUnsupportedError())
+      .mockResolvedValueOnce({
+        meta: { revision: "test_1", width: 0, height: 400, screen: { width: 1280, height: 800 } },
+        contentType: "image/png",
+        bytes: new Uint8Array([1]),
+      });
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer: (screen) => ({ ...fake.computer(screen), frame }),
+    };
+    const { app, client, jar } = createHarness({
+      computers: confidentialOnly(provider),
+      computerIdleMs: 0,
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const url = `/computers/${bot.id}/frame`;
+    const headers = { cookie: jar.cookie ?? "" };
+    expect((await app.request(url, { headers })).status).toBe(501);
+    expect((await app.request(url, { headers })).status).toBe(502);
+  });
+
+  it("discards a captured frame if the session ends before it can be returned", async () => {
+    const fake = createFakeComputerProvider();
+    let logout: () => Promise<unknown> = async () => {};
+    const frame = vi.fn<NonNullable<Computer["frame"]>>(async () => {
+      await logout();
+      return null;
+    });
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer: (screen) => ({ ...fake.computer(screen), frame }),
+    };
+    const { app, client, jar } = createHarness({
+      computers: confidentialOnly(provider),
+      computerIdleMs: 0,
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    logout = () => client.auth.logout();
+    const answer = await app.request(`/computers/${bot.id}/frame`, {
+      headers: { cookie: jar.cookie ?? "" },
+    });
+    expect(answer.status).toBe(401);
+    expect(answer.headers.get("x-hush-frame")).toBeNull();
+  });
+
+  it("checks the local grant both before capture and before returning its frame", async () => {
+    const fake = createFakeHostComputerProvider();
+    let revoke: () => Promise<unknown> = async () => {};
+    const frame = vi.fn<NonNullable<Computer["frame"]>>(async () => {
+      await revoke();
+      return null;
+    });
+    const provider: ComputerProvider = {
+      kind: "host",
+      computer: (screen) => ({ ...fake.computer(screen), frame }),
+    };
+    const { app, client, jar } = createHarness({ localComputers: provider, computerIdleMs: 0 });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const url = `/computers/${bot.id}/frame?surface=local`;
+    const headers = { cookie: jar.cookie ?? "" };
+    expect((await app.request(url, { headers })).status).toBe(404);
+    expect(frame).not.toHaveBeenCalled();
+    await client.computer.allowLocal({ botId: bot.id, deviceId: "device-test" });
+    revoke = () => client.computer.revokeLocal({ botId: bot.id });
+    expect((await app.request(url, { headers })).status).toBe(404);
+    expect(frame).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a live screen open until its viewer leaves", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const computers = createFakeComputerProvider();
+      const { app, client, jar } = createHarness({
+        computers: confidentialOnly(computers),
+        computerIdleMs: 0,
+      });
+      await signIn(client);
+      const { bot } = await client.bots.create({ name: "Scout" });
+      await untilComputer(client, bot.id, "running");
+      const timers = vi.getTimerCount();
+      const viewer = new AbortController();
+      const live = await app.request(`/computers/${bot.id}/stream`, {
+        headers: { cookie: jar.cookie ?? "" },
+        signal: viewer.signal,
+      });
+      const reader = live.body?.getReader();
+      if (!reader) throw new Error("expected a body");
+
+      // A frame at once, then keepalives on a static screen: never a dead stream.
+      const frames = [await reader.read()];
+      while (frames.length < 3) {
+        const next = reader.read();
+        vi.advanceTimersByTime(2_000);
+        frames.push(await next);
+      }
+      for (const { done, value } of frames) {
+        expect(done).toBe(false);
+        expect(Buffer.from(value ?? []).toString("latin1")).toContain("--hushframe");
+      }
+
+      // The viewer leaving ends the upstream capture with it.
+      viewer.abort();
+      expect(vi.getTimerCount()).toBe(timers);
+      expect((await reader.read()).done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("replays a retried send and rejects chat on unknown bots", async () => {
+    const { client } = createHarness({
+      runtime: createTestRuntime(),
+      computers: confidentialOnly(createFakeComputerProvider()),
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+
+    const send = { botId: bot.id, text: "Hello there.", clientNonce: "nonce-retry" };
+    const first = await client.chat.send(send);
+    await consumeRun(client, bot.id);
+    expect(await client.chat.send(send)).toEqual(first);
+    expect((await client.chat.get({ botId: bot.id })).messages).toHaveLength(2);
+
+    const unknownBot = "00000000-0000-4000-8000-000000000000";
+    await expect(client.chat.get({ botId: unknownBot })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      status: 404,
+    });
+    expect(await client.computer.status({ botId: bot.id })).toEqual({
+      status: { state: "running" },
+      control: BOT_CONTROL,
+    });
+  });
+
+  it.each(["e2b", "daytona"] as const)(
+    "reports %s as the cloud backend from the cloud provider's kind, and no confidential one without that slot",
+    async (kind) => {
+      const cloud: ComputerProvider = { ...createFakeComputerProvider(), kind };
+      const { client } = createHarness({
+        computers: { confidential: null, cloud, container: null },
+      });
+      await signIn(client);
+
+      expect(await client.system.status()).toEqual({
+        modelConnected: false,
+        privateModelConnected: false,
+        model: null,
+        computers: { confidential: "none", cloud: kind, container: "none", host: "none" },
+      });
+    },
+  );
+
+  it.each(["e2b", "daytona"] as const)(
+    "reports %s as the confidential backend when the cloud provider serves that slot too",
+    async (kind) => {
+      const cloud: ComputerProvider = { ...createFakeComputerProvider(), kind };
+      const { client } = createHarness({
+        computers: { confidential: cloud, cloud, container: null },
+      });
+      await signIn(client);
+
+      expect((await client.system.status()).computers).toEqual({
+        confidential: kind,
+        cloud: kind,
+        container: "none",
+        host: "none",
+      });
+    },
+  );
+
+  it.each(["docker", "microsandbox"] as const)(
+    "reports %s as the container backend from the container provider's kind",
+    async (kind) => {
+      const container: ComputerProvider = { ...createFakeComputerProvider(), kind };
+      const { client } = createHarness({
+        computers: { confidential: null, cloud: null, container },
+      });
+      await signIn(client);
+
+      expect(await client.system.status()).toEqual({
+        modelConnected: false,
+        privateModelConnected: false,
+        model: null,
+        computers: { confidential: "none", cloud: "none", container: kind, host: "none" },
+      });
+    },
+  );
+
+  it("reports a disconnected model and unavailable computers", async () => {
+    const { client } = createHarness();
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout", computerType: "cloud" });
+
+    expect(await client.system.status()).toEqual({
+      modelConnected: false,
+      privateModelConnected: false,
+      model: null,
+      computers: { confidential: "none", cloud: "none", container: "none", host: "none" },
+    });
+    expect(await client.computer.status({ botId: bot.id })).toEqual({
+      status: { state: "unavailable" },
+      control: BOT_CONTROL,
+    });
+    await expect(client.computer.takeOver({ botId: bot.id })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+
+    // Sends still land; the run fails fast with a clear error instead.
+    await client.chat.send({ botId: bot.id, text: "Hello?", clientNonce: "nonce-offline" });
+    const events = await consumeRun(client, bot.id);
+    expect(events.at(-1)).toMatchObject({ type: "run.failed", error: "No model connected." });
+  });
+
+  it("grants, serves and revokes the owner's own machine, independently of computerType", async () => {
+    const { client, repos } = createHarness({
+      computers: confidentialOnly(createFakeComputerProvider()),
+      localComputers: createFakeHostComputerProvider(),
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+
+    // The host backend is reported, additive to the sandbox slots.
+    expect((await client.system.status()).computers.host).toBe("macos");
+
+    // Before any grant: not connected, and no device id is ever stored.
+    expect(await client.computer.status({ botId: bot.id, surface: "local" })).toEqual({
+      status: { state: "unavailable" },
+      control: { holder: "owner", request: null },
+      grant: { connected: false, since: null },
+    });
+
+    // Granting connects the owner's machine; the grant is keyed on an opaque id.
+    const allowed = await client.computer.allowLocal({ botId: bot.id, deviceId: "device-xyz" });
+    expect(allowed.grant.connected).toBe(true);
+    const local = await client.computer.status({ botId: bot.id, surface: "local" });
+    expect(local.status.state).toBe("running");
+    expect(local.grant?.connected).toBe(true);
+    // The bot's own (confidential) computer is independent: its own control,
+    // and no local grant leaks onto the own surface.
+    const own = await client.computer.status({ botId: bot.id });
+    expect(own.control).toEqual(BOT_CONTROL);
+    expect(own.grant).toBeUndefined();
+
+    // The bot can be handed the machine, then the owner takes it back.
+    expect(await client.computer.returnControl({ botId: bot.id, surface: "local" })).toEqual({
+      control: { holder: "bot", request: null },
+    });
+    expect(await client.computer.takeOver({ botId: bot.id, surface: "local" })).toEqual({
+      control: { holder: "owner", request: null },
+    });
+
+    // Revoking disconnects at once and hands the machine back to the owner.
+    const revoked = await client.computer.revokeLocal({ botId: bot.id });
+    expect(revoked.grant).toEqual({ connected: false, since: null });
+    expect(await client.computer.status({ botId: bot.id, surface: "local" })).toMatchObject({
+      status: { state: "unavailable" },
+      grant: { connected: false, since: null },
+    });
+
+    // The stored grant carries an opaque device id and never a hostname.
+    const stored = await repos.localGrants.findByBot(bot.id);
+    expect(stored?.deviceId).toBe("device-xyz");
+    expect(stored?.revokedAt).not.toBeNull();
+  });
+
+  it("serves the local screen stream only while the machine is granted", async () => {
+    const { client, app, jar } = createHarness({
+      localComputers: createFakeHostComputerProvider(),
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const cookie = jar.cookie ?? "";
+
+    // No grant: the local stream route is 404 (the surface is not connected).
+    const before = await app.request(`/computers/${bot.id}/stream?surface=local`, {
+      headers: { cookie },
+    });
+    expect(before.status).toBe(404);
+    await before.body?.cancel();
+
+    await client.computer.allowLocal({ botId: bot.id, deviceId: "device-1" });
+    const after = await app.request(`/computers/${bot.id}/stream?surface=local`, {
+      headers: { cookie },
+    });
+    expect(after.status).toBe(200);
+    expect(after.headers.get("content-type")).toContain("multipart/x-mixed-replace");
+    await after.body?.cancel();
+  });
+
+  it("never logs credentials or bot content", async () => {
+    const spies = [
+      vi.spyOn(console, "log"),
+      vi.spyOn(console, "info"),
+      vi.spyOn(console, "warn"),
+      vi.spyOn(console, "error"),
+      vi.spyOn(console, "debug"),
+    ].map((spy) => spy.mockImplementation(() => undefined));
+    try {
+      const { app, client, jar } = createHarness({
+        runtime: createTestRuntime(),
+        computers: confidentialOnly(createFakeComputerProvider()),
+      });
+      const { accountNumber } = await signIn(client);
+      await client.auth.login({ accountNumber });
+      const token = sessionTokenFrom(jar);
+      const botName = "Fictional map collection";
+      const description = "Keep these imaginary island maps together.";
+      const messageText = "Sort the island maps by archipelago.";
+      const instruction = "Count the fictional lighthouses at dawn.";
+      const timeZone = "Pacific/Chatham";
+      const spaceName = "Lighthouse ledger";
+      const pageTitle = "Northern beacons";
+      const pageBody = "The beacon on Gull Rock blinks twice.";
+      await client.auth.me();
+      const { bot } = await client.bots.create({ name: botName, description });
+      await client.bots.list();
+      await client.chat.send({ botId: bot.id, text: messageText, clientNonce: "nonce-log" });
+      await consumeRun(client, bot.id);
+      await client.chat.get({ botId: bot.id });
+      await client.computer.status({ botId: bot.id });
+      await app.request(`/computers/${bot.id}/screen.png`, {
+        headers: { cookie: jar.cookie ?? "" },
+      });
+      await client.computer.takeOver({ botId: bot.id });
+      await client.computer.returnControl({ botId: bot.id });
+      const stream = await app.request(`/computers/${bot.id}/stream`, {
+        headers: { cookie: jar.cookie ?? "" },
+      });
+      await firstChunk(stream);
+      const { schedule } = await client.schedules.create({
+        botId: bot.id,
+        instruction,
+        days: ["mon"],
+        time: "06:00",
+        timeZone,
+      });
+      await client.schedules.update({ botId: bot.id, scheduleId: schedule.id, enabled: false });
+      await client.schedules.list({ botId: bot.id });
+      const { space } = await client.spaces.create({ name: spaceName });
+      await client.spaces.list({});
+      const target = { spaceId: space.id };
+      const { page } = await client.pages.create({ ...target, title: pageTitle, body: pageBody });
+      await client.pages.list(target);
+      await client.pages.all({});
+      await client.pages.search({ query: pageTitle });
+      await client.pages.search({ query: pageBody });
+      await client.pages.get({ ...target, pageId: page.id });
+      await client.pages.update({ ...target, pageId: page.id, revision: 1, body: pageBody });
+      // A refused save is as quiet as an accepted one.
+      await expect(
+        client.pages.update({ ...target, pageId: page.id, revision: 1, title: pageTitle }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(
+        client.spaces.create({ name: `${spaceName}${"!".repeat(48)}` }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      await expect(
+        client.auth.login({ accountNumber: UNKNOWN_ACCOUNT_NUMBER }),
+      ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+      await client.auth.logout();
+
+      const normalized = accountNumber.replaceAll("-", "");
+      const lines = spies.flatMap((spy) =>
+        spy.mock.calls.map((args) => args.map(renderLogArg).join(" ")),
+      );
+      for (const line of lines) {
+        expect(line).not.toContain(accountNumber);
+        expect(line).not.toContain(normalized);
+        expect(line).not.toContain(token);
+        expect(line).not.toContain(TEAM_NAME);
+        expect(line).not.toContain(botName);
+        expect(line).not.toContain(description);
+        expect(line).not.toContain(messageText);
+        expect(line).not.toContain(TEST_REPLY);
+        expect(line).not.toContain(instruction);
+        expect(line).not.toContain(timeZone);
+        expect(line).not.toContain(spaceName);
+        expect(line).not.toContain(pageTitle);
+        expect(line).not.toContain(pageBody);
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+});
+
+const PROGRESS: BootProgress = {
+  steps: [
+    { id: "reserve", weight: 10, expectedMs: 1_000 },
+    { id: "boot", weight: 90, expectedMs: 20_000 },
+  ],
+  active: 1,
+  stepStartedAt: "2026-01-01T00:00:02.000Z",
+  startedAt: "2026-01-01T00:00:00.000Z",
+};
+
+describe("computer lifecycle", () => {
+  it("boots a new bot's computer once, shared with Start and the first run", async () => {
+    const held = gate();
+    const { provider, calls } = createGatedProvider(() => held.opened);
+    const { client, repos } = createHarness({
+      runtime: createTestRuntime(),
+      computers: confidentialOnly(provider),
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    while (calls.ensureRunning === 0) await sleep(1);
+
+    const start = client.computer.start({ botId: bot.id });
+    await client.chat.send({ botId: bot.id, text: "Look around.", clientNonce: "nonce-1" });
+    await sleep(5);
+    expect(calls.ensureRunning).toBe(1);
+
+    held.open();
+    expect(await start).toEqual({ status: { state: "running" } });
+    expect((await consumeRun(client, bot.id)).at(-1)?.type).toBe("run.completed");
+    expect(calls.ensureRunning).toBe(1);
+    expect(await computerStatuses(repos, bot.id)).toEqual([
+      { state: "starting" },
+      { state: "running" },
+    ]);
+  });
+
+  it("boots nothing for a bot whose computer slot is empty", async () => {
+    const cloud = createFakeComputerProvider();
+    const { client, repos } = createHarness({
+      computers: { confidential: null, cloud, container: null },
+    });
+    await signIn(client);
+    const { userId } = await client.auth.me();
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const { bot: lens } = await client.bots.create({ name: "Lens", computerType: "cloud" });
+    await untilComputer(client, lens.id, "running");
+
+    expect(await client.computer.status({ botId: bot.id })).toEqual({
+      status: { state: "unavailable" },
+      control: BOT_CONTROL,
+    });
+    expect((await client.chat.get({ botId: bot.id })).cursor).toBe(0);
+    expect(await computerStatuses(repos, bot.id)).toEqual([]);
+    expect(cloud.inspect(bot.id).boots).toEqual([]);
+    expect(cloud.inspect(sharedMachineId(userId, "cloud")).boots).toHaveLength(1);
+  });
+
+  it("creates the bot even when its computer fails to boot", async () => {
+    const { provider } = createGatedProvider(async () => {
+      throw new Error("No capacity at fictional-region.example.test.");
+    });
+    const { client, repos } = createHarness({ computers: confidentialOnly(provider) });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    expect(await client.bots.list()).toEqual({ bots: [bot] });
+
+    while ((await computerStatuses(repos, bot.id)).length < 2) await sleep(1);
+    expect(await computerStatuses(repos, bot.id)).toEqual([
+      { state: "starting" },
+      { state: "error" },
+    ]);
+    expect((await client.computer.status({ botId: bot.id })).status).toEqual({ state: "off" });
+  });
+
+  it("answers status from the boot in flight, with its progress, without asking the provider", async () => {
+    const held = gate();
+    let reported = false;
+    const { provider, calls } = createGatedProvider(async (_call, options) => {
+      options?.onProgress?.(PROGRESS);
+      reported = true;
+      await held.opened;
+    });
+    const { client, repos } = createHarness({ computers: confidentialOnly(provider) });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    while (!reported) await sleep(1);
+
+    const asked = calls.status;
+    expect(await client.computer.status({ botId: bot.id })).toEqual({
+      status: { state: "starting", progress: PROGRESS },
+      control: BOT_CONTROL,
+    });
+    expect(calls.status).toBe(asked);
+
+    held.open();
+    await untilComputer(client, bot.id, "running");
+    expect(await computerStatuses(repos, bot.id)).toEqual([
+      { state: "starting" },
+      { state: "starting", progress: PROGRESS },
+      { state: "running" },
+    ]);
+  });
+
+  it("carries on a boot a previous process began and announces its end", async () => {
+    // The first process's boot never finishes: it died mid-boot.
+    const resumed = gate();
+    const { provider, inner, calls } = createGatedProvider((call) =>
+      call === 1 ? new Promise<void>(() => {}) : resumed.opened,
+    );
+    const repos = createMemoryRepos();
+    const before = createHarness({ repos, computers: confidentialOnly(provider) });
+    await signIn(before.client);
+    const { bot } = await before.client.bots.create({ name: "Scout" });
+    while (calls.ensureRunning === 0) await sleep(1);
+    // Meanwhile the provider kept booting the computer on its own.
+    inner.inspect(bot.id).state = "starting";
+
+    // The new process carries the boot on as it starts, before anyone asks.
+    const after = connect(createApp({ repos, computers: confidentialOnly(provider) }));
+    after.jar.cookie = before.jar.cookie;
+    while (calls.ensureRunning < 2) await sleep(1);
+    expect((await after.client.computer.status({ botId: bot.id })).status).toEqual({
+      state: "starting",
+    });
+    resumed.open();
+    await untilComputer(after.client, bot.id, "running");
+
+    expect(calls.ensureRunning).toBe(2);
+    expect(await computerStatuses(repos, bot.id)).toEqual([
+      { state: "starting" },
+      { state: "starting" },
+      { state: "running" },
+    ]);
+  });
+
+  it("does not resume a previous starting computer during startup or status reads without a plan", async () => {
+    const { provider, inner, calls } = createGatedProvider(async () => {});
+    const before = createHarness({ computers: servedAs("container", provider) });
+    await before.client.auth.onboard();
+    await before.client.teams.create({ name: "Sample workspace" });
+    const { bot } = await before.client.bots.workspaceAssistant();
+    const userId = (await before.client.auth.me()).userId;
+    inner.inspect(sharedMachineId(userId, "container")).state = "starting";
+    const after = connect(
+      createApp({ repos: before.repos, computers: servedAs("container", provider) }),
+    );
+    after.jar.cookie = before.jar.cookie;
+    expect((await after.client.computer.status({ botId: bot.id })).status.state).toBe("starting");
+    await sleep(5);
+    expect(calls.ensureRunning).toBe(0);
+    expect(await before.repos.messages.listByBot(bot.id)).toEqual([]);
+    expect(await before.repos.runs.findLatestByBot(bot.id)).toBeNull();
+  });
+
+  it("blocks sending and starting an existing confidential bot after downgrading", async () => {
+    const { provider, inner, calls } = createGatedProvider(async () => {});
+    const { client, repos } = createHarness({ computers: confidentialOnly(provider) });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+    inner.inspect(bot.id).state = "off";
+    await client.billing.subscribe({ planId: "restricted", term: "month" });
+    await expect(
+      client.chat.send({ botId: bot.id, text: "Sample", clientNonce: "downgraded" }),
+    ).rejects.toMatchObject(subscriptionRequired("computer_type"));
+    await expect(client.computer.start({ botId: bot.id })).rejects.toMatchObject(
+      subscriptionRequired("computer_type"),
+    );
+    // Only the boot on create, before the downgrade.
+    expect(calls.ensureRunning).toBe(1);
+    expect(await repos.messages.listByBot(bot.id)).toEqual([]);
+    expect(await repos.runs.findLatestByBot(bot.id)).toBeNull();
+  });
+
+  it("joins a new bot to its owner's running machine without booting it again", async () => {
+    const { provider, inner, calls } = createGatedProvider(async () => {});
+    const { client, repos } = createHarness({ computers: servedAs("cloud", provider) });
+    await signIn(client);
+    const machineId = sharedMachineId((await client.auth.me()).userId, "cloud");
+    const { bot: scout } = await client.bots.create({ name: "Scout", computerType: "cloud" });
+    await untilComputer(client, scout.id, "running");
+    expect(calls.ensureRunning).toBe(1);
+
+    // The next bot joins the machine already up without a boot.
+    const { bot: lens } = await client.bots.create({ name: "Lens", computerType: "cloud" });
+    await sleep(5);
+    expect(calls.ensureRunning).toBe(1);
+    // Known on the machine from its creation, it hears the next boot Scout begins.
+    inner.inspect(machineId).state = "off";
+    await client.computer.start({ botId: scout.id });
+    expect(await computerStatuses(repos, lens.id)).toEqual([
+      { state: "starting" },
+      { state: "running" },
+    ]);
+  });
+
+  it("carries on a previous process's boot from a status read when idle stop is off", async () => {
+    const { provider, inner, calls } = createGatedProvider((call) =>
+      call === 1 ? new Promise<void>(() => {}) : Promise.resolve(),
+    );
+    const repos = createMemoryRepos();
+    const before = createHarness({ repos, computers: confidentialOnly(provider) });
+    await signIn(before.client);
+    const { bot } = await before.client.bots.create({ name: "Scout" });
+    while (calls.ensureRunning === 0) await sleep(1);
+    inner.inspect(bot.id).state = "starting";
+
+    // Nothing is adopted at startup; the first status read carries the boot on.
+    const after = connect(
+      createApp({ repos, computers: confidentialOnly(provider), computerIdleMs: 0 }),
+    );
+    after.jar.cookie = before.jar.cookie;
+    await sleep(5);
+    expect(calls.ensureRunning).toBe(1);
+    expect((await after.client.computer.status({ botId: bot.id })).status).toEqual({
+      state: "starting",
+    });
+    await untilComputer(after.client, bot.id, "running");
+    expect(calls.ensureRunning).toBe(2);
+  });
+
+  it("drives the desktop without asking the provider, and resyncs a computer gone off", async () => {
+    const { provider, inner, calls } = createGatedProvider(async () => {});
+    const { client } = createHarness({ computers: confidentialOnly(provider) });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+    await client.computer.takeOver({ botId: bot.id });
+    const escapeKey = { botId: bot.id, actions: [{ type: "key" as const, keys: "Escape" }] };
+
+    const asked = calls.status;
+    await client.computer.input(escapeKey);
+    await client.computer.input(escapeKey);
+    expect(calls.status).toBe(asked);
+    expect(inner.inspect(bot.id).actions).toHaveLength(2);
+
+    inner.inspect(bot.id).state = "off";
+    await expect(client.computer.input(escapeKey)).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+});
+
+const NOTE = "Meet at the fictional lighthouse at dawn.";
+const NOTE_PATH = "notes/plan.txt";
+
+/** Writes the note into its home when told "Write.", else replies with the note it reads back. */
+const notesRuntime: AgentRuntime = {
+  inference: "standard",
+  async *run({ prompt, executeTool }) {
+    if (prompt === "Write.") {
+      const wrote = await executeTool("write_file", { path: NOTE_PATH, content: NOTE });
+      yield { type: "done", text: wrote.isError ? "Could not write." : "Wrote." };
+      return;
+    }
+    const read = await executeTool("read_file", { path: NOTE_PATH });
+    const [part] = read.parts;
+    yield { type: "done", text: !read.isError && part?.type === "text" ? part.text : "Missing." };
+  },
+};
+
+/** Sends one prompt and returns the bot's reply text once the run settles. */
+async function reply(client: AppClient, botId: string, text: string): Promise<string | undefined> {
+  await client.chat.send({ botId, text, clientNonce: `nonce-${botId}-${text}` });
+  expect((await consumeRun(client, botId)).at(-1)?.type).toBe("run.completed");
+  const blocks = (await client.chat.get({ botId })).messages.at(-1)?.blocks ?? [];
+  return blocks.flatMap((block) => (block.kind === "text" ? [block.text] : [])).at(-1);
+}
+
+describe("shared machines", () => {
+  it.each(["cloud", "container"] as const)(
+    "puts an owner's %s bots on one machine, with a screen each",
+    async (type) => {
+      const held = gate();
+      const { provider, inner, calls } = createGatedProvider(() => held.opened);
+      const { app, client, jar, repos } = createHarness({
+        runtime: notesRuntime,
+        computers: servedAs(type, provider),
+      });
+      await signIn(client);
+      const { userId } = await client.auth.me();
+      const machineId = sharedMachineId(userId, type);
+      // Opaque: the machine's name never carries its owner's id.
+      expect(machineId).not.toContain(userId);
+      const { bot: scout } = await client.bots.create({ name: "Scout", computerType: type });
+      while (calls.ensureRunning === 0) await sleep(1);
+
+      // A second bot joins the boot in flight rather than booting a machine of its own.
+      const { bot: lens } = await client.bots.create({ name: "Lens", computerType: type });
+      expect((await client.computer.status({ botId: lens.id })).status).toEqual({
+        state: "starting",
+      });
+      held.open();
+      await untilComputer(client, scout.id, "running");
+      await untilComputer(client, lens.id, "running");
+      expect(calls.ensureRunning).toBe(1);
+      const machine = inner.inspect(machineId);
+      expect(machine.boots).toHaveLength(1);
+      expect(inner.inspect(scout.id).boots).toEqual([]);
+      expect(inner.inspect(lens.id).boots).toEqual([]);
+
+      // One home: what one bot writes, the other reads.
+      expect(await reply(client, scout.id, "Write.")).toBe("Wrote.");
+      expect(await reply(client, lens.id, "Read.")).toBe(NOTE);
+      expect(machine.files.get(NOTE_PATH)).toBe(NOTE);
+
+      // Screens are not shared: the owner drives Scout's while Lens keeps its own.
+      const escapeKey = [{ type: "key" as const, keys: "Escape" }];
+      await client.computer.takeOver({ botId: scout.id });
+      await client.computer.input({ botId: scout.id, actions: escapeKey });
+      expect((await client.computer.status({ botId: lens.id })).control).toEqual(BOT_CONTROL);
+      await expect(
+        client.computer.input({ botId: lens.id, actions: escapeKey }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      const live = await app.request(`/computers/${lens.id}/stream`, {
+        headers: { cookie: jar.cookie ?? "" },
+      });
+      expect(await firstChunk(live)).toContain("--hushframe");
+      expect(machine.screens.get(scout.id)).toMatchObject({ actions: [escapeKey], streams: 0 });
+      expect(machine.screens.get(lens.id)).toMatchObject({ actions: [], streams: 1 });
+      // A shared machine's default screen belongs to no bot.
+      expect(machine.screens.has(null)).toBe(false);
+
+      // Stopped from outside (say, the vendor's own auto-stop): a boot either
+      // bot begins is heard on both bots' streams.
+      machine.state = "off";
+      await client.computer.start({ botId: lens.id });
+      expect(calls.ensureRunning).toBe(2);
+      expect(await computerStatuses(repos, scout.id)).toEqual([
+        { state: "starting" },
+        { state: "running" },
+        { state: "starting" },
+        { state: "running" },
+      ]);
+      expect(await computerStatuses(repos, lens.id)).toEqual([
+        { state: "running" },
+        { state: "starting" },
+        { state: "running" },
+      ]);
+    },
+  );
+
+  it("gives each confidential bot a machine of its own", async () => {
+    const computers = createFakeComputerProvider();
+    const { client } = createHarness({
+      runtime: notesRuntime,
+      computers: confidentialOnly(computers),
+    });
+    await signIn(client);
+    const { bot: scout } = await client.bots.create({ name: "Scout" });
+    const { bot: lens } = await client.bots.create({ name: "Lens" });
+    await untilComputer(client, scout.id, "running");
+    await untilComputer(client, lens.id, "running");
+
+    for (const bot of [scout, lens]) {
+      expect(computers.inspect(bot.id).boots).toHaveLength(1);
+      // On its machine's default screen.
+      expect([...computers.inspect(bot.id).screens.keys()]).toEqual([null]);
+    }
+    expect(await reply(client, scout.id, "Write.")).toBe("Wrote.");
+    expect(await reply(client, lens.id, "Read.")).toBe("Missing.");
+    expect(computers.inspect(scout.id).files.get(NOTE_PATH)).toBe(NOTE);
+    expect(computers.inspect(lens.id).files.size).toBe(0);
+  });
+
+  it("never shares a machine between owners", async () => {
+    const computers = createFakeComputerProvider();
+    const { app, client } = createHarness({
+      runtime: notesRuntime,
+      computers: servedAs("cloud", computers),
+    });
+    /** An owner with a cloud bot whose computer runs, and the machine it is on. */
+    const owner = async (owned: AppClient) => {
+      await signIn(owned);
+      const { bot } = await owned.bots.create({ name: "Scout", computerType: "cloud" });
+      await untilComputer(owned, bot.id, "running");
+      const machineId = sharedMachineId((await owned.auth.me()).userId, "cloud");
+      return { client: owned, bot, machineId, machine: computers.inspect(machineId) };
+    };
+    const mine = await owner(client);
+    const theirs = await owner(connect(app).client);
+
+    expect(mine.machineId).not.toBe(theirs.machineId);
+    for (const { bot, machine } of [mine, theirs]) {
+      expect(machine.boots).toHaveLength(1);
+      expect([...machine.screens.keys()]).toEqual([bot.id]);
+    }
+    expect(await reply(mine.client, mine.bot.id, "Write.")).toBe("Wrote.");
+    expect(await reply(theirs.client, theirs.bot.id, "Read.")).toBe("Missing.");
+    expect(theirs.machine.files.size).toBe(0);
+  });
+});
+
+describe("computer idle stop", () => {
+  const IDLE_MS = 30 * 60_000;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A harness whose sweep timer and clock the test drives; serves one type's slot. */
+  function idleHarness(options: {
+    computerIdleMs: number;
+    runtime?: AgentRuntime;
+    type?: BotComputerType;
+  }) {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const clock = { ms: Date.parse("2026-01-01T00:00:00.000Z") };
+    const computers = createFakeComputerProvider();
+    const harness = createHarness({
+      computers: servedAs(options.type ?? "confidential", computers),
+      now: () => new Date(clock.ms),
+      computerIdleMs: options.computerIdleMs,
+      ...(options.runtime ? { runtime: options.runtime } : {}),
+    });
+    const sweep = async () => {
+      vi.advanceTimersByTime(IDLE_SWEEP_MS);
+      await sleep(5);
+    };
+    return { ...harness, computers, clock, sweep };
+  }
+
+  it("stops a computer nobody uses, never while its owner holds it", async () => {
+    const { app, client, jar, repos, computers, clock, sweep } = idleHarness({
+      computerIdleMs: IDLE_MS,
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+
+    // Opening a stream and closing it each count as use.
+    clock.ms += IDLE_MS - 1;
+    const stream = await app.request(`/computers/${bot.id}/stream`, {
+      headers: { cookie: jar.cookie ?? "" },
+    });
+    clock.ms += IDLE_MS - 1;
+    await sweep();
+    expect(computers.inspect(bot.id).state).toBe("running");
+    await stream.body?.cancel();
+    clock.ms += IDLE_MS - 1;
+    await sweep();
+    expect(computers.inspect(bot.id).state).toBe("running");
+
+    // So is an owner holding the desktop.
+    await client.computer.takeOver({ botId: bot.id });
+    clock.ms += IDLE_MS;
+    await sweep();
+    expect(computers.inspect(bot.id).state).toBe("running");
+
+    await client.computer.returnControl({ botId: bot.id });
+    await sweep();
+    expect(computers.inspect(bot.id).state).toBe("off");
+    expect((await computerStatuses(repos, bot.id)).at(-1)).toEqual({ state: "off" });
+    expect((await client.computer.status({ botId: bot.id })).status).toEqual({ state: "off" });
+  });
+
+  it("stops a computer whose open screen nobody acts on", async () => {
+    const { app, client, jar, computers, clock, sweep } = idleHarness({ computerIdleMs: IDLE_MS });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+
+    // A panel left visible and unattended must not keep the computer billed.
+    const stream = await app.request(`/computers/${bot.id}/stream`, {
+      headers: { cookie: jar.cookie ?? "" },
+    });
+    clock.ms += IDLE_MS;
+    await sweep();
+    expect(computers.inspect(bot.id).state).toBe("off");
+    await stream.body?.cancel();
+  });
+
+  it("stops a computer an earlier process left running", async () => {
+    const repos = createMemoryRepos();
+    const computers = createFakeComputerProvider();
+    const before = createHarness({
+      repos,
+      computers: confidentialOnly(computers),
+      computerIdleMs: 0,
+    });
+    await signIn(before.client);
+    const { bot } = await before.client.bots.create({ name: "Scout" });
+    await untilComputer(before.client, bot.id, "running");
+
+    // A restarted process adopts the running computer with a fresh window.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const clock = { ms: Date.parse("2026-01-01T00:00:00.000Z") };
+    createHarness({
+      repos,
+      computers: confidentialOnly(computers),
+      now: () => new Date(clock.ms),
+      computerIdleMs: IDLE_MS,
+    });
+    await sleep(5);
+    clock.ms += IDLE_MS - 1;
+    vi.advanceTimersByTime(IDLE_SWEEP_MS);
+    await sleep(5);
+    expect(computers.inspect(bot.id).state).toBe("running");
+    clock.ms += 1;
+    vi.advanceTimersByTime(IDLE_SWEEP_MS);
+    await sleep(5);
+    expect(computers.inspect(bot.id).state).toBe("off");
+  });
+
+  it("never stops a computer while its bot works", async () => {
+    const working = gate();
+    const done = gate();
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run({ executeTool }) {
+        await executeTool("shell", { command: "echo ready" });
+        working.open();
+        await done.opened;
+        yield { type: "done", text: "Done." };
+      },
+    };
+    const { client, computers, clock, sweep } = idleHarness({ computerIdleMs: IDLE_MS, runtime });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await client.chat.send({ botId: bot.id, text: "Work a while.", clientNonce: "nonce-1" });
+    await working.opened;
+
+    clock.ms += IDLE_MS * 2;
+    await sweep();
+    expect(computers.inspect(bot.id).state).toBe("running");
+
+    done.open();
+    await consumeRun(client, bot.id);
+    clock.ms += IDLE_MS;
+    await sweep();
+    expect(computers.inspect(bot.id).state).toBe("off");
+  });
+
+  it("keeps a shared machine up while its owner holds any bot's screen", async () => {
+    const { client, repos, computers, clock, sweep } = idleHarness({
+      computerIdleMs: IDLE_MS,
+      type: "cloud",
+    });
+    await signIn(client);
+    const machineId = sharedMachineId((await client.auth.me()).userId, "cloud");
+    const { bot: scout } = await client.bots.create({ name: "Scout", computerType: "cloud" });
+    const { bot: lens } = await client.bots.create({ name: "Lens", computerType: "cloud" });
+    await untilComputer(client, scout.id, "running");
+    await untilComputer(client, lens.id, "running");
+
+    // Holding Lens's screen keeps up the machine Scout shares, too.
+    await client.computer.takeOver({ botId: lens.id });
+    clock.ms += IDLE_MS;
+    await sweep();
+    expect(computers.inspect(machineId).state).toBe("running");
+
+    await client.computer.returnControl({ botId: lens.id });
+    await sweep();
+    expect(computers.inspect(machineId).state).toBe("off");
+    // Every bot on the machine hears it stop.
+    for (const bot of [scout, lens]) {
+      expect((await computerStatuses(repos, bot.id)).at(-1)).toEqual({ state: "off" });
+    }
+  });
+
+  it("stops a shared machine an earlier process left running, telling each of its bots", async () => {
+    const repos = createMemoryRepos();
+    const computers = createFakeComputerProvider();
+    const before = createHarness({
+      repos,
+      computers: servedAs("container", computers),
+      computerIdleMs: 0,
+    });
+    await signIn(before.client);
+    const machineId = sharedMachineId((await before.client.auth.me()).userId, "container");
+    const bots = [];
+    for (const name of ["Scout", "Lens"]) {
+      const { bot } = await before.client.bots.create({ name, computerType: "container" });
+      await untilComputer(before.client, bot.id, "running");
+      bots.push(bot);
+    }
+
+    // A restarted process adopts the running machine once, for every bot on it.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const clock = { ms: Date.parse("2026-01-01T00:00:00.000Z") };
+    createHarness({
+      repos,
+      computers: servedAs("container", computers),
+      now: () => new Date(clock.ms),
+      computerIdleMs: IDLE_MS,
+    });
+    await sleep(5);
+    clock.ms += IDLE_MS;
+    vi.advanceTimersByTime(IDLE_SWEEP_MS);
+    await sleep(5);
+    expect(computers.inspect(machineId)).toMatchObject({ state: "off", boots: [{}] });
+    for (const bot of bots) {
+      expect((await computerStatuses(repos, bot.id)).at(-1)).toEqual({ state: "off" });
+    }
+  });
+
+  it("never stops a computer when the idle stop is off", async () => {
+    const { client, computers, clock, sweep } = idleHarness({ computerIdleMs: 0 });
+    expect(vi.getTimerCount()).toBe(0);
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+
+    clock.ms += IDLE_MS * 100;
+    await sweep();
+    expect(computers.inspect(bot.id).state).toBe("running");
+  });
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** A harness whose clock the test moves by hand. */
+function clockedHarness(options: Parameters<typeof createHarness>[0] = {}) {
+  const clock = { ms: Date.parse("2026-03-01T00:00:00.000Z") };
+  const harness = createHarness({ ...options, now: () => new Date(clock.ms) });
+  return { ...harness, clock };
+}
+
+/** The wire error a rejected call carries, for matching. */
+async function failure(call: Promise<unknown>): Promise<unknown> {
+  return call.then(
+    () => {
+      throw new Error("expected the call to fail");
+    },
+    (error: unknown) => error,
+  );
+}
+
+function subscriptionRequired(reason: string) {
+  return { code: "SUBSCRIPTION_REQUIRED", status: 402, defined: true, data: { reason } };
+}
+
+function limitReached(limit: string) {
+  return { code: "LIMIT_REACHED", status: 409, defined: true, data: { limit } };
+}
+
+describe("sessions", () => {
+  it("revokes the presented session when onboarding and when logging in", async () => {
+    const { app, client, jar } = createHarness();
+    const { accountNumber } = await client.auth.onboard();
+    const first = jar.cookie ?? "";
+
+    await client.auth.onboard();
+    const second = jar.cookie ?? "";
+    expect(second).not.toBe(first);
+    const me = (cookie: string) =>
+      app.request("/rpc/auth/me", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+      });
+    expect((await me(first)).status).toBe(401);
+    expect((await me(second)).status).toBe(200);
+
+    await client.auth.login({ accountNumber });
+    expect(jar.cookie).not.toBe(second);
+    expect((await me(second)).status).toBe(401);
+    expect((await me(jar.cookie ?? "")).status).toBe(200);
+  });
+
+  it("re-sets the cookie when a session renews, at most once a day", async () => {
+    const { client, jar, clock } = clockedHarness();
+    await client.auth.onboard();
+    const issued = jar.lastSetCookie;
+    const token = jar.cookie;
+
+    clock.ms += DAY_MS;
+    jar.lastSetCookie = null;
+    await client.auth.me();
+    expect(jar.lastSetCookie).toBeNull();
+
+    clock.ms += 1;
+    await client.auth.me();
+    expect(jar.lastSetCookie).not.toBe(issued);
+    expect(jar.lastSetCookie).toContain("Max-Age=2592000");
+    expect(jar.lastSetCookie).toContain(
+      `Expires=${new Date(clock.ms + 30 * DAY_MS).toUTCString()}`,
+    );
+    // Same session, slid forward.
+    expect(jar.cookie).toBe(token);
+
+    jar.lastSetCookie = null;
+    clock.ms += 60_000;
+    await client.auth.me();
+    expect(jar.lastSetCookie).toBeNull();
+
+    // Kept in use, a session outlives its first 30 days.
+    for (let day = 0; day < 40; day += 1) {
+      clock.ms += DAY_MS;
+      await client.auth.me();
+    }
+    expect(jar.cookie).toBe(token);
+  });
+
+  it("leaves renewal to calls that can re-set the cookie while a stream stays open", async () => {
+    const { client, jar, clock, repos } = clockedHarness({ sessionRecheckMs: 5 });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout", computerType: "cloud" });
+    const stored = async () =>
+      (await repos.sessions.findByTokenHash(hashSessionToken(sessionTokenFrom(jar))))?.expiresAt;
+    const issued = await stored();
+    const controller = new AbortController();
+    const stream = await client.chat.subscribe(
+      { botId: bot.id, cursor: 0 },
+      { signal: controller.signal },
+    );
+    const drained = (async () => {
+      for await (const _event of stream) {
+        // Keep the stream open while its session is re-checked.
+      }
+    })().catch(() => {});
+    try {
+      clock.ms += DAY_MS + 1;
+      await sleep(40);
+      // The stream's re-checks saw renewal due but left it alone.
+      expect(await stored()).toEqual(issued);
+
+      jar.lastSetCookie = null;
+      await client.auth.me();
+      expect(jar.lastSetCookie).toContain(
+        `Expires=${new Date(clock.ms + 30 * DAY_MS).toUTCString()}`,
+      );
+    } finally {
+      controller.abort();
+      await drained;
+    }
+  });
+
+  it("clears a cookie whose session is unknown or expired", async () => {
+    const { client, jar, clock } = clockedHarness();
+    jar.cookie = `${SESSION_COOKIE_NAME}=bogus`;
+    await expect(client.auth.me()).rejects.toMatchObject({ code: "UNAUTHORIZED", status: 401 });
+    expect(jar.lastSetCookie).toContain("Max-Age=0");
+    expect(jar.cookie).toBeNull();
+
+    await client.auth.onboard();
+    clock.ms += 31 * DAY_MS;
+    await expect(client.bots.list()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(jar.lastSetCookie).toContain("Max-Age=0");
+    expect(jar.cookie).toBeNull();
+
+    // No cookie presented: nothing to clear.
+    jar.lastSetCookie = null;
+    await expect(client.auth.me()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(jar.lastSetCookie).toBeNull();
+  });
+
+  it("ends an open event stream once its session is gone", async () => {
+    const { client } = createHarness({ sessionRecheckMs: 5 });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const stream = await client.chat.subscribe({ botId: bot.id, cursor: 0 });
+    const drained = (async () => {
+      for await (const _event of stream) {
+        // Keep reading until the server ends the stream.
+      }
+    })();
+    await client.auth.logout();
+    await expect(drained).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  });
+
+  it("closes an open screen once its session is gone", async () => {
+    const computers = createFakeComputerProvider();
+    const { app, client, jar } = createHarness({
+      computers: confidentialOnly(computers),
+      sessionRecheckMs: 5,
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+    const live = await app.request(`/computers/${bot.id}/stream`, {
+      headers: { cookie: jar.cookie ?? "" },
+    });
+    expect(live.status).toBe(200);
+    const reader = live.body?.getReader();
+    if (!reader) throw new Error("expected a body");
+    expect((await reader.read()).done).toBe(false);
+
+    await client.auth.logout();
+    // Frames may still be in flight; the stream then ends on its own.
+    let done = false;
+    while (!done) done = (await reader.read()).done;
+    expect(done).toBe(true);
+  });
+});
+
+describe("accounts, teams and plans", () => {
+  it("confirms the backup", async () => {
+    const { client } = createHarness();
+    await client.auth.onboard();
+    expect((await client.auth.me()).backupConfirmed).toBe(false);
+    expect(await client.auth.confirmBackup()).toEqual({ ok: true });
+    expect((await client.auth.me()).backupConfirmed).toBe(true);
+    await expect(connect(createHarness().app).client.auth.confirmBackup()).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+  });
+
+  it("creates one team per account", async () => {
+    const { client, clock } = clockedHarness();
+    await client.auth.onboard();
+    const { team } = await client.teams.create({ name: "  Paper Lantern  " });
+    expect(team).toEqual({
+      id: expect.any(String),
+      name: "Paper Lantern",
+      createdAt: new Date(clock.ms).toISOString(),
+    });
+    expect(team).not.toHaveProperty("ownerId");
+    expect((await client.auth.me()).team).toEqual(team);
+
+    await expect(client.teams.create({ name: "Blind Spot" })).rejects.toMatchObject({
+      code: "CONFLICT",
+      status: 409,
+    });
+    await expect(client.teams.create({ name: "   " })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    expect((await client.auth.me()).team).toEqual(team);
+  });
+
+  it("subscribes a team, extends the same plan and replaces on a change", async () => {
+    const { client, clock } = clockedHarness();
+    const { accountNumber } = await client.auth.onboard();
+    await expect(
+      client.billing.subscribe({ planId: "classified", term: "month" }),
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED", status: 412 });
+    await client.teams.create({ name: "Night Shift" });
+
+    const start = clock.ms;
+    expect(await client.billing.subscribe({ planId: "classified", term: "month" })).toEqual({
+      subscription: {
+        planId: "classified",
+        term: "month",
+        status: "active",
+        currentPeriodEnd: new Date(start + 30 * DAY_MS).toISOString(),
+      },
+      checkout: { status: "complete" },
+    });
+
+    clock.ms += DAY_MS;
+    const extended = await client.billing.subscribe({ planId: "classified", term: "year" });
+    expect(extended.subscription).toMatchObject({
+      term: "year",
+      currentPeriodEnd: new Date(start + (30 + 365) * DAY_MS).toISOString(),
+    });
+
+    const changed = await client.billing.subscribe({ planId: "restricted", term: "month" });
+    expect(changed.subscription).toMatchObject({
+      planId: "restricted",
+      currentPeriodEnd: new Date(clock.ms + 30 * DAY_MS).toISOString(),
+    });
+    expect((await client.auth.me()).subscription).toEqual(changed.subscription);
+
+    clock.ms += 30 * DAY_MS;
+    // The session lapsed too; signing in again shows the plan ran out.
+    await client.auth.login({ accountNumber });
+    expect((await client.auth.me()).subscription).toMatchObject({ status: "expired" });
+  });
+
+  it("hands a hosted checkout back without changing the subscription", async () => {
+    const billing: BillingProvider = {
+      id: "hosted",
+      async checkout() {
+        return { status: "redirect", url: "https://pay.example.test/checkout/abc" };
+      },
+    };
+    const { client } = createHarness({ billing });
+    await client.auth.onboard();
+    await client.teams.create({ name: "Night Shift" });
+    expect(await client.billing.subscribe({ planId: "top_secret", term: "year" })).toEqual({
+      subscription: null,
+      checkout: { status: "redirect", url: "https://pay.example.test/checkout/abc" },
+    });
+    expect((await client.auth.me()).subscription).toBeNull();
+  });
+
+  it("answers gated actions with typed 402s and reads stay open", async () => {
+    const computers = createFakeComputerProvider();
+    const { client, clock } = clockedHarness({ computers: confidentialOnly(computers) });
+    const { accountNumber } = await client.auth.onboard();
+    expect(await failure(client.bots.create({ name: "Scout" }))).toMatchObject(
+      subscriptionRequired("no_team"),
+    );
+    await client.teams.create({ name: "Night Shift" });
+    expect(await failure(client.bots.create({ name: "Scout" }))).toMatchObject(
+      subscriptionRequired("no_subscription"),
+    );
+    expect(await client.bots.list()).toEqual({ bots: [] });
+
+    await client.billing.subscribe({ planId: "top_secret", term: "month" });
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+
+    clock.ms += 30 * DAY_MS;
+    await client.auth.login({ accountNumber });
+    const send = { botId: bot.id, text: "Hello there.", clientNonce: "nonce-1" };
+    expect(await failure(client.chat.send(send))).toMatchObject(subscriptionRequired("expired"));
+    expect(await failure(client.computer.start({ botId: bot.id }))).toMatchObject(
+      subscriptionRequired("expired"),
+    );
+    expect(await failure(client.computer.start({ botId: bot.id, surface: "local" }))).toMatchObject(
+      subscriptionRequired("expired"),
+    );
+    expect(await failure(client.bots.create({ name: "Lens" }))).toMatchObject(
+      subscriptionRequired("expired"),
+    );
+    // Nothing was written, and reads stay open.
+    expect((await client.chat.get({ botId: bot.id })).messages).toEqual([]);
+    expect(await client.bots.list()).toMatchObject({ bots: [{ id: bot.id }] });
+    expect((await client.computer.status({ botId: bot.id })).status.state).toBe("running");
+  });
+
+  it("gates the owner's own machine like the bot's computer", async () => {
+    const { app, client } = createHarness({ localComputers: createFakeHostComputerProvider() });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await client.computer.allowLocal({ botId: bot.id, deviceId: "device-1" });
+    expect(await client.computer.start({ botId: bot.id, surface: "local" })).toEqual({
+      status: { state: "running" },
+    });
+
+    const other = connect(app);
+    await other.client.auth.onboard();
+    // Someone else's bot stays indistinguishable from a missing one, plan or not.
+    await expect(
+      other.client.computer.start({ botId: bot.id, surface: "local" }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("enforces the plan's bot limit and computer types", async () => {
+    const { client } = createHarness();
+    await signIn(client, "restricted");
+    expect(await failure(client.bots.create({ name: "Scout" }))).toMatchObject(
+      subscriptionRequired("computer_type"),
+    );
+    const { bot } = await client.bots.create({ name: "Scout", computerType: "cloud" });
+    expect(bot.computerType).toBe("cloud");
+    expect(
+      await failure(client.bots.create({ name: "Lens", computerType: "cloud" })),
+    ).toMatchObject(subscriptionRequired("bot_limit"));
+    expect((await client.bots.list()).bots).toHaveLength(1);
+  });
+});
+
+describe("bot limit under concurrency", () => {
+  it("holds the plan's bot limit when creates race", async () => {
+    const { client } = createHarness();
+    await signIn(client, "restricted");
+    const results = await Promise.allSettled(
+      Array.from({ length: 5 }, (_, index) =>
+        client.bots.create({ name: `Scout ${index}`, computerType: "cloud" }),
+      ),
+    );
+    const refused = results.filter((result) => result.status === "rejected");
+    expect(refused).toHaveLength(4);
+    for (const result of refused) {
+      expect(result.reason).toMatchObject(subscriptionRequired("bot_limit"));
+    }
+    expect((await client.bots.list()).bots).toHaveLength(1);
+  });
+});
+
+/** Every day at 09:00 UTC. */
+const DAILY = { days: [...SCHEDULE_DAYS], time: "09:00", timeZone: "UTC" };
+
+describe("schedules", () => {
+  it("creates, lists, edits and deletes a bot's schedules", async () => {
+    // The clock starts on Sunday 2026-03-01 at midnight UTC.
+    const { client, clock } = clockedHarness();
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const { schedule } = await client.schedules.create({
+      botId: bot.id,
+      instruction: "  Summarize the fictional island news.  ",
+      days: ["fri", "mon", "wed"],
+      time: "07:30",
+      timeZone: "europe/london",
+    });
+    // Trimmed, in week order, in the zone's own spelling, and due Monday at
+    // 07:30 GMT. The bot id never goes on the wire.
+    expect(schedule).toEqual({
+      id: expect.any(String),
+      instruction: "Summarize the fictional island news.",
+      days: ["mon", "wed", "fri"],
+      time: "07:30",
+      timeZone: "Europe/London",
+      enabled: true,
+      nextRunAt: "2026-03-02T07:30:00.000Z",
+      lastRunAt: null,
+      lastOutcome: null,
+      useComputer: true,
+      freshStart: false,
+      effort: "medium",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+    });
+    expect(await client.schedules.list({ botId: bot.id })).toEqual({ schedules: [schedule] });
+
+    const target = { botId: bot.id, scheduleId: schedule.id };
+    // Rewording keeps the occurrence; switching off clears it.
+    clock.ms += 60_000;
+    const reworded = await client.schedules.update({
+      ...target,
+      instruction: "Summarize the fictional harbour news.",
+    });
+    expect(reworded.schedule).toEqual({
+      ...schedule,
+      instruction: "Summarize the fictional harbour news.",
+      updatedAt: "2026-03-01T00:01:00.000Z",
+    });
+    // Run options change only as given, and keep the occurrence too.
+    const tuned = await client.schedules.update({ ...target, useComputer: false, effort: "high" });
+    expect(tuned.schedule).toEqual({ ...reworded.schedule, useComputer: false, effort: "high" });
+    const fresh = await client.schedules.update({ ...target, freshStart: true });
+    expect(fresh.schedule).toEqual({ ...tuned.schedule, freshStart: true });
+    expect(await client.schedules.list({ botId: bot.id })).toEqual({
+      schedules: [fresh.schedule],
+    });
+    expect((await client.schedules.update({ ...target, enabled: false })).schedule).toMatchObject({
+      enabled: false,
+      nextRunAt: null,
+    });
+    // Back on, the next occurrence counts from now: Monday's has passed.
+    clock.ms = Date.parse("2026-03-02T08:00:00.000Z");
+    expect((await client.schedules.update({ ...target, enabled: true })).schedule).toMatchObject({
+      enabled: true,
+      nextRunAt: "2026-03-04T07:30:00.000Z",
+    });
+    // Saturday 18:00 in New York, still on standard time there.
+    expect(
+      (
+        await client.schedules.update({
+          ...target,
+          days: ["sun", "sat"],
+          time: "18:00",
+          timeZone: "America/New_York",
+        })
+      ).schedule,
+    ).toMatchObject({
+      days: ["sat", "sun"],
+      time: "18:00",
+      timeZone: "America/New_York",
+      nextRunAt: "2026-03-07T23:00:00.000Z",
+    });
+
+    expect(await client.schedules.delete(target)).toEqual({ ok: true });
+    expect(await client.schedules.list({ botId: bot.id })).toEqual({ schedules: [] });
+    // Deleting again is a no-op; editing what is gone is not.
+    expect(await client.schedules.delete(target)).toEqual({ ok: true });
+    await expect(client.schedules.update({ ...target, enabled: false })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      status: 404,
+    });
+  });
+
+  it("rejects malformed schedules without storing them", async () => {
+    const { client } = createHarness();
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const valid = { botId: bot.id, instruction: "Water the fictional garden.", ...DAILY };
+    const malformed = [
+      { ...valid, instruction: "   " },
+      { ...valid, instruction: "a".repeat(4001) },
+      { ...valid, days: [] },
+      { ...valid, days: ["mon" as const, "mon" as const] },
+      { ...valid, time: "9:00" },
+      { ...valid, time: "24:00" },
+      { ...valid, timeZone: "Mars/Olympus_Mons" },
+      { ...valid, timeZone: "" },
+    ];
+    for (const input of malformed) {
+      await expect(client.schedules.create(input)).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        status: 400,
+      });
+    }
+    await expect(
+      // @ts-expect-error Exercise runtime validation of an unknown day.
+      client.schedules.create({ ...valid, days: ["funday"] }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", status: 400 });
+    await expect(
+      // @ts-expect-error Exercise runtime validation of an unknown effort.
+      client.schedules.create({ ...valid, effort: "extreme" }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", status: 400 });
+    expect(await client.schedules.list({ botId: bot.id })).toEqual({ schedules: [] });
+
+    const { schedule } = await client.schedules.create(valid);
+    await expect(
+      client.schedules.update({ botId: bot.id, scheduleId: schedule.id, time: "12:60" }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", status: 400 });
+    await expect(
+      // @ts-expect-error Exercise runtime validation of a non-boolean switch.
+      client.schedules.update({ botId: bot.id, scheduleId: schedule.id, useComputer: "no" }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", status: 400 });
+    expect((await client.schedules.list({ botId: bot.id })).schedules).toEqual([schedule]);
+  });
+
+  it("round-trips each schedule's run options from creation", async () => {
+    const { client } = createHarness();
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const { schedule } = await client.schedules.create({
+      botId: bot.id,
+      instruction: "Tidy the fictional notes.",
+      ...DAILY,
+      useComputer: false,
+      freshStart: true,
+      effort: "low",
+    });
+    expect(schedule).toMatchObject({ useComputer: false, freshStart: true, effort: "low" });
+    expect((await client.schedules.list({ botId: bot.id })).schedules).toEqual([schedule]);
+  });
+
+  it("holds each bot to its schedule limit, even when creates race", async () => {
+    const { client } = createHarness();
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const create = (botId: string) =>
+      client.schedules.create({ botId, instruction: "Water the fictional garden.", ...DAILY });
+    const results = await Promise.allSettled(
+      Array.from({ length: SCHEDULES_PER_BOT_MAX + 2 }, () => create(bot.id)),
+    );
+    const refused = results.filter((result) => result.status === "rejected");
+    expect(refused).toHaveLength(2);
+    for (const result of refused) expect(result.reason).toMatchObject(limitReached("schedules"));
+    expect((await client.schedules.list({ botId: bot.id })).schedules).toHaveLength(
+      SCHEDULES_PER_BOT_MAX,
+    );
+
+    // The limit is per bot.
+    const { bot: other } = await client.bots.create({ name: "Lens" });
+    expect((await create(other.id)).schedule.enabled).toBe(true);
+  });
+
+  it("gates schedules for every computer type while keeping pause and deletion available", async () => {
+    const { client, clock } = clockedHarness();
+    const { accountNumber } = await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const { bot: free } = await client.bots.create({ name: "Lens", computerType: "container" });
+    const { schedule } = await client.schedules.create({
+      botId: bot.id,
+      instruction: "Water the fictional garden.",
+      ...DAILY,
+    });
+
+    clock.ms += 30 * DAY_MS;
+    await client.auth.login({ accountNumber });
+    const target = { botId: bot.id, scheduleId: schedule.id };
+    expect(
+      await failure(client.schedules.create({ botId: bot.id, instruction: "Rake.", ...DAILY })),
+    ).toMatchObject(subscriptionRequired("expired"));
+    // Turning one off, or editing one that is off, needs no plan; turning it on does.
+    expect((await client.schedules.update({ ...target, enabled: false })).schedule.enabled).toBe(
+      false,
+    );
+    expect(
+      (await client.schedules.update({ ...target, instruction: "Rake the leaves." })).schedule,
+    ).toMatchObject({ instruction: "Rake the leaves.", enabled: false });
+    expect(await failure(client.schedules.update({ ...target, enabled: true }))).toMatchObject(
+      subscriptionRequired("expired"),
+    );
+    // Reads and deletes stay open.
+    expect((await client.schedules.list({ botId: bot.id })).schedules).toHaveLength(1);
+    expect(await client.schedules.delete(target)).toEqual({ ok: true });
+
+    expect(
+      await failure(client.schedules.create({ botId: free.id, instruction: "Water.", ...DAILY })),
+    ).toMatchObject(subscriptionRequired("expired"));
+    expect((await client.schedules.list({ botId: free.id })).schedules).toEqual([]);
+  });
+});
+
+describe("spaces and pages", () => {
+  it("opens workspace documents without a bot or subscription after team setup", async () => {
+    const { client } = createHarness();
+    await client.auth.onboard();
+    await expect(client.spaces.list({})).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await expect(client.pages.all({})).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await client.teams.create({ name: "Example workspace" });
+    expect((await client.auth.me()).subscription).toBeNull();
+    expect(await client.bots.list()).toEqual({ bots: [] });
+    const { space } = await client.spaces.create({ name: "First notes" });
+    const { page } = await client.pages.create({ spaceId: space.id, title: "Start here" });
+    expect((await client.pages.all({})).pages.map((row) => row.id)).toEqual([page.id]);
+    expect(await client.bots.list()).toEqual({ bots: [] });
+  });
+
+  it("keeps workspace spaces and nested pages without requiring a bot", async () => {
+    const { client, clock } = clockedHarness();
+    await signIn(client);
+    expect(await client.spaces.list({})).toEqual({ spaces: [] });
+
+    const { space } = await client.spaces.create({ name: "  Field notes  " });
+    expect(space).toEqual({
+      id: expect.any(String),
+      name: "Field notes",
+      pageCount: 0,
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+    });
+    const target = { spaceId: space.id };
+    const { page: islands } = await client.pages.create({
+      ...target,
+      title: " Islands ",
+      body: "# Islands\n\nFictional ones only.",
+    });
+    expect(islands).toEqual({
+      id: expect.any(String),
+      spaceId: space.id,
+      parentId: null,
+      title: "Islands",
+      body: "# Islands\n\nFictional ones only.",
+      position: 0,
+      revision: 1,
+      updatedBy: "owner",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+    });
+    const { page: harbours } = await client.pages.create({
+      ...target,
+      parentId: islands.id,
+      title: "Harbours",
+      body: "- Gull Rock",
+    });
+    const { page: tides } = await client.pages.create({ ...target, title: "Tides" });
+    expect(harbours).toMatchObject({ parentId: islands.id, position: 0 });
+    expect(tides).toMatchObject({ parentId: null, position: 1, body: "" });
+
+    // Listings carry no bodies: root pages first, then each parent's in order.
+    const summary = ({ body: _body, ...rest }: typeof islands) => rest;
+    expect(await client.pages.list(target)).toEqual({
+      pages: [summary(islands), summary(tides), summary(harbours)],
+    });
+    expect(await client.pages.get({ ...target, pageId: harbours.id })).toEqual({
+      page: harbours,
+    });
+    expect((await client.spaces.list({})).spaces).toEqual([{ ...space, pageCount: 3 }]);
+
+    clock.ms += 60_000;
+    expect((await client.spaces.rename({ ...target, name: "Atlas" })).space).toEqual({
+      ...space,
+      name: "Atlas",
+      pageCount: 3,
+      updatedAt: "2026-03-01T00:01:00.000Z",
+    });
+    // A save bumps the revision and keeps whatever it leaves out.
+    expect(
+      await client.pages.update({
+        ...target,
+        pageId: islands.id,
+        revision: 1,
+        body: "# Islands",
+      }),
+    ).toEqual({
+      page: {
+        ...islands,
+        body: "# Islands",
+        revision: 2,
+        updatedAt: "2026-03-01T00:01:00.000Z",
+      },
+    });
+
+    // A page goes with its subpages.
+    expect(await client.pages.delete({ ...target, pageId: islands.id })).toEqual({ ok: true });
+    expect((await client.pages.list(target)).pages.map((page) => page.id)).toEqual([tides.id]);
+    expect(await client.pages.delete({ ...target, pageId: islands.id })).toEqual({ ok: true });
+    await expect(client.pages.get({ ...target, pageId: harbours.id })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      status: 404,
+    });
+
+    // And a space with all of its pages.
+    expect(await client.spaces.delete(target)).toEqual({ ok: true });
+    expect(await client.spaces.list({})).toEqual({ spaces: [] });
+    await expect(client.pages.list(target)).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      status: 404,
+    });
+    await expect(client.pages.get({ ...target, pageId: tides.id })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+  });
+
+  it("lists and searches every page of a workspace across its spaces, without bodies", async () => {
+    const { client, clock } = clockedHarness();
+    await signIn(client);
+    expect(await client.pages.all({})).toEqual({ pages: [] });
+    const { space: notes } = await client.spaces.create({ name: "Notes" });
+    const { space: atlas } = await client.spaces.create({ name: "Atlas" });
+    const { page: tides } = await client.pages.create({
+      spaceId: notes.id,
+      title: "Tides",
+      body: "High water near Gull Rock.",
+    });
+    clock.ms += 60_000;
+    const { page: rock } = await client.pages.create({
+      spaceId: atlas.id,
+      title: "Gull Rock",
+    });
+    clock.ms += 60_000;
+    const { page: harbours } = await client.pages.create({
+      spaceId: notes.id,
+      parentId: tides.id,
+      title: "Harbours",
+      body: "Fictional ones only.",
+    });
+    const summary = ({ body: _body, ...rest }: typeof tides) => rest;
+
+    // Most recently edited first, subpages as their own rows, never a body.
+    const all = await client.pages.all({});
+    expect(all).toEqual({ pages: [summary(harbours), summary(rock), summary(tides)] });
+    for (const page of all.pages) expect(page).not.toHaveProperty("body");
+
+    // Titles and bodies, ignoring case; the query is trimmed.
+    const found = await client.pages.search({ query: "  gull ROCK " });
+    expect(found).toEqual({ pages: [summary(rock), summary(tides)] });
+    for (const page of found.pages) expect(page).not.toHaveProperty("body");
+    expect(await client.pages.search({ query: "Lighthouse" })).toEqual({
+      pages: [],
+    });
+    for (const query of ["   ", "a".repeat(201)]) {
+      await expect(client.pages.search({ query })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        status: 400,
+      });
+    }
+
+    // At most PAGE_SEARCH_RESULTS_MAX matches.
+    for (let index = 0; index < PAGE_SEARCH_RESULTS_MAX; index += 1) {
+      await client.pages.create({ spaceId: atlas.id, title: `Gull ${index}` });
+    }
+    expect((await client.pages.search({ query: "gull" })).pages).toHaveLength(
+      PAGE_SEARCH_RESULTS_MAX,
+    );
+    expect((await client.pages.all({})).pages).toHaveLength(PAGE_SEARCH_RESULTS_MAX + 3);
+  });
+
+  it("rejects malformed spaces and pages without storing them", async () => {
+    const { client } = createHarness();
+    await signIn(client);
+    for (const name of ["   ", "a".repeat(49)]) {
+      await expect(client.spaces.create({ name })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        status: 400,
+      });
+    }
+    expect(await client.spaces.list({})).toEqual({ spaces: [] });
+
+    const { space } = await client.spaces.create({ name: "Notes" });
+    const target = { spaceId: space.id };
+    const { page } = await client.pages.create({ ...target, title: "Islands" });
+    const pageTarget = { ...target, pageId: page.id };
+    const malformed = [
+      client.spaces.rename({ ...target, name: "" }),
+      client.pages.create({ ...target, title: "  " }),
+      client.pages.create({ ...target, title: "a".repeat(121) }),
+      client.pages.create({ ...target, title: "Tides", body: "a".repeat(100_001) }),
+      client.pages.update({ ...pageTarget, revision: 0, body: "Edited." }),
+      client.pages.update({ ...pageTarget, revision: 1, title: "" }),
+      client.pages.move({ ...pageTarget, parentId: null, index: -1 }),
+    ];
+    for (const call of malformed) {
+      await expect(call).rejects.toMatchObject({ code: "BAD_REQUEST", status: 400 });
+    }
+    expect((await client.pages.list(target)).pages).toEqual([
+      expect.objectContaining({ id: page.id, title: "Islands", revision: 1 }),
+    ]);
+    expect((await client.spaces.list({})).spaces).toMatchObject([{ name: "Notes", pageCount: 1 }]);
+  });
+
+  it("never lets an owner's stale save overwrite the bot's edit", async () => {
+    const BOT_BODY = "Gull Rock: two blinks, then one.";
+    let pageId = "";
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run({ executeTool }) {
+        yield { type: "tool.called", name: "page_write" };
+        const result = await executeTool("page_write", { pageId, body: BOT_BODY });
+        yield {
+          type: "tool.completed",
+          name: "page_write",
+          outcome: result.isError ? "error" : "ok",
+          durationMs: 1,
+        };
+        yield { type: "done", text: TEST_REPLY };
+      },
+    };
+    const { client, repos } = createHarness({ runtime });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout", computerType: "container" });
+    const { space } = await client.spaces.create({ name: "Notes" });
+    const target = { spaceId: space.id };
+    const { page } = await client.pages.create({
+      ...target,
+      title: "Beacons",
+      body: "Gull Rock blinks.",
+    });
+    pageId = page.id;
+
+    // The owner has the page open at revision 1 while the bot rewrites it.
+    await client.chat.send({ botId: bot.id, text: "Note the beacons.", clientNonce: "nonce-1" });
+    const events = await consumeRun(client, bot.id);
+    expect(events).toContainEqual({
+      type: "space.changed",
+      seq: expect.any(Number),
+      spaceId: space.id,
+    });
+    const stored = JSON.stringify(await repos.events.listSince(bot.id, 0));
+    expect(stored).not.toContain(BOT_BODY);
+    expect(stored).not.toContain("Beacons");
+
+    const pageTarget = { ...target, pageId: page.id };
+    expect(
+      await failure(client.pages.update({ ...pageTarget, revision: 1, body: "Mine." })),
+    ).toMatchObject({ code: "CONFLICT", status: 409 });
+    const { page: theirs } = await client.pages.get(pageTarget);
+    expect(theirs).toMatchObject({ body: BOT_BODY, revision: 2, updatedBy: "bot" });
+
+    // Keeping theirs in view, the owner saves again on the newer revision.
+    expect(
+      (await client.pages.update({ ...pageTarget, revision: theirs.revision, body: "Mine." })).page,
+    ).toMatchObject({ body: "Mine.", revision: 3, updatedBy: "owner" });
+  });
+
+  it("moves pages among siblings and parents, never under themselves", async () => {
+    const { client } = createHarness();
+    await signIn(client);
+    const { space } = await client.spaces.create({ name: "Notes" });
+    const target = { spaceId: space.id };
+    const create = async (title: string, parentId: string | null = null) =>
+      (await client.pages.create({ ...target, title, parentId })).page;
+    const a = await create("A");
+    const b = await create("B");
+    const c = await create("C", a.id);
+    const tree = (pages: { id: string; parentId: string | null; position: number }[]) =>
+      pages.map((page) => [page.id, page.parentId, page.position]);
+
+    for (const parentId of [a.id, c.id]) {
+      expect(
+        await failure(client.pages.move({ ...target, pageId: a.id, parentId, index: 0 })),
+      ).toMatchObject({ code: "BAD_REQUEST", status: 400 });
+    }
+
+    const under = await client.pages.move({ ...target, pageId: b.id, parentId: a.id, index: 0 });
+    expect(tree(under.pages)).toEqual([
+      [a.id, null, 0],
+      [b.id, a.id, 0],
+      [c.id, a.id, 1],
+    ]);
+    // An index past the end means last; a move is not an edit.
+    const out = await client.pages.move({ ...target, pageId: c.id, parentId: null, index: 9 });
+    expect(tree(out.pages)).toEqual([
+      [a.id, null, 0],
+      [c.id, null, 1],
+      [b.id, a.id, 0],
+    ]);
+    expect(out.pages.map((page) => page.revision)).toEqual([1, 1, 1]);
+    expect(await client.pages.list(target)).toEqual(out);
+
+    await expect(
+      client.pages.move({ ...target, pageId: "missing", parentId: null, index: 0 }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
+    await expect(
+      client.pages.move({ ...target, pageId: c.id, parentId: "missing", index: 0 }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
+  });
+
+  it("caps spaces per workspace, pages per space and nesting depth", async () => {
+    const { client } = createHarness();
+    await signIn(client);
+
+    const results = await Promise.allSettled(
+      Array.from({ length: SPACES_PER_WORKSPACE_MAX + 2 }, (_, index) =>
+        client.spaces.create({ name: `Space ${index}` }),
+      ),
+    );
+    const refused = results.filter((result) => result.status === "rejected");
+    expect(refused).toHaveLength(2);
+    for (const result of refused) expect(result.reason).toMatchObject(limitReached("spaces"));
+    const { spaces } = await client.spaces.list({});
+    expect(spaces).toHaveLength(SPACES_PER_WORKSPACE_MAX);
+
+    // Nesting stops at PAGE_DEPTH_MAX, whether by creating or by moving.
+    const deep = { spaceId: spaces[0]?.id ?? "" };
+    let parentId: string | null = null;
+    for (let depth = 1; depth <= PAGE_DEPTH_MAX; depth += 1) {
+      parentId = (await client.pages.create({ ...deep, parentId, title: `Level ${depth}` })).page
+        .id;
+    }
+    expect(
+      await failure(client.pages.create({ ...deep, parentId, title: "Too deep" })),
+    ).toMatchObject(limitReached("depth"));
+    const { page: root } = await client.pages.create({ ...deep, title: "Root" });
+    await client.pages.create({ ...deep, parentId: root.id, title: "Child" });
+    const { pages } = await client.pages.list(deep);
+    const third = pages.find((page) => page.title === `Level ${PAGE_DEPTH_MAX - 1}`);
+    expect(
+      await failure(
+        client.pages.move({ ...deep, pageId: root.id, parentId: third?.id ?? null, index: 0 }),
+      ),
+    ).toMatchObject(limitReached("depth"));
+
+    const full = { spaceId: spaces[1]?.id ?? "" };
+    for (let index = 0; index < PAGES_PER_SPACE_MAX; index += 1) {
+      await client.pages.create({ ...full, title: `Page ${index}` });
+    }
+    expect(await failure(client.pages.create({ ...full, title: "One more" }))).toMatchObject(
+      limitReached("pages"),
+    );
+    expect((await client.spaces.list({})).spaces[1]?.pageCount).toBe(PAGES_PER_SPACE_MAX);
+  });
+});
+
+describe("schedule and workspace ownership", () => {
+  it("keeps schedules bot-specific and documents within the owner's workspace, even after joining a team", async () => {
+    const { app, client } = createHarness();
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const { bot: sibling } = await client.bots.create({ name: "Lens" });
+    const { schedule } = await client.schedules.create({
+      botId: bot.id,
+      instruction: "Water the fictional garden.",
+      ...DAILY,
+    });
+    const { space } = await client.spaces.create({ name: "Notes" });
+    const { page } = await client.pages.create({
+      spaceId: space.id,
+      title: "Islands",
+      body: "Private workspace notes.",
+    });
+    const target = { spaceId: space.id, pageId: page.id };
+    const calls = (caller: AppClient) => ({
+      lookups: [
+        () => caller.spaces.rename({ spaceId: space.id, name: "Mine" }),
+        () => caller.pages.list({ spaceId: space.id }),
+        () => caller.pages.get(target),
+        () => caller.pages.create({ spaceId: space.id, title: "Mine" }),
+        () => caller.pages.update({ ...target, revision: 1, body: "Mine." }),
+        () => caller.pages.move({ ...target, parentId: null, index: 0 }),
+      ],
+      deletes: [
+        () => caller.spaces.delete({ spaceId: space.id }),
+        () => caller.pages.delete(target),
+      ],
+      workspace: [
+        () => caller.spaces.list({}),
+        () => caller.spaces.create({ name: "Mine" }),
+        () => caller.pages.all({}),
+        () => caller.pages.search({ query: "Islands" }),
+      ],
+    });
+    const other = connect(app);
+    await signIn(other.client);
+    const teamId = (await client.auth.me()).team!.id;
+    const { token } = await client.teams.createInvite({ teamId });
+    await other.client.teams.join({ token });
+    for (const call of calls(other.client).lookups)
+      await expect(call()).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
+    for (const call of calls(other.client).deletes) expect(await call()).toEqual({ ok: true });
+    expect(await other.client.spaces.list({})).toEqual({ spaces: [] });
+    expect(await other.client.pages.all({})).toEqual({ pages: [] });
+    expect(await other.client.pages.search({ query: "Islands" })).toEqual({ pages: [] });
+    await other.client.spaces.create({ name: "Other workspace" });
+    await expect(other.client.schedules.list({ botId: bot.id })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+
+    const anonymous = connect(app);
+    const protectedCalls = calls(anonymous.client);
+    for (const call of [
+      ...protectedCalls.lookups,
+      ...protectedCalls.deletes,
+      ...protectedCalls.workspace,
+    ])
+      await expect(call()).rejects.toMatchObject({ code: "UNAUTHORIZED", status: 401 });
+
+    // Changing the selected bot cannot change the workspace library; schedules remain per bot.
+    await expect(
+      client.schedules.update({ botId: sibling.id, scheduleId: schedule.id, enabled: false }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await client.schedules.delete({ botId: sibling.id, scheduleId: schedule.id })).toEqual({
+      ok: true,
+    });
+    expect((await client.pages.all({})).pages.map((row) => row.id)).toEqual([page.id]);
+    expect((await client.pages.search({ query: "Islands" })).pages.map((row) => row.id)).toEqual([
+      page.id,
+    ]);
+    const { space: elsewhere } = await client.spaces.create({ name: "Elsewhere" });
+    await expect(
+      client.pages.get({ spaceId: elsewhere.id, pageId: page.id }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect((await client.schedules.list({ botId: bot.id })).schedules).toEqual([schedule]);
+    expect((await client.spaces.list({})).spaces).toMatchObject([
+      { id: space.id, name: "Notes", pageCount: 1 },
+      { id: elsewhere.id },
+    ]);
+    expect(await client.pages.get(target)).toEqual({ page });
+  });
+});
+
+/** A library skill, which every test here expects to exist. */
+function librarySkill(id: string) {
+  const skill = findSkill(id);
+  if (!skill) throw new Error(`no skill ${id}`);
+  return skill;
+}
+
+/**
+ * Records each run's request and, when the bot is offered skill_read, reads
+ * the researcher playbook first.
+ */
+function skillReadingRuntime(requests: AgentRunRequest[], results: AgentToolResult[]) {
+  const runtime: AgentRuntime = {
+    inference: "standard",
+    async *run(request) {
+      requests.push(request);
+      if (request.tools.some((tool) => tool.name === "skill_read")) {
+        yield { type: "tool.called", name: "skill_read" };
+        const result = await request.executeTool("skill_read", { skillId: "researcher" });
+        results.push(result);
+        yield {
+          type: "tool.completed",
+          name: "skill_read",
+          outcome: result.isError ? "error" : "ok",
+          durationMs: 1,
+        };
+      }
+      yield { type: "done", text: TEST_REPLY };
+    },
+  };
+  return runtime;
+}
+
+describe("skills", () => {
+  it("adds a library skill with its starter kit, then turns it off and removes it", async () => {
+    const { client, clock } = clockedHarness();
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    expect(await client.skills.list({ botId: bot.id })).toEqual({ skills: [] });
+    const chief = librarySkill("chief_of_staff");
+    const input = {
+      botId: bot.id,
+      skillId: "chief_of_staff" as const,
+      starter: { tasks: [0], space: true },
+      timeZone: "europe/lisbon",
+    };
+
+    const added = await client.skills.add(input);
+    // The bot id never goes on the wire.
+    const skill = { skillId: "chief_of_staff", enabled: true, addedAt: "2026-03-01T00:00:00.000Z" };
+    expect(added).toEqual({ skill, created: { tasks: 1, pages: 2 }, skipped: null });
+    expect(await client.skills.list({ botId: bot.id })).toEqual({ skills: [skill] });
+    const { schedules } = await client.schedules.list({ botId: bot.id });
+    expect(schedules).toMatchObject([
+      {
+        instruction: chief.starter.tasks[0]?.instruction,
+        days: ["mon", "tue", "wed", "thu", "fri"],
+        time: "08:00",
+        timeZone: "Europe/Lisbon",
+        enabled: true,
+        // Monday 2026-03-02 at 08:00 in Lisbon, on GMT in March.
+        nextRunAt: "2026-03-02T08:00:00.000Z",
+        // The skill never uses the computer, so its task leaves it alone.
+        useComputer: false,
+      },
+    ]);
+    const { spaces } = await client.spaces.list({});
+    expect(spaces).toMatchObject([{ name: chief.starter.space?.name, pageCount: 2 }]);
+    const space = spaces[0];
+    if (!space) throw new Error("expected the starter space");
+    const { pages } = await client.pages.list({ spaceId: space.id });
+    expect(pages.map((page) => [page.title, page.updatedBy])).toEqual(
+      chief.starter.space?.pages.map((page) => [page.title, "owner"]),
+    );
+
+    // Adding it again changes nothing and creates nothing.
+    clock.ms += 60_000;
+    expect(await client.skills.add(input)).toEqual({
+      skill,
+      created: { tasks: 0, pages: 0 },
+      skipped: null,
+    });
+    expect((await client.schedules.list({ botId: bot.id })).schedules).toHaveLength(1);
+    expect((await client.spaces.list({})).spaces).toHaveLength(1);
+
+    const target = { botId: bot.id, skillId: "chief_of_staff" as const };
+    expect(await client.skills.update({ ...target, enabled: false })).toEqual({
+      skill: { ...skill, enabled: false },
+    });
+    expect(await client.skills.list({ botId: bot.id })).toEqual({
+      skills: [{ ...skill, enabled: false }],
+    });
+    // Removing it keeps what its kit made: those are the owner's now.
+    expect(await client.skills.remove(target)).toEqual({ ok: true });
+    expect(await client.skills.remove(target)).toEqual({ ok: true });
+    expect(await client.skills.list({ botId: bot.id })).toEqual({ skills: [] });
+    expect((await client.schedules.list({ botId: bot.id })).schedules).toEqual(schedules);
+    expect((await client.spaces.list({})).spaces).toEqual(spaces);
+    expect(await failure(client.skills.update({ ...target, enabled: true }))).toMatchObject({
+      code: "NOT_FOUND",
+      status: 404,
+    });
+  });
+
+  it("rejects malformed skill input without adding anything", async () => {
+    const { client } = createHarness();
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const malformed = [
+      { botId: bot.id, skillId: "mystery_skill" },
+      // Starter tasks need the owner's time zone.
+      { botId: bot.id, skillId: "note_keeper", starter: { tasks: [0], space: false } },
+      { botId: bot.id, skillId: "note_keeper", starter: { tasks: [0, 0] }, timeZone: "UTC" },
+      { botId: bot.id, skillId: "note_keeper", starter: { tasks: [10] }, timeZone: "UTC" },
+      { botId: bot.id, skillId: "note_keeper", timeZone: "Mars/Olympus" },
+    ];
+    for (const input of malformed) {
+      await expect(
+        client.skills.add(input as Parameters<typeof client.skills.add>[0]),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST", status: 400 });
+    }
+    await expect(
+      client.skills.update({
+        botId: bot.id,
+        skillId: "mystery_skill" as "researcher",
+        enabled: true,
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(await client.skills.list({ botId: bot.id })).toEqual({ skills: [] });
+    expect((await client.schedules.list({ botId: bot.id })).schedules).toEqual([]);
+  });
+
+  it("adds skills and pages without runnable tasks on expired or missing subscriptions", async () => {
+    const { app, client, clock } = clockedHarness();
+    const { accountNumber } = await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    clock.ms += 30 * DAY_MS;
+    await client.auth.login({ accountNumber });
+    const starter = { starter: { tasks: [0], space: true }, timeZone: "UTC" };
+    expect(await client.skills.add({ botId: bot.id, skillId: "bug_triage", ...starter })).toEqual({
+      skill: { skillId: "bug_triage", enabled: true, addedAt: expect.any(String) },
+      // Spaces cost no compute, so the space is still created.
+      created: { tasks: 0, pages: 2 },
+      skipped: "needs_plan",
+    });
+    expect((await client.schedules.list({ botId: bot.id })).schedules).toEqual([]);
+    expect((await client.spaces.list({})).spaces).toHaveLength(1);
+    expect(await client.skills.list({ botId: bot.id })).toMatchObject({
+      skills: [{ skillId: "bug_triage", enabled: true }],
+    });
+
+    // An account with a team and no plan at all.
+    const free = connect(app);
+    await free.client.auth.onboard();
+    await free.client.teams.create({ name: TEAM_NAME });
+    const { bot: container } = await free.client.bots.workspaceAssistant();
+    expect(
+      await free.client.skills.add({ botId: container.id, skillId: "bug_triage", ...starter }),
+    ).toMatchObject({ created: { tasks: 0, pages: 2 }, skipped: "needs_plan" });
+    expect((await free.client.schedules.list({ botId: container.id })).schedules).toEqual([]);
+  });
+
+  it("reports a bot without room for the starter kit, still adding the skill", async () => {
+    const { client } = createHarness();
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    for (let index = 0; index < SPACES_PER_WORKSPACE_MAX; index += 1) {
+      await client.spaces.create({ name: `Fake space ${index}` });
+    }
+    expect(
+      await client.skills.add({
+        botId: bot.id,
+        skillId: "talent_scout",
+        starter: { tasks: [], space: true },
+      }),
+    ).toMatchObject({ created: { tasks: 0, pages: 0 }, skipped: "limit" });
+    expect(await client.skills.list({ botId: bot.id })).toMatchObject({
+      skills: [{ skillId: "talent_scout" }],
+    });
+  });
+
+  it("keeps skills to their own bot and account", async () => {
+    const { app, client } = createHarness();
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const { bot: sibling } = await client.bots.create({ name: "Lens" });
+    await client.skills.add({ botId: bot.id, skillId: "researcher" });
+    const calls = (caller: AppClient, botId: string) => [
+      () => caller.skills.list({ botId }),
+      () => caller.skills.add({ botId, skillId: "researcher" }),
+      () => caller.skills.update({ botId, skillId: "researcher", enabled: false }),
+      () => caller.skills.remove({ botId, skillId: "researcher" }),
+    ];
+
+    // Another account's bot is indistinguishable from a missing one.
+    const other = connect(app);
+    await signIn(other.client);
+    for (const call of calls(other.client, bot.id)) {
+      await expect(call()).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
+    }
+    const anonymous = connect(app);
+    for (const call of calls(anonymous.client, bot.id)) {
+      await expect(call()).rejects.toMatchObject({ code: "UNAUTHORIZED", status: 401 });
+    }
+    // The owner's other bot doesn't have it: a toggle misses, a remove does nothing.
+    await expect(
+      client.skills.update({ botId: sibling.id, skillId: "researcher", enabled: false }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
+    expect(await client.skills.remove({ botId: sibling.id, skillId: "researcher" })).toEqual({
+      ok: true,
+    });
+    expect(await client.skills.list({ botId: sibling.id })).toEqual({ skills: [] });
+    expect(await client.skills.list({ botId: bot.id })).toMatchObject({
+      skills: [{ skillId: "researcher", enabled: true }],
+    });
+  });
+
+  it("shows a bot its enabled skills from its next run", async () => {
+    const requests: AgentRunRequest[] = [];
+    const results: AgentToolResult[] = [];
+    const { client } = createHarness({ runtime: skillReadingRuntime(requests, results) });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    let nonce = 0;
+    const run = async () => {
+      nonce += 1;
+      await client.chat.send({ botId: bot.id, text: "Look into it.", clientNonce: `n${nonce}` });
+      const events = await consumeRun(client, bot.id);
+      expect(events.at(-1)?.type).toBe("run.completed");
+      return requests.at(-1);
+    };
+    const offered = (request: AgentRunRequest | undefined) =>
+      request?.tools.some((tool) => tool.name === "skill_read");
+    const researcher = librarySkill("researcher");
+    const listed = `- ${researcher.name} (researcher): ${researcher.description}`;
+
+    const before = await run();
+    expect(offered(before)).toBe(false);
+    expect(before?.system).not.toContain(listed);
+
+    await client.skills.add({ botId: bot.id, skillId: "researcher" });
+    const withSkill = await run();
+    expect(offered(withSkill)).toBe(true);
+    expect(withSkill?.system).toContain(listed);
+    expect(results.map((result) => [result.isError ?? false, result.parts])).toEqual([
+      [false, [{ type: "text", text: researcher.playbook }]],
+    ]);
+    const { messages } = await client.chat.get({ botId: bot.id });
+    expect(messages.at(-1)?.blocks[0]).toMatchObject({
+      kind: "steps",
+      steps: [{ label: "Read skill", count: 1 }],
+    });
+
+    await client.skills.update({ botId: bot.id, skillId: "researcher", enabled: false });
+    const turnedOff = await run();
+    expect(offered(turnedOff)).toBe(false);
+    expect(turnedOff?.system).toBe(before?.system);
+    expect(results).toHaveLength(1);
+  });
+
+  it("never logs playbooks or what a starter kit creates", async () => {
+    const spies = [
+      vi.spyOn(console, "log"),
+      vi.spyOn(console, "info"),
+      vi.spyOn(console, "warn"),
+      vi.spyOn(console, "error"),
+      vi.spyOn(console, "debug"),
+    ].map((spy) => spy.mockImplementation(() => undefined));
+    try {
+      const requests: AgentRunRequest[] = [];
+      const results: AgentToolResult[] = [];
+      const { client } = createHarness({ runtime: skillReadingRuntime(requests, results) });
+      await signIn(client);
+      const { bot } = await client.bots.create({ name: "Scout" });
+      const timeZone = "Pacific/Chatham";
+      for (const skillId of ["researcher", "expense_manager"] as const) {
+        await client.skills.add({
+          botId: bot.id,
+          skillId,
+          starter: { tasks: [0], space: true },
+          timeZone,
+        });
+      }
+      await client.skills.list({ botId: bot.id });
+      await client.skills.update({ botId: bot.id, skillId: "expense_manager", enabled: false });
+      await client.chat.send({ botId: bot.id, text: "Look into it.", clientNonce: "n1" });
+      await consumeRun(client, bot.id);
+      expect(results).toHaveLength(1);
+      await client.skills.remove({ botId: bot.id, skillId: "expense_manager" });
+      await expect(
+        client.skills.add({ botId: bot.id, skillId: "note_keeper", timeZone: "Mars/Olympus" }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+      const content = [timeZone, "Mars/Olympus"];
+      for (const skill of [librarySkill("researcher"), librarySkill("expense_manager")]) {
+        content.push(
+          ...skill.playbook.split("\n").filter((line) => line.length > 24),
+          ...skill.starter.tasks.map((task) => task.instruction),
+          ...(skill.starter.space?.pages.flatMap((page) => [page.title, page.body]) ?? []),
+        );
+      }
+      const lines = spies.flatMap((spy) =>
+        spy.mock.calls.map((args) => args.map(renderLogArg).join(" ")),
+      );
+      for (const line of lines) {
+        for (const text of content.filter((entry) => entry.trim().length > 0)) {
+          expect(line).not.toContain(text);
+        }
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+});
+
+describe("schedule firing", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("fires a due schedule once, as a scheduled message, then waits for its next day", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const prompts: string[] = [];
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run({ prompt }) {
+        prompts.push(prompt);
+        yield { type: "done", text: TEST_REPLY };
+      },
+    };
+    const { client, clock } = clockedHarness({ runtime, scheduleTickMs: SCHEDULE_TICK_MS });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout", computerType: "container" });
+    const instruction = "Water the fictional garden.";
+    const { schedule } = await client.schedules.create({ botId: bot.id, instruction, ...DAILY });
+    expect(schedule.nextRunAt).toBe("2026-03-01T09:00:00.000Z");
+    const tick = async () => {
+      vi.advanceTimersByTime(SCHEDULE_TICK_MS);
+      await sleep(5);
+    };
+
+    clock.ms = Date.parse("2026-03-01T08:59:59.000Z");
+    await tick();
+    expect((await client.chat.get({ botId: bot.id })).messages).toEqual([]);
+
+    clock.ms = Date.parse("2026-03-01T09:00:10.000Z");
+    await tick();
+    const events = await consumeRun(client, bot.id);
+    expect(events.at(-1)?.type).toBe("run.completed");
+    const created = events.filter(
+      (event): event is Extract<BotEvent, { type: "message.created" }> =>
+        event.type === "message.created",
+    );
+    expect(created[0]?.message).toMatchObject({ role: "user", scheduleId: schedule.id });
+    const { messages } = await client.chat.get({ botId: bot.id });
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toMatchObject({
+      role: "user",
+      scheduleId: schedule.id,
+      blocks: [{ kind: "text", text: instruction }],
+    });
+    expect(messages[1]).toMatchObject({
+      role: "bot",
+      blocks: [{ kind: "text", text: TEST_REPLY }],
+    });
+    expect(messages[1]).not.toHaveProperty("scheduleId");
+    // The bot hears that nobody is watching; the chat keeps the bare instruction.
+    expect(prompts).toEqual([`${SCHEDULED_PROMPT_PREFIX}${instruction}`]);
+
+    // Later ticks leave the fired occurrence alone.
+    await tick();
+    clock.ms += 5 * 60_000;
+    await tick();
+    expect((await client.chat.get({ botId: bot.id })).messages).toHaveLength(2);
+    expect((await client.schedules.list({ botId: bot.id })).schedules).toEqual([
+      {
+        ...schedule,
+        nextRunAt: "2026-03-02T09:00:00.000Z",
+        lastRunAt: "2026-03-01T09:00:10.000Z",
+        lastOutcome: "ran",
+        updatedAt: "2026-03-01T09:00:10.000Z",
+      },
+    ]);
+
+    clock.ms = Date.parse("2026-03-02T09:00:00.000Z");
+    await tick();
+    await untilSettled(client, bot.id, 4);
+    expect((await client.chat.get({ botId: bot.id })).messages).toHaveLength(4);
+    expect(prompts).toHaveLength(2);
+  });
+
+  it("catches up once after a restart, after closing out the stranded run", async () => {
+    const repos = createMemoryRepos();
+    const clock = { ms: Date.parse("2026-03-01T00:00:00.000Z") };
+    const now = () => new Date(clock.ms);
+    const before = createHarness({ repos, now });
+    const { accountNumber } = await signIn(before.client);
+    const { bot } = await before.client.bots.create({ name: "Scout", computerType: "container" });
+    await before.client.schedules.create({
+      botId: bot.id,
+      instruction: "Water the fictional garden.",
+      ...DAILY,
+    });
+    // The process dies mid-run, before the 09:00 occurrence.
+    await repos.runs.create({
+      id: "stranded-run",
+      botId: bot.id,
+      status: "running",
+      createdAt: now(),
+    });
+
+    // Back twenty minutes late: past the wait for a busy bot, within the grace.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    clock.ms = Date.parse("2026-03-01T09:20:00.000Z");
+    const after = createHarness({
+      repos,
+      now,
+      runtime: createTestRuntime(),
+      scheduleTickMs: SCHEDULE_TICK_MS,
+    });
+    await after.client.auth.login({ accountNumber });
+    await untilSettled(after.client, bot.id, 2);
+    expect((await repos.runs.findById("stranded-run"))?.status).toBe("cancelled");
+    expect((await after.client.schedules.list({ botId: bot.id })).schedules).toMatchObject([
+      { lastOutcome: "ran", nextRunAt: "2026-03-02T09:00:00.000Z" },
+    ]);
+
+    // Another restart at the same moment finds nothing left to fire.
+    createHarness({ repos, now, runtime: createTestRuntime(), scheduleTickMs: SCHEDULE_TICK_MS });
+    await sleep(5);
+    await untilSettled(after.client, bot.id, 2);
+    expect((await after.client.chat.get({ botId: bot.id })).messages).toHaveLength(2);
+  });
+});
+
+describe("plain route failures", () => {
+  it("answers a failing repository with a quiet JSON 500", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const repos = createMemoryRepos();
+      const { app } = createHarness({
+        repos: {
+          ...repos,
+          sessions: {
+            ...repos.sessions,
+            async findByTokenHash() {
+              throw new Error("database unavailable");
+            },
+          },
+        },
+      });
+      const response = await app.request("/computers/bot-1/screen.png", {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=token` },
+      });
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: "internal" });
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("rate limits", () => {
+  it("limits onboarding per client and lets the next window through", async () => {
+    const { client, clock } = clockedHarness();
+    for (let i = 0; i < 10; i += 1) await client.auth.onboard();
+    await expect(client.auth.onboard()).rejects.toMatchObject({
+      code: "TOO_MANY_REQUESTS",
+      status: 429,
+    });
+    clock.ms += 60_000;
+    expect((await client.auth.onboard()).accountNumber).toMatch(ACCOUNT_NUMBER_PATTERN);
+  });
+
+  it("limits login attempts per client", async () => {
+    const { client } = clockedHarness();
+    const { accountNumber } = await client.auth.onboard();
+    for (let i = 0; i < 19; i += 1) {
+      await expect(
+        client.auth.login({ accountNumber: UNKNOWN_ACCOUNT_NUMBER }),
+      ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    }
+    expect(await client.auth.login({ accountNumber })).toEqual({ ok: true });
+    await expect(client.auth.login({ accountNumber })).rejects.toMatchObject({
+      code: "TOO_MANY_REQUESTS",
+      status: 429,
+    });
+  });
+});
+
+describe("access code", () => {
+  it("leaves sign-up open when the operator sets no code", async () => {
+    const { client } = createHarness();
+    expect((await client.auth.onboard()).accountNumber).toMatch(ACCOUNT_NUMBER_PATTERN);
+  });
+
+  it("creates an account only with the operator's code", async () => {
+    const { client } = createHarness({ accessCode: "quiet-harbor-7" });
+    await expect(client.auth.onboard()).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+    await expect(client.auth.onboard({ accessCode: "quiet-harbor" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    // A refusal signs nobody in.
+    await expect(client.auth.me()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    const { accountNumber } = await client.auth.onboard({ accessCode: " quiet-harbor-7 " });
+    expect(accountNumber).toMatch(ACCOUNT_NUMBER_PATTERN);
+    expect((await client.auth.me()).backupConfirmed).toBe(false);
+  });
+
+  it("counts wrong codes against the onboarding limit", async () => {
+    const { client } = clockedHarness({ accessCode: "quiet-harbor-7" });
+    for (let i = 0; i < 10; i += 1) {
+      await expect(client.auth.onboard({ accessCode: "guess" })).rejects.toMatchObject({
+        code: "FORBIDDEN",
+      });
+    }
+    await expect(client.auth.onboard({ accessCode: "quiet-harbor-7" })).rejects.toMatchObject({
+      code: "TOO_MANY_REQUESTS",
+    });
+  });
+});
+
+describe("request guard", () => {
+  const WEB_ORIGIN = "http://127.0.0.1:5175";
+  const post = (app: Hono, path: string, headers: Record<string, string>) =>
+    app.request(path, { method: "POST", headers, body: "{}" });
+
+  it("refuses foreign origins and cross-site requests", async () => {
+    const { app } = createHarness();
+    const json = { "content-type": "application/json" };
+    expect(
+      (await post(app, "/rpc/health/ping", { ...json, origin: "https://evil.example.test" }))
+        .status,
+    ).toBe(403);
+    expect((await post(app, "/rpc/health/ping", { ...json, origin: "null" })).status).toBe(403);
+    expect(
+      (await post(app, "/rpc/health/ping", { ...json, origin: "http://localhost:9999" })).status,
+    ).toBe(403);
+    expect(
+      (await post(app, "/rpc/health/ping", { ...json, "sec-fetch-site": "cross-site" })).status,
+    ).toBe(403);
+    const screen = await app.request("/computers/some-bot/stream", {
+      headers: { origin: "https://evil.example.test" },
+    });
+    expect(screen.status).toBe(403);
+    // Health stays open to anything.
+    expect(
+      (await app.request("/healthz", { headers: { origin: "https://evil.example.test" } })).status,
+    ).toBe(200);
+  });
+
+  it("refuses non-JSON bodies", async () => {
+    const { app } = createHarness();
+    for (const type of [
+      "text/plain",
+      "application/x-www-form-urlencoded",
+      "multipart/form-data; boundary=x",
+    ]) {
+      expect((await post(app, "/rpc/auth/onboard", { "content-type": type })).status).toBe(415);
+    }
+    expect(
+      (await post(app, "/rpc/health/ping", { "content-type": "Application/JSON; charset=utf-8" }))
+        .status,
+    ).toBe(200);
+  });
+
+  it("serves the web app's own calls: no input, input and event streams", async () => {
+    for (const origin of [WEB_ORIGIN, "http://localhost:5175"]) {
+      const { app } = createHarness();
+      const { client } = connect(app, { origin, "sec-fetch-site": "same-origin" });
+      expect(await client.health.ping()).toEqual({ ok: true });
+      await signIn(client);
+      const { bot } = await client.bots.create({ name: "Scout" });
+      const controller = new AbortController();
+      const stream = await client.chat.subscribe(
+        { botId: bot.id, cursor: 0 },
+        { signal: controller.signal },
+      );
+      await client.chat.send({ botId: bot.id, text: "Hello there.", clientNonce: "nonce-1" });
+      for await (const event of stream) {
+        if (event.type === "message.created") break;
+      }
+      controller.abort();
+    }
+  });
+
+  it("follows the configured origins", async () => {
+    const { app } = createHarness({ allowedOrigins: ["https://hush.example.test"] });
+    const allowed = connect(app, { origin: "https://hush.example.test" });
+    expect(await allowed.client.health.ping()).toEqual({ ok: true });
+    const local = connect(app, { origin: WEB_ORIGIN });
+    await expect(local.client.health.ping()).rejects.toMatchObject({ status: 403 });
+  });
+});

@@ -1,0 +1,670 @@
+/* Reference-led landing. Product colors remain in the shared semantic tokens. */
+@import "../../web/src/fonts.css";
+
+.launch-page {
+  --site-font: var(--font-mono);
+  font-family: var(--site-font);
+}
+.launch-document,
+.launch-page {
+  background: var(--site-paper);
+}
+.launch-page .wrap {
+  inline-size: min(100% - 56px, 1040px);
+}
+.launch-page .site-head {
+  position: relative;
+  background: var(--site-paper);
+  backdrop-filter: none;
+}
+.launch-page .site-head-row {
+  min-block-size: 76px;
+  gap: 28px;
+}
+.launch-page .site-nav {
+  font-size: 12px;
+  gap: 26px;
+}
+.launch-page :where(.site-nav) a,
+.launch-page .nav-product summary {
+  color: var(--ink);
+}
+.launch-page .btn {
+  min-block-size: 42px;
+  padding: 11px 24px;
+  border-radius: 999px;
+  font-size: 12px;
+  gap: 12px;
+}
+.launch-page .btn-secondary {
+  border-color: var(--site-line-strong);
+  background: var(--site-paper);
+}
+.launch-page .btn-secondary:hover {
+  background: var(--site-subtle);
+}
+.launch-page .header-demo {
+  display: none;
+}
+.launch-page .header-cta {
+  min-block-size: 38px;
+  padding: 10px 24px;
+  font-size: 11px;
+}
+.hero-content {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-block: 34px 48px;
+}
+.hero-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.hero-kicker .icon {
+  inline-size: 15px;
+  block-size: 15px;
+}
+.hero-kicker:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.launch-page h1 {
+  text-wrap: balance;
+  margin-block-start: 18px;
+  font-size: 42px;
+  font-weight: 450;
+  line-height: 1.18;
+  letter-spacing: -0.055em;
+}
+.hero-description {
+  text-wrap: balance;
+  max-inline-size: 600px;
+  margin-block-start: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.hero-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-block-start: 26px;
+  align-items: flex-start;
+}
+.hero-download {
+  position: relative;
+  display: flex;
+  justify-content: center;
+}
+.mac-icon {
+  display: block;
+  inline-size: 16px;
+  block-size: 16px;
+  flex-shrink: 0;
+  background: currentColor;
+  mask: url("/assets/brand/apple.svg") center / contain no-repeat;
+}
+.launch-page .mac-download {
+  gap: 8px;
+}
+.launch-page .mac-download:disabled {
+  color: var(--site-muted);
+  cursor: default;
+  transform: none;
+  background: var(--site-paper);
+}
+.download-status {
+  position: absolute;
+  inset-block-start: calc(100% + 7px);
+  color: var(--site-muted);
+  font-size: 10px;
+  line-height: 14px;
+}
+.showcase {
+  position: relative;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+  min-block-size: 320px;
+  overflow: hidden;
+  border-radius: 24px;
+  color: var(--site-paper);
+  background: var(--site-banner);
+}
+.showcase-art {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  object-position: center 70%;
+}
+.showcase-label {
+  position: absolute;
+  inset: 24px auto auto 26px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 15px;
+}
+.showcase-label > span {
+  inline-size: 34px;
+  block-size: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--site-paper) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--site-paper) 12%, transparent);
+  font-size: 22px;
+}
+.showcase-label .brand-mark {
+  inline-size: 24px;
+  block-size: 24px;
+}
+.showcase-center {
+  inline-size: min(100% - 40px, 440px);
+  padding-block-start: 45px;
+}
+.prompt-card {
+  position: relative;
+  padding: 30px 19px 16px;
+  border-radius: 20px;
+  background: var(--site-paper);
+  color: var(--site-ink);
+  box-shadow: 0 12px 35px color-mix(in srgb, var(--site-button) 12%, transparent);
+}
+.prompt-mascot {
+  position: absolute;
+  inset: -25px auto auto 20px;
+  inline-size: 45px;
+  block-size: 49px;
+  object-fit: contain;
+  border-radius: 12px;
+  padding: 3px;
+  background: var(--site-paper);
+  border: 1px solid var(--site-line);
+}
+.prompt-text {
+  min-block-size: 44px;
+  font-size: 15px;
+  line-height: 1.5;
+  letter-spacing: -0.02em;
+}
+.prompt-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-block-start: 13px;
+}
+.prompt-options {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  gap: 3px;
+}
+.prompt-options button {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  padding: 8px 10px;
+  color: var(--site-muted);
+  font-size: 10px;
+  transition:
+    background 140ms,
+    color 140ms;
+}
+.prompt-options button:hover,
+.prompt-options button[aria-pressed="true"] {
+  background: var(--site-subtle);
+  color: var(--site-ink);
+}
+.prompt-go {
+  display: grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 50%;
+  color: var(--site-paper);
+  background: var(--site-button);
+  flex-shrink: 0;
+}
+.prompt-go:hover {
+  background: var(--site-banner);
+}
+.prompt-go .icon {
+  inline-size: 17px;
+  block-size: 17px;
+  transform: rotate(-90deg);
+}
+.showcase-caption {
+  text-align: center;
+  margin-block-start: 19px;
+  font-size: 11px;
+  color: var(--site-paper);
+}
+.foundation-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 26px 20px 0;
+}
+.foundation-strip a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-size: 12px;
+  font-weight: 550;
+  letter-spacing: -0.015em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.foundation-strip a:hover {
+  color: var(--muted);
+}
+.foundation-strip .icon {
+  inline-size: 20px;
+  block-size: 20px;
+}
+.manifesto-section {
+  padding-block: 76px 35px;
+  text-align: center;
+}
+.launch-page h2 {
+  font-size: 29px;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+}
+.manifesto-section h2 {
+  font-size: 27px;
+  font-weight: 400;
+  line-height: 1.42;
+  letter-spacing: -0.025em;
+}
+.manifesto-section :where(h2) > span {
+  color: var(--site-muted);
+}
+.manifesto-section p {
+  margin-block: 23px 14px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.manifesto-section .text-link {
+  font-size: 11px;
+}
+.bot-invitation {
+  padding-inline: 24px;
+  padding-block-end: 54px;
+}
+.invitation-inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 17px;
+  max-inline-size: 660px;
+  margin-inline: auto;
+  padding: 16px 20px;
+  border-radius: 22px;
+  background: var(--site-button);
+  color: var(--site-paper);
+}
+.invitation-inner img {
+  inline-size: 51px;
+  block-size: 56px;
+  object-fit: contain;
+}
+.invitation-inner h2 {
+  font-size: 14px;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+}
+.invitation-inner p {
+  color: var(--site-banner-muted);
+  font-size: 11px;
+  margin-block-start: 4px;
+}
+.invitation-inner .btn {
+  background: var(--site-paper);
+  border-color: var(--site-paper);
+  color: var(--site-ink);
+  margin-inline-start: auto;
+  min-block-size: 36px;
+  padding: 8px 20px;
+  font-size: 11px;
+}
+.invitation-inner .btn:hover {
+  background: var(--site-subtle);
+}
+.capabilities-section {
+  padding-block: 37px 38px;
+  border-block-start: 1px solid var(--line);
+}
+.section-heading {
+  max-inline-size: 600px;
+  margin-inline: auto;
+  text-align: center;
+}
+.launch-page .section-label {
+  font-size: 10px;
+  margin-block-end: 12px;
+}
+.section-heading > p {
+  color: var(--muted);
+  margin-block-start: 12px;
+  font-size: 13px;
+}
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-block-start: 34px;
+}
+.feature-card {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  padding: 7px 26px;
+  border-inline-end: 1px solid var(--line);
+}
+.feature-card:first-child {
+  padding-inline-start: 0;
+}
+.feature-card:last-child {
+  padding-inline-end: 0;
+  border-inline-end: 0;
+}
+.feature-card > .icon {
+  margin-block-end: 18px;
+  inline-size: 23px;
+  block-size: 23px;
+}
+.feature-card h3 {
+  font-size: 17px;
+  font-weight: 500;
+}
+.feature-card > p {
+  margin-block: 12px 21px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.feature-card .text-link {
+  margin-block-start: auto;
+  font-size: 11px;
+}
+.launch-faq {
+  padding-block: 35px 50px;
+  border: 0;
+}
+.launch-faq .faq-grid {
+  display: block;
+  max-inline-size: 650px;
+}
+.launch-faq .faq-grid > div:first-child {
+  text-align: center;
+  margin-block-end: 28px;
+}
+.launch-faq .faq-grid h2 {
+  font-size: 29px;
+}
+.launch-faq :where(.faq-grid > div) > p {
+  font-size: 12px;
+  margin-block-start: 12px;
+}
+.launch-faq .faq-list details {
+  padding-block: 17px;
+}
+.launch-faq .faq-list summary {
+  font-size: 13px;
+  font-weight: 450;
+}
+.launch-faq :where(.faq-list details) p {
+  font-size: 12px;
+  line-height: 1.8;
+}
+.launch-page .site-foot {
+  padding-block: 0 22px;
+}
+.launch-page .footer-top {
+  align-items: center;
+  padding-block: 26px;
+  border-block-start: 1px solid var(--line);
+}
+.launch-page .footer-top nav {
+  font-size: 11px;
+}
+.launch-page .footer-top p {
+  font-size: 10px;
+  margin-block-start: 8px;
+}
+.launch-page .foot-row {
+  font-size: 10px;
+}
+@media (max-width: 850px) {
+  .foundation-strip {
+    gap: 17px;
+    padding-inline: 0;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .foundation-strip a {
+    font-size: 11px;
+  }
+  .feature-card {
+    padding-inline: 18px;
+  }
+  .showcase {
+    min-block-size: 300px;
+  }
+}
+@media (max-width: 600px) {
+  .launch-page .wrap {
+    inline-size: calc(100% - 36px);
+  }
+  .launch-page .site-head-row {
+    min-block-size: 66px;
+    gap: 16px;
+  }
+  .launch-page .site-nav.is-open {
+    inset-block-start: 66px;
+    background: var(--site-paper);
+  }
+  .launch-page .header-cta {
+    min-block-size: 34px;
+    padding: 8px 15px;
+  }
+  .launch-page .menu-toggle {
+    inline-size: 34px;
+    block-size: 34px;
+  }
+  .hero-content {
+    padding-block: 29px 33px;
+  }
+  .hero-kicker {
+    font-size: 10px;
+  }
+  .launch-page h1 {
+    font-size: 30px;
+    margin-block-start: 17px;
+  }
+  .hero-description {
+    max-inline-size: 34ch;
+    font-size: 12px;
+    margin-block-start: 18px;
+  }
+  .hero-actions {
+    margin-block-start: 22px;
+  }
+  .launch-page .btn {
+    min-block-size: 39px;
+    padding: 10px 19px;
+    font-size: 11px;
+  }
+  .showcase {
+    min-block-size: 300px;
+    border-radius: 18px;
+  }
+  .showcase-label {
+    inset: 17px auto auto 17px;
+    gap: 9px;
+    font-size: 12px;
+  }
+  .showcase-label > span {
+    inline-size: 29px;
+    block-size: 29px;
+    font-size: 19px;
+  }
+  .showcase-center {
+    inline-size: calc(100% - 30px);
+    padding-block-start: 45px;
+  }
+  .prompt-card {
+    border-radius: 17px;
+    padding: 28px 14px 13px;
+  }
+  .prompt-text {
+    font-size: 13px;
+  }
+  .prompt-options button {
+    font-size: 9px;
+    padding: 8px;
+  }
+  .prompt-go {
+    inline-size: 29px;
+    block-size: 29px;
+  }
+  .showcase-caption {
+    font-size: 9px;
+    margin-block-start: 16px;
+  }
+  .foundation-strip {
+    gap: 14px 20px;
+    padding-block-start: 21px;
+  }
+  .foundation-strip a {
+    font-size: 10px;
+    gap: 6px;
+  }
+  .foundation-strip .icon {
+    inline-size: 16px;
+    block-size: 16px;
+  }
+  .manifesto-section {
+    padding-block: 43px 27px;
+  }
+  .manifesto-section h2 {
+    font-size: 22px;
+    line-height: 1.45;
+  }
+  .manifesto-section h2 br,
+  .manifesto-section p br {
+    display: none;
+  }
+  .manifesto-section p {
+    font-size: 11px;
+    margin-block: 18px 12px;
+  }
+  .bot-invitation {
+    padding-inline: 18px;
+    padding-block-end: 35px;
+  }
+  .invitation-inner {
+    flex-wrap: wrap;
+    justify-content: start;
+    gap: 12px;
+    padding: 16px;
+    border-radius: 18px;
+  }
+  .invitation-inner img {
+    inline-size: 42px;
+    block-size: 46px;
+  }
+  .invitation-inner h2 {
+    font-size: 13px;
+  }
+  .invitation-inner p {
+    font-size: 10px;
+  }
+  .invitation-inner .btn {
+    inline-size: 100%;
+    margin-inline-start: 0;
+    margin-block-start: 3px;
+    min-block-size: 34px;
+    padding-block: 8px;
+  }
+  .capabilities-section {
+    padding-block: 28px;
+  }
+  .launch-page h2,
+  .launch-faq .faq-grid h2 {
+    font-size: 25px;
+  }
+  .launch-page .invitation-inner h2 {
+    font-size: 13px;
+  }
+  .section-heading > p {
+    font-size: 12px;
+  }
+  .feature-grid {
+    grid-template-columns: 1fr;
+    margin-block-start: 23px;
+  }
+  .feature-card,
+  .feature-card:first-child,
+  .feature-card:last-child {
+    align-items: center;
+    padding: 23px 10px;
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--line);
+    text-align: center;
+  }
+  .feature-card:last-child {
+    border-block-end: 0;
+    padding-block-end: 0;
+  }
+  .feature-card > p {
+    max-inline-size: 38ch;
+    margin-block: 10px 14px;
+  }
+  .feature-card > .icon {
+    margin-block-end: 13px;
+  }
+  .launch-faq {
+    padding-block: 25px 35px;
+  }
+  .launch-page .footer-top {
+    text-align: center;
+    gap: 22px;
+  }
+  .launch-page .footer-top nav {
+    justify-content: center;
+    gap: 20px;
+  }
+  .launch-page .foot-row {
+    justify-content: center;
+    text-align: center;
+    font-size: 9px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .launch-page *,
+  .launch-page *::before,
+  .launch-page *::after {
+    scroll-behavior: auto;
+    animation: none;
+    transition: none;
+  }
+}

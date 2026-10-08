@@ -1,0 +1,3 @@
+Apple logo for the macOS download control. Apple is a trademark of Apple Inc.
+Source: https://github.com/simple-icons/simple-icons/blob/develop/icons/apple.svg
+Simple Icons artwork: CC0-1.0. Original path retained; rendered as a CSS mask.

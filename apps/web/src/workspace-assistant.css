@@ -1,0 +1,90 @@
+.workspace-assistant {
+  flex-shrink: 0;
+  padding: 18px 12px 4px;
+}
+.workspace-assistant-button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  inline-size: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+}
+.workspace-assistant-portrait {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 54px;
+  block-size: 54px;
+  margin-block-end: 4px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--canvas);
+  transition:
+    background var(--duration),
+    border-color var(--duration);
+}
+.workspace-assistant-portrait > img {
+  inline-size: 38px;
+  block-size: 42px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.workspace-assistant-button:hover .workspace-assistant-portrait,
+.workspace-assistant-button[aria-current] .workspace-assistant-portrait {
+  background: var(--emphasis);
+  border-color: var(--ink-muted);
+}
+.workspace-assistant-badge {
+  position: absolute;
+  inset-inline-end: -3px;
+  inset-block-end: -1px;
+  display: grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 18px;
+  border: 2px solid var(--paper);
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.workspace-assistant-badge svg {
+  inline-size: 11px;
+  block-size: 11px;
+  fill: currentColor;
+  stroke: none;
+}
+.workspace-assistant-button strong {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+}
+.workspace-assistant-caption {
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+.workspace-assistant-error {
+  margin: 4px 0;
+  color: var(--danger);
+  font-size: 11px;
+  text-align: center;
+}
+.side-rail .side-rail-assistant {
+  display: none;
+}
+.side-rail-assistant img {
+  inline-size: 24px;
+  block-size: 27px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+@media (min-width: 761px) {
+  .hush-workspace[data-sidebar-collapsed] .side-rail-assistant {
+    display: grid;
+  }
+}

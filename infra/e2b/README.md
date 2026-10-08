@@ -1,0 +1,54 @@
+# Cloud computer on E2B
+
+Operator runbook for serving `cloud` bots from [E2B](https://e2b.dev) sandboxes. Cloud
+computers start fast and resume where they left off, but E2B can read everything in them.
+Confidential bots also run here, one sandbox each, with a private model (`NEAR_AI_API_KEY`);
+only the model is private. The cloud slot is optional: leave `HUSH_COMPUTER_CLOUD` unset (or
+`none`) to run without it, and without Confidential bots.
+
+## One-time setup
+
+1. **Account and key.** Create an E2B team and copy its API key from the dashboard. It
+   belongs in the hush API environment only; never commit it.
+2. **Build the template.** E2B cannot build the multi-stage `infra/computer/Dockerfile`, so
+   the template starts from the published desktop image. With `E2B_API_KEY` set in the
+   environment, run this from the hush repo root:
+
+   ```sh
+   pnpm computer:e2b-template [<image>] [<template>]
+   ```
+
+   The default template is `hush-computer`, and the default image is pinned by digest:
+   `docker.io/xzed/hush-computer:v0.0.5@sha256:827a9801068a012324cf81d008ef27d303ef42f17407f920b24a7f8a8ffca88c`.
+   Pass your own image by digest too. It must be `linux/amd64` (`pnpm computer:publish`
+   builds that). The template runs as user `hush` in `/home/hush` with 4 CPUs and 8 GiB
+   (the most a Hobby team can give a template), room for several bots' screens and browsers.
+   It has no start command: hush boots each sandbox's desktop itself, with that machine's own
+   control token. Rerunning the script rebuilds the template; sandboxes created afterwards
+   get the new one. The script prints only the template's id and name.
+3. **Point hush at it.** In the API environment set `HUSH_COMPUTER_CLOUD=e2b` plus
+   `E2B_API_KEY` and `E2B_CONTROL_SECRET` (generate it with `openssl rand -hex 32`; each
+   machine's control token is derived from it). `E2B_TEMPLATE` defaults to `hush-computer`.
+   `E2B_DOMAIN` is optional and only needed for a non-default E2B domain.
+
+## What to expect
+
+- One sandbox per owner, shared by all of their cloud bots. The bots share its home, shell
+  credentials, and browser sign-ins; each drives a screen of its own. The sandbox is tagged
+  only with an opaque machine id, which does not reveal the owner. Sandbox URLs are not
+  public: every request needs the sandbox's traffic token as well as the machine's
+  control token.
+- Each Confidential bot gets a sandbox of its own, tagged with its bot id as the machine id
+  and shared with no other bot. It pauses and resumes like any other.
+- Stopping a cloud computer pauses its sandbox, for every bot on it. Paused sandboxes keep
+  memory and disk, are not billed for compute, and resume in about a second. A sandbox also
+  pauses when its session times out (30 minutes by default).
+- Deleting a sandbox (for example from the E2B dashboard) destroys its files for good.
+- Sandboxes from before bots shared a machine (one per bot, tagged `hushBotId`) are left as
+  they were, files included. hush no longer uses them and never deletes them; delete them
+  from the dashboard once nothing in them is needed.
+- Plan limits: Hobby (free) allows 1-hour sessions and 20 concurrent sandboxes (one per
+  owner with a cloud computer running, plus one per Confidential bot with its computer
+  running); Pro ($150/month) allows 24-hour sessions and more concurrency.
+- E2B can read every sandbox's contents, a Confidential bot's included: files, memory, and
+  the screens.

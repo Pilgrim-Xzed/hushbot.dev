@@ -1,0 +1,334 @@
+/* The conversation and the computer share one desk. */
+.workspace-chat {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  border: 0;
+  border-radius: 0;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+/* Beside an open computer the chat keeps a readable column. */
+@media (min-width: 1101px) {
+  .workspace[data-computer-open] .workspace-chat {
+    min-inline-size: 420px;
+  }
+}
+.agent-menu-anchor {
+  position: relative;
+  min-inline-size: 0;
+}
+.hush-workspace .shell {
+  block-size: calc(100dvh - var(--workspace-bar-height) - 8px);
+  margin-block-start: var(--workspace-bar-height);
+  margin-block-end: 8px;
+  margin-inline-end: 8px;
+  min-block-size: 0;
+  overflow: hidden;
+  padding: 0;
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  border-inline-start: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  background: var(--surface);
+}
+.hush-workspace .topbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  block-size: 56px;
+  min-block-size: 56px;
+  padding-inline: 20px;
+  gap: 16px;
+  border-block-end-color: color-mix(in srgb, var(--line) 50%, transparent);
+  background: var(--surface);
+}
+.agent-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  padding: 4px;
+  min-block-size: 40px;
+  border-radius: 4px;
+  max-inline-size: 100%;
+}
+.agent-heading > img {
+  flex-shrink: 0;
+  inline-size: 20px;
+  block-size: 20px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.agent-heading-copy {
+  min-inline-size: 0;
+  display: grid;
+  gap: 0;
+}
+.agent-heading-copy h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agent-heading-copy > span {
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.workspace-topbar-actions {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  grid-column: 2;
+  justify-self: end;
+  align-items: center;
+  min-inline-size: 0;
+  gap: 8px;
+}
+.chat-options-button {
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: var(--radius-control);
+  color: var(--ink-muted);
+}
+.chat-options-button:hover,
+.chat-options-button[aria-expanded="true"] {
+  color: var(--ink);
+  background: var(--primary-soft);
+}
+.chat-options-button svg {
+  inline-size: 18px;
+  block-size: 18px;
+  fill: currentColor;
+  stroke: none;
+}
+.hush-workspace .workspace {
+  overflow: hidden;
+  padding: 0;
+  background: var(--surface);
+  border-radius: 0;
+}
+.hush-workspace .workspace-stage {
+  position: relative;
+  isolation: isolate;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  min-block-size: 0;
+  background: var(--surface);
+}
+.chat-wallpaper {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  color: var(--muted);
+  opacity: 0.09;
+  pointer-events: none;
+}
+[data-theme="dark"] .chat-wallpaper {
+  opacity: 0.075;
+}
+.workspace-stage .stage-main {
+  overflow: hidden;
+  padding: 0 clamp(16px, 3vw, 40px);
+}
+.chat-load-error {
+  margin-block: auto;
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  font-size: 12px;
+  background: var(--paper);
+  border-radius: 12px;
+  padding: 24px;
+}
+.chat-compose-dock {
+  inline-size: 100%;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 10px clamp(16px, 3vw, 40px) 14px;
+  background: transparent;
+}
+@container (max-width: 560px) {
+  .workspace-stage .stage-main {
+    padding-inline: 12px;
+  }
+  .chat-compose-dock {
+    padding-inline: 16px;
+  }
+}
+@media (max-width: 980px) {
+  .hush-workspace .topbar {
+    padding-inline: 16px;
+  }
+  .workspace-topbar-actions {
+    gap: 2px;
+  }
+}
+.workspace-menu-button,
+.workspace-nav-backdrop {
+  display: none;
+}
+@media (max-width: 760px) {
+  .hush-workspace .workspace {
+    padding: 0;
+  }
+  .workspace-chat {
+    border-radius: 0;
+  }
+  .hush-workspace .sidebar {
+    visibility: hidden;
+    transform: translateX(-100%);
+    inline-size: min(280px, 85vw);
+    border-start-end-radius: var(--radius-card);
+    border-end-end-radius: var(--radius-card);
+    overflow: hidden;
+    transition:
+      transform var(--duration),
+      visibility var(--duration);
+    z-index: 50;
+  }
+  .hush-workspace .sidebar[data-open] {
+    visibility: visible;
+    transform: translateX(0);
+  }
+  .hush-workspace .shell {
+    block-size: calc(100dvh - var(--workspace-bar-height));
+    margin-inline-start: 0;
+    margin-inline-end: 0;
+    margin-block-end: 0;
+    border-radius: 0;
+    border-inline-start: 0;
+  }
+  .hush-workspace .topbar {
+    padding-inline: 10px;
+    gap: 6px;
+  }
+  .workspace-menu-button {
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+  .workspace-nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    background: var(--scrim);
+    border: 0;
+  }
+  .agent-heading {
+    gap: 7px;
+  }
+  .workspace-topbar-actions .icon-btn {
+    inline-size: 30px;
+  }
+  .workspace-stage .stage-main {
+    padding-inline: 12px;
+  }
+  .chat-compose-dock {
+    padding: 10px 12px 14px;
+  }
+}
+
+.is-desktop .agent-panel {
+  -webkit-app-region: no-drag;
+}
+@media (min-width: 761px) and (max-width: 1200px) {
+  .workspace[data-computer-open] .topbar {
+    padding-inline: 12px;
+    column-gap: 8px;
+  }
+}
+
+.hush-workspace .sidebar {
+  inset-block-start: var(--workspace-bar-height);
+  inset-block-end: 8px;
+}
+/* Collapsing keeps the icon rail; only the chat list panel folds away. */
+@media (min-width: 761px) {
+  .hush-workspace[data-sidebar-collapsed] .sidebar {
+    inline-size: var(--rail);
+  }
+  .hush-workspace[data-sidebar-collapsed] .side-panel {
+    display: none;
+  }
+  .hush-workspace[data-sidebar-collapsed] .shell {
+    margin-inline-start: var(--rail);
+    border-start-start-radius: var(--radius-card);
+    border-end-start-radius: var(--radius-card);
+    border-inline-start: 0;
+  }
+}
+
+.stage.dashboard-stage {
+  display: block;
+  padding: 0;
+  min-block-size: 0;
+  overflow: auto;
+  background: var(--surface);
+}
+.chat-start-label {
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.chat-starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  inline-size: min(100%, var(--workspace-column));
+  margin: 0;
+}
+.chat-starters button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 32px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 18px;
+  transition:
+    background var(--duration),
+    border-color var(--duration);
+}
+.chat-starters button:hover {
+  color: var(--ink);
+  background: var(--canvas);
+  border-color: var(--line-strong);
+}
+.chat-starters svg {
+  inline-size: 13px;
+  block-size: 13px;
+}
+/* Expansion changes layout without replacing the live computer or chat state. */
+.workspace-chat[hidden] {
+  display: none;
+}
+.workspace[data-computer-expanded] .computer-side[data-open] {
+  inline-size: 100%;
+  max-inline-size: none;
+  border-inline-start: 0;
+}

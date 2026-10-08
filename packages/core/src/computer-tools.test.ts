@@ -1,0 +1,344 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Computer, ComputerAction } from "./computer.js";
+import {
+  ASK_OWNER_TOOL,
+  computerToolDefs,
+  createComputerToolSession,
+  executeComputerTool,
+  isComputerToolName,
+  OBSERVE_MAX_WIDTH,
+  scaleActions,
+} from "./computer-tools.js";
+
+function fakeComputer(log: { observes: unknown[]; actions: ComputerAction[][] }): Computer {
+  return {
+    async status() {
+      return "running";
+    },
+    async ensureRunning() {},
+    async stop() {},
+    async exec() {
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+    async observe(options) {
+      log.observes.push(options);
+      return {
+        pngBase64: "aGVsbG8=",
+        width: 1280,
+        height: 800,
+        screen: { width: 1920, height: 1200 },
+      };
+    },
+    async stream() {
+      return {
+        contentType: "multipart/x-mixed-replace; boundary=frame",
+        body: new ReadableStream(),
+      };
+    },
+    async act(actions) {
+      log.actions.push(actions);
+    },
+    async readFile() {
+      return "";
+    },
+    async writeFile() {},
+    async listFiles() {
+      return [];
+    },
+  };
+}
+
+describe("computer tools", () => {
+  it("scales screenshot pixels to the desktop, rounding and clamping", () => {
+    const scaled = scaleActions(
+      [
+        { type: "click", x: 11, y: 7, button: "left", double: false },
+        { type: "move", x: 0, y: 4000 },
+        { type: "scroll", x: 3, y: 5, direction: "down", amount: 3 },
+        { type: "type", text: "hello" },
+        { type: "key", keys: "Return" },
+        { type: "wait", ms: 10 },
+      ],
+      1.5,
+    );
+    expect(scaled).toEqual([
+      { type: "click", x: 17, y: 11, button: "left", double: false },
+      { type: "move", x: 0, y: 4096 },
+      { type: "scroll", x: 5, y: 8, direction: "down", amount: 3 },
+      { type: "type", text: "hello" },
+      { type: "key", keys: "Return" },
+      { type: "wait", ms: 10 },
+    ]);
+  });
+
+  it("observes at the model's width and remembers the scale for acting", async () => {
+    const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+    const computer = fakeComputer(log);
+    const session = createComputerToolSession();
+    expect(session.scale).toBe(1);
+
+    const observed = await executeComputerTool(computer, "computer_observe", {}, session);
+    expect(log.observes).toEqual([{ maxWidth: OBSERVE_MAX_WIDTH }]);
+    expect(observed.isError).toBeUndefined();
+    expect(observed.parts).toEqual([
+      { type: "image", base64: "aGVsbG8=", mediaType: "image/png", width: 1280, height: 800 },
+      { type: "text", text: "Screenshot 1280x800." },
+    ]);
+    expect(session.scale).toBe(1.5);
+
+    const seen: ComputerAction[][] = [];
+    session.onActions = (actions) => {
+      seen.push(actions);
+    };
+    const acted = await executeComputerTool(
+      computer,
+      "computer_act",
+      {
+        actions: [
+          { type: "click", x: 100, y: 50 },
+          { type: "key", keys: "Return" },
+        ],
+      },
+      session,
+    );
+    expect(acted.isError).toBeUndefined();
+    // Dispatched one at a time, so a takeover can stop a batch mid-way.
+    const expected: ComputerAction[][] = [
+      [{ type: "click", x: 150, y: 75, button: "left", double: false }],
+      [{ type: "key", keys: "Return" }],
+    ];
+    expect(log.actions).toEqual(expected);
+    expect(seen).toEqual(expected);
+    // One act tool turn carries its own fresh verification image.
+    expect(log.observes).toHaveLength(2);
+    expect(acted.parts).toContainEqual({
+      type: "image",
+      base64: "aGVsbG8=",
+      mediaType: "image/png",
+      width: 1280,
+      height: 800,
+    });
+  });
+
+  it("captures once after the entire action batch and uses the new screenshot scale", async () => {
+    const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+    const computer = fakeComputer(log);
+    const order: string[] = [];
+    const act = computer.act;
+    computer.act = async (actions) => {
+      order.push("act");
+      await act(actions);
+    };
+    computer.observe = async () => {
+      order.push("capture");
+      return {
+        pngBase64: "ZnJlc2gtcGl4ZWxz",
+        width: 960,
+        height: 600,
+        screen: { width: 1920, height: 1200 },
+      };
+    };
+    const session = createComputerToolSession();
+    session.scale = 1.5;
+    session.onActions = () => {
+      order.push("audit");
+    };
+    const result = await executeComputerTool(
+      computer,
+      "computer_act",
+      {
+        actions: [
+          { type: "click", x: 10, y: 20 },
+          { type: "key", keys: "Return" },
+        ],
+      },
+      session,
+    );
+    expect(order).toEqual(["act", "audit", "act", "audit", "capture"]);
+    expect(result.parts.filter((part) => part.type === "image")).toEqual([
+      {
+        type: "image",
+        base64: "ZnJlc2gtcGl4ZWxz",
+        mediaType: "image/png",
+        width: 960,
+        height: 600,
+      },
+    ]);
+    expect(log.actions[0]).toEqual([
+      { type: "click", x: 15, y: 30, button: "left", double: false },
+    ]);
+    expect(session.scale).toBe(2);
+  });
+
+  it("allows an explicit observe:false opt-out without capturing", async () => {
+    const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+    const result = await executeComputerTool(
+      fakeComputer(log),
+      "computer_act",
+      {
+        actions: [{ type: "key", keys: "Return" }],
+        observe: false,
+      },
+      createComputerToolSession(),
+    );
+    expect(log.observes).toEqual([]);
+    expect(log.actions).toHaveLength(1);
+    expect(result.parts).toEqual([{ type: "text", text: "Performed 1 action." }]);
+  });
+
+  it.each(["before", "during"] as const)(
+    "withholds post-action pixels when control changes %s capture",
+    async (phase) => {
+      const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+      const computer = fakeComputer(log);
+      const session = createComputerToolSession();
+      let allowed = true;
+      session.shouldContinue = () => allowed;
+      session.onActions = () => {
+        if (phase === "before") allowed = false;
+      };
+      const observe = computer.observe;
+      computer.observe = async (options) => {
+        const image = await observe(options);
+        allowed = false;
+        return image;
+      };
+      const result = await executeComputerTool(
+        computer,
+        "computer_act",
+        {
+          actions: [{ type: "key", keys: "Return" }],
+        },
+        session,
+      );
+      expect(result.isError).toBe(true);
+      expect(result.parts.some((part) => part.type === "image")).toBe(false);
+      expect(log.observes).toHaveLength(phase === "before" ? 0 : 1);
+      expect(session.scale).toBe(1);
+    },
+  );
+
+  it("never announces failed input or captures after it", async () => {
+    const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+    const computer = fakeComputer(log);
+    computer.act = async () => {
+      throw new Error("Input failed");
+    };
+    const session = createComputerToolSession();
+    session.onActions = vi.fn();
+    await expect(
+      executeComputerTool(
+        computer,
+        "computer_act",
+        {
+          actions: [{ type: "key", keys: "Return" }],
+        },
+        session,
+      ),
+    ).rejects.toThrow("Input failed");
+    expect(session.onActions).not.toHaveBeenCalled();
+    expect(log.observes).toEqual([]);
+  });
+
+  it("bounds large directory results as valid JSON with exact omission counts and intact filenames", async () => {
+    const computer = fakeComputer({ observes: [], actions: [] });
+    const entries = Array.from({ length: 10_000 }, (_, index) => ({
+      name: index === 0 ? 'quoted"line\n😀.txt' : `fixture-${String(index).padStart(5, "0")}.txt`,
+      kind: "file" as const,
+      size: 137,
+    }));
+    computer.listFiles = async () => entries;
+    const result = await executeComputerTool(
+      computer,
+      "list_files",
+      {},
+      createComputerToolSession(),
+    );
+    const output = result.parts[0];
+    expect(output?.type).toBe("text");
+    if (output?.type !== "text") throw new Error("Missing listing");
+    expect(output.text.length).toBeLessThanOrEqual(8_000);
+    const parsed = JSON.parse(output.text);
+    expect(parsed.total).toBe(entries.length);
+    expect(parsed.entries.length).toBeGreaterThan(1);
+    expect(parsed.entries).toEqual(entries.slice(0, parsed.entries.length));
+    expect(parsed.omitted).toBe(entries.length - parsed.entries.length);
+    expect(parsed.omitted).toBeGreaterThan(0);
+  });
+
+  it("reports an empty directory and an oversized first entry without producing partial JSON", async () => {
+    const computer = fakeComputer({ observes: [], actions: [] });
+    for (const entries of [[], [{ name: "x".repeat(8_001), kind: "file" as const, size: 1 }]]) {
+      computer.listFiles = async () => entries;
+      const result = await executeComputerTool(
+        computer,
+        "list_files",
+        {},
+        createComputerToolSession(),
+      );
+      const output = result.parts[0];
+      if (output?.type !== "text") throw new Error("Missing listing");
+      expect(JSON.parse(output.text)).toEqual({
+        entries: [],
+        total: entries.length,
+        omitted: entries.length,
+      });
+    }
+  });
+
+  it("stops a batch as soon as the session says the owner took over", async () => {
+    const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+    const computer = fakeComputer(log);
+    const session = createComputerToolSession();
+    const seen: ComputerAction[][] = [];
+    session.onActions = (actions) => {
+      seen.push(actions);
+    };
+    let checks = 0;
+    session.shouldContinue = () => {
+      checks += 1;
+      return checks === 1;
+    };
+
+    const result = await executeComputerTool(
+      computer,
+      "computer_act",
+      {
+        actions: [
+          { type: "click", x: 10, y: 20 },
+          { type: "click", x: 30, y: 40 },
+          { type: "key", keys: "Return" },
+        ],
+      },
+      session,
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.parts).toEqual([
+      {
+        type: "text",
+        text: "Your owner took over the desktop. Observe the screen before continuing.",
+      },
+    ]);
+    // Only the first action reached the desktop and was reported.
+    const performed: ComputerAction[][] = [
+      [{ type: "click", x: 10, y: 20, button: "left", double: false }],
+    ];
+    expect(log.actions).toEqual(performed);
+    expect(seen).toEqual(performed);
+  });
+
+  it("offers ask_owner to the model without dispatching it against the computer", () => {
+    const defs = computerToolDefs({ local: false });
+    const askOwner = defs.find((def) => def.name === ASK_OWNER_TOOL);
+    expect(askOwner?.description).toContain("take over the desktop");
+    expect(
+      askOwner?.inputSchema.safeParse({ reason: "  Sign in to the mail account.  " }),
+    ).toMatchObject({ success: true, data: { reason: "Sign in to the mail account." } });
+    expect(askOwner?.inputSchema.safeParse({ reason: "" }).success).toBe(false);
+    expect(askOwner?.inputSchema.safeParse({ reason: "x".repeat(201) }).success).toBe(false);
+    expect(isComputerToolName(ASK_OWNER_TOOL)).toBe(false);
+    expect(isComputerToolName("computer_act")).toBe(true);
+    expect(defs.find((def) => def.name === "computer_act")?.description).toContain("screenshot");
+  });
+});

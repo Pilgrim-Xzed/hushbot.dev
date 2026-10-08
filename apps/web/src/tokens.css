@@ -1,0 +1,322 @@
+/* A monochrome foundation, compact mono controls, and clean sans headings.
+   All product colors, including status colors, stay in this semantic source. */
+:root {
+  color-scheme: light;
+  --font-geist-sans: "Hush Inter";
+  --font-geist-mono: "Hush Geist Mono";
+  --font-system: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-system-mono:
+    ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --font-opencode-sans: "Hush Inter", var(--font-arabic), ui-sans-serif, system-ui, sans-serif;
+  --font-opencode-mono: "Hush IBM Plex Mono", var(--font-system-mono);
+  --font-display: "Hush Instrument Sans", "Hush Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-arabic: "Hush Noto Sans Arabic";
+  --font-editorial: Georgia, "Times New Roman", serif;
+  /* Compact desktop reading scale with locally bundled OFL fonts.
+     Publication typography has its own fixed A4 scale. */
+  --type-caption-size: 12px;
+  --type-caption-leading: 18px;
+  --type-ui-size: 13px;
+  --type-ui-leading: 20px;
+  --type-body-size: 15px;
+  --type-body-leading: 24px;
+  --type-chat-size: 14px;
+  --type-chat-leading: 21px;
+  --type-section-size: 16px;
+  --type-section-leading: 24px;
+  --type-title-size: 24px;
+  --type-title-leading: 32px;
+  --workspace-column: 720px;
+  --workspace-gutter: 24px;
+  --workspace-section-gap: 24px;
+  --sidebar-inset: 12px;
+  --paper: #ffffff;
+  --chrome: #efefef;
+  --sidebar-surface: #f8f8f8;
+  --surface: #ffffff;
+  --canvas: #f5f5f5;
+  --ledger-paper: #eeeeee;
+  --ledger-soft: #fafafa;
+  --ledger-ink: #262626;
+  --ink: #262626;
+  --ink-strong: #080808;
+  --ink-muted: #666666;
+  --accent-violet: #6657ad;
+  --accent-blue: #41699d;
+  --accent-bronze: #8a603d;
+  --accent-rose: #a24f70;
+  --accent-neutral: #5e606b;
+  --accent-mono: #171717;
+  --primary: var(--accent-mono);
+  --primary-strong: #080808;
+  --primary-soft: #eeeeee;
+  --on-primary: #ffffff;
+  --profile-surface: #eeeeee;
+  --profile-ink: #555555;
+  --artwork-scrim: #080808;
+  --artwork-ink: #ffffff;
+  --overlay: var(--artwork-scrim);
+  --emphasis: #e6e6e6;
+  --line: #e5e5e5;
+  --line-strong: #bfbfbf;
+  --accent-line: #aaaaaa;
+  --success: #406ca1;
+  --success-soft: #e9eff8;
+  --warning: #8b601b;
+  --warning-soft: #faf1df;
+  --danger: #b3485b;
+  --danger-soft: #faeaf0;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-24: 96px;
+  --radius-control: 10px;
+  --radius-pill: 999px;
+  --radius-small: 12px;
+  --radius-card: 16px;
+  --radius-panel: 20px;
+  --shadow-card: 0 2px 3px rgb(0 0 0 / 2%), 0 8px 24px rgb(0 0 0 / 4%);
+  --shadow-panel: 0 3px 8px rgb(0 0 0 / 3%), 0 24px 60px rgb(0 0 0 / 9%);
+  /* Publication surfaces stay light in either application theme. */
+  --paper-stage: #e9e9e9;
+  --paper-stack: #f5f5f5;
+  --paper-document-bg: #ffffff;
+  --paper-document-ink: #262626;
+  --paper-document-muted: #666666;
+  --paper-document-line: #dedede;
+  --paper-document-sage: #6657ad;
+  --paper-document-sage-soft: #eeebf5;
+  --paper-document-blue: #345b76;
+  --paper-document-blue-soft: #edf2f6;
+  --motion-fast: 160ms;
+  --motion-enter: 500ms;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #080808;
+  --chrome: #222222;
+  --sidebar-surface: #1b1b1b;
+  --surface: #111111;
+  --canvas: #202020;
+  --ledger-paper: #1b1b1b;
+  --ledger-soft: #242424;
+  --ledger-ink: #f4f4f4;
+  --ink: #f4f4f4;
+  --ink-strong: #ffffff;
+  --ink-muted: #aaaaaa;
+  --accent-violet: #b9adea;
+  --accent-blue: #9fbee8;
+  --accent-bronze: #d6b18e;
+  --accent-rose: #dfa6be;
+  --accent-neutral: #bebec9;
+  --accent-mono: #f5f5f5;
+  --primary: var(--accent-mono);
+  --primary-strong: #ffffff;
+  --primary-soft: #2e2e2e;
+  --on-primary: #101010;
+  --profile-surface: #292929;
+  --profile-ink: #dddddd;
+  --emphasis: #333333;
+  --line: #292929;
+  --line-strong: #4b4b4b;
+  --accent-line: #666666;
+  --success: #a3bfe6;
+  --success-soft: #242d3e;
+  --warning: #dec397;
+  --warning-soft: #352d23;
+  --danger: #e6a0b1;
+  --danger-soft: #3d2630;
+  --shadow-card: 0 2px 3px rgb(0 0 0 / 10%), 0 8px 24px rgb(0 0 0 / 12%);
+  --shadow-panel: 0 3px 8px rgb(0 0 0 / 15%), 0 24px 60px rgb(0 0 0 / 35%);
+}
+
+/* Monochrome is the default. Device-selected accents retain their own paired
+   foregrounds and surfaces over the same neutral foundation. */
+:root[data-accent="violet"] {
+  --primary: var(--accent-violet);
+  --primary-strong: #534692;
+  --primary-soft: #eeebf5;
+  --profile-surface: #e9e5f2;
+  --profile-ink: #625573;
+  --emphasis: #e6e2ed;
+  --accent-line: #bfb4dc;
+}
+:root[data-theme="dark"][data-accent="violet"] {
+  --primary-strong: #cec3f6;
+  --primary-soft: #2c2738;
+  --on-primary: #211b30;
+  --profile-surface: #302a3d;
+  --profile-ink: #d3c7ec;
+  --emphasis: #34303e;
+  --accent-line: #625278;
+}
+:root[data-accent="blue"] {
+  --primary: var(--accent-blue);
+  --primary-strong: #315582;
+  --primary-soft: #eaf0f8;
+  --profile-surface: #e4ecf6;
+  --profile-ink: #455e7d;
+  --emphasis: #dfe7f2;
+  --accent-line: #acbbd3;
+}
+:root[data-theme="dark"][data-accent="blue"] {
+  --primary-strong: #bfd3f1;
+  --primary-soft: #252e3c;
+  --on-primary: #182336;
+  --profile-surface: #293448;
+  --profile-ink: #c0d2ed;
+  --emphasis: #303b4d;
+  --accent-line: #526781;
+}
+:root[data-accent="bronze"] {
+  --primary: var(--accent-bronze);
+  --primary-strong: #704b2e;
+  --primary-soft: #f6eee6;
+  --profile-surface: #f1e5d8;
+  --profile-ink: #795b41;
+  --emphasis: #eee2d5;
+  --accent-line: #ceb59b;
+}
+:root[data-theme="dark"][data-accent="bronze"] {
+  --primary-strong: #e9c6a4;
+  --primary-soft: #362c25;
+  --on-primary: #2c2119;
+  --profile-surface: #3d3027;
+  --profile-ink: #ead0b5;
+  --emphasis: #45362b;
+  --accent-line: #80644e;
+}
+:root[data-accent="rose"] {
+  --primary: var(--accent-rose);
+  --primary-strong: #863d5a;
+  --primary-soft: #f8ebf0;
+  --profile-surface: #f3e2e9;
+  --profile-ink: #89556a;
+  --emphasis: #efdee6;
+  --accent-line: #d6adbd;
+}
+:root[data-theme="dark"][data-accent="rose"] {
+  --primary-strong: #efc0d2;
+  --primary-soft: #382832;
+  --on-primary: #2d1c25;
+  --profile-surface: #402c38;
+  --profile-ink: #edc7d8;
+  --emphasis: #493140;
+  --accent-line: #815c6e;
+}
+:root[data-accent="neutral"] {
+  --primary: var(--accent-neutral);
+  --primary-strong: #464852;
+  --primary-soft: #efeff2;
+  --profile-surface: #e7e7ec;
+  --profile-ink: #646672;
+  --emphasis: #e2e2e7;
+  --accent-line: #bdbec6;
+}
+:root[data-theme="dark"][data-accent="neutral"] {
+  --primary-strong: #d8d8e0;
+  --primary-soft: #2d2d34;
+  --on-primary: #222228;
+  --profile-surface: #33333c;
+  --profile-ink: #d6d6e0;
+  --emphasis: #3c3c45;
+  --accent-line: #656570;
+}
+
+/* Compatibility names used by Hush components, derived from the Hush palette. */
+:root {
+  --font-sans: var(--font-geist-sans), var(--font-arabic), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --font: var(--font-geist-mono), var(--font-arabic), ui-monospace, monospace;
+  --font-ar: var(--font-arabic), sans-serif;
+  --font-wordmark: var(--font-display);
+  --muted: var(--ink-muted);
+  --accent: var(--primary);
+  --accent-soft: var(--primary-soft);
+  --inverse: var(--on-primary);
+  --scrim: color-mix(in srgb, var(--overlay) 45%, transparent);
+  --shadow: color-mix(in srgb, var(--overlay) 6%, transparent);
+  --surface-hover: var(--primary-soft);
+  --lavender-soft: var(--canvas);
+  --mint-soft: var(--profile-surface);
+  --panel-shadow: var(--shadow-panel);
+  --text-xs: var(--type-caption-size);
+  --text-sm: var(--type-ui-size);
+  --text-md: var(--type-body-size);
+  --text-lg: var(--type-section-size);
+  --text-xl: var(--type-title-size);
+  --text-2xl: 32px;
+  --text-display: var(--type-title-size);
+  --space-7: 32px;
+  --radius-sm: var(--radius-control);
+  --radius-md: var(--radius-small);
+  --radius-lg: var(--radius-card);
+  --duration: var(--motion-fast);
+  --ease: var(--ease-out);
+  --sidebar: 268px;
+  --workspace-bar-height: 44px;
+  --brand-paper: var(--paper);
+  --brand-ink: var(--ink);
+  --brand-muted: var(--ink-muted);
+}
+
+/* Hush stays the default; choosing a face changes every typography role together.
+   macOS resolves its native system face without bundling Apple font files.
+   OpenCode matches the Inter / IBM Plex Mono pairing in desktop 2.0.24. */
+:root[data-typography="macos"] {
+  --font: var(--font-system);
+  --font-sans: var(--font-system);
+  --font-display: var(--font-system);
+  --font-mono: var(--font-system-mono);
+}
+:root[data-typography="opencode"] {
+  --font: var(--font-opencode-sans);
+  --font-sans: var(--font-opencode-sans);
+  --font-display: var(--font-opencode-sans);
+  --font-mono: var(--font-opencode-mono);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration: 0ms;
+    --motion-fast: 0ms;
+    --motion-enter: 0ms;
+  }
+}
+
+/* Marketing colors: one semantic source, scoped to the public site. */
+:root {
+  --site-paper: #ffffff;
+  --site-surface: #fafafa;
+  --site-subtle: #f4f4f5;
+  --site-ink: #171717;
+  --site-muted: #6b6b6b;
+  --site-line: #eaeaea;
+  --site-line-strong: #d4d4d4;
+  --site-button: #111111;
+  --site-banner: #262626;
+  --site-banner-muted: #a3a3a3;
+  --site-shadow: #1717170a;
+  --site-chat: #c76c33;
+  --site-chat-soft: #fff0e5;
+  --site-research: #5878ab;
+  --site-research-soft: #edf1f8;
+  --site-computer: #8a57c2;
+  --site-computer-soft: #f2eafb;
+  --site-preview-glow-left: #ece4ef;
+  --site-preview-glow-right: #eae7f5;
+  --site-editorial-paper: #efeee9;
+  --site-editorial-ink: #20211f;
+  --site-editorial-panel: #191a18;
+  --site-editorial-line: #d8d7d2;
+  --site-signal: #de4f38;
+  --site-display: "Inter", Arial, sans-serif;
+  --site-font: "Inter", Arial, sans-serif;
+}

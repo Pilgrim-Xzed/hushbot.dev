@@ -1,0 +1,1276 @@
+import { describe, expect, it } from "vitest";
+import type * as z from "zod";
+import type { Plan, PlanId } from "./index.js";
+import {
+  AccountNumberInput,
+  AccountNumberSchema,
+  appContract,
+  BOOT_STEP_IDS,
+  BOT_COMPUTER_TYPES,
+  BOT_CONTROL,
+  BOT_DESCRIPTION_MAX_LENGTH,
+  BOT_NAME_MAX_LENGTH,
+  BootProgressSchema,
+  BotEventSchema,
+  BotSchema,
+  ChatPreviewSchema,
+  CheckoutResultSchema,
+  COMPUTER_HANDOFF_REASON_MAX_LENGTH,
+  ComputerInputInput,
+  ComputerStatusSchema,
+  CreateBotInput,
+  CreateBotSessionInput,
+  CreateScheduleInput,
+  computerAllowed,
+  findPlan,
+  isValidTimeZone,
+  LIMITS,
+  LocalGrantStateSchema,
+  limitErrors,
+  lowestPlanWith,
+  MESSAGE_TEXT_MAX_LENGTH,
+  MeSchema,
+  MessageSchema,
+  PAGE_AUTHORS,
+  PAGE_BODY_MAX_LENGTH,
+  PAGE_DEPTH_MAX,
+  PAGE_SEARCH_QUERY_MAX_LENGTH,
+  PAGE_SEARCH_RESULTS_MAX,
+  PAGE_TITLE_MAX_LENGTH,
+  PAGES_PER_SPACE_MAX,
+  PageBodyInput,
+  PageSchema,
+  PageSummarySchema,
+  PageTitleInput,
+  PLAN_CURRENCY,
+  PLAN_IDS,
+  PLAN_TERMS,
+  PLANS,
+  SCHEDULE_DAYS,
+  SCHEDULE_EFFORTS,
+  SCHEDULE_INSTRUCTION_MAX_LENGTH,
+  SCHEDULE_OPTION_DEFAULTS,
+  SCHEDULE_OUTCOMES,
+  SCHEDULES_PER_BOT_MAX,
+  ScheduleDaysSchema,
+  ScheduleEffortSchema,
+  ScheduleSchema,
+  SPACE_NAME_MAX_LENGTH,
+  SPACES_PER_BOT_MAX,
+  SpaceNameInput,
+  SpaceSchema,
+  SUBSCRIPTION_REQUIRED_REASONS,
+  SubscriptionRequiredReasonSchema,
+  SubscriptionSchema,
+  SystemStatusSchema,
+  subscriptionErrors,
+  TEAM_NAME_MAX_LENGTH,
+  TERM_DAYS,
+  TeamNameInput,
+  TeamSchema,
+  TimeOfDaySchema,
+  TimeZoneSchema,
+  TRANSIENT_EVENT_TYPES,
+  termPrice,
+  toolLabel,
+  UpdateScheduleInput,
+  YEAR_PRICE_MONTHS,
+} from "./index.js";
+
+/** The zod input schema a contract procedure validates with. */
+function inputOf(procedure: unknown) {
+  return (procedure as { "~orpc": { inputSchema: z.ZodType } })["~orpc"].inputSchema;
+}
+
+describe("AccountNumberSchema", () => {
+  it("accepts the canonical formatted form", () => {
+    expect(AccountNumberSchema.parse("0123-4567-89AB-CDEF-GHJK-MNPQ")).toBe(
+      "0123-4567-89AB-CDEF-GHJK-MNPQ",
+    );
+    expect(AccountNumberSchema.parse("ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ")).toBe(
+      "ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ",
+    );
+  });
+
+  it("rejects unformatted, lowercase, and confusable characters", () => {
+    expect(AccountNumberSchema.safeParse("0123456789ABCDEFGHJKMNPQ").success).toBe(false);
+    expect(AccountNumberSchema.safeParse("0123-4567-89ab-cdef-ghjk-mnpq").success).toBe(false);
+    for (const confusable of ["I", "L", "O", "U"]) {
+      const candidate = `012${confusable}-4567-89AB-CDEF-GHJK-MNPQ`;
+      expect(AccountNumberSchema.safeParse(candidate).success).toBe(false);
+    }
+    expect(AccountNumberSchema.safeParse("0123-4567-89AB-CDEF-GHJK").success).toBe(false);
+    expect(AccountNumberSchema.safeParse("").success).toBe(false);
+  });
+});
+
+describe("AccountNumberInput", () => {
+  it("trims and bounds raw login input", () => {
+    expect(AccountNumberInput.parse("  0123-4567-89ab-cdef-ghjk-mnpq  ")).toBe(
+      "0123-4567-89ab-cdef-ghjk-mnpq",
+    );
+    expect(AccountNumberInput.safeParse("   ").success).toBe(false);
+    expect(AccountNumberInput.safeParse("x".repeat(65)).success).toBe(false);
+  });
+});
+
+describe("CreateBotInput", () => {
+  it("trims the name and enforces 1..64", () => {
+    expect(CreateBotInput.parse({ name: "  Research  " })).toEqual({
+      name: "Research",
+      description: "",
+      character: "hush",
+      computerType: "confidential",
+    });
+    expect(CreateBotInput.parse({ name: "a".repeat(BOT_NAME_MAX_LENGTH) })).toEqual({
+      name: "a".repeat(BOT_NAME_MAX_LENGTH),
+      description: "",
+      character: "hush",
+      computerType: "confidential",
+    });
+    expect(CreateBotInput.safeParse({ name: "" }).success).toBe(false);
+    expect(CreateBotInput.safeParse({ name: "   " }).success).toBe(false);
+    expect(CreateBotInput.safeParse({ name: "a".repeat(BOT_NAME_MAX_LENGTH + 1) }).success).toBe(
+      false,
+    );
+  });
+
+  it("trims and bounds the description while preserving character and computer choices", () => {
+    expect(
+      CreateBotInput.parse({
+        name: "Research",
+        description: "  Find useful references.  ",
+        character: "lens",
+        computerType: "container",
+      }),
+    ).toEqual({
+      name: "Research",
+      description: "Find useful references.",
+      character: "lens",
+      computerType: "container",
+    });
+    expect(CreateBotInput.parse({ name: "Research", description: "   " }).description).toBe("");
+    expect(
+      CreateBotInput.parse({
+        name: "Research",
+        description: "x".repeat(BOT_DESCRIPTION_MAX_LENGTH),
+      }).description,
+    ).toHaveLength(BOT_DESCRIPTION_MAX_LENGTH);
+    expect(
+      CreateBotInput.safeParse({
+        name: "Research",
+        description: "x".repeat(BOT_DESCRIPTION_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts each character and computer type and rejects unsupported ones", () => {
+    for (const character of ["hush", "lens", "scout", "patch"]) {
+      expect(CreateBotInput.parse({ name: "Research", character }).character).toBe(character);
+    }
+    expect(CreateBotInput.safeParse({ name: "Research", character: "unknown" }).success).toBe(
+      false,
+    );
+    for (const computerType of ["confidential", "cloud", "container"]) {
+      expect(CreateBotInput.parse({ name: "Research", computerType }).computerType).toBe(
+        computerType,
+      );
+    }
+    for (const computerType of ["local", "non-confidential", "non_confidential", "linux"]) {
+      expect(CreateBotInput.safeParse({ name: "Research", computerType }).success).toBe(false);
+    }
+  });
+});
+
+describe("CreateBotSessionInput", () => {
+  it("requires a parent and a bounded named assignment without accepting machine overrides", () => {
+    expect(
+      CreateBotSessionInput.parse({
+        botId: "parent",
+        name: " Instagram ",
+        task: " Draft three post ideas. ",
+        computerType: "container",
+      }),
+    ).toEqual({ botId: "parent", name: "Instagram", task: "Draft three post ideas." });
+    for (const input of [
+      { botId: "", name: "Task", task: "Do a thing." },
+      { botId: "parent", name: " ", task: "Do a thing." },
+      { botId: "parent", name: "Task", task: " " },
+      { botId: "parent", name: "Task", task: "x".repeat(4001) },
+    ])
+      expect(CreateBotSessionInput.safeParse(input).success).toBe(false);
+  });
+});
+
+describe("BotSchema", () => {
+  const wireBot = {
+    id: "b1",
+    name: "Research",
+    description: "Find useful references.",
+    character: "lens",
+    computerType: "container",
+    createdAt: "2026-01-02T03:04:05.000Z",
+  };
+
+  it("parses a wire bot with an ISO createdAt", () => {
+    expect(BotSchema.parse(wireBot)).toEqual(wireBot);
+    expect(
+      BotSchema.parse({ ...wireBot, createdAt: "2026-01-02T03:04:05.000+02:00" }).createdAt,
+    ).toBe("2026-01-02T03:04:05.000+02:00");
+  });
+
+  it("never carries userId on the wire", () => {
+    const parsed = BotSchema.parse({ ...wireBot, userId: "u1" });
+    expect(parsed).toEqual(wireBot);
+    expect("userId" in parsed).toBe(false);
+  });
+
+  it("rejects malformed bots", () => {
+    expect(BotSchema.safeParse({ ...wireBot, createdAt: "yesterday" }).success).toBe(false);
+    expect(BotSchema.safeParse({ ...wireBot, id: "" }).success).toBe(false);
+    expect(BotSchema.safeParse({ ...wireBot, name: "" }).success).toBe(false);
+    expect(BotSchema.safeParse({ ...wireBot, character: "unknown" }).success).toBe(false);
+    expect(BotSchema.safeParse({ ...wireBot, computerType: "unknown" }).success).toBe(false);
+  });
+});
+
+describe("MessageSchema", () => {
+  const botMessage = {
+    id: "m1",
+    seq: 2,
+    role: "bot",
+    blocks: [{ kind: "text", text: "Done." }],
+    runId: "r1",
+    createdAt: "2026-01-02T03:04:05.000Z",
+  };
+
+  it("carries each inference kind and leaves it absent when unset", () => {
+    for (const inference of ["confidential", "standard"]) {
+      expect(MessageSchema.parse({ ...botMessage, inference })).toEqual({
+        ...botMessage,
+        inference,
+      });
+    }
+    const parsed = MessageSchema.parse(botMessage);
+    expect(parsed).toEqual(botMessage);
+    expect("inference" in parsed).toBe(false);
+  });
+
+  it("rejects unknown inference kinds", () => {
+    for (const inference of ["verified", "Confidential", "", null]) {
+      expect(MessageSchema.safeParse({ ...botMessage, inference }).success).toBe(false);
+    }
+  });
+
+  it("carries the schedule that fired a user message and leaves it absent otherwise", () => {
+    const scheduled = {
+      id: "m3",
+      seq: 3,
+      role: "user",
+      blocks: [{ kind: "text", text: "Check the news." }],
+      runId: "r2",
+      scheduleId: "s1",
+      createdAt: "2026-01-02T09:00:00.000Z",
+    };
+    expect(MessageSchema.parse(scheduled)).toEqual(scheduled);
+    expect("scheduleId" in MessageSchema.parse(botMessage)).toBe(false);
+    for (const scheduleId of ["", null, 7]) {
+      expect(MessageSchema.safeParse({ ...scheduled, scheduleId }).success).toBe(false);
+    }
+  });
+});
+
+describe("ChatPreviewSchema", () => {
+  const preview = { botId: "b1", message: null, run: null, control: BOT_CONTROL };
+
+  it("carries each bot's desktop control, including a pending owner request", () => {
+    expect(ChatPreviewSchema.parse(preview)).toEqual(preview);
+    const needsYou = { holder: "bot", request: { reason: "Sign in to continue." } };
+    expect(ChatPreviewSchema.parse({ ...preview, control: needsYou })).toEqual({
+      ...preview,
+      control: needsYou,
+    });
+  });
+
+  it("requires a well-formed control", () => {
+    expect(ChatPreviewSchema.safeParse({ botId: "b1", message: null, run: null }).success).toBe(
+      false,
+    );
+    expect(
+      ChatPreviewSchema.safeParse({ ...preview, control: { holder: "nobody", request: null } })
+        .success,
+    ).toBe(false);
+    const reason = "x".repeat(COMPUTER_HANDOFF_REASON_MAX_LENGTH + 1);
+    expect(
+      ChatPreviewSchema.safeParse({ ...preview, control: { holder: "bot", request: { reason } } })
+        .success,
+    ).toBe(false);
+  });
+});
+
+describe("MeSchema", () => {
+  const me = {
+    userId: "u1",
+    createdAt: "2026-01-02T03:04:05.000Z",
+    backupConfirmed: false,
+    team: null,
+    subscription: null,
+  };
+
+  it("parses a fresh account with no team or subscription", () => {
+    expect(MeSchema.parse(me)).toEqual(me);
+    expect(MeSchema.safeParse({ ...me, createdAt: "nope" }).success).toBe(false);
+  });
+
+  it("carries the team and subscription", () => {
+    const full = {
+      ...me,
+      backupConfirmed: true,
+      team: { id: "t1", name: "Quiet Harbor", createdAt: "2026-01-02T03:04:05.000Z" },
+      subscription: {
+        planId: "classified",
+        term: "month",
+        status: "active",
+        currentPeriodEnd: "2026-02-01T03:04:05.000Z",
+      },
+    };
+    expect(MeSchema.parse(full)).toEqual(full);
+  });
+
+  it("requires backupConfirmed, team and subscription to be present", () => {
+    for (const key of ["backupConfirmed", "team", "subscription"] as const) {
+      const { [key]: _omitted, ...rest } = me;
+      expect(MeSchema.safeParse(rest).success).toBe(false);
+    }
+  });
+});
+
+describe("TeamNameInput", () => {
+  it("trims and bounds team names", () => {
+    expect(TeamNameInput.parse("  Night Shift  ")).toBe("Night Shift");
+    expect(TeamNameInput.parse("a".repeat(TEAM_NAME_MAX_LENGTH))).toHaveLength(
+      TEAM_NAME_MAX_LENGTH,
+    );
+    expect(TeamNameInput.safeParse("").success).toBe(false);
+    expect(TeamNameInput.safeParse("   ").success).toBe(false);
+    expect(TeamNameInput.safeParse("a".repeat(TEAM_NAME_MAX_LENGTH + 1)).success).toBe(false);
+  });
+});
+
+describe("TeamSchema", () => {
+  const team = { id: "t1", name: "Paper Lantern", createdAt: "2026-01-02T03:04:05.000Z" };
+
+  it("parses a wire team and never carries ownerId", () => {
+    expect(TeamSchema.parse(team)).toEqual(team);
+    const parsed = TeamSchema.parse({ ...team, ownerId: "u1" });
+    expect("ownerId" in parsed).toBe(false);
+  });
+
+  it("rejects malformed teams", () => {
+    expect(TeamSchema.safeParse({ ...team, name: "" }).success).toBe(false);
+    expect(
+      TeamSchema.safeParse({ ...team, name: "a".repeat(TEAM_NAME_MAX_LENGTH + 1) }).success,
+    ).toBe(false);
+    expect(TeamSchema.safeParse({ ...team, createdAt: "today" }).success).toBe(false);
+  });
+});
+
+describe("SubscriptionSchema", () => {
+  const subscription = {
+    planId: "top_secret",
+    term: "year",
+    status: "expired",
+    currentPeriodEnd: "2026-02-01T00:00:00.000Z",
+  };
+
+  it("parses each plan, term and status", () => {
+    expect(SubscriptionSchema.parse(subscription)).toEqual(subscription);
+    for (const planId of PLAN_IDS) {
+      expect(SubscriptionSchema.parse({ ...subscription, planId }).planId).toBe(planId);
+    }
+    for (const term of PLAN_TERMS) {
+      expect(SubscriptionSchema.parse({ ...subscription, term }).term).toBe(term);
+    }
+    for (const status of ["active", "expired"]) {
+      expect(SubscriptionSchema.parse({ ...subscription, status }).status).toBe(status);
+    }
+  });
+
+  it("rejects unknown plans, terms and statuses", () => {
+    expect(SubscriptionSchema.safeParse({ ...subscription, planId: "free" }).success).toBe(false);
+    expect(SubscriptionSchema.safeParse({ ...subscription, term: "week" }).success).toBe(false);
+    expect(SubscriptionSchema.safeParse({ ...subscription, status: "trial" }).success).toBe(false);
+    expect(
+      SubscriptionSchema.safeParse({ ...subscription, currentPeriodEnd: "soon" }).success,
+    ).toBe(false);
+  });
+
+  it("never carries the team id or the billing provider", () => {
+    const parsed = SubscriptionSchema.parse({ ...subscription, teamId: "t1", provider: "local" });
+    expect("teamId" in parsed).toBe(false);
+    expect("provider" in parsed).toBe(false);
+  });
+});
+
+describe("SubscriptionRequiredReasonSchema", () => {
+  it("accepts every reason and nothing else", () => {
+    for (const reason of SUBSCRIPTION_REQUIRED_REASONS) {
+      expect(SubscriptionRequiredReasonSchema.parse(reason)).toBe(reason);
+    }
+    expect(SubscriptionRequiredReasonSchema.safeParse("payment_failed").success).toBe(false);
+  });
+});
+
+describe("CheckoutResultSchema", () => {
+  it("accepts complete and a redirect with a URL", () => {
+    expect(CheckoutResultSchema.parse({ status: "complete" })).toEqual({ status: "complete" });
+    const redirect = { status: "redirect", url: "https://pay.example.test/checkout/1" };
+    expect(CheckoutResultSchema.parse(redirect)).toEqual(redirect);
+  });
+
+  it("rejects a redirect without a valid URL and unknown statuses", () => {
+    expect(CheckoutResultSchema.safeParse({ status: "redirect" }).success).toBe(false);
+    expect(CheckoutResultSchema.safeParse({ status: "redirect", url: "nope" }).success).toBe(false);
+    expect(CheckoutResultSchema.safeParse({ status: "pending" }).success).toBe(false);
+  });
+});
+
+describe("plans", () => {
+  it("lists the three clearance plans in ascending order", () => {
+    expect(PLANS.map((plan) => plan.id)).toEqual([...PLAN_IDS]);
+    expect(PLANS.map((plan) => plan.maxBots)).toEqual([1, 5, 20]);
+    expect(PLANS.filter((plan) => plan.recommended).map((plan) => plan.id)).toEqual(["classified"]);
+  });
+
+  it("only offers known computer types", () => {
+    for (const plan of PLANS) {
+      expect(plan.computers.length).toBeGreaterThan(0);
+      for (const computer of plan.computers) {
+        expect(BOT_COMPUTER_TYPES).toContain(computer);
+      }
+    }
+  });
+
+  it("finds plans by id and throws on unknown ids", () => {
+    for (const id of PLAN_IDS) expect(findPlan(id).id).toBe(id);
+    expect(() => findPlan("free" as PlanId)).toThrow();
+  });
+
+  it("prices a term from the monthly price, with a year at ten months", () => {
+    const priced: Plan = { ...findPlan("classified"), monthlyPrice: 12 };
+    expect(termPrice(priced, "month")).toBe(12);
+    expect(termPrice(priced, "year")).toBe(12 * YEAR_PRICE_MONTHS);
+    expect(YEAR_PRICE_MONTHS).toBe(10);
+    expect(PLANS.map((plan) => termPrice(plan, "month"))).toEqual([19, 49, 149]);
+    expect(PLANS.map((plan) => termPrice(plan, "year"))).toEqual([190, 490, 1490]);
+    expect(termPrice({ ...priced, monthlyPrice: null }, "month")).toBeNull();
+  });
+
+  it("lasts 30 days a month and 365 a year", () => {
+    expect(TERM_DAYS).toEqual({ month: 30, year: 365 });
+    expect(PLAN_CURRENCY).toBe("USD");
+  });
+
+  it("names the cheapest plan that includes a computer type", () => {
+    expect(lowestPlanWith("cloud").id).toBe("restricted");
+    expect(lowestPlanWith("container").id).toBe("restricted");
+    expect(lowestPlanWith("confidential").id).toBe("classified");
+  });
+
+  it("requires a plan for every computer and includes local access in the entry tier", () => {
+    for (const type of BOT_COMPUTER_TYPES) expect(computerAllowed(null, type)).toBe(false);
+    expect(computerAllowed(findPlan("restricted"), "container")).toBe(true);
+    expect(computerAllowed(findPlan("restricted"), "cloud")).toBe(true);
+    expect(computerAllowed(findPlan("restricted"), "confidential")).toBe(false);
+  });
+
+  it("is importable as a zod-free subpath", async () => {
+    const plans = await import("@hush/contracts/plans");
+    expect(plans.PLANS).toBe(PLANS);
+  });
+});
+
+describe("SystemStatusSchema", () => {
+  const status = {
+    modelConnected: true,
+    privateModelConnected: true,
+    model: "anthropic/claude-sonnet-4.5",
+    computers: { confidential: "e2b", cloud: "e2b", container: "docker", host: "macos" },
+  };
+
+  it("parses each cloud backend", () => {
+    for (const cloud of ["e2b", "daytona", "none"]) {
+      const parsed = SystemStatusSchema.parse({
+        ...status,
+        computers: { ...status.computers, cloud },
+      });
+      expect(parsed.computers.cloud).toBe(cloud);
+    }
+  });
+
+  it("rejects unknown cloud backends", () => {
+    for (const cloud of ["modal", "Daytona", "", "docker"]) {
+      expect(
+        SystemStatusSchema.safeParse({ ...status, computers: { ...status.computers, cloud } })
+          .success,
+      ).toBe(false);
+    }
+  });
+
+  it("parses each confidential backend and rejects others", () => {
+    for (const confidential of ["e2b", "daytona", "none"]) {
+      const parsed = SystemStatusSchema.parse({
+        ...status,
+        computers: { ...status.computers, confidential },
+      });
+      expect(parsed.computers.confidential).toBe(confidential);
+    }
+    for (const confidential of ["tinfoil", "docker", ""]) {
+      expect(
+        SystemStatusSchema.safeParse({
+          ...status,
+          computers: { ...status.computers, confidential },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("parses each container backend", () => {
+    for (const container of ["docker", "microsandbox", "none"]) {
+      const parsed = SystemStatusSchema.parse({
+        ...status,
+        computers: { ...status.computers, container },
+      });
+      expect(parsed.computers.container).toBe(container);
+    }
+  });
+
+  it("rejects unknown container backends", () => {
+    for (const container of ["podman", "Microsandbox", "msb", "", "e2b"]) {
+      expect(
+        SystemStatusSchema.safeParse({
+          ...status,
+          computers: { ...status.computers, container },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("parses each host backend", () => {
+    for (const host of ["macos", "none"]) {
+      const parsed = SystemStatusSchema.parse({
+        ...status,
+        computers: { ...status.computers, host },
+      });
+      expect(parsed.computers.host).toBe(host);
+    }
+  });
+
+  it("rejects unknown host backends and a missing host", () => {
+    for (const host of ["windows", "linux", "MacOS", "docker", ""]) {
+      expect(
+        SystemStatusSchema.safeParse({ ...status, computers: { ...status.computers, host } })
+          .success,
+      ).toBe(false);
+    }
+    const { host: _host, ...withoutHost } = status.computers;
+    expect(SystemStatusSchema.safeParse({ ...status, computers: withoutHost }).success).toBe(false);
+  });
+});
+
+describe("ComputerStatusSchema", () => {
+  const progress = {
+    steps: [
+      { id: "reserve", weight: 2, expectedMs: 1000 },
+      { id: "boot", weight: 24, expectedMs: 18000 },
+      { id: "verify", weight: 4, expectedMs: 3000 },
+    ],
+    active: 1,
+    stepStartedAt: "2026-01-02T03:04:06.000Z",
+    startedAt: "2026-01-02T03:04:05.000Z",
+  };
+
+  it("leaves progress absent when the provider reports none", () => {
+    const parsed = ComputerStatusSchema.parse({ state: "starting" });
+    expect(parsed).toEqual({ state: "starting" });
+    expect("progress" in parsed).toBe(false);
+  });
+
+  it("carries boot progress", () => {
+    expect(ComputerStatusSchema.parse({ state: "starting", progress })).toEqual({
+      state: "starting",
+      progress,
+    });
+  });
+
+  it("knows every boot step id", () => {
+    for (const id of BOOT_STEP_IDS) {
+      const steps = [{ id, weight: 1, expectedMs: 1 }];
+      expect(BootProgressSchema.safeParse({ ...progress, steps, active: 0 }).success).toBe(true);
+    }
+  });
+
+  it("allows an active index past the last step; the web clamps it", () => {
+    expect(BootProgressSchema.safeParse({ ...progress, active: 9 }).success).toBe(true);
+  });
+
+  it("rejects malformed progress", () => {
+    const step = progress.steps[0]!;
+    const invalid = [
+      { ...progress, steps: [] },
+      { ...progress, steps: [{ ...step, id: "provision" }] },
+      { ...progress, steps: [{ ...step, id: "attest" }] },
+      { ...progress, steps: [{ ...step, weight: 0 }] },
+      { ...progress, steps: [{ ...step, expectedMs: 0 }] },
+      { ...progress, steps: [{ ...step, expectedMs: 1.5 }] },
+      { ...progress, active: -1 },
+      { ...progress, active: 0.5 },
+      { ...progress, stepStartedAt: "soon" },
+      { ...progress, startedAt: "2026-01-02" },
+    ];
+    for (const candidate of invalid) {
+      expect(BootProgressSchema.safeParse(candidate).success).toBe(false);
+      expect(
+        ComputerStatusSchema.safeParse({ state: "starting", progress: candidate }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("strips anything beyond step ids, weights, durations and timestamps", () => {
+    const parsed = ComputerStatusSchema.parse({
+      state: "starting",
+      progress: {
+        ...progress,
+        detail: "pulling registry.example/image",
+        steps: progress.steps.map((step) => ({ ...step, name: "provider-stage", status: "ok" })),
+      },
+    });
+    expect(parsed).toEqual({ state: "starting", progress });
+  });
+});
+
+describe("computer surface", () => {
+  it("defaults the input surface to own and accepts local", () => {
+    const actions = [{ type: "move", x: 1, y: 2 }];
+    expect(ComputerInputInput.parse({ botId: "b1", actions }).surface).toBe("own");
+    expect(ComputerInputInput.parse({ botId: "b1", surface: "local", actions }).surface).toBe(
+      "local",
+    );
+    expect(ComputerInputInput.safeParse({ botId: "b1", surface: "mac", actions }).success).toBe(
+      false,
+    );
+  });
+
+  it("defaults a stored computer event with no surface to own (backward-compatible)", () => {
+    const parsed = BotEventSchema.parse({
+      type: "computer.status",
+      seq: 3,
+      status: { state: "running" },
+    });
+    expect(parsed.type === "computer.status" && parsed.surface).toBe("own");
+    const local = BotEventSchema.parse({
+      type: "computer.control",
+      seq: 4,
+      surface: "local",
+      control: BOT_CONTROL,
+    });
+    expect(local.type === "computer.control" && local.surface).toBe("local");
+  });
+});
+
+describe("space.changed event", () => {
+  it("carries the space id only and is not transient", () => {
+    const event = { type: "space.changed", seq: 9, spaceId: "sp1" };
+    expect(BotEventSchema.parse(event)).toEqual(event);
+    const parsed = BotEventSchema.parse({ ...event, title: "Recipes", body: "secret" });
+    expect(parsed).toEqual(event);
+    expect(TRANSIENT_EVENT_TYPES.has("space.changed")).toBe(false);
+  });
+
+  it("requires a stored seq and a space id", () => {
+    expect(BotEventSchema.safeParse({ type: "space.changed", seq: 9 }).success).toBe(false);
+    expect(BotEventSchema.safeParse({ type: "space.changed", seq: 9, spaceId: "" }).success).toBe(
+      false,
+    );
+    expect(
+      BotEventSchema.safeParse({ type: "space.changed", seq: 0, spaceId: "sp1" }).success,
+    ).toBe(false);
+  });
+});
+
+describe("toolLabel", () => {
+  it("labels the space and skill tools and falls back to spaced names", () => {
+    expect(toolLabel("spaces_list")).toBe("List spaces");
+    expect(toolLabel("pages_search")).toBe("Search pages");
+    expect(toolLabel("page_read")).toBe("Read page");
+    expect(toolLabel("page_write")).toBe("Write page");
+    expect(toolLabel("space_create")).toBe("Create space");
+    expect(toolLabel("skill_read")).toBe("Read skill");
+    expect(toolLabel("some_new_tool")).toBe("some new tool");
+  });
+});
+
+describe("TimeOfDaySchema", () => {
+  it("accepts 24-hour HH:MM", () => {
+    for (const time of ["00:00", "07:30", "09:05", "12:00", "19:59", "23:59"]) {
+      expect(TimeOfDaySchema.parse(time)).toBe(time);
+    }
+  });
+
+  it("rejects anything else", () => {
+    for (const time of [
+      "24:00",
+      "9:00",
+      "09:5",
+      "12:60",
+      "1200",
+      "09:00:00",
+      " 09:00",
+      "09:00 ",
+      "9am",
+      "ab:cd",
+      "",
+    ]) {
+      expect(TimeOfDaySchema.safeParse(time).success).toBe(false);
+    }
+  });
+});
+
+describe("TimeZoneSchema", () => {
+  it("accepts IANA zones", () => {
+    for (const zone of [
+      "UTC",
+      "Europe/London",
+      "America/New_York",
+      "Asia/Kolkata",
+      "Pacific/Chatham",
+    ]) {
+      expect(isValidTimeZone(zone)).toBe(true);
+      expect(TimeZoneSchema.parse(zone)).toBe(zone);
+    }
+  });
+
+  it("rejects unknown, empty and oversized zones", () => {
+    for (const zone of ["Mars/Olympus_Mons", "Not a zone", "Europe/"]) {
+      expect(isValidTimeZone(zone)).toBe(false);
+      expect(TimeZoneSchema.safeParse(zone).success).toBe(false);
+    }
+    expect(TimeZoneSchema.safeParse("").success).toBe(false);
+    expect(TimeZoneSchema.safeParse(`Europe/${"x".repeat(64)}`).success).toBe(false);
+  });
+});
+
+describe("ScheduleDaysSchema", () => {
+  it("accepts any non-empty set of days", () => {
+    expect(ScheduleDaysSchema.parse(["mon", "wed", "fri"])).toEqual(["mon", "wed", "fri"]);
+    expect(ScheduleDaysSchema.parse([...SCHEDULE_DAYS])).toEqual(SCHEDULE_DAYS);
+    expect(ScheduleDaysSchema.parse(["sun", "mon"])).toEqual(["sun", "mon"]);
+  });
+
+  it("rejects empty, repeated and unknown days", () => {
+    for (const days of [
+      [],
+      ["mon", "mon"],
+      [...SCHEDULE_DAYS, "mon"],
+      ["monday"],
+      ["Mon"],
+      "mon",
+    ]) {
+      expect(ScheduleDaysSchema.safeParse(days).success).toBe(false);
+    }
+  });
+});
+
+describe("schedule inputs", () => {
+  const create = {
+    botId: "b1",
+    instruction: "  Summarize my inbox.  ",
+    days: ["mon", "tue", "wed", "thu", "fri"],
+    time: "09:00",
+    timeZone: "Europe/London",
+  };
+
+  it("caps the instruction like a message", () => {
+    expect(SCHEDULES_PER_BOT_MAX).toBe(10);
+    expect(SCHEDULE_INSTRUCTION_MAX_LENGTH).toBe(MESSAGE_TEXT_MAX_LENGTH);
+  });
+
+  it("trims the instruction and enables by default", () => {
+    expect(CreateScheduleInput.parse(create)).toEqual({
+      ...create,
+      instruction: "Summarize my inbox.",
+      enabled: true,
+      useComputer: true,
+      freshStart: false,
+      effort: "medium",
+    });
+    expect(CreateScheduleInput.parse({ ...create, enabled: false }).enabled).toBe(false);
+  });
+
+  it("defaults the run options to its own computer, the chat's history and medium effort", () => {
+    expect(SCHEDULE_EFFORTS).toEqual(["low", "medium", "high"]);
+    expect(SCHEDULE_OPTION_DEFAULTS).toEqual({
+      useComputer: true,
+      freshStart: false,
+      effort: "medium",
+    });
+    expect(CreateScheduleInput.parse(create)).toMatchObject(SCHEDULE_OPTION_DEFAULTS);
+    const chosen = { useComputer: false, freshStart: true, effort: "high" };
+    expect(CreateScheduleInput.parse({ ...create, ...chosen })).toMatchObject(chosen);
+    for (const effort of SCHEDULE_EFFORTS) {
+      expect(ScheduleEffortSchema.parse(effort)).toBe(effort);
+      expect(CreateScheduleInput.parse({ ...create, effort }).effort).toBe(effort);
+    }
+    for (const bad of [
+      { useComputer: "yes" },
+      { useComputer: null },
+      { freshStart: 1 },
+      { effort: "max" },
+      { effort: "Medium" },
+      { effort: null },
+    ]) {
+      expect(CreateScheduleInput.safeParse({ ...create, ...bad }).success).toBe(false);
+    }
+  });
+
+  it("rejects a blank or oversized instruction and bad recurrences", () => {
+    const max = "x".repeat(SCHEDULE_INSTRUCTION_MAX_LENGTH);
+    expect(CreateScheduleInput.parse({ ...create, instruction: max }).instruction).toBe(max);
+    for (const bad of [
+      { instruction: "   " },
+      { instruction: `${max}x` },
+      { days: [] },
+      { days: ["mon", "mon"] },
+      { time: "9:00" },
+      { timeZone: "Mars/Olympus_Mons" },
+      { botId: "" },
+    ]) {
+      expect(CreateScheduleInput.safeParse({ ...create, ...bad }).success).toBe(false);
+    }
+    for (const field of ["instruction", "days", "time", "timeZone"] as const) {
+      const { [field]: _, ...missing } = create;
+      expect(CreateScheduleInput.safeParse(missing).success).toBe(false);
+    }
+  });
+
+  it("updates only the fields given, validated the same way", () => {
+    const target = { botId: "b1", scheduleId: "s1" };
+    expect(UpdateScheduleInput.parse(target)).toEqual(target);
+    expect(UpdateScheduleInput.parse({ ...target, enabled: false, time: "07:30" })).toEqual({
+      ...target,
+      enabled: false,
+      time: "07:30",
+    });
+    expect(UpdateScheduleInput.parse({ ...target, instruction: " Hi " }).instruction).toBe("Hi");
+    const options = { useComputer: false, freshStart: true, effort: "low" };
+    expect(UpdateScheduleInput.parse({ ...target, ...options })).toEqual({ ...target, ...options });
+    const parsed = UpdateScheduleInput.parse({ ...target, effort: "high" });
+    expect("useComputer" in parsed).toBe(false);
+    expect("freshStart" in parsed).toBe(false);
+    for (const bad of [
+      { instruction: "" },
+      { days: [] },
+      { days: ["sun", "sun"] },
+      { time: "24:00" },
+      { timeZone: "" },
+      { timeZone: "Nowhere/Land" },
+      { enabled: "yes" },
+      { useComputer: "no" },
+      { freshStart: null },
+      { effort: "extreme" },
+    ]) {
+      expect(UpdateScheduleInput.safeParse({ ...target, ...bad }).success).toBe(false);
+    }
+    expect(UpdateScheduleInput.safeParse({ botId: "b1" }).success).toBe(false);
+  });
+});
+
+describe("ScheduleSchema", () => {
+  const schedule = {
+    id: "s1",
+    instruction: "Summarize my inbox.",
+    days: ["mon", "wed", "fri"],
+    time: "07:30",
+    timeZone: "Asia/Kolkata",
+    enabled: true,
+    nextRunAt: "2026-01-05T02:00:00.000Z",
+    lastRunAt: null,
+    lastOutcome: null,
+    useComputer: true,
+    freshStart: false,
+    effort: "medium",
+    createdAt: "2026-01-02T03:04:05.000Z",
+    updatedAt: "2026-01-02T03:04:05.000Z",
+  };
+
+  it("parses a wire schedule with every outcome, and no next run while off", () => {
+    expect(ScheduleSchema.parse(schedule)).toEqual(schedule);
+    expect(ScheduleSchema.parse({ ...schedule, enabled: false, nextRunAt: null }).nextRunAt).toBe(
+      null,
+    );
+    for (const lastOutcome of SCHEDULE_OUTCOMES) {
+      const ran = { ...schedule, lastRunAt: "2026-01-02T02:00:00.000Z", lastOutcome };
+      expect(ScheduleSchema.parse(ran)).toEqual(ran);
+    }
+  });
+
+  it("carries the run options, every effort included", () => {
+    for (const effort of SCHEDULE_EFFORTS) {
+      const chosen = { ...schedule, useComputer: false, freshStart: true, effort };
+      expect(ScheduleSchema.parse(chosen)).toEqual(chosen);
+    }
+    for (const field of ["useComputer", "freshStart", "effort"] as const) {
+      const { [field]: _, ...missing } = schedule;
+      expect(ScheduleSchema.safeParse(missing).success).toBe(false);
+    }
+  });
+
+  it("never carries botId or userId on the wire", () => {
+    const parsed = ScheduleSchema.parse({ ...schedule, botId: "b1", userId: "u1" });
+    expect("botId" in parsed).toBe(false);
+    expect("userId" in parsed).toBe(false);
+  });
+
+  it("rejects unknown outcomes and malformed times", () => {
+    for (const bad of [
+      { lastOutcome: "skipped" },
+      { effort: "max" },
+      { useComputer: "true" },
+      { time: "7:30" },
+      { days: ["someday"] },
+      { nextRunAt: "tomorrow" },
+      { updatedAt: undefined },
+    ]) {
+      expect(ScheduleSchema.safeParse({ ...schedule, ...bad }).success).toBe(false);
+    }
+  });
+});
+
+describe("space inputs", () => {
+  it("states the caps", () => {
+    expect(SPACES_PER_BOT_MAX).toBe(20);
+    expect(PAGES_PER_SPACE_MAX).toBe(200);
+    expect(PAGE_DEPTH_MAX).toBe(4);
+    expect(PAGE_AUTHORS).toEqual(["owner", "bot"]);
+  });
+
+  it("trims and bounds space names and page titles", () => {
+    expect(SpaceNameInput.parse("  Notes  ")).toBe("Notes");
+    expect(SpaceNameInput.safeParse("   ").success).toBe(false);
+    expect(SpaceNameInput.safeParse("x".repeat(SPACE_NAME_MAX_LENGTH)).success).toBe(true);
+    expect(SpaceNameInput.safeParse("x".repeat(SPACE_NAME_MAX_LENGTH + 1)).success).toBe(false);
+    expect(PageTitleInput.parse(" Recipes ")).toBe("Recipes");
+    expect(PageTitleInput.safeParse("").success).toBe(false);
+    expect(PageTitleInput.safeParse("x".repeat(PAGE_TITLE_MAX_LENGTH)).success).toBe(true);
+    expect(PageTitleInput.safeParse("x".repeat(PAGE_TITLE_MAX_LENGTH + 1)).success).toBe(false);
+  });
+
+  it("keeps page bodies verbatim, empty allowed, up to the cap", () => {
+    expect(PageBodyInput.parse("")).toBe("");
+    expect(PageBodyInput.parse("  # Title\n\n- item  ")).toBe("  # Title\n\n- item  ");
+    expect(PageBodyInput.safeParse("x".repeat(PAGE_BODY_MAX_LENGTH)).success).toBe(true);
+    expect(PageBodyInput.safeParse("x".repeat(PAGE_BODY_MAX_LENGTH + 1)).success).toBe(false);
+  });
+});
+
+describe("SpaceSchema and PageSchema", () => {
+  const space = {
+    id: "sp1",
+    name: "Notes",
+    pageCount: 0,
+    createdAt: "2026-01-02T03:04:05.000Z",
+    updatedAt: "2026-01-02T03:04:05.000Z",
+  };
+  const summary = {
+    id: "p1",
+    spaceId: "sp1",
+    parentId: null,
+    title: "Recipes",
+    position: 0,
+    revision: 1,
+    updatedBy: "owner",
+    updatedAt: "2026-01-02T03:04:05.000Z",
+  };
+
+  it("parses wire spaces and pages without botId", () => {
+    expect(SpaceSchema.parse(space)).toEqual(space);
+    expect("botId" in SpaceSchema.parse({ ...space, botId: "b1" })).toBe(false);
+    expect(PageSummarySchema.parse(summary)).toEqual(summary);
+    const child = { ...summary, id: "p2", parentId: "p1", revision: 3, updatedBy: "bot" };
+    expect(PageSummarySchema.parse(child)).toEqual(child);
+    const page = { ...summary, body: "- [ ] eggs" };
+    expect(PageSchema.parse(page)).toEqual(page);
+    expect("botId" in PageSchema.parse({ ...page, botId: "b1" })).toBe(false);
+  });
+
+  it("keeps bodies out of summaries and requires one on pages", () => {
+    expect("body" in PageSummarySchema.parse({ ...summary, body: "secret" })).toBe(false);
+    expect(PageSchema.safeParse(summary).success).toBe(false);
+  });
+
+  it("rejects malformed counts, positions, revisions and authors", () => {
+    for (const pageCount of [-1, 1.5]) {
+      expect(SpaceSchema.safeParse({ ...space, pageCount }).success).toBe(false);
+    }
+    for (const bad of [
+      { revision: 0 },
+      { revision: 1.5 },
+      { position: -1 },
+      { updatedBy: "system" },
+      { parentId: "" },
+      { parentId: undefined },
+    ]) {
+      expect(PageSummarySchema.safeParse({ ...summary, ...bad }).success).toBe(false);
+    }
+  });
+});
+
+describe("page procedure inputs", () => {
+  const page = { spaceId: "sp1", pageId: "p1" };
+
+  it("creates a root page with an empty body by default", () => {
+    const create = inputOf(appContract.pages.create);
+    expect(create.parse({ spaceId: "sp1", title: " Ideas " })).toEqual({
+      spaceId: "sp1",
+      parentId: null,
+      title: "Ideas",
+      body: "",
+    });
+    expect(create.safeParse({ spaceId: "sp1", title: "" }).success).toBe(false);
+    expect(create.safeParse({ title: "Ideas" }).success).toBe(false);
+  });
+
+  it("requires a revision of at least 1 on update", () => {
+    const update = inputOf(appContract.pages.update);
+    expect(update.parse({ ...page, revision: 2, body: "new" })).toEqual({
+      ...page,
+      revision: 2,
+      body: "new",
+    });
+    for (const revision of [0, -1, 1.5, "2", undefined]) {
+      expect(update.safeParse({ ...page, revision, body: "new" }).success).toBe(false);
+    }
+    expect(update.safeParse({ ...page, revision: 1, title: " " }).success).toBe(false);
+    expect(
+      update.safeParse({ ...page, revision: 1, body: "x".repeat(PAGE_BODY_MAX_LENGTH + 1) })
+        .success,
+    ).toBe(false);
+  });
+
+  it("moves to an explicit parent (null for root) at a non-negative index", () => {
+    const move = inputOf(appContract.pages.move);
+    expect(move.parse({ ...page, parentId: null, index: 0 })).toEqual({
+      ...page,
+      parentId: null,
+      index: 0,
+    });
+    expect(move.safeParse({ ...page, index: 0 }).success).toBe(false);
+    for (const index of [-1, 0.5]) {
+      expect(move.safeParse({ ...page, parentId: "p2", index }).success).toBe(false);
+    }
+  });
+
+  it("uses workspace credentials instead of a caller-selected bot or team", () => {
+    expect(inputOf(appContract.spaces.list).parse({})).toEqual({});
+    expect(
+      inputOf(appContract.spaces.create).parse({
+        name: "Notes",
+        botId: "other-bot",
+        teamId: "other-team",
+      }),
+    ).toEqual({ name: "Notes" });
+    expect(inputOf(appContract.spaces.rename).parse({ spaceId: "sp1", name: "A" })).toEqual({
+      spaceId: "sp1",
+      name: "A",
+    });
+    expect(inputOf(appContract.pages.get).parse({ spaceId: "sp1", pageId: "p1" })).toEqual({
+      spaceId: "sp1",
+      pageId: "p1",
+    });
+    expect(inputOf(appContract.pages.get).safeParse({ pageId: "p1" }).success).toBe(false);
+    expect(inputOf(appContract.pages.get).safeParse({ spaceId: "sp1" }).success).toBe(false);
+    // Schedules still belong to a specific bot.
+    expect(inputOf(appContract.schedules.delete).parse({ botId: "b1", scheduleId: "s1" })).toEqual({
+      botId: "b1",
+      scheduleId: "s1",
+    });
+    expect(inputOf(appContract.schedules.delete).safeParse({ scheduleId: "s1" }).success).toBe(
+      false,
+    );
+  });
+
+  it("lists every workspace page without a bot or space selector", () => {
+    const all = inputOf(appContract.pages.all);
+    expect(all.parse({})).toEqual({});
+    expect(all.parse({ botId: "b1", teamId: "other-team", spaceId: "sp1" })).toEqual({});
+  });
+
+  it("searches with a trimmed, non-blank, bounded query", () => {
+    expect(PAGE_SEARCH_QUERY_MAX_LENGTH).toBe(200);
+    expect(PAGE_SEARCH_RESULTS_MAX).toBe(50);
+    const search = inputOf(appContract.pages.search);
+    expect(search.parse({ query: "  eggs  " })).toEqual({
+      query: "eggs",
+    });
+    const max = "x".repeat(PAGE_SEARCH_QUERY_MAX_LENGTH);
+    expect(search.parse({ query: max })).toEqual({ query: max });
+    for (const query of ["", "   ", `${max}x`, undefined, 7]) {
+      expect(search.safeParse({ query }).success).toBe(false);
+    }
+  });
+});
+
+describe("LocalGrantStateSchema", () => {
+  it("carries connected and since but never a device id or hostname", () => {
+    const connected = { connected: true, since: "2026-01-02T03:04:05.000Z" };
+    expect(LocalGrantStateSchema.parse(connected)).toEqual(connected);
+    expect(LocalGrantStateSchema.parse({ connected: false, since: null })).toEqual({
+      connected: false,
+      since: null,
+    });
+    const parsed = LocalGrantStateSchema.parse({
+      connected: true,
+      since: null,
+      deviceId: "d1",
+      host: "SAEED.local",
+    });
+    expect("deviceId" in parsed).toBe(false);
+    expect("host" in parsed).toBe(false);
+  });
+});
+
+describe("appContract", () => {
+  it("exposes the procedures", () => {
+    expect(Object.keys(appContract)).toEqual([
+      "agentMail",
+      "agentCards",
+      "health",
+      "auth",
+      "teams",
+      "billing",
+      "bots",
+      "chat",
+      "computer",
+      "schedules",
+      "spaces",
+      "pages",
+      "skills",
+      "system",
+    ]);
+    expect(Object.keys(appContract.health)).toEqual(["ping"]);
+    expect(Object.keys(appContract.auth)).toEqual([
+      "onboard",
+      "login",
+      "logout",
+      "me",
+      "confirmBackup",
+    ]);
+    expect(Object.keys(appContract.teams)).toEqual([
+      "create",
+      "list",
+      "get",
+      "rename",
+      "createInvite",
+      "revokeInvite",
+      "join",
+      "removeMember",
+      "leave",
+    ]);
+    expect(Object.keys(appContract.billing)).toEqual(["subscribe"]);
+    expect(Object.keys(appContract.bots)).toEqual([
+      "list",
+      "workspaceAssistant",
+      "create",
+      "createSession",
+    ]);
+    expect(Object.keys(appContract.chat)).toEqual(["previews", "get", "send", "stop", "subscribe"]);
+    expect(Object.keys(appContract.computer)).toEqual([
+      "status",
+      "start",
+      "openApp",
+      "takeOver",
+      "returnControl",
+      "input",
+      "allowLocal",
+      "revokeLocal",
+    ]);
+    expect(Object.keys(appContract.schedules)).toEqual(["list", "create", "update", "delete"]);
+    expect(Object.keys(appContract.spaces)).toEqual(["list", "create", "rename", "delete"]);
+    expect(Object.keys(appContract.pages)).toEqual([
+      "list",
+      "all",
+      "search",
+      "get",
+      "create",
+      "update",
+      "move",
+      "delete",
+    ]);
+    expect(Object.keys(appContract.skills)).toEqual(["list", "add", "update", "remove"]);
+    expect(Object.keys(appContract.system)).toEqual(["status"]);
+  });
+
+  it("declares the typed 402 only on gated procedures", () => {
+    const errorMap = (procedure: unknown) =>
+      (procedure as { "~orpc": { errorMap: Record<string, unknown> } })["~orpc"].errorMap;
+    for (const gated of [
+      appContract.bots.create,
+      appContract.bots.workspaceAssistant,
+      appContract.chat.send,
+      appContract.computer.start,
+      appContract.schedules.update,
+    ]) {
+      expect(errorMap(gated)).toEqual(subscriptionErrors);
+    }
+    expect(errorMap(appContract.schedules.create)).toEqual({
+      ...subscriptionErrors,
+      ...limitErrors,
+    });
+    for (const capped of [
+      appContract.spaces.create,
+      appContract.pages.create,
+      appContract.pages.move,
+      appContract.skills.add,
+    ]) {
+      expect(errorMap(capped)).toEqual(limitErrors);
+    }
+    for (const open of [
+      appContract.bots.list,
+      appContract.chat.get,
+      appContract.chat.subscribe,
+      appContract.computer.status,
+      appContract.computer.takeOver,
+      appContract.schedules.list,
+      appContract.schedules.delete,
+      appContract.spaces.list,
+      appContract.spaces.rename,
+      appContract.spaces.delete,
+      appContract.pages.list,
+      appContract.pages.all,
+      appContract.pages.search,
+      appContract.pages.get,
+      appContract.pages.update,
+      appContract.pages.delete,
+      appContract.skills.list,
+      appContract.skills.update,
+      appContract.skills.remove,
+    ]) {
+      expect(errorMap(open)).toEqual({});
+    }
+    expect(subscriptionErrors.SUBSCRIPTION_REQUIRED.status).toBe(402);
+    const data = subscriptionErrors.SUBSCRIPTION_REQUIRED.data;
+    expect(data.parse({ reason: "bot_limit" })).toEqual({ reason: "bot_limit" });
+    expect(data.safeParse({ reason: "nope" }).success).toBe(false);
+  });
+
+  it("declares a typed 409 that names the reached limit", () => {
+    expect(LIMITS).toEqual(["schedules", "spaces", "pages", "depth", "sessions"]);
+    expect(limitErrors.LIMIT_REACHED.status).toBe(409);
+    const data = limitErrors.LIMIT_REACHED.data;
+    for (const limit of LIMITS) {
+      expect(data.parse({ limit })).toEqual({ limit });
+    }
+    expect(data.safeParse({ limit: "bots" }).success).toBe(false);
+    expect(data.safeParse({}).success).toBe(false);
+  });
+});

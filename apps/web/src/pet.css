@@ -1,0 +1,516 @@
+/* The desktop pet: a transparent window sized to this content. main.tsx sets
+   data-view="pet" and the dark theme, so the pill reads near-black on any
+   desktop. Colors come only from the semantic tokens. */
+
+/* A dark color-scheme makes Chromium paint an opaque canvas behind a
+   transparent page; the pet's own controls set their colors explicitly. */
+:root[data-view="pet"] {
+  color-scheme: normal;
+}
+
+[data-view="pet"],
+[data-view="pet"] body,
+[data-view="pet"] #root {
+  background: transparent;
+  overflow: hidden;
+}
+
+[data-view="pet"] body {
+  user-select: none;
+}
+
+/* Intrinsic-sized, centered and bottom-aligned: the desktop app anchors the
+   window by its bottom-center, so resizing it never moves the mascot. A
+   translate keeps it centered even while it briefly overflows the window. */
+.pet {
+  position: fixed;
+  inset-block-end: 0;
+  inset-inline-start: 50%;
+  translate: -50% 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  inline-size: max-content;
+  padding: var(--space-2);
+}
+
+/* The mascot's stage keeps room for every overlay, so the window never
+   resizes between expressions. Overlays use the mascot's own art: cream over
+   a near-black outline (on this forced-dark surface, ink and inverse). */
+.pet-stage {
+  --pet-breath: 3.2s;
+  --pet-doze: 5.6s;
+  --pet-beat: 0.5s;
+  --pet-ease: 200ms;
+  --pet-wander: 60s;
+  position: relative;
+  inline-size: 120px;
+  block-size: 100px;
+  touch-action: none;
+}
+
+.pet-stage[data-movable] {
+  cursor: grab;
+}
+
+.pet-stage[data-movable][data-expression="dangling"] {
+  cursor: grabbing;
+}
+
+.pet-figure {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: 24px;
+  inline-size: 72px;
+  block-size: 72px;
+  transform-origin: 50% 100%;
+  transition:
+    rotate var(--pet-ease) ease-out,
+    translate var(--pet-ease) ease-out;
+}
+
+/* The pendulum pivots from the top on its own element, so .pet-figure keeps
+   its bottom pivot in every expression and nothing jumps between them. */
+.pet-swing {
+  transform-origin: 50% 0;
+  transition: rotate var(--pet-ease) ease-out;
+}
+
+.pet-mascot {
+  display: block;
+  inline-size: 72px;
+  block-size: 72px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+.pet-overlay {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke: none;
+}
+
+.pet-overlay * {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pet-ink-under,
+.pet-ink,
+.pet-mark-line {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pet-ink-under {
+  stroke: var(--inverse);
+  stroke-width: 3.6;
+}
+
+.pet-ink {
+  stroke: var(--ink);
+  stroke-width: 1.6;
+}
+
+.pet-paper,
+.pet-spark,
+.pet-drop {
+  stroke: var(--inverse);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+}
+
+.pet-paper {
+  fill: var(--ink);
+}
+
+.pet-spark {
+  fill: var(--warning);
+}
+
+.pet-drop {
+  fill: var(--accent);
+}
+
+.pet-glint {
+  fill: var(--ink);
+}
+
+.pet-mark {
+  fill: var(--inverse);
+}
+
+.pet-mark-line {
+  stroke: var(--inverse);
+  stroke-width: 2.4;
+}
+
+/* Idle: breathing, and now and then a curious tilt (at 17s, 40s and 58s of
+   each minute, so the gaps run 18–23s). */
+.pet-stage[data-expression="idle"] .pet-figure {
+  animation:
+    pet-breathe var(--pet-breath) ease-in-out infinite,
+    pet-wonder var(--pet-wander) ease-in-out infinite;
+}
+
+/* Listening: leaning in toward the pill, hearing. */
+.pet-stage[data-expression="listening"] .pet-figure {
+  rotate: -4deg;
+  translate: 0 1px;
+  animation: pet-breathe var(--pet-breath) ease-in-out infinite;
+}
+
+.pet-hear > g {
+  animation: pet-pulse calc(var(--pet-beat) * 3) ease-in-out infinite;
+}
+
+.pet-hear > g + g {
+  animation-delay: calc(var(--pet-beat) * -0.9);
+}
+
+/* Happy: two hops under a few sparkles. */
+.pet-stage[data-expression="happy"] .pet-figure {
+  animation:
+    pet-hop calc(var(--pet-beat) * 0.8) ease-out 2,
+    pet-breathe var(--pet-breath) ease-in-out infinite;
+}
+
+.pet-spark {
+  animation: pet-twinkle calc(var(--pet-beat) * 1.6) ease-in-out infinite alternate;
+}
+
+.pet-spark:nth-child(2) {
+  animation-delay: calc(var(--pet-beat) * -0.6);
+}
+
+.pet-spark:nth-child(3) {
+  animation-delay: calc(var(--pet-beat) * -1.2);
+}
+
+/* Alert: a "!" bubble and a bounce now and then. */
+.pet-stage[data-expression="alert"] .pet-figure {
+  animation: pet-attention calc(var(--pet-beat) * 5) ease-out infinite;
+}
+
+.pet-bubble {
+  transform-origin: 18% 100%;
+  animation: pet-pop calc(var(--pet-beat) * 0.6) cubic-bezier(0.3, 1.5, 0.5, 1) backwards;
+}
+
+/* Sending: a quick nod, with a flick of motion. */
+.pet-stage[data-expression="sending"] .pet-figure {
+  animation: pet-nod var(--pet-beat) ease-in-out infinite;
+}
+
+.pet-flick {
+  animation: pet-flicker var(--pet-beat) ease-in-out infinite;
+}
+
+/* Oops: a shake and one sweat drop. */
+.pet-stage[data-expression="oops"] .pet-figure {
+  animation: pet-shake calc(var(--pet-beat) * 0.7) ease-in-out 3;
+}
+
+.pet-sweat {
+  animation: pet-drip var(--pet-beat) ease-out backwards;
+}
+
+/* Sleepy: slow breaths, a drooping head, drifting z's. */
+.pet-stage[data-expression="sleepy"] .pet-figure {
+  rotate: -3deg;
+  animation: pet-doze var(--pet-doze) ease-in-out infinite;
+}
+
+.pet-z {
+  animation: pet-float calc(var(--pet-beat) * 6) ease-in-out infinite backwards;
+}
+
+.pet-z:nth-child(2) {
+  animation-delay: calc(var(--pet-beat) * 2);
+}
+
+.pet-z:nth-child(3) {
+  animation-delay: calc(var(--pet-beat) * 4);
+}
+
+/* Dangling: a pendulum from the top, swung by the drag's speed. */
+.pet-stage[data-expression="dangling"] .pet-swing {
+  rotate: var(--pet-swing, 0deg);
+}
+
+.pet-sway {
+  animation: pet-pulse calc(var(--pet-beat) * 1.2) ease-in-out infinite;
+}
+
+/* Reduced motion: every expression holds still; overlays stay. */
+.pet-stage[data-still] .pet-figure,
+.pet-stage[data-still] .pet-swing,
+.pet-stage[data-still] .pet-overlay * {
+  animation: none;
+  transition: none;
+}
+
+.pet-stage[data-still] .pet-swing {
+  rotate: none;
+}
+
+@keyframes pet-breathe {
+  50% {
+    scale: 1 1.03;
+  }
+}
+
+@keyframes pet-doze {
+  50% {
+    scale: 1.01 1.05;
+  }
+}
+
+@keyframes pet-wonder {
+  0%,
+  28.3%,
+  31.3%,
+  66.7%,
+  69.7%,
+  96.7%,
+  99.7%,
+  100% {
+    rotate: 0deg;
+  }
+  29%,
+  30.6% {
+    rotate: -7deg;
+  }
+  67.4%,
+  69% {
+    rotate: 6deg;
+  }
+  97.4%,
+  99% {
+    rotate: -5deg;
+  }
+}
+
+@keyframes pet-hop {
+  0%,
+  100% {
+    translate: 0 0;
+  }
+  45% {
+    translate: 0 -7px;
+  }
+}
+
+@keyframes pet-attention {
+  0%,
+  24%,
+  100% {
+    translate: 0 0;
+  }
+  8% {
+    translate: 0 -5px;
+  }
+  16% {
+    translate: 0 -2px;
+  }
+}
+
+@keyframes pet-nod {
+  0%,
+  100% {
+    scale: 1 1;
+  }
+  35% {
+    scale: 1.05 0.92;
+  }
+  70% {
+    scale: 0.97 1.04;
+  }
+}
+
+@keyframes pet-shake {
+  0%,
+  100% {
+    translate: 0 0;
+  }
+  25% {
+    translate: -3px 0;
+  }
+  75% {
+    translate: 3px 0;
+  }
+}
+
+@keyframes pet-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes pet-twinkle {
+  from {
+    opacity: 0.55;
+    scale: 0.6;
+  }
+}
+
+@keyframes pet-pop {
+  from {
+    opacity: 0;
+    scale: 0.4;
+  }
+}
+
+@keyframes pet-flicker {
+  0%,
+  100% {
+    opacity: 0;
+    translate: 0 2px;
+  }
+  40% {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes pet-drip {
+  from {
+    opacity: 0;
+    translate: 0 -3px;
+  }
+}
+
+@keyframes pet-float {
+  0% {
+    opacity: 0;
+    translate: -2px 3px;
+  }
+  25%,
+  70% {
+    opacity: 1;
+    translate: 0 0;
+  }
+  100% {
+    opacity: 0;
+    translate: 2px -3px;
+  }
+}
+
+.pet-bar,
+.pet-compose {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  /* Stays inside .pet's padding: the window is cut to that box. */
+  box-shadow: 0 2px 6px var(--shadow);
+}
+
+.pet-bar {
+  gap: var(--space-1);
+  padding: var(--space-1);
+}
+
+.pet-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 36px;
+  block-size: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  transition: background var(--duration);
+}
+
+.pet-btn:hover {
+  background: var(--surface);
+}
+
+.pet-btn:focus-visible,
+.pet-send:focus-visible {
+  outline-offset: 1px;
+}
+
+.pet-badge {
+  position: absolute;
+  inset-block-start: 1px;
+  inset-inline-end: 0;
+  min-inline-size: 16px;
+  block-size: 16px;
+  padding-inline: 4px;
+  border-radius: 999px;
+  background: var(--success);
+  color: var(--inverse);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+
+.pet-compose {
+  gap: var(--space-2);
+  inline-size: 320px;
+  padding-block: var(--space-1);
+  padding-inline: var(--space-4) var(--space-1);
+  transition: border-color var(--duration);
+}
+
+.pet-compose:focus-within {
+  border-color: var(--accent);
+}
+
+.pet-compose[data-failed] {
+  border-color: var(--danger);
+}
+
+.pet-compose-input {
+  flex: 1;
+  min-inline-size: 0;
+  block-size: 36px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ink);
+  caret-color: var(--ink);
+  font-size: var(--text-sm);
+  user-select: text;
+}
+
+.pet-compose-input:focus-visible {
+  outline: none;
+}
+
+.pet-compose-input::placeholder {
+  color: var(--muted);
+}
+
+.pet-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 36px;
+  block-size: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--inverse);
+}

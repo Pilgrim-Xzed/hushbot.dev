@@ -1,0 +1,420 @@
+import type { Bot, BotEvent, ChatPreview, Message } from "@hush/contracts";
+import { BOT_CONTROL } from "@hush/contracts";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { Home } from "./screens/Home";
+import { HOME_PROPS } from "./test-support";
+
+const rpc = vi.hoisted(() => ({
+  bots: { list: vi.fn(), createSession: vi.fn() },
+  chat: { get: vi.fn(), send: vi.fn(), stop: vi.fn(), previews: vi.fn(), subscribe: vi.fn() },
+  computer: { status: vi.fn(), start: vi.fn(), returnControl: vi.fn() },
+  system: { status: vi.fn() },
+  skills: { list: vi.fn() },
+  schedules: { list: vi.fn() },
+  spaces: { list: vi.fn() },
+  pages: { all: vi.fn() },
+  agentMail: { get: vi.fn() },
+  agentCards: { status: vi.fn(), list: vi.fn(), ensureSandbox: vi.fn() },
+}));
+vi.mock("./lib/rpc", () => ({ rpc }));
+
+const ROOT: Bot = {
+  id: "test-parent",
+  name: "Scout",
+  description: "A helpful bot.",
+  character: "scout",
+  computerType: "container",
+  createdAt: "2026-01-01T00:00:00.000Z",
+};
+const INSTAGRAM: Bot = {
+  ...ROOT,
+  id: "test-instagram",
+  parentBotId: ROOT.id,
+  name: "Instagram",
+  task: "Plan a week of Instagram posts.",
+};
+const BLANK: Bot = { ...ROOT, id: "test-blank", parentBotId: ROOT.id, name: "Sub task" };
+const FACEBOOK: Bot = {
+  ...ROOT,
+  id: "test-facebook",
+  parentBotId: ROOT.id,
+  name: "Facebook",
+  task: "Research Facebook content ideas.",
+};
+const makePreview = (bot: Bot, status?: "running" | "done"): ChatPreview => ({
+  botId: bot.id,
+  message: null,
+  run: status ? { id: `run-${bot.id}`, status, createdAt: ROOT.createdAt } : null,
+  control: BOT_CONTROL,
+});
+const message = (botId: string): Message => ({
+  id: `message-${botId}`,
+  seq: 1,
+  role: "bot",
+  createdAt: ROOT.createdAt,
+  blocks: [{ kind: "text", text: `History for ${botId}` }],
+});
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  localStorage.clear();
+  window.history.replaceState(null, "", "/");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => new Promise<Response>(() => {})),
+  );
+  rpc.bots.list.mockResolvedValue({ bots: [ROOT, INSTAGRAM, FACEBOOK] });
+  rpc.bots.createSession.mockResolvedValue({ bot: BLANK });
+  rpc.chat.get.mockResolvedValue({ messages: [], cursor: 0, run: null });
+  rpc.chat.previews.mockResolvedValue({
+    previews: [ROOT, INSTAGRAM, FACEBOOK].map((bot) => makePreview(bot)),
+  });
+  rpc.chat.send.mockResolvedValue({ runId: "new-run" });
+  rpc.chat.subscribe.mockImplementation(async () => ({
+    [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<never>>(() => {}) }),
+  }));
+  rpc.computer.status.mockResolvedValue({ status: { state: "unavailable" }, control: BOT_CONTROL });
+  rpc.system.status.mockResolvedValue({
+    modelConnected: true,
+    privateModelConnected: true,
+    model: "local-test",
+    computers: { confidential: "none", cloud: "none", container: "none", host: "none" },
+  });
+  rpc.skills.list.mockResolvedValue({ skills: [] });
+  rpc.schedules.list.mockResolvedValue({ schedules: [] });
+  rpc.spaces.list.mockResolvedValue({ spaces: [] });
+  rpc.pages.all.mockResolvedValue({ pages: [] });
+  rpc.agentMail.get.mockResolvedValue({ available: false, mailbox: null });
+  rpc.agentCards.status.mockResolvedValue({
+    available: false,
+    mode: null,
+    connected: false,
+    setupConfigured: false,
+    onboardingStatus: null,
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  delete (document as { visibilityState?: string }).visibilityState;
+});
+
+async function flush() {
+  await act(async () => {
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  });
+}
+
+test("groups child tasks under their parent while the dashboard counts only root bots", async () => {
+  rpc.bots.list.mockResolvedValue({ bots: [INSTAGRAM, ROOT, FACEBOOK] });
+  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  expect(await screen.findByRole("heading", { name: ROOT.name })).toBeTruthy();
+  expect(rpc.chat.get).toHaveBeenCalledExactlyOnceWith({ botId: ROOT.id });
+  const group = within(screen.getByRole("group", { name: "Scout tasks" }));
+  expect(group.getByRole("button", { name: "Instagram task" })).toBeTruthy();
+  expect(group.getByRole("button", { name: "Facebook task" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  expect(await screen.findByRole("button", { name: "All bots (1)" })).toBeTruthy();
+});
+
+test("switches isolated histories and drafts without opening the computer or stopping another task", async () => {
+  rpc.chat.get.mockImplementation(async ({ botId }: { botId: string }) => ({
+    messages: [message(botId)],
+    cursor: 1,
+    run: null,
+  }));
+  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  expect(await screen.findByText(`History for ${ROOT.id}`)).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox", { name: `Message ${ROOT.name}` }), {
+    target: { value: "Main draft" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Instagram task" }));
+  expect(await screen.findByText(`History for ${INSTAGRAM.id}`)).toBeTruthy();
+  expect(screen.queryByText(`History for ${ROOT.id}`)).toBeNull();
+  expect(screen.getByRole("heading", { name: "Scout / Instagram" })).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message Instagram" }), {
+    target: { value: "Instagram draft" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Return to Scout" }));
+  expect(await screen.findByText(`History for ${ROOT.id}`)).toBeTruthy();
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: `Message ${ROOT.name}` }).value,
+  ).toBe("Main draft");
+  fireEvent.click(screen.getByRole("button", { name: "Instagram task" }));
+  expect(await screen.findByText(`History for ${INSTAGRAM.id}`)).toBeTruthy();
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Instagram" }).value,
+  ).toBe("Instagram draft");
+  expect(rpc.computer.status).toHaveBeenCalledWith({ botId: INSTAGRAM.id });
+  expect(rpc.chat.stop).not.toHaveBeenCalled();
+  expect(screen.queryByRole("complementary", { name: /computer/i })).toBeNull();
+});
+
+test("Sub task opens a blank conversation directly and only starts on explicit send", async () => {
+  rpc.bots.list.mockResolvedValue({ bots: [ROOT] });
+  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Sub task" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await waitFor(() =>
+    expect(rpc.bots.createSession).toHaveBeenCalledExactlyOnceWith({
+      botId: ROOT.id,
+      clientNonce: expect.any(String),
+    }),
+  );
+  expect(await screen.findByRole("heading", { name: "Scout / Sub task" })).toBeTruthy();
+  const composer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Sub task" });
+  await waitFor(() => expect(document.activeElement).toBe(composer));
+  expect(composer.value).toBe("");
+  expect(rpc.chat.send).not.toHaveBeenCalled();
+  expect(screen.queryByRole("navigation", { name: "Scout conversations" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Return to Scout" }).textContent).toBe("Parent");
+  fireEvent.change(composer, { target: { value: "Plan Instagram content" } });
+  rpc.chat.send.mockResolvedValue({
+    runId: "new-run",
+    bot: { ...BLANK, name: "Plan Instagram content", task: "Plan Instagram content" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() =>
+    expect(rpc.chat.send).toHaveBeenCalledExactlyOnceWith({
+      botId: BLANK.id,
+      text: "Plan Instagram content",
+      clientNonce: expect.any(String),
+    }),
+  );
+  expect(
+    await screen.findByRole("heading", { name: "Scout / Plan Instagram content" }),
+  ).toBeTruthy();
+  expect(rpc.bots.createSession).toHaveBeenCalledOnce();
+  expect(rpc.bots.list).toHaveBeenCalledOnce();
+});
+
+test("a child opens a root sub task and retries a failed creation with the same nonce and intact draft", async () => {
+  rpc.bots.createSession.mockRejectedValueOnce(new Error("Offline"));
+  render(<Home {...HOME_PROPS} initialBotId={INSTAGRAM.id} onSignOut={() => {}} />);
+  const composer = await screen.findByRole("textbox", { name: "Message Instagram" });
+  fireEvent.change(composer, { target: { value: "Keep this Instagram draft" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sub task" }));
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(rpc.bots.createSession).toHaveBeenCalledExactlyOnceWith({
+    botId: ROOT.id,
+    clientNonce: expect.any(String),
+  });
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Instagram" }).value,
+  ).toBe("Keep this Instagram draft");
+  const firstInput = rpc.bots.createSession.mock.calls[0]![0];
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByRole("heading", { name: "Scout / Sub task" });
+  expect(rpc.bots.createSession).toHaveBeenNthCalledWith(2, firstInput);
+  expect(rpc.chat.send).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message Sub task" }), {
+    target: { value: "Draft for the new thread" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Return to Scout" }));
+  fireEvent.click(screen.getByRole("button", { name: "Instagram task" }));
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Instagram" }).value,
+  ).toBe("Keep this Instagram draft");
+  fireEvent.click(screen.getByRole("button", { name: "Open sub task" }));
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Sub task" }).value).toBe(
+    "Draft for the new thread",
+  );
+});
+
+test("a slow session creation cannot steal focus or stop a concurrent task", async () => {
+  let finish!: (result: { bot: Bot }) => void;
+  rpc.bots.createSession.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  render(<Home {...HOME_PROPS} initialBotId={INSTAGRAM.id} onSignOut={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Sub task" }));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Sub task" }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Sub task" }));
+  fireEvent.click(screen.getByRole("button", { name: "Facebook task" }));
+  await act(async () => finish({ bot: BLANK }));
+  expect(screen.getByRole("heading", { name: "Scout / Facebook" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open sub task" })).toBeTruthy();
+  expect(rpc.bots.createSession).toHaveBeenCalledOnce();
+  expect(rpc.chat.stop).not.toHaveBeenCalled();
+});
+
+test("failed first send retains the existing blank session and restores its message for retry", async () => {
+  rpc.chat.send.mockRejectedValueOnce(new Error("offline"));
+  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Sub task" }));
+  const composer = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message Sub task",
+  });
+  fireEvent.change(composer, { target: { value: "A new assignment" } });
+  await waitFor(() =>
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
+      false,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(composer.value).toBe("A new assignment"));
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(rpc.chat.send).toHaveBeenCalledTimes(2));
+  expect(rpc.bots.createSession).toHaveBeenCalledOnce();
+  expect(screen.getByRole("heading", { name: "Scout / Sub task" })).toBeTruthy();
+});
+
+test("skills stay attached to the root while schedule and chat remain task-scoped", async () => {
+  render(<Home {...HOME_PROPS} initialBotId={INSTAGRAM.id} onSignOut={() => {}} />);
+  expect(await screen.findByRole("heading", { name: "Scout / Instagram" })).toBeTruthy();
+  await waitFor(() => expect(rpc.skills.list).toHaveBeenCalledWith({ botId: ROOT.id }));
+  expect(rpc.skills.list).not.toHaveBeenCalledWith({ botId: INSTAGRAM.id });
+  expect(rpc.schedules.list).toHaveBeenCalledWith({ botId: INSTAGRAM.id });
+  fireEvent.click(screen.getByRole("button", { name: "Composer actions" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Use a skill" }));
+  expect(await screen.findByRole("button", { name: "Back to chat" })).toBeTruthy();
+  expect(rpc.skills.list).not.toHaveBeenCalledWith({ botId: INSTAGRAM.id });
+});
+
+test("tasks retain concurrent working states and refresh completion quickly without overlapping polls", async () => {
+  vi.useFakeTimers();
+  rpc.chat.previews.mockResolvedValue({
+    previews: [
+      makePreview(ROOT),
+      makePreview(INSTAGRAM, "running"),
+      makePreview(FACEBOOK, "running"),
+    ],
+  });
+  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await flush();
+  const group = within(screen.getByRole("group", { name: "Scout tasks" }));
+  expect(group.getAllByText("Working")).toHaveLength(2);
+  expect(screen.getByText("2 tasks working")).toBeTruthy();
+  let resolvePoll!: (value: { previews: ChatPreview[] }) => void;
+  rpc.chat.previews.mockReturnValueOnce(
+    new Promise((resolve) => {
+      resolvePoll = resolve;
+    }),
+  );
+  await act(async () => vi.advanceTimersByTimeAsync(3_000));
+  expect(rpc.chat.previews).toHaveBeenCalledTimes(2);
+  await act(async () => vi.advanceTimersByTimeAsync(9_000));
+  expect(rpc.chat.previews).toHaveBeenCalledTimes(2);
+  await act(async () =>
+    resolvePoll({
+      previews: [
+        makePreview(ROOT),
+        makePreview(INSTAGRAM, "done"),
+        makePreview(FACEBOOK, "running"),
+      ],
+    }),
+  );
+  expect(group.getAllByText("Working")).toHaveLength(1);
+  expect(group.getByText("Done")).toBeTruthy();
+  expect(screen.getByText("1 task working")).toBeTruthy();
+  Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+  Object.defineProperty(document, "hidden", { value: true, configurable: true });
+  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  expect(rpc.chat.previews).toHaveBeenCalledTimes(2);
+  delete (document as { hidden?: boolean }).hidden;
+});
+
+test("switching away detaches only the UI stream and a late old event never overwrites the next task", async () => {
+  const feeds = new Map<string, (event: BotEvent) => void>();
+  rpc.chat.subscribe.mockImplementation(async ({ botId }: { botId: string }) => ({
+    [Symbol.asyncIterator]: () => ({
+      next: () =>
+        new Promise<IteratorResult<BotEvent>>((resolve) => {
+          feeds.set(botId, (value) => resolve({ done: false, value }));
+        }),
+    }),
+  }));
+  render(<Home {...HOME_PROPS} initialBotId={INSTAGRAM.id} onSignOut={() => {}} />);
+  await waitFor(() => expect(feeds.has(INSTAGRAM.id)).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "Facebook task" }));
+  await waitFor(() => expect(feeds.has(FACEBOOK.id)).toBe(true));
+  await act(async () =>
+    feeds.get(INSTAGRAM.id)!({ type: "message.created", seq: 2, message: message(INSTAGRAM.id) }),
+  );
+  expect(screen.queryByText(`History for ${INSTAGRAM.id}`)).toBeNull();
+  expect(screen.getByRole("heading", { name: "Scout / Facebook" })).toBeTruthy();
+  expect(rpc.chat.stop).not.toHaveBeenCalled();
+});
+
+test("task chat opens shared agent resources from Connect apps and chat options", async () => {
+  render(<Home {...HOME_PROPS} initialBotId={INSTAGRAM.id} onSignOut={() => {}} />);
+  await screen.findByRole("heading", { name: "Scout / Instagram" });
+  fireEvent.click(screen.getByRole("button", { name: "Connect apps" }));
+  fireEvent.click(screen.getByRole("button", { name: "Manage Agent email" }));
+  await screen.findByText("AgentMail needs to be configured for this workspace.");
+  expect(rpc.agentMail.get).toHaveBeenCalledExactlyOnceWith();
+  expect(screen.queryByRole("dialog", { name: "Connect apps" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Instagram task" }));
+  fireEvent.click(screen.getByRole("button", { name: "Chat options" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open workspace mailbox" }));
+  await screen.findByText("AgentMail needs to be configured for this workspace.");
+  expect(rpc.agentMail.get).toHaveBeenLastCalledWith();
+  expect(rpc.computer.start).not.toHaveBeenCalled();
+});
+
+test("Mailbox sits below Spaces and the bot account stays in the manually opened computer panel", async () => {
+  rpc.agentCards.status.mockResolvedValue({
+    available: true,
+    mode: "production",
+    connected: true,
+    setupConfigured: false,
+    onboardingStatus: null,
+  });
+  rpc.agentCards.list.mockResolvedValue({
+    cards: [
+      {
+        id: "test-shared-card",
+        last4: "4242",
+        expiry: null,
+        limitCents: 10000,
+        balanceCents: 6400,
+        status: "open",
+        type: "multi_use",
+        assignedBotIds: [ROOT.id],
+        testMode: false,
+      },
+    ],
+  });
+  render(<Home {...HOME_PROPS} initialBotId={INSTAGRAM.id} onSignOut={() => {}} />);
+  await screen.findByRole("heading", { name: "Scout / Instagram" });
+  const navigation = within(screen.getByRole("navigation", { name: "Bot views" }));
+  const labels = navigation.getAllByRole("button").map((button) => button.textContent);
+  expect(labels).toEqual(["Schedule 0", "Spaces", "Mailbox"]);
+  expect(screen.queryByRole("region", { name: "Scout account" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open workspace cards" })).toBeNull();
+  fireEvent.click(navigation.getByRole("button", { name: "Mailbox" }));
+  await screen.findByText("AgentMail needs to be configured for this workspace.");
+  expect(rpc.agentMail.get).toHaveBeenCalledExactlyOnceWith();
+  fireEvent.click(screen.getByRole("button", { name: "Instagram task" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
+  const account = await screen.findByRole("region", { name: "Scout account" });
+  expect(within(account).getByText("Card balance")).toBeTruthy();
+  expect(within(account).getAllByText("$64.00")).toHaveLength(2);
+  fireEvent.click(within(account).getByRole("button", { name: "Manage cards" }));
+  expect(await screen.findByRole("dialog", { name: "Cards" })).toBeTruthy();
+  expect(screen.queryByRole("combobox", { name: "Resources for bot" })).toBeNull();
+  expect(rpc.agentCards.status).toHaveBeenCalledOnce();
+  expect(rpc.agentCards.list).toHaveBeenCalledOnce();
+});
+
+test("workspace Mailbox remains available without any bots", async () => {
+  rpc.bots.list.mockResolvedValue({ bots: [] });
+  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const mailbox = screen.getByRole<HTMLButtonElement>("button", { name: "Mailbox" });
+  expect(mailbox.disabled).toBe(false);
+  fireEvent.click(mailbox);
+  await screen.findByRole("region", { name: "Workspace mailbox" });
+  await screen.findByText("AgentMail needs to be configured for this workspace.");
+  expect(rpc.agentMail.get).toHaveBeenCalledExactlyOnceWith();
+  expect(rpc.computer.start).not.toHaveBeenCalled();
+});

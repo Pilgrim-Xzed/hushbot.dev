@@ -1,0 +1,24 @@
+# Sourced by Debian's /usr/bin/chromium wrapper. Chromium draws its own dark
+# frame; the window is sized to leave the dock visible below it. The container
+# is the sandbox: CapDrop ALL blocks Chromium's own, and --test-type hides the
+# infobar that --no-sandbox would otherwise pin to every window.
+# --window-size/--window-position are in DIPs: 1147x667 at (67,35) is
+# 1720x1000 at (100,52) on the 1.5x screen.
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --force-dark-mode --force-device-scale-factor=1.5 --no-sandbox --test-type --no-first-run --no-default-browser-check --hide-crash-restore-bubble --disable-background-networking --disable-component-update --disable-sync --password-store=basic --window-size=1147,667 --window-position=67,35"
+
+# A bot's screen (HUSH_SCREEN, which control.py sets for everything on it)
+# gets a profile of its own: Chromium's process singleton would otherwise hand
+# every launch to the browser already running on another screen's display.
+# Sign-ins still reach every screen through the hush extension (Debian's
+# /etc/chromium.d/extensions loads it from /usr/share/chromium/extensions) and
+# control.py's cookie bridge. The default screen keeps ~/.config/chromium.
+# Anything but a valid screen id (control.py's rule) is ignored rather than
+# spliced into the flags.
+case "${HUSH_SCREEN:-}" in
+  "" | [!A-Za-z0-9]* | *[!A-Za-z0-9_-]*) ;;
+  *)
+    if [ "${#HUSH_SCREEN}" -le 64 ]; then
+      export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --user-data-dir=${HOME:-/home/hush}/.config/chromium-screens/$HUSH_SCREEN"
+    fi
+    ;;
+esac

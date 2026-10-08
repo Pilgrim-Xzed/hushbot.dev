@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Hush pricing: one plan for your team, for the term you pick. Nothing renews on its own."
+    />
+    <meta name="color-scheme" content="light" />
+    <title>Hush · Pricing</title>
+    <link rel="icon" type="image/svg+xml" href="/assets/brand/hush-icon.svg" />
+    <script>
+      document.documentElement.classList.add("js");
+    </script>
+    <link rel="stylesheet" href="/src/site.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body id="top">
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <site-header></site-header>
+
+    <main id="main">
+      <section class="section pricing-head" aria-labelledby="pricing-title">
+        <div class="wrap center-head" data-reveal>
+          <p class="section-label">SIMPLE PLANS. NO PERSONAL PROFILE.</p>
+          <h1 id="pricing-title">A plan for your possibilities.</h1>
+          <p class="lede">
+            One hosted plan covers your whole team. No ads, no email to upsell,
+            and nothing renews on its own.
+          </p>
+          <term-toggle></term-toggle>
+        </div>
+        <div class="wrap">
+          <div class="plans" data-reveal>
+            <plan-cards></plan-cards>
+          </div>
+          <plans-note></plans-note>
+        </div>
+      </section>
+
+      <section class="section" id="every" aria-labelledby="every-title">
+        <div class="wrap split every">
+          <div data-reveal>
+            <h2 id="every-title">On every plan, by design.</h2>
+            <p class="lede">
+              These are not features you upgrade into. They are how Hush is
+              built.
+            </p>
+          </div>
+          <ul class="every-list" data-reveal>
+            <li>Sign in with a random number. No email, no name, no phone.</li>
+            <li>Bots that remember your conversations.</li>
+            <li>
+              Shared local and cloud computers; separate confidential computers.
+            </li>
+            <li>Take over the computer whenever you like.</li>
+            <li>Credentials kept only as hashes.</li>
+            <li>No analytics, no telemetry, no ads.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="section" id="estimate" aria-labelledby="estimate-title">
+        <div class="wrap split estimate">
+          <div data-reveal>
+            <h2 id="estimate-title">Your bill, before you have one.</h2>
+            <p class="lede">
+              Pick a plan and a term. The receipt does the math, and like
+              everything here, it stays in this tab.
+            </p>
+            <div class="bill-controls">
+              <fieldset class="segmented" data-bill-plans>
+                <legend class="visually-hidden">Plan</legend>
+              </fieldset>
+              <term-toggle></term-toggle>
+            </div>
+          </div>
+          <div class="bill" data-bill data-reveal>
+            <div class="receipt-paper bill-paper">
+              <p class="receipt-title" data-bill-title>One month</p>
+              <ul class="receipt-lines" data-bill-lines></ul>
+              <p class="receipt-total">
+                <span>Total</span><span data-bill-total></span>
+              </p>
+              <p class="receipt-thanks">Billed to your team. Not to you.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="ask" aria-labelledby="ask-title" data-ask>
+        <div class="wrap split ask">
+          <div data-reveal>
+            <h2 id="ask-title">Questions about paying.</h2>
+            <div class="ask-chips">
+              <button
+                type="button"
+                class="chip"
+                data-a="You can explore the workspace first. An active subscription is required to send messages, start computers, and run schedules, including on local containers."
+              >
+                Is there a free plan?
+              </button>
+              <button
+                type="button"
+                class="chip"
+                data-a="No. A plan runs for the term you pick, then stops. Nothing is kept to charge you again."
+              >
+                Do plans renew?
+              </button>
+              <button
+                type="button"
+                class="chip"
+                data-a="Your team’s bots and the computers they work on."
+              >
+                What does a plan cover?
+              </button>
+              <button
+                type="button"
+                class="chip"
+                data-a="No. Plans attach to your team, and your team to a number, not to you."
+              >
+                Do I need an email to pay?
+              </button>
+            </div>
+          </div>
+          <div class="chat" data-reveal>
+            <div class="chat-head">
+              <img
+                src="/assets/bots/hush-confidential.png"
+                alt=""
+                width="221"
+                height="256"
+              />
+              <p><strong>Hush</strong><span data-chat-state>Ready</span></p>
+            </div>
+            <div class="chat-log" data-chat-log aria-live="polite">
+              <div class="bubble-row bot">
+                <p class="bubble">
+                  Ask me about paying. I’ll keep it short, and I won’t take
+                  notes.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <site-footer></site-footer>
+  </body>
+</html>

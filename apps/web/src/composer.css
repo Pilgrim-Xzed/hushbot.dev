@@ -1,0 +1,351 @@
+/* One composer, shared by the web and native desktop workspace. */
+.workspace-stage {
+  grid-template-rows: 1fr auto;
+  align-items: stretch;
+  gap: 24px;
+  padding: 24px clamp(24px, 4vw, 56px) 28px;
+}
+
+.message-composer {
+  display: flex;
+  flex-direction: column;
+  inline-size: min(100%, var(--workspace-column));
+  min-inline-size: 0;
+}
+
+.message-composer-field {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  min-inline-size: 0;
+  min-block-size: 48px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--canvas);
+  transition:
+    border-color var(--duration),
+    box-shadow var(--duration);
+}
+
+.message-composer-field:focus-within {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.message-composer-input {
+  flex: 1;
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 40px;
+  max-block-size: 140px;
+  padding: 10px 0;
+  border: 0;
+  background: transparent;
+  resize: none;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+}
+
+.message-composer-input:focus-visible {
+  outline: none;
+}
+
+.message-composer-input::placeholder {
+  color: var(--muted);
+}
+
+.message-composer .message-composer-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 6px 12px 0;
+}
+
+.message-composer .message-composer-note:has(.message-composer-status:empty) {
+  display: none;
+}
+
+.message-composer-status {
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+
+.message-composer-status.text-danger {
+  color: var(--danger);
+}
+
+.message-composer-status:empty {
+  display: none;
+}
+
+.message-composer .message-composer-send {
+  flex-shrink: 0;
+  inline-size: 36px;
+  min-block-size: 36px;
+  block-size: 36px;
+  margin-block-end: 2px;
+  padding: 0;
+  border: 1px solid var(--primary);
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.message-composer-send svg {
+  inline-size: 18px;
+  block-size: 18px;
+  stroke-width: 1.75;
+}
+
+.message-composer .message-composer-send:disabled {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+  opacity: 0.5;
+}
+
+.composer-actions {
+  position: relative;
+  flex-shrink: 0;
+  margin-block-end: 4px;
+}
+
+.composer-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  inline-size: 32px;
+  block-size: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--emphasis);
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition:
+    background var(--duration),
+    color var(--duration);
+}
+
+.composer-tool svg {
+  inline-size: 18px;
+  block-size: 18px;
+  stroke-width: 1.6;
+}
+
+.composer-tool:hover,
+.composer-tool[aria-expanded="true"] {
+  background: var(--line);
+  color: var(--ink);
+}
+
+.composer-tool:focus-visible,
+.composer-menu-item:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.composer-tool:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.composer-record {
+  margin-block-end: 4px;
+  background: transparent;
+}
+
+.composer-record[aria-pressed="true"] {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.composer-record[aria-pressed="true"] rect {
+  fill: currentColor;
+  stroke: none;
+}
+
+.composer-add-menu {
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-end: calc(100% + 12px);
+  z-index: 10;
+  inline-size: 210px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.composer-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  inline-size: 100%;
+  padding: 10px;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--type-ui-size);
+  text-align: start;
+  cursor: pointer;
+}
+
+.composer-menu-item:hover,
+.composer-menu-item:focus {
+  background: var(--emphasis);
+}
+
+.composer-menu-item svg {
+  inline-size: 17px;
+  block-size: 17px;
+  color: var(--ink-muted);
+}
+
+.composer-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px 0;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+}
+
+.composer-feedback button {
+  flex-shrink: 0;
+  font: inherit;
+}
+
+.composer-voice-dialog {
+  position: fixed;
+  inset: 0;
+  inline-size: min(380px, calc(100vw - 32px));
+  max-block-size: calc(100dvh - 40px);
+  margin: auto;
+  padding: 24px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-card);
+  text-align: center;
+}
+
+.composer-voice-dialog::backdrop {
+  background: var(--scrim);
+  backdrop-filter: blur(8px);
+}
+
+.composer-voice-heading h2 {
+  margin: 0;
+  padding-inline: 20px;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.composer-voice-close {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: 12px;
+}
+
+.composer-voice-orb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  inline-size: 88px;
+  block-size: 88px;
+  margin: 32px auto 20px;
+  border-radius: 50%;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.composer-voice-orb span {
+  inline-size: 4px;
+  block-size: 14px;
+  border-radius: 4px;
+  background: currentColor;
+}
+
+.composer-voice-orb span:nth-child(2),
+.composer-voice-orb span:nth-child(4) {
+  block-size: 26px;
+}
+
+.composer-voice-orb span:nth-child(3) {
+  block-size: 38px;
+}
+
+.composer-voice-orb[data-active="true"] {
+  animation: composer-voice-breathe 1.6s ease-in-out infinite;
+}
+
+.composer-voice-state {
+  margin-block: 0 18px;
+  color: var(--ink-muted);
+  font-size: var(--type-ui-size);
+  line-height: 1.6;
+}
+
+.composer-voice-transcript {
+  display: block;
+  inline-size: 100%;
+  min-block-size: 90px;
+  max-block-size: 180px;
+  padding: 12px;
+  margin-block: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--canvas);
+  font: inherit;
+  font-size: var(--type-ui-size);
+  text-align: start;
+  resize: vertical;
+}
+
+.composer-voice-controls {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.message-composer[data-running] .message-composer-send svg {
+  fill: currentColor;
+  stroke-width: 0;
+}
+
+@keyframes composer-voice-breathe {
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+@media (max-width: 760px) {
+  .workspace-stage {
+    padding: 20px 20px 24px;
+  }
+
+  .message-composer-input {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-composer-field {
+    transition: none;
+  }
+  .composer-voice-orb[data-active="true"] {
+    animation: none;
+  }
+}

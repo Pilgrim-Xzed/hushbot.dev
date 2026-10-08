@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Browser
+Exec=chromium
+Icon=/usr/share/icons/hicolor/256x256/apps/chromium.png
+StartupNotify=false

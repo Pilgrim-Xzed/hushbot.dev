@@ -1,0 +1,95 @@
+# Secret Manager holds every credential, replicated only in var.region. The
+# API reads them as files mounted by GKE's Secret Manager add-on; nothing is
+# copied into Kubernetes Secrets, manifests or this configuration's inputs.
+#
+# Terraform writes the two values it generates (the database URL and the
+# Cloud SQL server CA). Every other secret gets its versions from the
+# operator through scripts/secrets.sh, so provider keys never enter state.
+
+locals {
+  operator_secrets = {
+    E2B_API_KEY        = "E2B team API key"
+    E2B_CONTROL_SECRET = "Secret the per-machine control tokens derive from (openssl rand -hex 32)"
+    AI_GATEWAY_API_KEY = "Vercel AI Gateway key; an empty line disables the gateway"
+    NEAR_AI_API_KEY    = "NEAR AI Cloud key; an empty line disables private inference"
+    HUSH_ACCESS_CODE   = "Code required to create an account; an empty line opens sign-up to anyone"
+  }
+
+  managed_secrets = {
+    DATABASE_URL = "Cloud SQL connection URL (generated)"
+  }
+
+  env_secrets = merge(local.operator_secrets, local.managed_secrets)
+}
+
+resource "google_secret_manager_secret" "env" {
+  for_each = local.env_secrets
+
+  secret_id = "${var.name}-${lower(replace(each.key, "_", "-"))}"
+  labels    = merge(local.labels, { purpose = "env" })
+
+  replication {
+    user_managed {
+      replicas {
+        location = var.region
+      }
+    }
+  }
+
+  depends_on = [google_project_service.enabled["secretmanager.googleapis.com"]]
+}
+
+resource "google_secret_manager_secret" "sql_ca" {
+  secret_id = "${var.name}-sql-server-ca"
+  labels    = merge(local.labels, { purpose = "file" })
+
+  replication {
+    user_managed {
+      replicas {
+        location = var.region
+      }
+    }
+  }
+
+  depends_on = [google_project_service.enabled["secretmanager.googleapis.com"]]
+}
+
+resource "google_secret_manager_secret_version" "database_url" {
+  secret      = google_secret_manager_secret.env["DATABASE_URL"].id
+  secret_data = local.database_url
+}
+
+resource "google_secret_manager_secret_version" "sql_ca" {
+  secret      = google_secret_manager_secret.sql_ca.id
+  secret_data = google_sql_database_instance.pg.server_ca_cert[0].cert
+}
+
+# The API's identity reads every secret; the migration job only the database ones.
+resource "google_secret_manager_secret_iam_member" "api" {
+  for_each = merge(
+    { for name, secret in google_secret_manager_secret.env : name => secret.secret_id },
+    { SQL_CA = google_secret_manager_secret.sql_ca.secret_id },
+  )
+
+  project   = var.project_id
+  secret_id = each.value
+  role      = "roles/secretmanager.secretAccessor"
+  member    = local.api_principal
+
+  # The principal's pool (PROJECT.svc.id.goog) exists only once the cluster does.
+  depends_on = [google_container_cluster.pilot]
+}
+
+resource "google_secret_manager_secret_iam_member" "migrate" {
+  for_each = {
+    DATABASE_URL = google_secret_manager_secret.env["DATABASE_URL"].secret_id
+    SQL_CA       = google_secret_manager_secret.sql_ca.secret_id
+  }
+
+  project   = var.project_id
+  secret_id = each.value
+  role      = "roles/secretmanager.secretAccessor"
+  member    = local.migrate_principal
+
+  depends_on = [google_container_cluster.pilot]
+}

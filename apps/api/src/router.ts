@@ -1,0 +1,853 @@
+import type {
+  BootProgress,
+  ComputerState,
+  ComputerStatus,
+  SystemStatus,
+  Bot as WireBot,
+  BotSkill as WireBotSkill,
+  Page as WirePage,
+  PageSummary as WirePageSummary,
+  Schedule as WireSchedule,
+  Space as WireSpace,
+  Team as WireTeam,
+} from "@hush/contracts";
+import { appContract } from "@hush/contracts";
+import type {
+  AgentCardProvider,
+  AgentMailProvider,
+  BillingProvider,
+  Bot,
+  BotEvents,
+  BotLocks,
+  BotSkill,
+  Computer,
+  ComputerBoots,
+  ComputerControl,
+  ComputerProvider,
+  ComputerProviders,
+  LocalComputerGrant,
+  Page,
+  Repos,
+  RunExecutor,
+  Schedule,
+  SpaceWithCount,
+  Team,
+} from "@hush/core";
+import {
+  addSkill,
+  authenticate,
+  BotNotFoundError,
+  botComputerFor,
+  confirmBackup,
+  createBot,
+  createBotSession,
+  createPage,
+  createSchedule,
+  createSpace,
+  createTeam,
+  createTeamInvite,
+  deletePage,
+  deleteSchedule,
+  deleteSpace,
+  ensureWorkspaceAssistant,
+  followBotEvents,
+  getChat,
+  getEntitlement,
+  getPage,
+  getTeamDetails,
+  isComputerGone,
+  isLocalGrantActive,
+  isSessionValid,
+  isWorkspaceAssistant,
+  joinTeam,
+  LimitReachedError,
+  leaveTeam,
+  listAllPages,
+  listBots,
+  listChatPreviews,
+  listPages,
+  listSchedules,
+  listSkills,
+  listSpaces,
+  listTeams,
+  localComputerFor,
+  localGrantState,
+  login,
+  logout,
+  movePage,
+  NoTeamError,
+  onboard,
+  PageConflictError,
+  PageMoveError,
+  PageNotFoundError,
+  RunActiveError,
+  removeSkill,
+  removeTeamMember,
+  renameSpace,
+  renameTeam,
+  requireBot,
+  requireComputerStart,
+  revokeTeamInvite,
+  ScheduleNotFoundError,
+  SkillNotFoundError,
+  SpaceNotFoundError,
+  SubscriptionRequiredError,
+  searchPages,
+  sendMessage,
+  setSkillEnabled,
+  subscribe,
+  TeamExistsError,
+  TeamForbiddenError,
+  TeamMemberExistsError,
+  TeamNotFoundError,
+  toWireSubscription,
+  updatePage,
+  updateSchedule,
+  wireMessage,
+  wireRun,
+} from "@hush/core";
+import { implement, ORPCError } from "@orpc/server";
+import { accessCodeMatches } from "./access.js";
+import { createAgentCardsRouter } from "./agent-cards-router.js";
+import { createAgentMailRouter } from "./agent-mail-router.js";
+import { computerAppCommand } from "./computer-apps.js";
+import type { RateLimiter } from "./rate-limit.js";
+import { createRateLimiter, LOGIN_LIMIT, ONBOARD_LIMIT } from "./rate-limit.js";
+import { watchSession } from "./session-watch.js";
+
+export interface SessionCookies {
+  readonly token: string | undefined;
+  set(token: string, expiresAt: Date): void;
+  clear(): void;
+}
+
+export interface RequestContext {
+  cookies: SessionCookies;
+  /**
+   * The connecting socket's address, used only as a rate-limit key (HMAC'd,
+   * never stored or logged). Undefined when there is no socket (tests).
+   */
+  clientAddress: string | undefined;
+}
+
+export interface SystemInfo {
+  modelConnected: boolean;
+  privateModelConnected: boolean;
+  model: string | null;
+  computers: SystemStatus["computers"];
+}
+
+export interface RouterDeps {
+  mailProvider?: AgentMailProvider | null;
+  cardProvider?: AgentCardProvider | null;
+  cardReturnUrl?: string | null;
+  repos: Repos;
+  now: () => Date;
+  events: BotEvents;
+  executor: RunExecutor;
+  computers: ComputerProviders | null;
+  /** The owner's own machine, additive to and independent of computerType. */
+  localComputers: ComputerProvider | null;
+  /**
+   * Shared with the run executor, so every boot of a machine is one boot,
+   * whichever of its bots asked.
+   */
+  boots: ComputerBoots;
+  control: ComputerControl;
+  locks: BotLocks;
+  system: SystemInfo;
+  billing: BillingProvider;
+  /** How often a long-lived stream re-checks its session. */
+  sessionRecheckMs: number;
+  /** Required to create an account when set; null leaves sign-up open. */
+  accessCode?: string | null;
+}
+
+function wireBot(bot: Bot): WireBot {
+  return {
+    id: bot.id,
+    name: bot.name,
+    description: bot.description,
+    character: bot.character,
+    computerType: bot.computerType,
+    ...(bot.parentBotId ? { parentBotId: bot.parentBotId } : {}),
+    ...(bot.task !== undefined ? { task: bot.task } : {}),
+    createdAt: bot.createdAt.toISOString(),
+    ...(isWorkspaceAssistant(bot) ? { isWorkspaceAssistant: true } : {}),
+  };
+}
+
+function wireTeam(team: Team): WireTeam {
+  // The owner id never goes on the wire.
+  return { id: team.id, name: team.name, createdAt: team.createdAt.toISOString() };
+}
+
+function wireSchedule(schedule: Schedule): WireSchedule {
+  // The bot id never goes on the wire.
+  return {
+    id: schedule.id,
+    instruction: schedule.instruction,
+    days: schedule.days,
+    time: schedule.time,
+    timeZone: schedule.timeZone,
+    enabled: schedule.enabled,
+    nextRunAt: schedule.nextRunAt?.toISOString() ?? null,
+    lastRunAt: schedule.lastRunAt?.toISOString() ?? null,
+    lastOutcome: schedule.lastOutcome,
+    useComputer: schedule.useComputer,
+    freshStart: schedule.freshStart,
+    effort: schedule.effort,
+    createdAt: schedule.createdAt.toISOString(),
+    updatedAt: schedule.updatedAt.toISOString(),
+  };
+}
+
+function wireSpace(space: SpaceWithCount): WireSpace {
+  // The workspace id never goes on the wire.
+  return {
+    id: space.id,
+    name: space.name,
+    pageCount: space.pageCount,
+    createdAt: space.createdAt.toISOString(),
+    updatedAt: space.updatedAt.toISOString(),
+  };
+}
+
+/** A page without its body, for listings. The workspace id never goes on the wire. */
+function wirePageSummary(page: Page): WirePageSummary {
+  return {
+    id: page.id,
+    spaceId: page.spaceId,
+    parentId: page.parentId,
+    title: page.title,
+    position: page.position,
+    revision: page.revision,
+    updatedBy: page.updatedBy,
+    updatedAt: page.updatedAt.toISOString(),
+  };
+}
+
+function wirePage(page: Page): WirePage {
+  return { ...wirePageSummary(page), body: page.body };
+}
+
+function wireBotSkill(skill: BotSkill): WireBotSkill {
+  // The bot id never goes on the wire.
+  return { skillId: skill.skillId, enabled: skill.enabled, addedAt: skill.createdAt.toISOString() };
+}
+
+function startingStatus(boot: { progress?: BootProgress } | undefined): ComputerStatus {
+  return boot?.progress ? { state: "starting", progress: boot.progress } : { state: "starting" };
+}
+
+/** Maps service errors onto wire codes; everything else propagates. */
+async function serviceCall<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    // Another bot's (or account's) schedule, space, page or skill reads as missing.
+    if (
+      error instanceof BotNotFoundError ||
+      error instanceof ScheduleNotFoundError ||
+      error instanceof SpaceNotFoundError ||
+      error instanceof PageNotFoundError ||
+      error instanceof SkillNotFoundError ||
+      error instanceof TeamNotFoundError
+    ) {
+      throw new ORPCError("NOT_FOUND");
+    }
+    // A busy bot, or a stale page revision: someone saved since it was read.
+    if (
+      error instanceof RunActiveError ||
+      error instanceof PageConflictError ||
+      error instanceof TeamMemberExistsError
+    ) {
+      throw new ORPCError("CONFLICT");
+    }
+    if (error instanceof NoTeamError) throw new ORPCError("PRECONDITION_FAILED");
+    if (error instanceof TeamForbiddenError) throw new ORPCError("FORBIDDEN");
+    if (error instanceof PageMoveError) throw new ORPCError("BAD_REQUEST");
+    if (error instanceof LimitReachedError) {
+      // Matches the contract's limitErrors; `limit` names the cap, never content.
+      throw new ORPCError("LIMIT_REACHED", {
+        status: 409,
+        message: "Limit reached",
+        data: { limit: error.limit },
+      });
+    }
+    if (error instanceof SubscriptionRequiredError) {
+      // Matches the contract's subscriptionErrors, so clients see it as defined.
+      throw new ORPCError("SUBSCRIPTION_REQUIRED", {
+        status: 402,
+        message: "Subscription required",
+        data: { reason: error.reason },
+      });
+    }
+    throw error;
+  }
+}
+
+export function createRouter({
+  repos,
+  now,
+  events,
+  executor,
+  computers,
+  localComputers,
+  boots,
+  control,
+  locks,
+  system,
+  billing,
+  sessionRecheckMs,
+  mailProvider = null,
+  cardProvider = null,
+  cardReturnUrl = null,
+  accessCode = null,
+}: RouterDeps) {
+  const services = { repos, now };
+  const limits: Record<"onboard" | "login", RateLimiter> = {
+    onboard: createRateLimiter(ONBOARD_LIMIT, () => now().getTime()),
+    login: createRateLimiter(LOGIN_LIMIT, () => now().getTime()),
+  };
+  const throttle = (limiter: RateLimiter, context: RequestContext): void => {
+    if (!limiter.take(context.clientAddress)) throw new ORPCError("TOO_MANY_REQUESTS");
+  };
+  const chat = { repos, events, now, locks };
+  /** The owner's own machine for a bot, or null when the host is off or there is no active grant. */
+  const localComputerForBot = async (botId: string): Promise<Computer | null> => {
+    const grant = await repos.localGrants.findByBot(botId).catch(() => null);
+    return localComputerFor(localComputers, isLocalGrantActive(grant));
+  };
+  /** The local surface's status: unavailable without host/grant, else the daemon's own state. */
+  const localStatus = async (grant: LocalComputerGrant | null): Promise<ComputerStatus> => {
+    const computer = localComputerFor(localComputers, isLocalGrantActive(grant));
+    if (!computer) return { state: "unavailable" };
+    try {
+      return { state: await computer.status() };
+    } catch {
+      return { state: "error" };
+    }
+  };
+  /**
+   * The state of the machine the bot's screen is on. A boot in flight, whichever
+   * bot on the machine began it, answers without asking the provider. A
+   * provider still booting with nothing in flight here (e.g. after a restart)
+   * has its boot carried on, so its end is announced like any other.
+   */
+  const computerStatus = async (bot: Bot): Promise<ComputerStatus> => {
+    const target = botComputerFor(computers, bot);
+    if (!target) return { state: "unavailable" };
+    const booting = boots.inFlight(bot.id, target.machineId);
+    if (booting) return startingStatus(booting);
+    let state: ComputerState;
+    try {
+      state = await target.computer.status();
+    } catch {
+      return { state: "error" };
+    }
+    if (state === "running") {
+      boots.touch(bot.id, target);
+      return { state };
+    }
+    if (state === "starting") {
+      void requireComputerStart(services, bot.userId, bot.id)
+        .then(() => boots.start(bot.id, target))
+        .catch(() => {});
+    }
+    // That boot, or one that began while the provider answered, knows better.
+    const booted = boots.inFlight(bot.id, target.machineId);
+    return booted ? startingStatus(booted) : { state };
+  };
+  /**
+   * Bots boot their computer as they are created. A bot whose machine another
+   * of the owner's bots already runs just joins it. A boot failure never fails
+   * the create.
+   */
+  const autoStart = (bot: Bot): void => {
+    const target = botComputerFor(computers, bot);
+    if (!target) return;
+    // Starts in the background after a fresh entitlement check. Boot failures are
+    // announced on the event stream; a computer the provider cannot address stays off.
+    void requireComputerStart(services, bot.userId, bot.id)
+      .then(() => boots.start(bot.id, target))
+      .catch(() => {});
+  };
+  const os = implement(appContract).$context<RequestContext>();
+  const authed = os.use(async ({ context, next }) => {
+    const token = context.cookies.token;
+    if (!token) throw new ORPCError("UNAUTHORIZED");
+    const session = await authenticate(services, token);
+    if (!session) {
+      // A stale cookie is dropped so the browser stops presenting it.
+      context.cookies.clear();
+      throw new ORPCError("UNAUTHORIZED");
+    }
+    if (session.renewed) context.cookies.set(token, session.expiresAt);
+    return next({ context: { user: session.user, token } });
+  });
+  return os.router({
+    agentMail: createAgentMailRouter({ repos, now, mailProvider }),
+    agentCards: createAgentCardsRouter({ repos, now, cardProvider, returnUrl: cardReturnUrl }),
+    health: {
+      ping: os.health.ping.handler(async () => ({ ok: true })),
+    },
+    auth: {
+      onboard: os.auth.onboard.handler(async ({ context, input }) => {
+        // Throttled first, so wrong codes count against the same limit.
+        throttle(limits.onboard, context);
+        if (accessCode !== null && !accessCodeMatches(accessCode, input?.accessCode)) {
+          throw new ORPCError("FORBIDDEN");
+        }
+        const created = await onboard(services, { revokeToken: context.cookies.token });
+        context.cookies.set(created.session.token, created.session.expiresAt);
+        // The only response that ever carries the account number.
+        return { accountNumber: created.accountNumber };
+      }),
+      login: os.auth.login.handler(async ({ context, input }) => {
+        throttle(limits.login, context);
+        // Null on malformed or unknown numbers; both fail alike, and the
+        // presented session survives a failed attempt.
+        const session = await login(services, input.accountNumber, {
+          revokeToken: context.cookies.token,
+        });
+        if (!session) throw new ORPCError("UNAUTHORIZED");
+        context.cookies.set(session.token, session.expiresAt);
+        return { ok: true as const };
+      }),
+      logout: os.auth.logout.handler(async ({ context }) => {
+        if (context.cookies.token) await logout(services, context.cookies.token);
+        context.cookies.clear();
+        return { ok: true as const };
+      }),
+      me: authed.auth.me.handler(async ({ context }) => {
+        const at = now();
+        const { team, subscription } = await getEntitlement(services, context.user.id, at);
+        return {
+          userId: context.user.id,
+          createdAt: context.user.createdAt.toISOString(),
+          backupConfirmed: context.user.backupConfirmedAt !== null,
+          team: team ? wireTeam(team) : null,
+          subscription: subscription ? toWireSubscription(subscription, at) : null,
+        };
+      }),
+      confirmBackup: authed.auth.confirmBackup.handler(async ({ context }) => {
+        await confirmBackup(services, context.user.id);
+        return { ok: true as const };
+      }),
+    },
+    teams: {
+      list: authed.teams.list.handler(async ({ context }) => ({
+        teams: await serviceCall(() => listTeams(services, context.user.id)),
+      })),
+      get: authed.teams.get.handler(async ({ context, input }) =>
+        serviceCall(() => getTeamDetails(services, { ...input, userId: context.user.id })),
+      ),
+      rename: authed.teams.rename.handler(async ({ context, input }) => ({
+        team: await serviceCall(() => renameTeam(services, { ...input, userId: context.user.id })),
+      })),
+      createInvite: authed.teams.createInvite.handler(async ({ context, input }) =>
+        serviceCall(() => createTeamInvite(services, { ...input, userId: context.user.id })),
+      ),
+      revokeInvite: authed.teams.revokeInvite.handler(async ({ context, input }) => {
+        await serviceCall(() => revokeTeamInvite(services, { ...input, userId: context.user.id }));
+        return { ok: true as const };
+      }),
+      join: authed.teams.join.handler(async ({ context, input }) => ({
+        team: await serviceCall(() => joinTeam(services, { ...input, userId: context.user.id })),
+      })),
+      removeMember: authed.teams.removeMember.handler(async ({ context, input }) => {
+        await serviceCall(() => removeTeamMember(services, { ...input, userId: context.user.id }));
+        return { ok: true as const };
+      }),
+      leave: authed.teams.leave.handler(async ({ context, input }) => {
+        await serviceCall(() => leaveTeam(services, { ...input, userId: context.user.id }));
+        return { ok: true as const };
+      }),
+      create: authed.teams.create.handler(async ({ context, input }) => {
+        try {
+          const team = await createTeam(services, { ownerId: context.user.id, name: input.name });
+          return { team: wireTeam(team) };
+        } catch (error) {
+          if (error instanceof TeamExistsError) throw new ORPCError("CONFLICT");
+          throw error;
+        }
+      }),
+    },
+    billing: {
+      subscribe: authed.billing.subscribe.handler(async ({ context, input }) => {
+        try {
+          const result = await subscribe(
+            { repos, now, billing },
+            { userId: context.user.id, planId: input.planId, term: input.term },
+          );
+          return {
+            subscription: result.subscription
+              ? toWireSubscription(result.subscription, now())
+              : null,
+            checkout: result.checkout,
+          };
+        } catch (error) {
+          if (error instanceof NoTeamError) throw new ORPCError("PRECONDITION_FAILED");
+          throw error;
+        }
+      }),
+    },
+    bots: {
+      list: authed.bots.list.handler(async ({ context }) => ({
+        bots: (await listBots(services, context.user.id)).map(wireBot),
+      })),
+      workspaceAssistant: authed.bots.workspaceAssistant.handler(async ({ context }) => ({
+        bot: wireBot(
+          await serviceCall(() =>
+            ensureWorkspaceAssistant({ ...services, locks }, context.user.id),
+          ),
+        ),
+      })),
+      create: authed.bots.create.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() =>
+          createBot({ ...services, locks }, { ...input, userId: context.user.id }),
+        );
+        autoStart(bot);
+        return { bot: wireBot(bot) };
+      }),
+      createSession: authed.bots.createSession.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() =>
+          createBotSession({ ...services, locks }, { ...input, userId: context.user.id }),
+        );
+        autoStart(bot);
+        return { bot: wireBot(bot) };
+      }),
+    },
+    chat: {
+      previews: authed.chat.previews.handler(async ({ context }) => ({
+        previews: (await listChatPreviews(chat, context.user.id)).map((preview) => ({
+          botId: preview.botId,
+          message: preview.message ? wireMessage(preview.message) : null,
+          run: preview.run ? wireRun(preview.run) : null,
+          // In-memory only: never asks a provider, never resets a holder.
+          control: control.snapshot(preview.botId),
+        })),
+      })),
+      get: authed.chat.get.handler(async ({ context, input }) => {
+        const snapshot = await serviceCall(() =>
+          getChat(chat, { userId: context.user.id, botId: input.botId }),
+        );
+        return {
+          messages: snapshot.messages.map(wireMessage),
+          cursor: snapshot.cursor,
+          run: snapshot.run ? wireRun(snapshot.run) : null,
+        };
+      }),
+      send: authed.chat.send.handler(async ({ context, input }) => {
+        const { runId, bot } = await serviceCall(() =>
+          sendMessage(chat, {
+            userId: context.user.id,
+            botId: input.botId,
+            text: input.text,
+            clientNonce: input.clientNonce,
+          }),
+        );
+        // Unconditional: start() claims only queued runs, so a replayed send
+        // whose run already finished (or is running) is a no-op, while one
+        // whose driver died gets a new driver.
+        executor.start(runId);
+        return { runId, ...(bot ? { bot: wireBot(bot) } : {}) };
+      }),
+      stop: authed.chat.stop.handler(async ({ context, input }) => {
+        await serviceCall(() => requireBot(chat, context.user.id, input.botId));
+        await executor.stop(input.botId);
+        return { ok: true as const };
+      }),
+      subscribe: authed.chat.subscribe.handler(async function* ({ context, input, signal }) {
+        await serviceCall(() => requireBot(chat, context.user.id, input.botId));
+        // The fetch adapter aborts this signal when the client disconnects; a
+        // session that ends meanwhile (logout, expiry) ends the stream too.
+        const watch = watchSession(
+          signal ?? new AbortController().signal,
+          () => isSessionValid(services, context.token),
+          sessionRecheckMs,
+        );
+        try {
+          yield* followBotEvents(events, input.botId, input.cursor, watch.signal);
+        } finally {
+          watch.stop();
+        }
+        if (watch.revoked()) throw new ORPCError("UNAUTHORIZED");
+      }),
+    },
+    computer: {
+      status: authed.computer.status.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
+        if (input.surface === "local") {
+          const grant = await repos.localGrants.findByBot(bot.id).catch(() => null);
+          return {
+            status: await localStatus(grant),
+            control: control.snapshot(input.botId, "local"),
+            grant: localGrantState(grant),
+          };
+        }
+        const status = await computerStatus(bot);
+        // Only an authoritatively stopped desktop loses its holder; transient
+        // "starting"/"error" probes never revoke an owner's hold.
+        if (status.state === "off") await control.reset(input.botId, "own");
+        return { status, control: control.snapshot(input.botId, "own") };
+      }),
+      start: authed.computer.start.handler(async ({ context, input }) => {
+        // Ownership, then the plan, before anything boots on either surface.
+        const bot = await serviceCall(() =>
+          requireComputerStart(services, context.user.id, input.botId),
+        );
+        if (input.surface === "local") {
+          // The owner's machine is never booted; "start" just checks it answers.
+          const computer = await localComputerForBot(bot.id);
+          if (!computer) throw new ORPCError("NOT_FOUND");
+          try {
+            await computer.ensureRunning();
+          } catch {
+            throw new ORPCError("INTERNAL_SERVER_ERROR");
+          }
+          return { status: { state: "running" as const } };
+        }
+        const target = botComputerFor(computers, bot);
+        if (!target) throw new ORPCError("NOT_FOUND");
+        // A double-click, second tab, auto-start, run or another bot on the
+        // same machine joins the boot already in flight; the bot lock stays
+        // free so send/stop/claim never queue behind a boot.
+        try {
+          await boots.start(bot.id, target);
+        } catch {
+          // The failure already reached the event stream as a computer.status error.
+          throw new ORPCError("INTERNAL_SERVER_ERROR");
+        }
+        // A boot resolves only once the computer accepts commands.
+        return { status: { state: "running" as const } };
+      }),
+      openApp: authed.computer.openApp.handler(async ({ context, input }) => {
+        const authorizedBot = async () => {
+          if (!(await isSessionValid(services, context.token))) {
+            throw new ORPCError("UNAUTHORIZED");
+          }
+          return serviceCall(() => requireComputerStart(services, context.user.id, input.botId));
+        };
+        const bot = await authorizedBot();
+        const target = botComputerFor(computers, bot);
+        if (!target) throw new ORPCError("NOT_FOUND");
+        try {
+          await boots.start(bot.id, target);
+        } catch {
+          throw new ORPCError("INTERNAL_SERVER_ERROR");
+        }
+        // Provisioning can take minutes. A revoked session, removed bot or
+        // expired plan must never open a browser once that wait has finished.
+        const current = await authorizedBot();
+        if (current.computerType !== bot.computerType) throw new ORPCError("CONFLICT");
+        await control.takeOver(bot.id, "own");
+        // The control event is asynchronous too; check again before executing.
+        await authorizedBot();
+        if (control.snapshot(bot.id, "own").holder !== "owner") {
+          throw new ORPCError("CONFLICT");
+        }
+        try {
+          const result = await target.computer.exec(computerAppCommand(input.appId), {
+            timeoutMs: 5_000,
+          });
+          if (result.exitCode !== 0) throw new Error("Browser did not open");
+        } catch (error) {
+          // Keep the owner's hold: a timeout can leave a sign-in page open.
+          // Provider errors and command output never enter logs or the response.
+          throw new ORPCError(isComputerGone(error) ? "CONFLICT" : "INTERNAL_SERVER_ERROR");
+        }
+        boots.touch(bot.id, target);
+        control.touch(bot.id, "own");
+        return { status: { state: "running" as const }, control: control.snapshot(bot.id, "own") };
+      }),
+      takeOver: authed.computer.takeOver.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
+        if (input.surface === "local") {
+          // Taking back the owner's own machine: available whenever it is granted.
+          if (!(await localComputerForBot(bot.id))) throw new ORPCError("NOT_FOUND");
+          return { control: await control.takeOver(input.botId, "local") };
+        }
+        if (!botComputerFor(computers, bot)) throw new ORPCError("NOT_FOUND");
+        if ((await computerStatus(bot)).state !== "running") throw new ORPCError("CONFLICT");
+        // The owner takes this bot's screen; other bots on the machine keep theirs.
+        return { control: await control.takeOver(input.botId, "own") };
+      }),
+      returnControl: authed.computer.returnControl.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
+        if (input.surface === "local") {
+          // Handing the owner's own machine to the bot requires an active grant.
+          if (!(await localComputerForBot(bot.id))) throw new ORPCError("NOT_FOUND");
+          return { control: await control.returnControl(input.botId, "local") };
+        }
+        return { control: await control.returnControl(input.botId, "own") };
+      }),
+      input: authed.computer.input.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
+        const surface = input.surface;
+        // The bot's own screen, or the owner's machine; never another bot's screen.
+        const own = surface === "local" ? null : botComputerFor(computers, bot);
+        const computer = surface === "local" ? await localComputerForBot(bot.id) : own?.computer;
+        if (!computer) throw new ORPCError("NOT_FOUND");
+        // Only the holder drives the desktop; the bot's tools wait meanwhile.
+        if (control.snapshot(input.botId, surface).holder !== "owner") {
+          throw new ORPCError("CONFLICT");
+        }
+        control.touch(input.botId, surface);
+        try {
+          await computer.act(input.actions);
+        } catch (error) {
+          // A computer that went away sends the client back to resync its state.
+          throw new ORPCError(isComputerGone(error) ? "CONFLICT" : "INTERNAL_SERVER_ERROR");
+        }
+        // The owner's own machine is never in the boot registry.
+        if (own) boots.touch(bot.id, own);
+        return { ok: true as const };
+      }),
+      allowLocal: authed.computer.allowLocal.handler(async ({ context, input }) => {
+        await serviceCall(() => requireBot(chat, context.user.id, input.botId));
+        const grant: LocalComputerGrant = {
+          botId: input.botId,
+          deviceId: input.deviceId,
+          createdAt: now(),
+          revokedAt: null,
+        };
+        await repos.localGrants.upsert(grant);
+        return { grant: localGrantState(grant) };
+      }),
+      revokeLocal: authed.computer.revokeLocal.handler(async ({ context, input }) => {
+        await serviceCall(() => requireBot(chat, context.user.id, input.botId));
+        await repos.localGrants.revoke(input.botId, now());
+        // Hand the owner's machine back to them and announce; this also stops
+        // any in-flight bot action on the local surface.
+        await control.reset(input.botId, "local");
+        const grant = await repos.localGrants.findByBot(input.botId).catch(() => null);
+        return { grant: localGrantState(grant) };
+      }),
+    },
+    schedules: {
+      list: authed.schedules.list.handler(async ({ context, input }) => {
+        const schedules = await serviceCall(() =>
+          listSchedules(chat, { userId: context.user.id, botId: input.botId }),
+        );
+        return { schedules: schedules.map(wireSchedule) };
+      }),
+      create: authed.schedules.create.handler(async ({ context, input }) => {
+        const schedule = await serviceCall(() =>
+          createSchedule(chat, { ...input, userId: context.user.id }),
+        );
+        return { schedule: wireSchedule(schedule) };
+      }),
+      update: authed.schedules.update.handler(async ({ context, input }) => {
+        const schedule = await serviceCall(() =>
+          updateSchedule(chat, { ...input, userId: context.user.id }),
+        );
+        return { schedule: wireSchedule(schedule) };
+      }),
+      delete: authed.schedules.delete.handler(async ({ context, input }) => {
+        await serviceCall(() => deleteSchedule(chat, { ...input, userId: context.user.id }));
+        return { ok: true as const };
+      }),
+    },
+    spaces: {
+      list: authed.spaces.list.handler(async ({ context }) => {
+        const spaces = await serviceCall(() => listSpaces(chat, { userId: context.user.id }));
+        return { spaces: spaces.map(wireSpace) };
+      }),
+      create: authed.spaces.create.handler(async ({ context, input }) => {
+        const space = await serviceCall(() =>
+          createSpace(chat, { ...input, userId: context.user.id }),
+        );
+        return { space: wireSpace(space) };
+      }),
+      rename: authed.spaces.rename.handler(async ({ context, input }) => {
+        const space = await serviceCall(() =>
+          renameSpace(chat, { ...input, userId: context.user.id }),
+        );
+        return { space: wireSpace(space) };
+      }),
+      delete: authed.spaces.delete.handler(async ({ context, input }) => {
+        await serviceCall(() => deleteSpace(chat, { ...input, userId: context.user.id }));
+        return { ok: true as const };
+      }),
+    },
+    pages: {
+      list: authed.pages.list.handler(async ({ context, input }) => {
+        const pages = await serviceCall(() =>
+          listPages(chat, { ...input, userId: context.user.id }),
+        );
+        // Listings never carry bodies; the editor gets one page at a time.
+        return { pages: pages.map(wirePageSummary) };
+      }),
+      all: authed.pages.all.handler(async ({ context }) => {
+        const pages = await serviceCall(() => listAllPages(chat, { userId: context.user.id }));
+        return { pages: pages.map(wirePageSummary) };
+      }),
+      search: authed.pages.search.handler(async ({ context, input }) => {
+        const pages = await serviceCall(() =>
+          searchPages(chat, { ...input, userId: context.user.id }),
+        );
+        return { pages: pages.map(wirePageSummary) };
+      }),
+      get: authed.pages.get.handler(async ({ context, input }) => {
+        const page = await serviceCall(() => getPage(chat, { ...input, userId: context.user.id }));
+        return { page: wirePage(page) };
+      }),
+      create: authed.pages.create.handler(async ({ context, input }) => {
+        const page = await serviceCall(() =>
+          createPage(chat, { ...input, userId: context.user.id }),
+        );
+        return { page: wirePage(page) };
+      }),
+      update: authed.pages.update.handler(async ({ context, input }) => {
+        const page = await serviceCall(() =>
+          updatePage(chat, { ...input, userId: context.user.id }),
+        );
+        return { page: wirePage(page) };
+      }),
+      move: authed.pages.move.handler(async ({ context, input }) => {
+        const pages = await serviceCall(() =>
+          movePage(chat, { ...input, userId: context.user.id }),
+        );
+        return { pages: pages.map(wirePageSummary) };
+      }),
+      delete: authed.pages.delete.handler(async ({ context, input }) => {
+        await serviceCall(() => deletePage(chat, { ...input, userId: context.user.id }));
+        return { ok: true as const };
+      }),
+    },
+    skills: {
+      list: authed.skills.list.handler(async ({ context, input }) => {
+        const skills = await serviceCall(() =>
+          listSkills(chat, { userId: context.user.id, botId: input.botId }),
+        );
+        return { skills: skills.map(wireBotSkill) };
+      }),
+      add: authed.skills.add.handler(async ({ context, input }) => {
+        const added = await serviceCall(() =>
+          addSkill(chat, { ...input, userId: context.user.id }),
+        );
+        return { ...added, skill: wireBotSkill(added.skill) };
+      }),
+      update: authed.skills.update.handler(async ({ context, input }) => {
+        const skill = await serviceCall(() =>
+          setSkillEnabled(chat, { ...input, userId: context.user.id }),
+        );
+        return { skill: wireBotSkill(skill) };
+      }),
+      remove: authed.skills.remove.handler(async ({ context, input }) => {
+        await serviceCall(() => removeSkill(chat, { ...input, userId: context.user.id }));
+        return { ok: true as const };
+      }),
+    },
+    system: {
+      status: authed.system.status.handler(async () => ({
+        modelConnected: system.modelConnected,
+        privateModelConnected: system.privateModelConnected,
+        model: system.model,
+        computers: system.computers,
+      })),
+    },
+  });
+}

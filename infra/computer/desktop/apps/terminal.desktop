@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Exec=xterm -fa 'JetBrains Mono' -fs 11 +sb -bg '#1b1b1e' -fg '#e8e8ea' -geometry 120x34
+Icon=/opt/hush/desktop/icons/terminal.png
+StartupNotify=false

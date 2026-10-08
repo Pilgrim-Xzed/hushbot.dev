@@ -1,0 +1,20 @@
+{
+  "name": "@hush/desktop",
+  "productName": "Hush bot",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-theme.mjs",
+    "dev": "pnpm build && electron .",
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "icons": "python3 scripts/build-icons.py"
+  },
+  "devDependencies": {
+    "electron": "44.3.0",
+    "typescript": "7.0.2",
+    "vitest": "4.1.11"
+  }
+}

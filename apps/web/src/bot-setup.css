@@ -1,0 +1,314 @@
+/* Chat starts with an identity; computer choices stay available on demand. */
+.bot-setup {
+  min-block-size: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+}
+.bot-setup-main {
+  flex: 1;
+  display: grid;
+  align-items: center;
+  inline-size: min(100%, 800px);
+  min-inline-size: 0;
+  margin-inline: auto;
+  padding: 32px 24px;
+}
+.bot-setup-main:focus {
+  outline: none;
+}
+.bot-setup-form {
+  display: grid;
+  gap: 20px;
+  inline-size: 100%;
+  max-inline-size: 520px;
+  margin-inline: auto;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.bot-setup-form[data-options-open] {
+  max-inline-size: 100%;
+}
+.bot-setup-intro {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 16px;
+  inline-size: 100%;
+  margin-block-end: 4px;
+}
+.bot-casting {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  max-inline-size: 100px;
+}
+.bot-casting-stage {
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+}
+.bot-casting-art {
+  block-size: 36px;
+  inline-size: 36px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.bot-casting-name {
+  max-inline-size: 100%;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 10px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-setup-title h1 {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 32px;
+}
+.bot-setup-title p {
+  margin-block-start: 8px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  line-height: 20px;
+}
+.bot-options-toggle {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
+  gap: 7px;
+  min-block-size: 32px;
+  margin-block: -4px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 20px;
+}
+.bot-options-toggle:hover:not(:disabled),
+.bot-options-toggle[aria-expanded="true"] {
+  color: var(--ink);
+}
+.bot-options-toggle svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
+.bot-options-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.bot-options {
+  display: grid;
+  gap: 20px;
+  min-inline-size: 0;
+  padding-block: 4px 12px;
+}
+.bot-options[hidden] {
+  display: none;
+}
+.bot-setup-form fieldset {
+  min-inline-size: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.bot-setup-form legend,
+.bot-setup-field > label {
+  display: block;
+  margin-block-end: 8px;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+}
+.bot-character-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.bot-character-option {
+  position: relative;
+  cursor: pointer;
+}
+.bot-character-option input {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  opacity: 0;
+}
+.bot-character-tile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 18px;
+  transition:
+    background var(--duration),
+    border-color var(--duration);
+}
+.bot-character-tile img {
+  block-size: 28px;
+  inline-size: 28px;
+  max-inline-size: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.bot-character-option:hover .bot-character-tile {
+  border-color: var(--line-strong);
+  background: var(--canvas);
+}
+.bot-character-option input:checked + .bot-character-tile {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--ink);
+}
+.bot-character-option input:focus-visible + .bot-character-tile {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+.bot-setup-form fieldset:disabled label {
+  cursor: wait;
+  opacity: 0.6;
+}
+.bot-setup-field > label span {
+  margin-inline-start: 5px;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+.bot-setup-field .input {
+  min-block-size: 42px;
+  padding: 10px 12px;
+  border-color: var(--line-strong);
+  border-radius: 6px;
+  background: var(--paper);
+  font-size: 13px;
+  line-height: 20px;
+}
+.bot-setup-field .input:focus {
+  border-color: var(--primary);
+}
+.bot-setup-field textarea {
+  display: block;
+  resize: vertical;
+  min-block-size: 74px;
+  max-block-size: 200px;
+}
+.bot-setup-submit {
+  display: grid;
+  justify-items: stretch;
+  gap: 12px;
+  margin-block-start: 4px;
+}
+.bot-setup-submit .entrance-button {
+  inline-size: 100%;
+}
+.bot-setup-limit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  text-align: center;
+}
+.bot-setup-limit .text-btn {
+  padding: 0;
+  color: var(--ink);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.bot-setup .computer-card-body {
+  gap: 12px;
+  padding: 16px 14px;
+}
+.bot-setup .computer-scene {
+  inline-size: 64px;
+}
+.bot-setup .computer-row[data-selected] {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.bot-setup .computer-card input:checked + .computer-card-body::after {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+.bot-setup .computer-check {
+  stroke: var(--on-primary);
+}
+.bot-setup .computer-briefing-caution {
+  font-size: 12px;
+  line-height: 18px;
+}
+.bot-setup .computer-details > summary {
+  font-size: 12px;
+}
+.stage-bot-description {
+  max-inline-size: 440px;
+  font-size: 14px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 761px) {
+  .bot-create {
+    block-size: 100dvh;
+    overflow: hidden;
+  }
+  .bot-create .bot-setup-main {
+    min-block-size: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scroll-padding-block: 24px;
+  }
+}
+@media (max-width: 660px) {
+  .bot-setup-main {
+    align-items: start;
+    padding: 24px 16px;
+  }
+  .bot-setup-title h1 {
+    font-size: 22px;
+    line-height: 29px;
+  }
+  .bot-character-tile {
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 4px;
+  }
+  .bot-character-tile img {
+    inline-size: 32px;
+    block-size: 32px;
+  }
+  .bot-casting {
+    max-inline-size: 60px;
+  }
+  .bot-setup .computer-card-body {
+    padding-inline-end: 36px;
+  }
+}
+@media (max-height: 760px) {
+  .bot-setup-main {
+    align-items: start;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bot-character-tile {
+    transition: none;
+  }
+}

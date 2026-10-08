@@ -1,0 +1,463 @@
+/* Shared controls. Colors resolve through tokens.css. */
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+svg {
+  inline-size: 18px;
+  block-size: 18px;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--font-display);
+}
+
+/* Documents retain their reading face; conversation text follows the font
+   chosen for the workspace, on both sides and while composing. */
+.markdown {
+  font-family: var(--font-sans);
+}
+.msg-text,
+.msg-markdown .markdown,
+.msg-markdown .markdown :is(h2, h3, h4),
+.message-composer-input {
+  font-family: var(--font);
+}
+
+h1 {
+  font-size: var(--text-display);
+  letter-spacing: -0.025em;
+  line-height: var(--type-title-leading);
+  font-weight: 600;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Buttons */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-block-size: 36px;
+  padding: 8px 12px;
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+  border-radius: var(--radius-pill);
+  font-size: var(--type-ui-size);
+  line-height: 1.5;
+  font-weight: 500;
+  transition:
+    background var(--duration),
+    transform var(--duration);
+}
+
+.btn:hover {
+  border-color: var(--primary-strong);
+  background: var(--primary-strong);
+}
+
+.btn:active {
+  transform: translateY(1px);
+}
+
+.btn.quiet {
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+.btn.quiet:hover {
+  background: var(--canvas);
+  border-color: var(--line-strong);
+}
+
+.text-btn {
+  font-size: 13px;
+  background: none;
+  border: none;
+  padding: 8px;
+  transition: color var(--duration);
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 36px;
+  block-size: 36px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+
+.icon-btn:hover {
+  background: var(--canvas);
+  border-color: var(--line);
+}
+
+/* Input */
+
+.input {
+  inline-size: 100%;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  font-size: var(--type-ui-size);
+  min-block-size: 44px;
+}
+
+.input::placeholder {
+  color: var(--muted);
+}
+
+/* Panel */
+
+.panel {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+/* Chip */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* Shield: the private-inference mark. Each placement sets its size. */
+
+.shield {
+  color: var(--muted);
+  stroke-width: 2;
+}
+
+.shield-mark {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+/* Brand */
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-inline: 12px;
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -1px;
+}
+
+.brand-icon {
+  inline-size: 30px;
+  block-size: 30px;
+  flex-shrink: 0;
+}
+
+.wordmark {
+  font-weight: 600;
+  font-family: var(--font-wordmark);
+  letter-spacing: -1.5px;
+  direction: ltr;
+  white-space: nowrap;
+}
+
+/* Auth screens: centered column on paper */
+
+.auth {
+  min-block-size: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-8);
+  padding: var(--space-6);
+}
+
+.auth-column {
+  inline-size: 100%;
+  max-inline-size: 26rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.auth .brand {
+  padding-inline: 0;
+}
+
+.account-panel {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  padding: var(--space-6);
+  inline-size: 100%;
+}
+
+.account-number {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  justify-content: center;
+  gap: var(--space-3) var(--space-4);
+  font-family: var(--font-mono);
+  font-size: var(--text-xl);
+  line-height: 1.2;
+  letter-spacing: 0.12em;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.reveal-key {
+  inline-size: 100%;
+  display: grid;
+  justify-items: center;
+  gap: var(--space-4);
+}
+
+.mascot {
+  block-size: 96px;
+  inline-size: auto;
+  image-rendering: pixelated;
+}
+
+/* App shell */
+
+.sidebar {
+  position: fixed;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: var(--sidebar);
+  border-inline-end: 1px solid var(--line);
+  padding: 32px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar-surface);
+  z-index: 30;
+}
+
+.nav {
+  overflow: auto;
+  flex: 1;
+  margin-block-start: 34px;
+  padding-block-end: 22px;
+  scrollbar-width: thin;
+}
+
+.nav-group {
+  margin-block-end: 24px;
+}
+
+.nav-heading {
+  font-size: 12px;
+  color: var(--muted);
+  padding-inline: 12px;
+  margin-block-end: 6px;
+}
+
+.nav-group button {
+  inline-size: 100%;
+  background: none;
+  border: 0;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 7px 12px;
+  font-size: 14px;
+  border-radius: 4px;
+  margin-block: 2px;
+  line-height: 1.5;
+  text-align: start;
+}
+
+.nav-group button:hover {
+  background: var(--canvas);
+}
+
+.nav-group button[aria-current] {
+  background: var(--canvas);
+  font-weight: 600;
+}
+
+.nav-group button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-thumb {
+  inline-size: 20px;
+  block-size: 22px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  flex-shrink: 0;
+}
+
+.side-action > .btn {
+  inline-size: 100%;
+}
+
+.side-form {
+  display: flex;
+  gap: 8px;
+}
+
+.side-form .input {
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.side-bottom {
+  border-block-start: 1px solid var(--line);
+  padding: 12px 4px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.shell {
+  margin-inline-start: var(--sidebar);
+  min-block-size: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  block-size: 76px;
+  flex-shrink: 0;
+  border-block-end: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding-inline: 44px;
+}
+
+@media (max-width: 1180px) {
+  .topbar {
+    padding-inline: 30px;
+  }
+}
+
+.topbar-bot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.topbar-bot strong {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: var(--space-6);
+}
+
+.stage-bot {
+  display: grid;
+  place-items: center;
+  gap: var(--space-5);
+  text-align: center;
+}
+
+.stage-bot img {
+  block-size: 230px;
+  inline-size: auto;
+  image-rendering: pixelated;
+}
+
+.stage-bot h2 {
+  font-size: var(--text-lg);
+  font-weight: 550;
+  letter-spacing: -0.035em;
+  overflow-wrap: anywhere;
+}
+
+.stage-empty {
+  display: grid;
+  place-items: center;
+  gap: var(--space-5);
+}
+
+.stage-empty img {
+  block-size: 96px;
+  inline-size: auto;
+  image-rendering: pixelated;
+}
+
+/* Desktop (Electron) chrome */
+
+.is-desktop .sidebar {
+  padding-block-start: 60px;
+}
+
+.is-desktop .brand,
+.is-desktop .topbar {
+  -webkit-app-region: drag;
+}
+
+.is-desktop .topbar button,
+.is-desktop .topbar a,
+.is-desktop .brand button,
+.is-desktop .brand a {
+  -webkit-app-region: no-drag;
+}

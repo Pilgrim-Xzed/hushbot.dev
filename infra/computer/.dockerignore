@@ -1,0 +1,4 @@
+smoke.sh
+**/__pycache__
+test_*.py
+publish.sh

@@ -1,0 +1,20 @@
+# The screenshot disk: a zonal balanced persistent disk in the same zone as
+# Cloud SQL. Retain keeps the disk (and its charge) if the StatefulSet is
+# deleted; expansion is off so the 30 GiB stays a decision, not an accident.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: hush-pd-retain
+provisioner: pd.csi.storage.gke.io
+parameters:
+  type: pd-balanced
+  # Lets Autopilot pick nodes that can attach this disk type.
+  use-allowed-disk-topology: "true"
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: false
+allowedTopologies:
+  - matchLabelExpressions:
+      - key: topology.gke.io/zone
+        values:
+          - __ZONE__

@@ -1,0 +1,158 @@
+/* Shared by the choice rows (computer types, plans): trait pips, and the brief the
+   chosen row opens onto. Colors resolve only through tokens. */
+
+.choice-traits {
+  display: grid;
+  gap: 7px;
+  min-inline-size: 126px;
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--line);
+}
+
+.choice-trait {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* Pips: cut from the same pixel grid as the brand mark. */
+.choice-pips {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.choice-pips i {
+  inline-size: 6px;
+  block-size: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+}
+
+.choice-pips i[data-on] {
+  border-color: currentColor;
+  background: currentColor;
+}
+
+.choice-spoken {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The brief: what the chosen option is good for, and what it costs you. Filled pixels
+   mark an advantage and hollow ones a trade-off, as on the pips above. */
+.choice-brief {
+  display: grid;
+  gap: 14px;
+  margin-inline: 16px;
+  padding: 16px 0 18px;
+  border-block-start: 1px solid var(--line);
+}
+
+.choice-brief-best {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.65;
+  font-weight: 500;
+}
+
+.choice-brief-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.choice-brief-label {
+  margin: 0 0 7px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.choice-brief ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.choice-brief li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.choice-brief li::before {
+  content: "";
+  flex-shrink: 0;
+  inline-size: 6px;
+  block-size: 6px;
+  transform: translateY(-1px);
+  border-radius: 2px;
+}
+
+.choice-brief-pros li::before {
+  background: var(--ink);
+}
+
+.choice-brief-cons li {
+  color: var(--muted);
+}
+
+.choice-brief-cons li::before {
+  border: 1px solid var(--line-strong);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .choice-brief {
+    animation: brief-in 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+@keyframes brief-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* Narrow: trait rows sit under the name, without their divider. */
+@media (max-width: 560px) {
+  .choice-traits {
+    min-inline-size: 0;
+    padding-inline-start: 0;
+    border-inline-start: 0;
+  }
+
+  .choice-brief-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+}
+
+/* Short windows: a tighter brief, so a whole choice fits without scrolling. */
+@media (max-height: 700px) and (min-width: 561px) {
+  .choice-brief {
+    gap: 8px;
+    padding-block: 10px 12px;
+  }
+
+  .choice-brief-label {
+    margin-block-end: 4px;
+  }
+
+  .choice-brief ul {
+    gap: 4px;
+    line-height: 1.4;
+  }
+}

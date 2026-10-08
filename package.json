@@ -1,0 +1,30 @@
+{
+  "name": "hush",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": "^22.22.2 || ^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "dev": "turbo dev --filter=@hush/api --filter=@hush/web",
+    "check": "turbo check",
+    "test": "turbo test",
+    "db:generate": "pnpm --filter @hush/db generate",
+    "db:migrate": "pnpm --filter @hush/db migrate",
+    "computer:build": "docker build -t hush/computer:local infra/computer",
+    "computer:publish": "infra/computer/publish.sh",
+    "computer:e2b-template": "node --experimental-strip-types packages/adapters/scripts/build-e2b-template.ts",
+    "computer:daytona-snapshot": "node --experimental-strip-types packages/adapters/scripts/build-daytona-snapshot.ts",
+    "format": "biome check --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.13",
+    "@types/node": "24.13.3",
+    "turbo": "2.10.12",
+    "typescript": "7.0.2",
+    "vitest": "4.1.11"
+  }
+}

@@ -1,0 +1,492 @@
+"""Offline control-server input and stream regressions; no display or Docker needed.
+
+Uses synthetic pixels and intercepts every desktop action. Requires Pillow:
+
+    python3 -m unittest discover -s infra/computer -p 'test_control.py'
+"""
+
+import importlib.util
+import io
+import json
+import os
+import queue
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from PIL import Image, ImageDraw
+
+# Import without a real control credential; main() is never called.
+_spec = importlib.util.spec_from_file_location("test_control_server", Path(__file__).with_name("control.py"))
+control = importlib.util.module_from_spec(_spec)
+with patch.dict(os.environ, {"HUSH_CONTROL_TOKEN": "synthetic-control-test-token"}):
+    _spec.loader.exec_module(control)
+
+
+class InputLatencyTests(unittest.TestCase):
+    def setUp(self):
+        self.env = {"DISPLAY": ":99"}
+        self.patch = patch.object(control, "_xdotool")
+        self.inject = self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def test_click_moves_and_clicks_in_one_process(self):
+        control.run_action({"type": "click", "x": 32, "y": 48}, self.env)
+        self.inject.assert_called_once_with(["mousemove", "--", "32", "48", "click", "1"], self.env)
+
+    def test_double_click_keeps_its_recognition_delay(self):
+        control.run_action({"type": "click", "x": 32, "y": 48, "button": "right", "double": True}, self.env)
+        self.inject.assert_called_once_with(
+            ["mousemove", "--", "32", "48", "click", "--repeat", "2", "--delay", "120", "3"],
+            self.env,
+        )
+
+    def test_scroll_is_one_process_without_default_repeat_pause(self):
+        control.run_action({"type": "scroll", "x": 32, "y": 48, "direction": "down", "amount": 6}, self.env)
+        self.inject.assert_called_once_with(
+            ["mousemove", "--", "32", "48", "click", "--repeat", "6", "--delay", "1", "5"],
+            self.env,
+        )
+
+    def test_scroll_repeat_remains_bounded(self):
+        control.run_action({"type": "scroll", "x": 0, "y": 0, "direction": "up", "amount": 1000}, self.env)
+        self.assertEqual(self.inject.call_args.args[0],
+                         ["mousemove", "--", "0", "0", "click", "--repeat", "10", "--delay", "1", "4"])
+
+    def test_typing_has_short_delay_and_keeps_text_as_one_literal_argument(self):
+        text = "sample; exec echo --delay 99"
+        control.run_action({"type": "type", "text": text}, self.env)
+        args, env = self.inject.call_args.args
+        self.assertEqual(args, ["type", "--clearmodifiers", "--delay", "1", "--", text])
+        self.assertEqual(env, self.env)
+        self.assertGreaterEqual(self.inject.call_args.kwargs["timeout"], control.ACTION_TIMEOUT_SEC)
+
+    def test_key_sequence_overrides_default_typing_delay(self):
+        control.run_action({"type": "key", "keys": "ctrl+l Return"}, self.env)
+        self.inject.assert_called_once_with(
+            ["key", "--clearmodifiers", "--delay", "1", "ctrl+l", "Return"], self.env,
+        )
+
+    def test_invalid_commands_never_start_an_input_process(self):
+        invalid = [
+            {"type": "click", "x": "1 click 1", "y": 0},
+            {"type": "click", "x": True, "y": 0},
+            {"type": "click", "x": 0, "y": 0, "button": "1 exec"},
+            {"type": "click", "x": 0, "y": 0, "double": "true"},
+            {"type": "scroll", "x": 0, "y": 0, "direction": "down", "amount": True},
+            {"type": "scroll", "x": 0, "y": 0, "direction": "exec"},
+            {"type": "key", "keys": "ctrl+l exec"},
+            {"type": "key", "keys": "--delay 100"},
+            {"type": "type", "text": "bad\0text"},
+            {"type": "type", "text": "x" * (control.MAX_TEXT_LEN + 1)},
+        ]
+        for action in invalid:
+            with self.subTest(kind=action["type"]):
+                with self.assertRaises(control.RequestError):
+                    control.run_action(action, self.env)
+        self.inject.assert_not_called()
+
+    def test_batch_wakes_capture_even_when_input_fails(self):
+        screen = SimpleNamespace(input_lock=threading.Lock(), env=self.env, broadcast=Mock())
+        self.inject.side_effect = RuntimeError("synthetic input failure")
+        with patch.object(control, "screen_for", return_value=screen):
+            with self.assertRaisesRegex(RuntimeError, "^action 0 failed$"):
+                control.handle_act({"actions": [{"type": "key", "keys": "Return"}]})
+        screen.broadcast.wake.assert_called_once_with()
+
+
+class ScreenStreamingTests(unittest.TestCase):
+    def test_frame_keeps_coordinates_while_scaling_wire_pixels(self):
+        image = Image.new("RGB", (1920, 1200), (80, 100, 120))
+        part = control.encode_stream_frame(image)
+        headers, body = part.split(b"\r\n\r\n", 1)
+        payload = body[:-2]
+        self.assertTrue(headers.startswith(b"--hushframe\r\nContent-Type: image/jpeg\r\n"))
+        self.assertIn(b"X-Screen-Size: 1920x1200", headers)
+        self.assertIn(f"Content-Length: {len(payload)}".encode(), headers)
+        decoded = Image.open(io.BytesIO(payload))
+        self.assertEqual(decoded.size, (1440, 900))
+
+    def test_slow_viewer_keeps_only_the_newest_frame(self):
+        slot = queue.Queue(maxsize=1)
+        for frame in (b"older", b"middle", b"newest"):
+            control._offer(slot, frame)
+        self.assertEqual(slot.qsize(), 1)
+        self.assertEqual(slot.get_nowait(), b"newest")
+
+    def test_capture_budget_subtracts_work_and_has_no_frame_backlog(self):
+        broadcast = control.ScreenBroadcast(":99")
+        slot = queue.Queue(maxsize=1)
+        broadcast._slots.add(slot)
+        clock = SimpleNamespace(now=0.0, waits=[], captures=0)
+
+        def grab(**_kwargs):
+            clock.now += 0.004
+            clock.captures += 1
+            return Image.new("RGB", (8, 8), (clock.captures, 0, 0))
+
+        def encode(_image):
+            clock.now += 0.008
+            return f"sample-frame-{clock.captures}".encode()
+
+        def wait(seconds):
+            clock.waits.append(seconds)
+            clock.now += seconds
+            if len(clock.waits) == 3:
+                broadcast._slots.clear()
+
+        broadcast._wake = SimpleNamespace(wait=wait, clear=lambda: None)
+        with patch.object(control.time, "monotonic", side_effect=lambda: clock.now), \
+             patch.object(control.ImageGrab, "grab", side_effect=grab), \
+             patch.object(control, "encode_stream_frame", side_effect=encode):
+            broadcast._run()
+
+        self.assertEqual(clock.captures, 3)
+        for pause in clock.waits:
+            # The new capture cadence leaves room for the synthetic 12ms of work.
+            self.assertAlmostEqual(pause + 0.012, 1 / 24)
+        self.assertEqual(slot.get_nowait(), b"sample-frame-3")
+        self.assertIsNone(broadcast._thread)
+
+    def test_encoding_failure_retries_the_same_pixels_and_resumes_frames(self):
+        broadcast = control.ScreenBroadcast(":99")
+        slot = queue.Queue(maxsize=1)
+        broadcast._slots.add(slot)
+        pauses = []
+        broadcast._wake = SimpleNamespace(
+            wait=lambda _seconds: broadcast._slots.clear(), clear=lambda: None
+        )
+        # The same pixels must still be encoded on retry: a failed frame
+        # must not update the change cache or leave a permanently dead worker.
+        with patch.object(control.ImageGrab, "grab", return_value=Image.new("RGB", (8, 8))), \
+             patch.object(control, "encode_stream_frame", side_effect=[
+                 RuntimeError("synthetic encoding failure"), b"recovered-frame"
+             ]) as encode, \
+             patch.object(control.time, "sleep", side_effect=pauses.append):
+            broadcast._run()
+        self.assertEqual(encode.call_count, 2)
+        self.assertEqual(pauses, [0.5])
+        self.assertEqual(slot.get_nowait(), b"recovered-frame")
+        self.assertEqual(broadcast._last[0], b"recovered-frame")
+        self.assertIsNone(broadcast._thread)
+
+    def test_repeated_encoding_failure_stops_when_last_viewer_leaves(self):
+        broadcast = control.ScreenBroadcast(":99")
+        broadcast._slots.add(queue.Queue(maxsize=1))
+        with patch.object(control.ImageGrab, "grab", return_value=Image.new("RGB", (8, 8))), \
+             patch.object(control, "encode_stream_frame", side_effect=RuntimeError("synthetic failure")) as encode, \
+             patch.object(control.time, "sleep", side_effect=lambda _seconds: broadcast._slots.clear()) as pause:
+            broadcast._run()
+        encode.assert_called_once()
+        pause.assert_called_once_with(0.5)
+        self.assertIsNone(broadcast._last)
+        self.assertIsNone(broadcast._thread)
+
+    def test_unchanged_screen_skips_encoding_until_keepalive(self):
+        broadcast = control.ScreenBroadcast(":99")
+        broadcast._slots.add(queue.Queue(maxsize=1))
+        clock = SimpleNamespace(now=0.0, ticks=0)
+
+        def wait(seconds):
+            clock.now += seconds
+            clock.ticks += 1
+            if clock.ticks == 3:
+                broadcast._slots.clear()
+
+        broadcast._wake = SimpleNamespace(wait=wait, clear=lambda: None)
+        with patch.object(control.time, "monotonic", side_effect=lambda: clock.now), \
+             patch.object(control.ImageGrab, "grab", return_value=Image.new("RGB", (8, 8))), \
+             patch.object(control, "encode_stream_frame", return_value=b"sample-frame") as encode:
+            broadcast._run()
+        encode.assert_called_once()
+
+
+class FakeFrameTimer:
+    def __init__(self, delay, callback):
+        self.delay = delay
+        self.callback = callback
+        self.started = False
+        self.cancelled = False
+        self.daemon = False
+
+    def start(self):
+        self.started = True
+
+    def cancel(self):
+        self.cancelled = True
+
+    def fire(self):
+        # Deliberately callable after cancel to model an already-dispatched callback.
+        self.callback()
+
+
+class ScreenFrameTests(unittest.TestCase):
+    def setUp(self):
+        self.timers = []
+
+        def timer(delay, callback):
+            created = FakeFrameTimer(delay, callback)
+            self.timers.append(created)
+            return created
+
+        timer_patch = patch.object(control.threading, "Timer", side_effect=timer)
+        timer_patch.start()
+        self.addCleanup(timer_patch.stop)
+        self.image = Image.new("RGB", (640, 400), (40, 50, 60))
+        self.frames = control.ScreenFrames(":99")
+        self.addCleanup(self.frames.reset)
+        self.capture = patch.object(control, "grab_screen", side_effect=lambda _display: self.image)
+        self.capture.start()
+        self.addCleanup(self.capture.stop)
+
+    def test_full_frame_names_canvas_physical_screen_and_independent_revision(self):
+        status, mime, metadata, payload = self.frames.capture(None, 1440)
+        self.assertEqual((status, mime), (200, "image/jpeg"))
+        self.assertEqual((metadata["width"], metadata["height"]), (640, 400))
+        self.assertEqual(metadata["screen"], {"width": 640, "height": 400})
+        self.assertRegex(metadata["revision"], r"^[A-Za-z0-9_-]{1,80}$")
+        self.assertNotIn("patch", metadata)
+        self.assertEqual(Image.open(io.BytesIO(payload)).size, (640, 400))
+
+    def test_unchanged_valid_base_has_no_binary_payload_or_new_revision(self):
+        first = self.frames.capture(None, 1440)[2]
+        status, mime, metadata, payload = self.frames.capture(first["revision"], 1440)
+        self.assertEqual((status, mime, payload), (204, None, b""))
+        self.assertEqual(metadata, first)
+        self.assertEqual(len(self.frames._entries), 1)
+
+    def test_small_change_sends_lossless_patch_in_encoded_canvas_coordinates(self):
+        base = self.frames.capture(None, 640)[2]["revision"]
+        ImageDraw.Draw(self.image).rectangle((20, 30, 39, 44), fill=(160, 70, 80))
+        status, mime, metadata, payload = self.frames.capture(base, 640)
+        self.assertEqual((status, mime), (200, "image/png"))
+        self.assertEqual(metadata["patch"], {"base": base, "x": 19, "y": 29, "width": 22, "height": 17})
+        self.assertEqual((metadata["width"], metadata["height"]), (640, 400))
+        patch_image = Image.open(io.BytesIO(payload)).convert("RGB")
+        self.assertEqual(patch_image.size, (22, 17))
+        self.assertEqual(patch_image.getpixel((1, 1)), (160, 70, 80))
+        self.assertEqual(patch_image.getpixel((0, 0)), (40, 50, 60))
+
+    def test_large_patch_encodes_once_and_preserves_delta_metadata(self):
+        base = self.frames.capture(None, 640)[2]["revision"]
+        ImageDraw.Draw(self.image).rectangle((20, 30, 179, 149), fill=(160, 70, 80))
+        with patch.object(control, "encode_frame_image", wraps=control.encode_frame_image) as encode:
+            status, mime, metadata, payload = self.frames.capture(base, 640)
+        self.assertEqual((status, mime), (200, "image/jpeg"))
+        self.assertEqual([call.args[1] for call in encode.call_args_list], ["JPEG"])
+        self.assertEqual(metadata["patch"], {"base": base, "x": 19, "y": 29, "width": 162, "height": 122})
+        self.assertEqual(Image.open(io.BytesIO(payload)).size, (162, 122))
+        self.assertEqual(self.frames.capture(metadata["revision"], 640)[0], 204)
+
+    def test_lossless_candidate_has_a_fixed_pixel_budget(self):
+        for size, expected in (((128, 128), ["JPEG", "PNG"]), ((129, 128), ["JPEG"])):
+            with self.subTest(size=size):
+                image = Image.new("RGB", size, (40, 50, 60))
+                with patch.object(control, "encode_frame_image", wraps=control.encode_frame_image) as encode:
+                    payload, mime = control.encode_frame_patch(image)
+                self.assertEqual([call.args[1] for call in encode.call_args_list], expected)
+                self.assertEqual(Image.open(io.BytesIO(payload)).size, size)
+                self.assertEqual(mime, "image/png" if len(expected) == 2 else "image/jpeg")
+
+    def test_small_patch_keeps_jpeg_when_lossless_candidate_is_larger(self):
+        image = Image.new("RGB", (20, 20))
+        with patch.object(control, "encode_frame_image", side_effect=[b"jpeg", b"larger png"]):
+            self.assertEqual(control.encode_frame_patch(image), (b"jpeg", "image/jpeg"))
+
+    def test_patch_padding_stays_inside_encoded_canvas_edges(self):
+        for x, y in ((0, 0), (639, 399)):
+            with self.subTest(x=x, y=y):
+                self.image = Image.new("RGB", (640, 400), (40, 50, 60))
+                base = self.frames.capture(None, 640)[2]["revision"]
+                self.image.putpixel((x, y), (160, 70, 80))
+                patch = self.frames.capture(base, 640)[2]["patch"]
+                self.assertEqual(patch, {"base": base, "x": max(0, x - 1), "y": max(0, y - 1), "width": 2, "height": 2})
+
+    def test_delta_uses_requested_base_not_the_latest_other_viewer_frame(self):
+        base = self.frames.capture(None, 640)[2]["revision"]
+        ImageDraw.Draw(self.image).rectangle((10, 10, 19, 19), fill=(90, 100, 110))
+        newer = self.frames.capture(base, 640)[2]["revision"]
+        ImageDraw.Draw(self.image).rectangle((30, 20, 39, 29), fill=(160, 70, 80))
+        metadata = self.frames.capture(base, 640)[2]
+        self.assertEqual(metadata["patch"], {"base": base, "x": 9, "y": 9, "width": 32, "height": 22})
+        self.assertNotEqual(metadata["patch"]["base"], newer)
+
+    def test_large_change_uses_an_independent_full_frame(self):
+        base = self.frames.capture(None, 640)[2]["revision"]
+        self.image.paste((90, 100, 110), (0, 0, 640, 300))
+        status, mime, metadata, payload = self.frames.capture(base, 640)
+        self.assertEqual((status, mime), (200, "image/jpeg"))
+        self.assertNotIn("patch", metadata)
+        self.assertEqual(Image.open(io.BytesIO(payload)).size, (640, 400))
+
+    def test_unknown_and_restarted_bases_get_full_frames(self):
+        base = self.frames.capture(None, 640)[2]["revision"]
+        self.assertNotIn("patch", self.frames.capture("unknown", 640)[2])
+        self.frames.reset()
+        response = self.frames.capture(base, 640)
+        self.assertEqual(response[0], 200)
+        self.assertNotIn("patch", response[2])
+        self.assertNotEqual(response[2]["revision"].split("_")[0], base.split("_")[0])
+
+    def test_size_change_and_physical_screen_change_invalidate_base(self):
+        self.image = Image.new("RGB", (1920, 1200), (40, 50, 60))
+        first = self.frames.capture(None, 1440)[2]
+        second = self.frames.capture(first["revision"], 960)
+        self.assertEqual(second[0], 200)
+        self.assertEqual((second[2]["width"], second[2]["height"]), (960, 600))
+        self.assertNotIn("patch", second[2])
+        self.image = Image.new("RGB", (960, 600), (40, 50, 60))
+        third = self.frames.capture(second[2]["revision"], 960)
+        self.assertEqual(third[0], 200)
+        self.assertEqual(third[2]["screen"], {"width": 960, "height": 600})
+        self.assertNotIn("patch", third[2])
+
+    def test_revision_count_and_byte_budget_evict_old_bases(self):
+        base = self.frames.capture(None, 640)[2]["revision"]
+        for _ in range(4):
+            self.frames.capture(None, 640)
+        self.assertEqual(len(self.frames._entries), control.FRAME_CACHE_REVISIONS)
+        self.assertNotIn(base, self.frames._entries)
+        self.assertEqual(self.frames.capture(base, 640)[0], 200)
+        with patch.object(control, "FRAME_CACHE_BYTES", 640 * 400 * 4):
+            self.frames.capture(None, 640)
+            self.assertEqual(len(self.frames._entries), 1)
+            self.assertLessEqual(self.frames._bytes, control.FRAME_CACHE_BYTES)
+
+    def test_expired_base_and_oversized_capture_are_not_retained(self):
+        with patch.object(control.time, "monotonic", return_value=10):
+            base = self.frames.capture(None, 640)[2]["revision"]
+        with patch.object(control.time, "monotonic", return_value=10 + control.FRAME_CACHE_TTL_SEC):
+            self.assertEqual(self.frames.capture(base, 640)[0], 200)
+        self.assertNotIn(base, self.frames._entries)
+        self.frames.reset()
+        with patch.object(control, "FRAME_CACHE_BYTES", 8):
+            response = self.frames.capture(None, 640)
+            self.assertEqual(response[0], 200)
+            self.assertEqual(self.frames._bytes, 0)
+            self.assertEqual(len(self.frames._entries), 0)
+
+    def test_idle_cache_expires_without_another_capture(self):
+        with patch.object(control.time, "monotonic", return_value=100):
+            for _ in range(6):
+                self.frames.capture(None, 640)
+        self.assertEqual(len(self.timers), 1)
+        timer = self.timers[0]
+        self.assertTrue(timer.started)
+        self.assertTrue(timer.daemon)
+        self.assertEqual(timer.delay, control.FRAME_CACHE_TTL_SEC)
+        self.assertGreater(self.frames._bytes, 0)
+        with patch.object(control.time, "monotonic", return_value=100 + control.FRAME_CACHE_TTL_SEC):
+            timer.fire()
+        self.assertEqual(len(self.frames._entries), 0)
+        self.assertEqual(self.frames._bytes, 0)
+        self.assertIsNone(self.frames._cleanup_timer)
+        self.assertEqual(len(self.timers), 1)
+
+    def test_refresh_keeps_one_timer_then_reschedules_only_remaining_lifetime(self):
+        with patch.object(control.time, "monotonic", return_value=100):
+            revision = self.frames.capture(None, 640)[2]["revision"]
+        first = self.timers[0]
+        with patch.object(control.time, "monotonic", return_value=105):
+            self.assertEqual(self.frames.capture(revision, 640)[0], 204)
+        self.assertEqual(len(self.timers), 1)
+        with patch.object(control.time, "monotonic", return_value=110):
+            first.fire()
+        self.assertIn(revision, self.frames._entries)
+        self.assertEqual(len(self.timers), 2)
+        next_timer = self.timers[1]
+        self.assertEqual(next_timer.delay, 5)
+        # A stale callback cannot remove or replace the next timer.
+        first.fire()
+        self.assertIs(self.frames._cleanup_timer, next_timer)
+        with patch.object(control.time, "monotonic", return_value=115):
+            next_timer.fire()
+        self.assertEqual(self.frames._bytes, 0)
+        self.assertIsNone(self.frames._cleanup_timer)
+
+    def test_reset_cancels_timer_and_old_callback_cannot_prune_new_generation(self):
+        with patch.object(control.time, "monotonic", return_value=100):
+            self.frames.capture(None, 640)
+            old_timer = self.timers[0]
+            self.frames.reset()
+            revision = self.frames.capture(None, 640)[2]["revision"]
+        new_timer = self.timers[1]
+        self.assertTrue(old_timer.cancelled)
+        # Simulate reset while the old timer was already waiting for the lock.
+        with patch.object(control.time, "monotonic", return_value=200):
+            old_timer.fire()
+        self.assertIn(revision, self.frames._entries)
+        self.assertIs(self.frames._cleanup_timer, new_timer)
+        self.assertFalse(new_timer.cancelled)
+        self.assertEqual(len(self.timers), 2)
+        self.frames.reset()
+        self.assertTrue(new_timer.cancelled)
+        self.assertIsNone(self.frames._cleanup_timer)
+
+    def test_failed_encoding_does_not_create_a_usable_revision(self):
+        with patch.object(control, "encode_frame_image", side_effect=RuntimeError("synthetic encoding failure")):
+            with self.assertRaises(RuntimeError):
+                self.frames.capture(None, 640)
+        self.assertEqual(len(self.frames._entries), 0)
+        self.assertEqual(self.frames.capture(None, 640)[0], 200)
+
+    def test_request_clamps_quantizes_and_validates_all_fields(self):
+        self.assertEqual(control.frame_request(""), (None, None, 1440))
+        for raw, expected in (("0", 640), ("320", 640), ("640", 640), ("641", 960), ("960", 960), ("961", 1440), ("99999999", 1440)):
+            self.assertEqual(control.frame_request(f"maxWidth={raw}")[2], expected)
+        self.assertEqual(control.frame_request("screen=bot-one&after=rev_2&maxWidth=900"), ("bot-one", "rev_2", 960))
+        for query in ("screen=", "screen=../bad", "screen=one&screen=two", "after=", "after=" + "a" * 81, "after=bad%2Frev", "after=a&after=b", "maxWidth=1.2", "maxWidth=-1", "maxWidth=abc", "maxWidth=1&maxWidth=2", "extra=true"):
+            with self.subTest(query=query):
+                with self.assertRaises(control.RequestError):
+                    control.frame_request(query)
+
+    def handler(self, query="", authorized=True):
+        handler = object.__new__(control.Handler)
+        handler.path = "/v1/frame" + ("?" + query if query else "")
+        handler.headers = {"Authorization": "Bearer synthetic-control-test-token"} if authorized else {}
+        handler.wfile = io.BytesIO()
+        handler.send_response = Mock()
+        handler.send_header = Mock()
+        handler.end_headers = Mock()
+        return handler
+
+    def test_endpoint_returns_binary_metadata_and_204_without_a_body(self):
+        with patch.object(control.SCREENS, "get", return_value=SimpleNamespace(frames=self.frames)) as get:
+            first = self.handler("screen=bot-one&maxWidth=640")
+            first.do_GET()
+            get.assert_called_once_with("bot-one")
+            first.send_response.assert_called_once_with(200)
+            headers = dict(call.args for call in first.send_header.call_args_list)
+            metadata = json.loads(headers["X-Hush-Frame"])
+            self.assertEqual(headers["Content-Type"], "image/jpeg")
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertEqual(int(headers["Content-Length"]), len(first.wfile.getvalue()))
+            second = self.handler("screen=bot-one&maxWidth=640&after=" + metadata["revision"])
+            second.do_GET()
+            second.send_response.assert_called_once_with(204)
+            self.assertEqual(second.wfile.getvalue(), b"")
+            self.assertNotIn("Content-Length", dict(call.args for call in second.send_header.call_args_list))
+
+    def test_bad_or_unauthorized_request_never_starts_a_screen(self):
+        with patch.object(control.SCREENS, "get") as get:
+            unauthorized = self.handler(authorized=False)
+            unauthorized.do_GET()
+            unauthorized.send_response.assert_called_once_with(401)
+            invalid = self.handler("screen=../bad")
+            invalid.do_GET()
+            invalid.send_response.assert_called_once_with(400)
+            get.assert_not_called()
+
+    def test_capture_failure_returns_only_fixed_error_copy(self):
+        with patch.object(control.SCREENS, "get", return_value=SimpleNamespace(frames=self.frames)), \
+             patch.object(control, "grab_screen", side_effect=RuntimeError("synthetic private content")):
+            handler = self.handler()
+            handler.do_GET()
+        handler.send_response.assert_called_once_with(500)
+        self.assertEqual(json.loads(handler.wfile.getvalue()), {"error": "internal error"})
+
+
+if __name__ == "__main__":
+    unittest.main()

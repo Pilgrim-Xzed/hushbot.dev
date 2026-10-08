@@ -1,0 +1,79 @@
+# Applies the committed Prisma migration history to Cloud SQL. Run from
+# scripts/deploy.sh before the API rolls to the same image. One attempt; a
+# failure is read, not retried. Prisma's update check and usage reporting
+# are off (and its egress is DNS and Cloud SQL only anyway).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hush-migrate
+  namespace: hush
+  labels:
+    app.kubernetes.io/name: hush-migrate
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hush-migrate
+    spec:
+      restartPolicy: Never
+      serviceAccountName: hush-migrate
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: __IMAGE__
+          imagePullPolicy: IfNotPresent
+          command:
+            - /app/entrypoint.sh
+            - sh
+            - -c
+            - cd /app/packages/db && ./node_modules/.bin/prisma migrate deploy
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: HUSH_SECRETS_DIR
+              value: /var/run/secrets/hush
+            - name: CHECKPOINT_DISABLE
+              value: "1"
+            - name: PRISMA_HIDE_UPDATE_MESSAGE
+              value: "1"
+            - name: TMPDIR
+              value: /tmp
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: 250m
+              memory: 512Mi
+              ephemeral-storage: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: secrets
+              mountPath: /var/run/secrets/hush
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: secrets
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: hush-migrate

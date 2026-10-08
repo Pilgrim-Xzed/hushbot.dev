@@ -1,0 +1,7 @@
+{
+  "name": "com.hush.cookies",
+  "description": "hush cookie bridge",
+  "path": "/opt/hush/cookie-host.py",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://pdgplngdbdkbndnkeheiflkflmjpflkj/"]
+}

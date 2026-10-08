@@ -1,0 +1,9 @@
+# Debian's pcmanfm is GTK2 (libfm-gtk4), which ignores the GTK3 dark
+# preference; Adwaita-dark comes from gnome-themes-extra.
+gtk-theme-name = "Adwaita-dark"
+gtk-icon-theme-name = "Adwaita"
+gtk-font-name = "Inter 10"
+gtk-xft-antialias = 1
+gtk-xft-hinting = 1
+gtk-xft-hintstyle = "hintslight"
+gtk-xft-rgba = "none"

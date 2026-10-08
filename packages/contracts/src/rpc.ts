@@ -1,0 +1,329 @@
+import { eventIterator, oc } from "@orpc/contract";
+import * as z from "zod";
+import { agentCardsContract } from "./agent-cards.js";
+import { agentMailContract } from "./agent-mail.js";
+import {
+  BotEventSchema,
+  ChatPreviewSchema,
+  COMPUTER_SURFACE_DEFAULT,
+  ComputerControlSchema,
+  ComputerInputInput,
+  ComputerStatusSchema,
+  ComputerSurfaceSchema,
+  LocalGrantStateSchema,
+  MessageSchema,
+  RunSchema,
+  SendMessageInput,
+  SystemStatusSchema,
+} from "./chat.js";
+import { OpenComputerAppInput } from "./computer-apps.js";
+import {
+  AccountNumberInput,
+  AccountNumberSchema,
+  BotSchema,
+  CreateBotInput,
+  CreateBotSessionInput,
+  Id,
+  MeSchema,
+  PlanIdSchema,
+  PlanTermSchema,
+  SubscriptionRequiredReasonSchema,
+  SubscriptionSchema,
+  TeamNameInput,
+  TeamSchema,
+} from "./domain.js";
+import { CreateScheduleInput, ScheduleSchema, UpdateScheduleInput } from "./schedules.js";
+import { AddSkillInput, AddSkillResultSchema, BotSkillSchema, SkillIdSchema } from "./skills.js";
+import {
+  PageBodyInput,
+  PageSchema,
+  PageSearchQueryInput,
+  PageSummarySchema,
+  PageTitleInput,
+  SpaceNameInput,
+  SpaceSchema,
+} from "./spaces.js";
+import {
+  TeamInviteSchema,
+  TeamInviteTokenSchema,
+  TeamMemberSchema,
+  TeamSummarySchema,
+} from "./teams.js";
+
+const ok = z.object({ ok: z.literal(true) });
+const botTarget = z.object({ botId: Id });
+/**
+ * A bot plus which computer surface the call targets ("own" default, "local"
+ * for the owner's own machine). Kept separate from `botTarget` so the chat
+ * procedures stay surface-free.
+ */
+const computerTarget = botTarget.extend({
+  surface: ComputerSurfaceSchema.default(COMPUTER_SURFACE_DEFAULT),
+});
+const scheduleTarget = botTarget.extend({ scheduleId: Id });
+const workspaceTarget = z.object({});
+const spaceTarget = z.object({ spaceId: Id });
+const pageTarget = spaceTarget.extend({ pageId: Id });
+const skillTarget = botTarget.extend({ skillId: SkillIdSchema });
+const teamTarget = z.object({ teamId: Id });
+
+/**
+ * Typed errors for gated procedures: the caller's team has no plan that
+ * covers the action. `reason` says which rule failed.
+ */
+export const subscriptionErrors = {
+  SUBSCRIPTION_REQUIRED: {
+    status: 402,
+    message: "Subscription required",
+    data: z.object({ reason: SubscriptionRequiredReasonSchema }),
+  },
+};
+
+/** Per-bot caps a write can hit; "depth" is how deep pages nest. */
+export const LIMITS = ["schedules", "spaces", "pages", "depth", "sessions"] as const;
+export const LimitSchema = z.enum(LIMITS);
+export type Limit = z.infer<typeof LimitSchema>;
+
+/** Typed error for capped writes: `limit` says which cap was reached. */
+export const limitErrors = {
+  LIMIT_REACHED: {
+    status: 409,
+    message: "Limit reached",
+    data: z.object({ limit: LimitSchema }),
+  },
+};
+
+export const CheckoutResultSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("complete") }),
+  z.object({ status: z.literal("redirect"), url: z.string().url() }),
+]);
+export type CheckoutResult = z.infer<typeof CheckoutResultSchema>;
+
+export const appContract = {
+  agentMail: agentMailContract,
+  agentCards: agentCardsContract,
+  health: {
+    ping: oc.output(z.object({ ok: z.boolean() })),
+  },
+  auth: {
+    /**
+     * The only response that ever carries the account number. FORBIDDEN when
+     * the operator requires an access code and this is not it.
+     */
+    onboard: oc
+      .input(z.object({ accessCode: z.string().max(200).optional() }).optional())
+      .output(z.object({ accountNumber: AccountNumberSchema })),
+    login: oc.input(z.object({ accountNumber: AccountNumberInput })).output(ok),
+    logout: oc.output(ok),
+    me: oc.output(MeSchema),
+    /** Marks the account number as saved. */
+    confirmBackup: oc.output(ok),
+  },
+  teams: {
+    /** CONFLICT when the caller already has a team. */
+    create: oc.input(z.object({ name: TeamNameInput })).output(z.object({ team: TeamSchema })),
+    list: oc.output(z.object({ teams: z.array(TeamSummarySchema) })),
+    get: oc.input(teamTarget).output(
+      z.object({
+        team: TeamSummarySchema,
+        members: z.array(TeamMemberSchema),
+        invites: z.array(TeamInviteSchema),
+      }),
+    ),
+    rename: oc
+      .input(teamTarget.extend({ name: TeamNameInput }))
+      .output(z.object({ team: TeamSummarySchema })),
+    createInvite: oc
+      .input(teamTarget)
+      .output(z.object({ invite: TeamInviteSchema, token: TeamInviteTokenSchema })),
+    revokeInvite: oc.input(teamTarget.extend({ inviteId: Id })).output(ok),
+    join: oc
+      .input(z.object({ token: TeamInviteTokenSchema }))
+      .output(z.object({ team: TeamSummarySchema })),
+    removeMember: oc.input(teamTarget.extend({ memberId: Id })).output(ok),
+    leave: oc.input(teamTarget).output(ok),
+  },
+  billing: {
+    /**
+     * Buys one term of a plan for the caller's team (PRECONDITION_FAILED
+     * without a team). `subscription` is the record after checkout; null only
+     * for a redirect when the team had no subscription yet.
+     */
+    subscribe: oc.input(z.object({ planId: PlanIdSchema, term: PlanTermSchema })).output(
+      z.object({
+        subscription: SubscriptionSchema.nullable(),
+        checkout: CheckoutResultSchema,
+      }),
+    ),
+  },
+  bots: {
+    list: oc.output(z.object({ bots: z.array(BotSchema) })),
+    /** Explicit, idempotent provisioning; listing bots never creates one. */
+    workspaceAssistant: oc
+      .route({ method: "POST" })
+      .errors(subscriptionErrors)
+      .output(z.object({ bot: BotSchema })),
+    create: oc
+      .errors(subscriptionErrors)
+      .input(CreateBotInput)
+      .output(z.object({ bot: BotSchema })),
+    createSession: oc
+      .errors({
+        ...subscriptionErrors,
+        ...limitErrors,
+        NOT_FOUND: { status: 404, message: "Bot not found" },
+      })
+      .input(CreateBotSessionInput)
+      .output(z.object({ bot: BotSchema })),
+  },
+  chat: {
+    previews: oc.output(z.object({ previews: z.array(ChatPreviewSchema) })),
+    /** Snapshot: read the cursor before the messages so replay never skips. */
+    get: oc.input(botTarget).output(
+      z.object({
+        messages: z.array(MessageSchema),
+        cursor: z.number().int().min(0),
+        run: RunSchema.nullable(),
+      }),
+    ),
+    send: oc
+      .errors(subscriptionErrors)
+      .input(SendMessageInput)
+      .output(z.object({ runId: Id, bot: BotSchema.optional() })),
+    stop: oc.input(botTarget).output(ok),
+    subscribe: oc
+      .input(botTarget.extend({ cursor: z.number().int().min(0) }))
+      .output(eventIterator(BotEventSchema)),
+  },
+  computer: {
+    status: oc.input(computerTarget).output(
+      z.object({
+        status: ComputerStatusSchema,
+        control: ComputerControlSchema,
+        /** Present only for surface "local": the owner's grant state. */
+        grant: LocalGrantStateSchema.optional(),
+      }),
+    ),
+    /** Boots the bot's computer; transitions stream as events, the result resyncs the caller. */
+    start: oc
+      .errors(subscriptionErrors)
+      .input(computerTarget)
+      .output(z.object({ status: ComputerStatusSchema })),
+    /** Opens an allowlisted app on the bot's own screen, held by its owner for sign-in. */
+    openApp: oc
+      .errors(subscriptionErrors)
+      .input(OpenComputerAppInput)
+      .output(
+        z.object({
+          status: z.object({ state: z.literal("running") }),
+          control: ComputerControlSchema,
+        }),
+      ),
+    /** The owner takes the desktop; a working bot pauses until it is returned. */
+    takeOver: oc.input(computerTarget).output(z.object({ control: ComputerControlSchema })),
+    returnControl: oc.input(computerTarget).output(z.object({ control: ComputerControlSchema })),
+    /** The owner's own desktop input; accepted only while they hold control. */
+    input: oc.input(ComputerInputInput).output(ok),
+    /**
+     * Grant this bot access to the owner's own machine. `deviceId` is an opaque,
+     * device-generated id — never a hostname. Revocable and immediate.
+     */
+    allowLocal: oc
+      .input(botTarget.extend({ deviceId: z.string().min(1).max(128) }))
+      .output(z.object({ grant: LocalGrantStateSchema })),
+    revokeLocal: oc.input(botTarget).output(z.object({ grant: LocalGrantStateSchema })),
+  },
+  /**
+   * Recurring tasks the bot runs on its own. A schedule spends compute, so
+   * create, and update when the result is enabled, are gated like a send.
+   */
+  schedules: {
+    list: oc.input(botTarget).output(z.object({ schedules: z.array(ScheduleSchema) })),
+    create: oc
+      .errors({ ...subscriptionErrors, ...limitErrors })
+      .input(CreateScheduleInput)
+      .output(z.object({ schedule: ScheduleSchema })),
+    update: oc
+      .errors(subscriptionErrors)
+      .input(UpdateScheduleInput)
+      .output(z.object({ schedule: ScheduleSchema })),
+    delete: oc.input(scheduleTarget).output(ok),
+  },
+  /** The owned workspace's knowledge spaces. Never gated: they cost no compute. */
+  spaces: {
+    list: oc.input(workspaceTarget).output(z.object({ spaces: z.array(SpaceSchema) })),
+    create: oc
+      .errors(limitErrors)
+      .input(workspaceTarget.extend({ name: SpaceNameInput }))
+      .output(z.object({ space: SpaceSchema })),
+    rename: oc
+      .input(spaceTarget.extend({ name: SpaceNameInput }))
+      .output(z.object({ space: SpaceSchema })),
+    /** Deletes all of its pages too. */
+    delete: oc.input(spaceTarget).output(ok),
+  },
+  pages: {
+    /** No bodies; root pages first, then by position. */
+    list: oc.input(spaceTarget).output(z.object({ pages: z.array(PageSummarySchema) })),
+    /** Every page of the workspace across its spaces; no bodies; most recently edited first. */
+    all: oc.input(workspaceTarget).output(z.object({ pages: z.array(PageSummarySchema) })),
+    /**
+     * Pages of the workspace whose title or body contains `query`, ignoring case; no
+     * bodies; at most PAGE_SEARCH_RESULTS_MAX.
+     */
+    search: oc
+      .input(workspaceTarget.extend({ query: PageSearchQueryInput }))
+      .output(z.object({ pages: z.array(PageSummarySchema) })),
+    get: oc.input(pageTarget).output(z.object({ page: PageSchema })),
+    create: oc
+      .errors(limitErrors)
+      .input(
+        spaceTarget.extend({
+          parentId: Id.nullable().default(null),
+          title: PageTitleInput,
+          body: PageBodyInput.default(""),
+        }),
+      )
+      .output(z.object({ page: PageSchema })),
+    /** An owner edit; CONFLICT when `revision` is stale, so a bot edit is never overwritten. */
+    update: oc
+      .input(
+        pageTarget.extend({
+          revision: z.number().int().min(1),
+          title: PageTitleInput.optional(),
+          body: PageBodyInput.optional(),
+        }),
+      )
+      .output(z.object({ page: PageSchema })),
+    /**
+     * Moves a page (and its subpages) to `index` among `parentId`'s children.
+     * BAD_REQUEST into its own subtree; LIMIT_REACHED "depth" when too deep.
+     */
+    move: oc
+      .errors(limitErrors)
+      .input(pageTarget.extend({ parentId: Id.nullable(), index: z.number().int().min(0) }))
+      .output(z.object({ pages: z.array(PageSummarySchema) })),
+    /** Deletes the page and its subpages. */
+    delete: oc.input(pageTarget).output(ok),
+  },
+  /**
+   * Skills from the built-in library on a bot. Never gated: a starter task
+   * that needs a plan is skipped, and the skill is added anyway.
+   */
+  skills: {
+    /** The bot's skills, in the order they were added. */
+    list: oc.input(botTarget).output(z.object({ skills: z.array(BotSkillSchema) })),
+    /** Idempotent: a skill already on the bot is returned and creates nothing again. */
+    add: oc.errors(limitErrors).input(AddSkillInput).output(AddSkillResultSchema),
+    update: oc
+      .input(skillTarget.extend({ enabled: z.boolean() }))
+      .output(z.object({ skill: BotSkillSchema })),
+    /** Tasks and pages its starter kit created stay with the bot. */
+    remove: oc.input(skillTarget).output(ok),
+  },
+  system: {
+    status: oc.output(SystemStatusSchema),
+  },
+};
+
+export type AppContract = typeof appContract;

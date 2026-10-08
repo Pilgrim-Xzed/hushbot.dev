@@ -1,0 +1,311 @@
+import { createHmac } from "node:crypto";
+import type { ComputerFrameRequest } from "@hush/contracts";
+import {
+  COMPUTER_FRAME_MAX_BYTES,
+  ComputerFrameMetaSchema,
+  ComputerFrameRequestSchema,
+} from "@hush/contracts";
+import type { ComputerFrame, ComputerStream } from "@hush/core";
+import { ComputerFrameUnsupportedError } from "@hush/core";
+import * as z from "zod";
+
+/**
+ * Shared client for the hush computer control protocol (infra/computer/
+ * control.py): bearer-token auth, JSON POST commands, bounded response reads,
+ * and a multipart GET stream. Every computer adapter speaks the exact same
+ * protocol and differs only in base URL, transport, and token. This module
+ * must never log: the token is a credential and error bodies may describe user
+ * activity.
+ */
+
+/**
+ * A machine's control token for the cloud computers: hex HMAC-SHA256 of the
+ * machine id under the deployment's control secret. Stable per machine,
+ * distinct across machines, and never stored.
+ */
+export function controlTokenFor(controlSecret: string, machineId: string): string {
+  return createHmac("sha256", controlSecret).update(machineId).digest("hex");
+}
+
+/** The control server's rule for a screen id (infra/computer/control.py); bot ids are UUIDs. */
+export const SCREEN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/**
+ * Routes that act on one screen. Files live in the machine's shared home,
+ * so the file routes never name one.
+ */
+const SCREEN_ROUTES: ReadonlySet<string> = new Set(["/v1/shell", "/v1/observe", "/v1/act"]);
+
+export const DEFAULT_EXEC_TIMEOUT_MS = 60_000;
+export const EXEC_REQUEST_SLACK_MS = 10_000;
+export const REQUEST_TIMEOUT_MS = 30_000;
+export const ACT_REQUEST_TIMEOUT_MS = 120_000;
+export const HEALTH_PROBE_TIMEOUT_MS = 2_000;
+export const MAX_OBSERVE_RESPONSE_BYTES = 5 * 1024 * 1024;
+export const MAX_RESPONSE_BYTES = 1024 * 1024;
+// The control server caps file content at 1 MiB, but it serializes JSON with
+// ASCII escaping, which can expand the content several-fold on the wire.
+export const MAX_FILE_RESPONSE_BYTES = 8 * 1024 * 1024;
+export const DEFAULT_STREAM_CONTENT_TYPE = "multipart/x-mixed-replace; boundary=hushframe";
+
+export const ShellResponseSchema = z.object({
+  exitCode: z.number().int(),
+  stdout: z.string(),
+  stderr: z.string(),
+});
+export const ObserveResponseSchema = z.object({
+  pngBase64: z.string().min(1),
+  width: z.number().int().min(1),
+  height: z.number().int().min(1),
+  screen: z.object({ width: z.number().int().min(1), height: z.number().int().min(1) }),
+});
+export const ReadFileResponseSchema = z.object({ content: z.string() });
+export const ListFilesResponseSchema = z.object({
+  entries: z.array(
+    z.object({ name: z.string(), kind: z.enum(["file", "dir"]), size: z.number().int().min(0) }),
+  ),
+});
+export const LooseResponseSchema = z.looseObject({});
+
+export interface ComputerControlClientOptions {
+  /** Control server origin, e.g. "http://127.0.0.1:49210" or "https://computer.example". */
+  baseUrl: string;
+  /** Bearer token; always redacted from error details. */
+  token: string;
+  /** Test/transport seam; defaults to the global fetch. */
+  fetchImpl?: typeof fetch;
+  /** Extra secrets to redact from error details alongside the token. */
+  alsoRedact?: readonly string[];
+  /**
+   * Called when a request fails before an HTTP response arrives, so the
+   * caller can invalidate its endpoint cache (the server may have moved).
+   */
+  onConnectionFailure?: () => void;
+  /**
+   * The screen this client drives on a shared machine; screen routes and the
+   * stream carry it. Null or absent is the machine's default screen, which
+   * every control server version serves.
+   */
+  screenId?: string | null;
+}
+
+export interface ComputerControlClient {
+  request<T extends z.ZodType>(
+    schema: T,
+    pathname: string,
+    body: unknown,
+    limits: { timeoutMs: number; maxBytes: number },
+  ): Promise<z.infer<T>>;
+  /** True when GET /healthz answers OK; never throws. */
+  probeHealth(): Promise<boolean>;
+  /** Live multipart stream; the caller's signal ends it. */
+  stream(signal: AbortSignal): Promise<ComputerStream>;
+  frame(options: ComputerFrameRequest, signal: AbortSignal): Promise<ComputerFrame | null>;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Reads a response body up to maxBytes, failing instead of buffering more. */
+export async function readBounded(response: Response, maxBytes: number): Promise<string> {
+  return Buffer.from(await readBoundedBytes(response, maxBytes)).toString("utf8");
+}
+
+async function readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+  if (Number(response.headers.get("content-length")) > maxBytes) {
+    await response.body?.cancel();
+    throw new Error(`Computer control response exceeded ${maxBytes} bytes`);
+  }
+  if (!response.body) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new Error(`Computer control response exceeded ${maxBytes} bytes`);
+    }
+    chunks.push(value);
+  }
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+export function createComputerControlClient(
+  options: ComputerControlClientOptions,
+): ComputerControlClient {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const secrets = [options.token, ...(options.alsoRedact ?? [])];
+  const screenId = options.screenId ?? null;
+  const streamPath =
+    screenId === null ? "/v1/stream" : `/v1/stream?screen=${encodeURIComponent(screenId)}`;
+
+  function redact(text: string): string {
+    let safe = text;
+    for (const secret of secrets) {
+      if (secret) safe = safe.split(secret).join("[redacted]");
+    }
+    return safe.slice(0, 500);
+  }
+
+  return {
+    async request<T extends z.ZodType>(
+      schema: T,
+      pathname: string,
+      body: unknown,
+      limits: { timeoutMs: number; maxBytes: number },
+    ): Promise<z.infer<T>> {
+      const payloadBody =
+        screenId !== null && SCREEN_ROUTES.has(pathname) && isPlainObject(body)
+          ? { ...body, screen: screenId }
+          : body;
+      let response: Response;
+      try {
+        response = await fetchImpl(`${options.baseUrl}${pathname}`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${options.token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(payloadBody),
+          redirect: "error",
+          signal: AbortSignal.timeout(limits.timeoutMs),
+        });
+      } catch (error) {
+        options.onConnectionFailure?.();
+        throw error instanceof DOMException && error.name === "TimeoutError"
+          ? new Error(`Computer control ${pathname} timed out.`)
+          : new Error(`Computer control ${pathname} is unreachable. Is the computer running?`);
+      }
+      const text = await readBounded(response, limits.maxBytes);
+      if (!response.ok) {
+        throw new Error(
+          `Computer control ${pathname} failed (${response.status}): ${redact(text)}`,
+        );
+      }
+      let payload: unknown;
+      try {
+        payload = text.trim() === "" ? {} : JSON.parse(text);
+      } catch {
+        throw new Error(`Computer control ${pathname} returned a malformed response.`);
+      }
+      const parsed = schema.safeParse(payload);
+      if (!parsed.success) {
+        throw new Error(`Computer control ${pathname} returned an unexpected response shape.`);
+      }
+      return parsed.data;
+    },
+
+    async probeHealth(): Promise<boolean> {
+      try {
+        const response = await fetchImpl(`${options.baseUrl}/healthz`, {
+          headers: { authorization: `Bearer ${options.token}` },
+          redirect: "error",
+          signal: AbortSignal.timeout(HEALTH_PROBE_TIMEOUT_MS),
+        });
+        await response.body?.cancel();
+        return response.ok;
+      } catch {
+        return false;
+      }
+    },
+
+    async frame(frameOptions, signal): Promise<ComputerFrame | null> {
+      const parsedOptions = ComputerFrameRequestSchema.safeParse(frameOptions);
+      if (!parsedOptions.success) throw new Error("Invalid computer frame request.");
+      signal.throwIfAborted();
+      const query = new URLSearchParams();
+      if (screenId !== null) query.set("screen", screenId);
+      if (parsedOptions.data.after !== undefined) query.set("after", parsedOptions.data.after);
+      if (parsedOptions.data.maxWidth !== undefined) {
+        query.set("maxWidth", String(parsedOptions.data.maxWidth));
+      }
+      const suffix = query.size ? `?${query}` : "";
+      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      const requestSignal = AbortSignal.any([signal, timeout]);
+      let response: Response;
+      try {
+        response = await fetchImpl(`${options.baseUrl}/v1/frame${suffix}`, {
+          headers: { authorization: `Bearer ${options.token}` },
+          redirect: "error",
+          signal: requestSignal,
+        });
+      } catch {
+        signal.throwIfAborted();
+        options.onConnectionFailure?.();
+        throw new Error(
+          timeout.aborted
+            ? "Computer control /v1/frame timed out."
+            : "Computer control /v1/frame is unreachable. Is the computer running?",
+        );
+      }
+      if (response.status === 404 || response.status === 204) {
+        await response.body?.cancel();
+        if (response.status === 404) throw new ComputerFrameUnsupportedError();
+        return null;
+      }
+      if (!response.ok) {
+        const message = await readBounded(response, MAX_RESPONSE_BYTES).catch(() => "");
+        throw new Error(
+          `Computer control /v1/frame failed (${response.status}): ${redact(message)}`,
+        );
+      }
+      const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
+      const metadata = response.headers.get("x-hush-frame");
+      let decoded: unknown;
+      try {
+        decoded = metadata && metadata.length <= 2048 ? JSON.parse(metadata) : null;
+      } catch {
+        decoded = null;
+      }
+      const meta = ComputerFrameMetaSchema.safeParse(decoded);
+      if (
+        response.status !== 200 ||
+        (contentType !== "image/jpeg" && contentType !== "image/png") ||
+        !meta.success
+      ) {
+        await response.body?.cancel();
+        throw new Error("Computer control /v1/frame returned an unexpected response shape.");
+      }
+      const bytes = await readBoundedBytes(response, COMPUTER_FRAME_MAX_BYTES);
+      signal.throwIfAborted();
+      if (!bytes.byteLength) throw new Error("Computer control /v1/frame returned an empty image.");
+      return { meta: meta.data, contentType, bytes };
+    },
+
+    async stream(signal: AbortSignal): Promise<ComputerStream> {
+      // The caller's signal ends the stream; the timer only bounds the connect.
+      const controller = new AbortController();
+      const onAbort = () => controller.abort(signal.reason);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+      const connectTimer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      let response: Response;
+      try {
+        response = await fetchImpl(`${options.baseUrl}${streamPath}`, {
+          headers: { authorization: `Bearer ${options.token}` },
+          redirect: "error",
+          signal: controller.signal,
+        });
+      } catch {
+        signal.removeEventListener("abort", onAbort);
+        options.onConnectionFailure?.();
+        throw new Error("Computer control /v1/stream is unreachable. Is the computer running?");
+      } finally {
+        clearTimeout(connectTimer);
+      }
+      if (!response.ok || !response.body) {
+        const text = await readBounded(response, MAX_RESPONSE_BYTES).catch(() => "");
+        signal.removeEventListener("abort", onAbort);
+        throw new Error(`Computer control /v1/stream failed (${response.status}): ${redact(text)}`);
+      }
+      return {
+        contentType: response.headers.get("content-type") ?? DEFAULT_STREAM_CONTENT_TYPE,
+        body: response.body,
+      };
+    },
+  };
+}

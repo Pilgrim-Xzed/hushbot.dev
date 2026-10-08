@@ -1,0 +1,61 @@
+# The dock: one centered bottom launcher, nothing else (no taskbar, no clock).
+# Real translucency needs the compositor (picom) up before tint2 starts.
+
+# Background 1: dock
+rounded = 22
+border_width = 1
+border_sides = TBLR
+background_color = #ffffff 28
+border_color = #ffffff 40
+background_color_hover = #ffffff 28
+border_color_hover = #ffffff 40
+background_color_pressed = #ffffff 28
+border_color_pressed = #ffffff 40
+
+# Background 2: launcher icon (hover tint only)
+rounded = 16
+border_width = 0
+border_sides = TBLR
+background_color = #000000 0
+border_color = #000000 0
+background_color_hover = #ffffff 18
+border_color_hover = #000000 0
+background_color_pressed = #ffffff 32
+border_color_pressed = #000000 0
+
+# Panel (panel_shrink collapses the width to the three icons)
+panel_items = L
+panel_size = 100% 92
+panel_margin = 0 18
+panel_padding = 14 14 0
+panel_background_id = 1
+wm_menu = 0
+panel_dock = 0
+panel_pivot_struts = 0
+panel_position = bottom center horizontal
+panel_layer = top
+panel_monitor = all
+panel_shrink = 1
+autohide = 0
+strut_policy = follow_size
+panel_window_name = tint2
+disable_transparency = 0
+mouse_effects = 1
+font_shadow = 0
+mouse_hover_icon_asb = 100 0 8
+mouse_pressed_icon_asb = 100 0 -6
+scale_relative_to_dpi = 0
+scale_relative_to_screen_height = 0
+
+# Launcher
+launcher_padding = 4 0 18
+launcher_background_id = 0
+launcher_icon_background_id = 2
+launcher_icon_size = 64
+launcher_icon_asb = 100 0 0
+launcher_icon_theme_override = 0
+startup_notifications = 0
+launcher_tooltip = 0
+launcher_item_app = /opt/hush/desktop/apps/browser.desktop
+launcher_item_app = /opt/hush/desktop/apps/terminal.desktop
+launcher_item_app = /opt/hush/desktop/apps/files.desktop

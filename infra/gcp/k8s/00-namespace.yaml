@@ -1,0 +1,10 @@
+# Everything Hush runs in one namespace under the restricted Pod Security
+# Standard: no root, no privilege escalation, no extra capabilities.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hush
+  labels:
+    app.kubernetes.io/part-of: hush
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

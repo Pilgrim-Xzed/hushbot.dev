@@ -1,0 +1,31 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "globalPassThroughEnv": [
+    "HUSH_REPOS",
+    "DATABASE_URL",
+    "API_PORT",
+    "API_URL",
+    "WEB_PORT",
+    "NODE_ENV"
+  ],
+  "tasks": {
+    "generate": {
+      "cache": false
+    },
+    "build": {
+      "dependsOn": ["^build", "^generate"],
+      "outputs": ["dist/**", "src/generated/**"]
+    },
+    "check": {
+      "dependsOn": ["^check", "^generate", "generate"]
+    },
+    "test": {
+      "dependsOn": ["^generate"]
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["HUSH_*"]
+    }
+  }
+}
