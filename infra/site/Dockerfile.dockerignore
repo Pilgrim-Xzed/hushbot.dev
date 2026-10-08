@@ -1,0 +1,40 @@
+# Applies to builds that use infra/site/Dockerfile. The context is the
+# repository root; the landing page needs only its own sources, the shared
+# contracts and the web app's public assets.
+**/node_modules
+**/dist
+**/.turbo
+**/coverage
+**/*.tsbuildinfo
+**/*.log
+**/.DS_Store
+**/__pycache__
+.git
+.claude
+.env
+.env.*
+data
+design
+docs
+infra/api
+infra/compose
+infra/computer
+infra/computer-host
+infra/daytona
+infra/e2b
+infra/gcp
+infra/microsandbox
+apps/api/src
+apps/desktop/assets
+apps/desktop/scripts
+apps/desktop/src
+apps/web/src
+!apps/web/src/tokens.css
+!apps/web/src/fonts.css
+apps/worker/src
+packages/adapters/src
+packages/core/src
+packages/db/src
+packages/db/prisma
+gha-creds-*.json
+gha-kubeconfig-*

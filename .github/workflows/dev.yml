@@ -78,31 +78,37 @@ jobs:
           location: ${{ fromJSON(vars.HUSH_DEPLOY_CONFIG).cluster_location }}
           use_dns_based_endpoint: true
           context_name: ${{ steps.context.outputs.name }}
-      - name: Build and push the image
-        id: image
+      - name: Build and push the images
+        id: images
         run: |
-          ref="$(infra/gcp/scripts/build-push.sh)"
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          api="$(infra/gcp/scripts/build-push.sh api)"
+          site="$(infra/gcp/scripts/build-push.sh site)"
+          echo "api=$api" >> "$GITHUB_OUTPUT"
+          echo "site=$site" >> "$GITHUB_OUTPUT"
       - name: Migrate the database
         env:
-          IMAGE: ${{ steps.image.outputs.ref }}
-        run: infra/gcp/scripts/deploy.sh migrate "$IMAGE"
-      - name: Roll out the API
+          API_IMAGE: ${{ steps.images.outputs.api }}
+        run: infra/gcp/scripts/deploy.sh migrate "$API_IMAGE"
+      - name: Roll out the app and the landing page
         env:
-          IMAGE: ${{ steps.image.outputs.ref }}
-        run: infra/gcp/scripts/deploy.sh apply "$IMAGE"
+          API_IMAGE: ${{ steps.images.outputs.api }}
+          SITE_IMAGE: ${{ steps.images.outputs.site }}
+        run: infra/gcp/scripts/deploy.sh apply "$API_IMAGE" "$SITE_IMAGE"
       - name: Status
         if: always()
         run: infra/gcp/scripts/deploy.sh status || true
-      # The pod is ready once rollout finishes; the public address also needs
-      # DNS and the certificate, which can lag a first deploy.
-      - name: Check the public endpoint
+      # The pods are ready once rollout finishes; the public addresses also
+      # need DNS and the certificate, which can lag a first deploy.
+      - name: Check the public endpoints
         id: endpoint
         run: |
-          host="$(bash -c 'source infra/gcp/scripts/lib.sh && config render_values.HOSTNAME')"
-          echo "url=https://$host" >> "$GITHUB_OUTPUT"
-          if curl -fsS --max-time 10 --retry 6 --retry-delay 10 --retry-all-errors "https://$host/healthz"; then
-            echo
-          else
-            echo "::warning::https://$host/healthz is not answering yet (DNS or the certificate may still be provisioning)"
-          fi
+          app="$(bash -c 'source infra/gcp/scripts/lib.sh && config render_values.APP_HOSTNAME')"
+          site="$(bash -c 'source infra/gcp/scripts/lib.sh && config render_values.SITE_HOSTNAME')"
+          echo "url=https://$app" >> "$GITHUB_OUTPUT"
+          for host in "$app" "$site"; do
+            if curl -fsS -o /dev/null --max-time 10 --retry 6 --retry-delay 10 --retry-all-errors "https://$host/healthz"; then
+              echo "https://$host answers"
+            else
+              echo "::warning::https://$host/healthz is not answering yet (DNS or the certificate may still be provisioning)"
+            fi
+          done

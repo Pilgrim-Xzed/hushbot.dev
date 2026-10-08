@@ -22,22 +22,22 @@ resource "google_dns_managed_zone" "app" {
   depends_on = [google_project_service.enabled["dns.googleapis.com"]]
 }
 
-resource "google_dns_record_set" "app" {
-  count = local.manage_dns ? 1 : 0
+resource "google_dns_record_set" "host" {
+  for_each = local.manage_dns ? toset([var.site_hostname, var.app_hostname]) : toset([])
 
   managed_zone = google_dns_managed_zone.app[0].name
-  name         = "${var.app_hostname}."
+  name         = "${each.value}."
   type         = "A"
   ttl          = 300
   rrdatas      = [google_compute_global_address.ingress.address]
 }
 
 resource "google_dns_record_set" "certificate_authorization" {
-  count = local.manage_dns ? 1 : 0
+  for_each = local.manage_dns ? local.dns_authorization_records : {}
 
   managed_zone = google_dns_managed_zone.app[0].name
-  name         = local.dns_authorization_record.name
-  type         = local.dns_authorization_record.type
+  name         = each.value.name
+  type         = each.value.type
   ttl          = 300
-  rrdatas      = [local.dns_authorization_record.data]
+  rrdatas      = [each.value.data]
 }

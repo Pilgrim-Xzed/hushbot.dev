@@ -1,6 +1,7 @@
 # Copy to terraform.tfvars (ignored by git) and fill in.
-project_id   = "my-hush-pilot"
-app_hostname = "app.example.com"
+project_id    = "my-hush-pilot"
+site_hostname = "example.com"
+app_hostname  = "app.example.com"
 
 # Host the domain in Cloud DNS (optional; otherwise publish the `dns_records`
 # output at your DNS provider).

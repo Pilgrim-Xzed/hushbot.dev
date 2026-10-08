@@ -3,6 +3,7 @@
 # and reaches out only to DNS, Cloud SQL and the internet on 443 (E2B, model
 # providers). Private ranges are excluded from the internet rule, so a pod
 # cannot wander the VPC. The migration job reaches DNS and Cloud SQL only.
+# The landing page accepts the front ends and reaches nothing.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -100,3 +101,25 @@ spec:
       ports:
         - protocol: TCP
           port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hush-site
+  namespace: hush
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: hush-site
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 130.211.0.0/22
+        - ipBlock:
+            cidr: 35.191.0.0/16
+      ports:
+        - protocol: TCP
+          port: 8080

@@ -56,7 +56,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: api
-          image: __IMAGE__
+          image: __API_IMAGE__
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -72,9 +72,12 @@ spec:
             - name: HUSH_WEB_DIST
               value: /app/web
             - name: HUSH_WEB_ORIGINS
-              value: https://__HOSTNAME__
+              value: https://__APP_HOSTNAME__
+            # Cloudflare in front of the Google balancer; Cloud Armor admits
+            # only Cloudflare (terraform cloudflare_only), so its visitor
+            # address can be trusted.
             - name: HUSH_TRUSTED_PROXY
-              value: gclb
+              value: cloudflare
             - name: HUSH_REPOS
               value: prisma
             - name: DATA_DIR

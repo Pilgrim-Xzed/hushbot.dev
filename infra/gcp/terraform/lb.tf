@@ -13,8 +13,21 @@ resource "google_compute_global_address" "ingress" {
   depends_on = [google_project_service.enabled["compute.googleapis.com"]]
 }
 
-resource "google_certificate_manager_dns_authorization" "app" {
+# One authorization per hostname: each is a CNAME at the DNS host that stays
+# unproxied, so Google can issue and renew the origin certificate.
+resource "google_certificate_manager_dns_authorization" "site" {
+  # Named before the landing page took this domain; a new name would mean a
+  # new CNAME at the DNS host.
   name     = "${var.name}-app"
+  location = "global"
+  domain   = var.site_hostname
+  labels   = local.labels
+
+  depends_on = [google_project_service.enabled["certificatemanager.googleapis.com"]]
+}
+
+resource "google_certificate_manager_dns_authorization" "app" {
+  name     = "${var.name}-app-host"
   location = "global"
   domain   = var.app_hostname
   labels   = local.labels
@@ -22,14 +35,18 @@ resource "google_certificate_manager_dns_authorization" "app" {
   depends_on = [google_project_service.enabled["certificatemanager.googleapis.com"]]
 }
 
-resource "google_certificate_manager_certificate" "app" {
-  name     = "${var.name}-app"
+# The origin certificate Cloudflare validates (SSL mode Full (strict)).
+resource "google_certificate_manager_certificate" "origin" {
+  name     = "${var.name}-origin"
   location = "global"
   labels   = local.labels
 
   managed {
-    domains            = [var.app_hostname]
-    dns_authorizations = [google_certificate_manager_dns_authorization.app.id]
+    domains = [var.site_hostname, var.app_hostname]
+    dns_authorizations = [
+      google_certificate_manager_dns_authorization.site.id,
+      google_certificate_manager_dns_authorization.app.id,
+    ]
   }
 }
 
@@ -40,14 +57,25 @@ resource "google_certificate_manager_certificate_map" "app" {
   depends_on = [google_project_service.enabled["certificatemanager.googleapis.com"]]
 }
 
+resource "google_certificate_manager_certificate_map_entry" "site" {
+  name         = "${var.name}-site"
+  map          = google_certificate_manager_certificate_map.app.name
+  certificates = [google_certificate_manager_certificate.origin.id]
+  hostname     = var.site_hostname
+  labels       = local.labels
+}
+
 resource "google_certificate_manager_certificate_map_entry" "app" {
   name         = "${var.name}-app"
   map          = google_certificate_manager_certificate_map.app.name
-  certificates = [google_certificate_manager_certificate.app.id]
+  certificates = [google_certificate_manager_certificate.origin.id]
   hostname     = var.app_hostname
   labels       = local.labels
 }
 
 locals {
-  dns_authorization_record = google_certificate_manager_dns_authorization.app.dns_resource_record[0]
+  dns_authorization_records = {
+    site = google_certificate_manager_dns_authorization.site.dns_resource_record[0]
+    app  = google_certificate_manager_dns_authorization.app.dns_resource_record[0]
+  }
 }

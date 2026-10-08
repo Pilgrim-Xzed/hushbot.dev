@@ -1,6 +1,6 @@
 # The HTTPS load balancer: one global external Application Load Balancer,
-# on the address and with the certificate map Terraform created. Plain HTTP
-# only redirects. Backend policies raise the response timeout for the live
+# on the address and with the certificate map Terraform created, routing the
+# landing page and the app by hostname. Plain HTTP only redirects. Backend policies raise the response timeout for the live
 # screen streams, drain connections on rollout, and keep request logging
 # off, since those logs would carry client addresses and URLs.
 apiVersion: gateway.networking.k8s.io/v1
@@ -39,11 +39,27 @@ spec:
     - name: hush
       sectionName: https
   hostnames:
-    - __HOSTNAME__
+    - __APP_HOSTNAME__
   rules:
     - backendRefs:
         - name: hush-api
           port: 3102
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hush-site
+  namespace: hush
+spec:
+  parentRefs:
+    - name: hush
+      sectionName: https
+  hostnames:
+    - __SITE_HOSTNAME__
+  rules:
+    - backendRefs:
+        - name: hush-site
+          port: 8080
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -55,7 +71,8 @@ spec:
     - name: hush
       sectionName: http
   hostnames:
-    - __HOSTNAME__
+    - __SITE_HOSTNAME__
+    - __APP_HOSTNAME__
   rules:
     - filters:
         - type: RequestRedirect
@@ -74,6 +91,8 @@ spec:
     kind: Service
     name: hush-api
   default:
+    # Cloud Armor: only Cloudflare's proxy, once cloudflare_only is on.
+    securityPolicy: __EDGE_POLICY__
     timeoutSec: 3600
     connectionDraining:
       # Inside the pod's 30 s grace period, after its 5 s preStop.
@@ -103,4 +122,44 @@ spec:
       httpHealthCheck:
         portSpecification: USE_FIXED_PORT
         port: 3102
+        requestPath: /healthz
+---
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: hush-site
+  namespace: hush
+spec:
+  targetRef:
+    group: ""
+    kind: Service
+    name: hush-site
+  default:
+    securityPolicy: __EDGE_POLICY__
+    timeoutSec: 30
+    logging:
+      enabled: false
+---
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: hush-site
+  namespace: hush
+spec:
+  targetRef:
+    group: ""
+    kind: Service
+    name: hush-site
+  default:
+    checkIntervalSec: 15
+    timeoutSec: 5
+    healthyThreshold: 1
+    unhealthyThreshold: 3
+    logConfig:
+      enabled: false
+    config:
+      type: HTTP
+      httpHealthCheck:
+        portSpecification: USE_FIXED_PORT
+        port: 8080
         requestPath: /healthz

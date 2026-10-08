@@ -1,7 +1,8 @@
 # The cluster-side spending cap. Autopilot bills Pod requests, so a quota on
 # requests is a ceiling on compute cost whatever anyone later applies here:
-# the API (0.5 vCPU, 2 GiB) plus one migration job (0.25 vCPU, 512 MiB) fit;
-# a second API replica does not. One claim of 30 GiB is all the disk there is.
+# the API (0.5 vCPU, 2 GiB), one migration job (0.25 vCPU, 512 MiB) and the
+# landing page with its rollout surge (2 x 0.05 vCPU, 64 MiB) fit; a second
+# API replica does not. One claim of 30 GiB is all the disk there is.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -12,7 +13,7 @@ spec:
     requests.cpu: 900m
     requests.memory: 3Gi
     requests.ephemeral-storage: 3Gi
-    pods: "3"
+    pods: "4"
     persistentvolumeclaims: "1"
     requests.storage: 30Gi
     services.loadbalancers: "0"

@@ -25,6 +25,7 @@ describe("resolveTrustedProxy", () => {
     expect(resolveTrustedProxy({})).toBe("none");
     expect(resolveTrustedProxy({ HUSH_TRUSTED_PROXY: "none" })).toBe("none");
     expect(resolveTrustedProxy({ HUSH_TRUSTED_PROXY: "gclb" })).toBe("gclb");
+    expect(resolveTrustedProxy({ HUSH_TRUSTED_PROXY: "cloudflare" })).toBe("cloudflare");
   });
 
   it("refuses an unknown proxy", () => {
@@ -37,6 +38,7 @@ describe("resolveTrustedProxy", () => {
 describe("keepAliveBehind", () => {
   it("outlasts the Google load balancer's 600 s idle reuse, and only behind it", () => {
     expect(keepAliveBehind("gclb")).toBeGreaterThan(600_000);
+    expect(keepAliveBehind("cloudflare")).toBeGreaterThan(600_000);
     expect(keepAliveBehind("none")).toBeNull();
   });
 });
@@ -49,6 +51,21 @@ describe("clientAddressBehind", () => {
   it("takes the second-to-last forwarded hop behind the Google balancer", () => {
     expect(clientAddressBehind("gclb", "35.191.0.2", "203.0.113.7, 34.0.0.1")).toBe("203.0.113.7");
     expect(clientAddressBehind("gclb", "35.191.0.2", "spoofed, 203.0.113.7, 34.0.0.1")).toBe(
+      "203.0.113.7",
+    );
+  });
+
+  it("takes Cloudflare's visitor address behind Cloudflare and the Google balancer", () => {
+    const chain = "spoofed, 198.51.100.4, 172.64.0.9, 34.0.0.1";
+    expect(clientAddressBehind("cloudflare", "35.191.0.2", chain, " 198.51.100.4 ")).toBe(
+      "198.51.100.4",
+    );
+    // A request that did not come through Cloudflare keys on the balancer's view.
+    expect(clientAddressBehind("cloudflare", "35.191.0.2", "203.0.113.7, 34.0.0.1")).toBe(
+      "203.0.113.7",
+    );
+    // Only the cloudflare mode reads the header.
+    expect(clientAddressBehind("gclb", "35.191.0.2", "203.0.113.7, 34.0.0.1", "198.51.100.4")).toBe(
       "203.0.113.7",
     );
   });
@@ -71,7 +88,8 @@ describe("web app on the API origin", () => {
     dir = await mkdtemp(path.join(tmpdir(), "hush-web-"));
     await writeFile(path.join(dir, "index.html"), "<!doctype html><title>Hush</title>");
     await mkdir(path.join(dir, "assets"));
-    await writeFile(path.join(dir, "assets", "app-abc123.js"), "console.log('hi')");
+    await writeFile(path.join(dir, "assets", "app-Ds3-aNM8.js"), "console.log('hi')");
+    await writeFile(path.join(dir, "assets", "hush.png"), "png");
     return dir;
   };
 
@@ -96,9 +114,13 @@ describe("web app on the API origin", () => {
     expect(index.headers.get("referrer-policy")).toBe("no-referrer");
     expect(index.headers.get("x-content-type-options")).toBe("nosniff");
 
-    const asset = await app.request("/assets/app-abc123.js");
+    const asset = await app.request("/assets/app-Ds3-aNM8.js");
     expect(asset.status).toBe(200);
     expect(asset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    // Unhashed shared files can change under the same name.
+    const art = await app.request("/assets/hush.png");
+    expect(art.status).toBe(200);
+    expect(art.headers.get("cache-control")).toBe("public, max-age=3600");
 
     const deep = await app.request("/anything/else");
     expect(deep.status).toBe(200);

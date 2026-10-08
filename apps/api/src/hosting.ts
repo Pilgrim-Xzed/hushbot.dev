@@ -11,19 +11,23 @@ export function resolveListenHost(env: NodeJS.ProcessEnv): string {
   return host ? host : DEFAULT_LISTEN_HOST;
 }
 
-export type TrustedProxy = "none" | "gclb";
+export type TrustedProxy = "none" | "gclb" | "cloudflare";
 
 /**
  * Which reverse proxy, if any, is trusted for the client address:
  * HUSH_TRUSTED_PROXY=gclb for a Google Cloud external Application Load
- * Balancer. Set it only where that balancer is the sole way to reach the API;
- * anyone who could reach the port directly could otherwise pick their own key.
+ * Balancer, cloudflare for Cloudflare's proxy in front of that balancer. Set
+ * either only where that proxy is the sole way to reach the API (for
+ * cloudflare: the balancer admits Cloudflare's addresses alone); anyone who
+ * could go around it could otherwise pick their own key.
  */
 export function resolveTrustedProxy(env: NodeJS.ProcessEnv): TrustedProxy {
   const mode = env.HUSH_TRUSTED_PROXY?.trim() ?? "";
   if (mode === "" || mode === "none") return "none";
-  if (mode === "gclb") return "gclb";
-  throw new Error(`Unknown HUSH_TRUSTED_PROXY value "${mode}" (expected "gclb" or "none")`);
+  if (mode === "gclb" || mode === "cloudflare") return mode;
+  throw new Error(
+    `Unknown HUSH_TRUSTED_PROXY value "${mode}" (expected "gclb", "cloudflare" or "none")`,
+  );
 }
 
 /**
@@ -33,22 +37,26 @@ export function resolveTrustedProxy(env: NodeJS.ProcessEnv): TrustedProxy {
  * default is 5 s. Null keeps Node's default.
  */
 export function keepAliveBehind(proxy: TrustedProxy): number | null {
-  return proxy === "gclb" ? 620_000 : null;
+  return proxy === "none" ? null : 620_000;
 }
 
 /**
  * The address a rate limit keys on. Behind a Google Cloud load balancer the
  * socket peer is the balancer itself, which would give every client one
  * shared key; the balancer appends `<client>, <balancer>` to X-Forwarded-For,
- * so the client is the second-to-last entry. Without a usable header the
- * socket peer stands in. The address is only ever hashed, never stored or
- * logged.
+ * so the client is the second-to-last entry. Behind Cloudflare that entry is
+ * Cloudflare's edge, and the visitor is CF-Connecting-IP, which Cloudflare
+ * sets itself. Without a usable header the next hop in stands in. The address
+ * is only ever hashed, never stored or logged.
  */
 export function clientAddressBehind(
   proxy: TrustedProxy,
   socketAddress: string | undefined,
   forwardedFor: string | undefined,
+  connectingIp?: string,
 ): string | undefined {
+  const visitor = connectingIp?.trim();
+  if (proxy === "cloudflare" && visitor) return visitor;
   if (proxy === "none" || !forwardedFor) return socketAddress;
   const hops = forwardedFor
     .split(",")

@@ -31,8 +31,18 @@ variable "name" {
   }
 }
 
+variable "site_hostname" {
+  description = "The HTTPS hostname of the landing page, for example example.com."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.site_hostname))
+    error_message = "site_hostname must be a lowercase DNS hostname without a trailing dot."
+  }
+}
+
 variable "app_hostname" {
-  description = "The HTTPS hostname the web app and API are served on, for example app.example.com."
+  description = "The HTTPS hostname the web app and API share, for example app.example.com."
   type        = string
 
   validation {
@@ -47,8 +57,11 @@ variable "dns_zone_domain" {
   default     = ""
 
   validation {
-    condition     = var.dns_zone_domain == "" || endswith(var.app_hostname, ".${trimsuffix(var.dns_zone_domain, ".")}")
-    error_message = "app_hostname must be inside dns_zone_domain."
+    condition = var.dns_zone_domain == "" || alltrue([
+      for host in [var.site_hostname, var.app_hostname] :
+      host == trimsuffix(var.dns_zone_domain, ".") || endswith(host, ".${trimsuffix(var.dns_zone_domain, ".")}")
+    ])
+    error_message = "site_hostname and app_hostname must be inside dns_zone_domain."
   }
 }
 
@@ -68,6 +81,34 @@ variable "kubectl_authorized_cidrs" {
   description = "CIDRs allowed to reach the cluster's public IP endpoint. Empty keeps it closed; kubectl then uses the DNS endpoint, which authenticates with IAM."
   type        = list(string)
   default     = []
+}
+
+variable "cloudflare_only" {
+  description = "Refuse every request that does not come through Cloudflare's proxy (a Cloud Armor policy). Turn on only after both hostnames are proxied at Cloudflare (orange cloud) and answer through it."
+  type        = bool
+  default     = false
+}
+
+variable "cloudflare_ipv4_ranges" {
+  description = "Cloudflare's published IPv4 ranges (https://www.cloudflare.com/ips-v4/, read 2026-10-08). Refresh when Cloudflare changes them."
+  type        = list(string)
+  default = [
+    "173.245.48.0/20",
+    "103.21.244.0/22",
+    "103.22.200.0/22",
+    "103.31.4.0/22",
+    "141.101.64.0/18",
+    "108.162.192.0/18",
+    "190.93.240.0/20",
+    "188.114.96.0/20",
+    "197.234.240.0/22",
+    "198.41.128.0/17",
+    "162.158.0.0/15",
+    "104.16.0.0/13",
+    "104.24.0.0/14",
+    "172.64.0.0/13",
+    "131.0.72.0/22",
+  ]
 }
 
 variable "github_repository_id" {

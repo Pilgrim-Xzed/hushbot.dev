@@ -193,8 +193,13 @@ function isApiPath(requestPath: string): boolean {
 }
 
 /** Hashed build assets never change; everything else, index.html above all, is revalidated. */
+// Vite's bundles carry a content hash and never change; the shared art and
+// fonts under /assets do not, so they revalidate hourly; pages every time.
+const HASHED_BUNDLE = /^\/assets\/[^/]+-[A-Za-z0-9_-]{8}\.(js|css)$/;
+
 function cacheControlFor(requestPath: string): string {
-  return requestPath.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
+  if (HASHED_BUNDLE.test(requestPath)) return "public, max-age=31536000, immutable";
+  return requestPath.startsWith("/assets/") ? "public, max-age=3600" : "no-cache";
 }
 
 /**
@@ -547,6 +552,7 @@ export function createApp(options: AppOptions): Hono {
         trustedProxy,
         clientAddressOf(c),
         c.req.header("x-forwarded-for"),
+        c.req.header("cf-connecting-ip"),
       ),
     };
     const { matched, response } = await rpc.handle(c.req.raw, { prefix: "/rpc", context });

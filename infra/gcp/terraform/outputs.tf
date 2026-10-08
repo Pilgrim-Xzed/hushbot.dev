@@ -1,5 +1,5 @@
 output "ingress_ip" {
-  description = "The load balancer's address; app_hostname must resolve to it."
+  description = "The load balancer's address; site_hostname and app_hostname must resolve to it."
   value       = google_compute_global_address.ingress.address
 }
 
@@ -11,15 +11,25 @@ output "nat_ip" {
 output "dns_records" {
   description = "Records to publish when Cloud DNS is not managing the domain."
   value = {
+    site = {
+      name = var.site_hostname
+      type = "A"
+      data = google_compute_global_address.ingress.address
+    }
     app = {
       name = var.app_hostname
       type = "A"
       data = google_compute_global_address.ingress.address
     }
-    certificate_authorization = {
-      name = trimsuffix(local.dns_authorization_record.name, ".")
-      type = local.dns_authorization_record.type
-      data = local.dns_authorization_record.data
+    site_certificate_authorization = {
+      name = trimsuffix(local.dns_authorization_records.site.name, ".")
+      type = local.dns_authorization_records.site.type
+      data = local.dns_authorization_records.site.data
+    }
+    app_certificate_authorization = {
+      name = trimsuffix(local.dns_authorization_records.app.name, ".")
+      type = local.dns_authorization_records.app.type
+      data = local.dns_authorization_records.app.data
     }
   }
 }
@@ -58,12 +68,14 @@ output "deploy_config" {
       PROJECT_ID     = var.project_id
       REGION         = var.region
       ZONE           = var.zone
-      HOSTNAME       = var.app_hostname
+      SITE_HOSTNAME  = var.site_hostname
+      APP_HOSTNAME   = var.app_hostname
       STATIC_IP_NAME = google_compute_global_address.ingress.name
       CERTMAP        = google_certificate_manager_certificate_map.app.name
       IMAGE_REPO     = local.image_repository
       SQL_CIDR       = local.private_services_cidr
       NODES_CIDR     = google_compute_subnetwork.nodes.ip_cidr_range
+      EDGE_POLICY    = var.cloudflare_only ? google_compute_security_policy.edge[0].name : ""
       NAMESPACE      = local.k8s_namespace
     }
 
