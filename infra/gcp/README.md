@@ -276,10 +276,15 @@ The proxy is one container on a small Container-Optimized OS VM (`terraform/egre
   seconds after any failure. The proxy prints one line at startup and nothing per connection;
   the VM's logging agent is off.
 - **Limits**: per machine, 512 open tunnels, 30 new connections a second and 8 names resolving at
-  once; 4096 tunnels in all; 8192 connections not yet logged in, each cut after 5 s. Nothing is
-  capped or banned per source address, because sandboxes share their provider's addresses. The
-  price: someone opening well over a thousand connections a second can hold the login cap full
-  and stop new tunnels while they keep it up. Browsers then fail closed; nothing goes direct.
+  once; 4096 tunnels in all; 8192 connections not yet logged in, each cut after 5 s. Sandbox
+  logins are never capped or banned per source address, because sandboxes share their
+  provider's addresses. The price: someone opening well over a thousand connections a second
+  can hold the login cap full and stop new tunnels while they keep it up. Browsers then fail
+  closed; nothing goes direct.
+- **Owners' Mac links** (the same port, ALPN `hush-relay/1`): 256 links in all and 64 from one
+  address (an IPv4 address or an IPv6 /64), 64 streams per link with 64 KiB of credit each way.
+  Owners behind one carrier-NAT address share those 64. The relay keeps no state beyond live
+  links: logins are HMACs under `HUSH_EGRESS_SECRET` and expire with their credential.
 
 Bringing it up, from the repository root:
 

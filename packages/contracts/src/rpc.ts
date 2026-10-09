@@ -9,6 +9,7 @@ import {
   ComputerInputInput,
   ComputerStatusSchema,
   ComputerSurfaceSchema,
+  EgressStateSchema,
   LiveRunSchema,
   LocalGrantStateSchema,
   MessageSchema,
@@ -58,6 +59,8 @@ const ok = z.object({ ok: z.literal(true) });
 /** The longest access code onboarding accepts; the API refuses to boot with a longer one. */
 export const ACCESS_CODE_MAX = 200;
 const botTarget = z.object({ botId: Id });
+/** An opaque, device-generated id: never a hostname or anything name-like. */
+const DeviceIdInput = z.string().min(1).max(128);
 /**
  * A bot plus which computer surface the call targets ("own" default, "local"
  * for the owner's own machine). Kept separate from `botTarget` so the chat
@@ -223,6 +226,8 @@ export const appContract = {
         control: ComputerControlSchema,
         /** Present only for surface "local": the owner's grant state. */
         grant: LocalGrantStateSchema.optional(),
+        /** Present only for surface "own": whether its browser goes through the owner's Mac. */
+        egress: EgressStateSchema.optional(),
       }),
     ),
     /** Boots the bot's computer; transitions stream as events, the result resyncs the caller. */
@@ -250,9 +255,44 @@ export const appContract = {
      * device-generated id — never a hostname. Revocable and immediate.
      */
     allowLocal: oc
-      .input(botTarget.extend({ deviceId: z.string().min(1).max(128) }))
+      .input(botTarget.extend({ deviceId: DeviceIdInput }))
       .output(z.object({ grant: LocalGrantStateSchema })),
     revokeLocal: oc.input(botTarget).output(z.object({ grant: LocalGrantStateSchema })),
+    /**
+     * Route this bot's browser through the owner's own Mac, the device named by
+     * its opaque, device-generated `deviceId`. Sites then see the Mac's address.
+     * Revocable and immediate.
+     */
+    allowEgress: oc
+      .input(botTarget.extend({ deviceId: DeviceIdInput }))
+      .output(z.object({ egress: EgressStateSchema })),
+    revokeEgress: oc.input(botTarget).output(z.object({ egress: EgressStateSchema })),
+    /**
+     * The only response that carries link credentials: for the calling device's
+     * granted bots only, short-lived, to be held in memory by the desktop app
+     * and never shown. `relay` is null when no relay is configured.
+     */
+    egressLink: oc.input(z.object({ deviceId: DeviceIdInput })).output(
+      z.object({
+        relay: z
+          .object({
+            host: z.string().min(1).max(253),
+            port: z.number().int().min(1).max(65_535),
+            fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+          })
+          .nullable(),
+        links: z.array(
+          z.object({
+            /** The owner's own bot this link carries, so this Mac can say which bots it serves. */
+            botId: Id,
+            link: z.string().uuid(),
+            /** Unix seconds after which the relay drops the link unless re-authenticated. */
+            exp: z.number().int().positive(),
+            password: z.string().regex(/^[0-9a-f]{64}$/),
+          }),
+        ),
+      }),
+    ),
   },
   /**
    * Recurring tasks the bot runs on its own. A schedule spends compute, so

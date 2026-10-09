@@ -14,7 +14,11 @@ import { readWindowPaper } from "./window-theme.js";
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const tokens = new URL("../../web/src/tokens.css", import.meta.url);
 const paper = (prefersDark: boolean) => readWindowPaper(tokens, prefersDark);
-const bridge = { preload: "/app/dist/main-preload.cjs", version: "0.1.0" };
+const bridge = {
+  preload: "/app/dist/main-preload.cjs",
+  version: "0.1.0",
+  deviceId: "3f2b8c1e-9a4d-4e7b-8c2f-1d5e6a7b8c9d",
+};
 const mainOptions = (prefersDark: boolean, icon?: string) =>
   browserWindowOptions(paper(prefersDark), bridge, icon);
 
@@ -58,11 +62,14 @@ describe("browserWindowOptions", () => {
     }
   });
 
-  it("adds only the main preload and the version argument to the hardening", () => {
+  it("adds only the main preload, the version and the device id to the hardening", () => {
     const { webPreferences } = mainOptions(false);
     expect(webPreferences).toMatchObject(HARDENED_WEB_PREFERENCES);
     expect(webPreferences.preload).toBe(bridge.preload);
-    expect(webPreferences.additionalArguments).toEqual(["--hush-version=0.1.0"]);
+    expect(webPreferences.additionalArguments).toEqual([
+      "--hush-version=0.1.0",
+      "--hush-device=3f2b8c1e-9a4d-4e7b-8c2f-1d5e6a7b8c9d",
+    ]);
     expect(Object.keys(webPreferences).sort()).toEqual(
       [...Object.keys(HARDENED_WEB_PREFERENCES), "preload", "additionalArguments"].sort(),
     );

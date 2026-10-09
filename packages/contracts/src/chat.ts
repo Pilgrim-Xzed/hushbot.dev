@@ -180,6 +180,17 @@ export const LocalGrantStateSchema = z.object({
 export type LocalGrantState = z.infer<typeof LocalGrantStateSchema>;
 
 /**
+ * Whether a bot's browser leaves the internet from its owner's own Mac
+ * ("Through your Mac"). Carries no device id, address or link credential;
+ * whether that Mac is connected right now is known only to the Mac itself.
+ */
+export const EgressStateSchema = z.object({
+  on: z.boolean(),
+  since: IsoDate.nullable(),
+});
+export type EgressState = z.infer<typeof EgressStateSchema>;
+
+/**
  * Boot steps a provider can report, in boot order. Labels live in the web;
  * no provider text ever crosses the wire.
  */
@@ -302,6 +313,8 @@ export const BotEventSchema = z.discriminatedUnion("type", [
    * refetches. Ids only — never a name, title or page text.
    */
   z.object({ type: z.literal("space.changed"), seq, spaceId: Id }),
+  /** The owner turned routing this bot's browser through their Mac on or off. */
+  z.object({ type: z.literal("computer.egress"), seq, egress: EgressStateSchema }),
 ]);
 export type BotEvent = z.infer<typeof BotEventSchema>;
 
@@ -426,6 +439,8 @@ export const SystemStatusSchema = z.object({
     cloud: CloudBackendSchema,
     /** The owner's own machine ("your computer"), additive to the sandbox above. */
     host: z.enum(["macos", "none"]),
+    /** Whether a bot's browser can be routed through its owner's Mac (a relay is configured). */
+    egress: z.boolean(),
   }),
 });
 export type SystemStatus = z.infer<typeof SystemStatusSchema>;

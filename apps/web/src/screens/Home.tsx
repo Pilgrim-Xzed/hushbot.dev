@@ -42,7 +42,7 @@ import {
 import { isRunActive, OWNER_CONTROL } from "../lib/chat-state";
 import { COMPUTER_SHARE_DEFAULT, storedShare, storeShare } from "../lib/computer-share";
 import type { WhatsNew } from "../lib/desktop";
-import { createUpdater, isDesktop, reportTheme, whatsNew } from "../lib/desktop";
+import { createEgressLink, createUpdater, isDesktop, reportTheme, whatsNew } from "../lib/desktop";
 import { localDeviceId, localDeviceLabel } from "../lib/local-device";
 import { rpc } from "../lib/rpc";
 import { SIDEBAR_WIDTH_DEFAULT, storedSidebarWidth, storeSidebarWidth } from "../lib/sidebar-width";
@@ -63,6 +63,7 @@ import {
   createChatSession,
   createComputerSeqs,
   createLocalPoll,
+  freshAnswer,
 } from "../lib/workspace/chat-session";
 import { workspaceCommands } from "../lib/workspace/commands";
 import { createNavigation } from "../lib/workspace/navigation";
@@ -127,6 +128,8 @@ export function Home(rawProps: HomeProps) {
   const plan = createMemo(() => activePlan(props.me));
   const workspaceCards = createWorkspaceCards(() => props.me.userId);
   const updater = createUpdater();
+  // "Through your Mac": only the macOS desktop can carry a bot's browser.
+  const egressLink = createEgressLink();
 
   // Bots in list order: the saved list first, then those that appeared since.
   const bots = createMemo(() => Object.values(store.state.bots));
@@ -303,6 +306,10 @@ export function Home(rawProps: HomeProps) {
       if (frame.kind === "event" && frame.event.type === "space.changed") {
         setSpaceChanges((current) => current + 1);
       }
+      // Switched on or off anywhere, perhaps for another Mac: this Mac re-reads its links.
+      if (frame.kind === "event" && frame.event.type === "computer.egress") {
+        void egressLink?.sync(frame.botId);
+      }
     },
     onReconnected: () => session.resnapshot(),
   });
@@ -462,6 +469,29 @@ export function Home(rawProps: HomeProps) {
       () => {},
     );
   };
+  // "Through your Mac" is offered once the server has a relay for it. A task
+  // session follows its parent's switch, through its parent's link.
+  const egressOffered = () => egressLink !== null && system()?.computers.egress === true;
+  const setEgress = async (botId: string, on: boolean) => {
+    if (!egressLink) return;
+    if (on && locked()) {
+      props.onPlans();
+      return;
+    }
+    const asked = seqs.of(botId);
+    const { egress } = on
+      ? await rpc.computer.allowEgress({ botId, deviceId: egressLink.deviceId })
+      : await rpc.computer.revokeEgress({ botId });
+    // A switch from another Mac may have overtaken this answer on the stream.
+    const fresh = freshAnswer(asked, seqs.of(botId), { egress });
+    batch(() => {
+      if (fresh.egress) store.applyEgress(botId, fresh.egress);
+      // The shell fetches or drops this Mac's links itself.
+      void egressLink.sync(botId);
+    });
+  };
+  // A sign-in since launch: the shell re-reads this Mac's links with the new session.
+  onMount(() => void egressLink?.sync());
   // The snapshot must exist before applying a local grant; the details panel re-reads it.
   const loadedBotId = () => (chat() ? selectedId() : undefined);
   createEffect(
@@ -1525,6 +1555,19 @@ export function Home(rawProps: HomeProps) {
                             .then(() => undefined)
                     }
                     onScreenError={() => session.refreshComputer()}
+                    egress={(() => {
+                      const egress = chat()?.egress;
+                      if (!egressLink || !egressOffered() || !egress) return null;
+                      return {
+                        on: egress.on,
+                        link: egressLink.linkOf(bot().parentBotId ?? botId),
+                      };
+                    })()}
+                    onEgressChange={
+                      egressOffered() && !bot().parentBotId
+                        ? (on: boolean) => setEgress(botId, on)
+                        : undefined
+                    }
                   />
                 )}
               </Keyed>

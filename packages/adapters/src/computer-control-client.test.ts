@@ -1,16 +1,21 @@
+import { readFileSync } from "node:fs";
 import { COMPUTER_FRAME_MAX_BYTES } from "@hush/contracts";
 import { ComputerFrameUnsupportedError } from "@hush/core";
 import { describe, expect, it, vi } from "vitest";
 import type { ComputerControlClientOptions } from "./computer-control-client.js";
 import {
   configureEgress,
+  configureEgressRoutes,
   controlTokenFor,
   createComputerControlClient,
   egressPasswordFor,
   ListFilesResponseSchema,
   LooseResponseSchema,
+  MAX_EGRESS_ROUTES,
   ObserveResponseSchema,
   ReadFileResponseSchema,
+  relayDesktopPasswordFor,
+  relaySandboxPasswordFor,
   ShellResponseSchema,
 } from "./computer-control-client.js";
 
@@ -287,6 +292,147 @@ describe("configureEgress", () => {
     await expect(configureEgress(odd.client, egress, "machine-1")).rejects.toThrow(
       "Computer control /v1/egress returned a malformed response.",
     );
+  });
+});
+
+describe("relay link passwords", () => {
+  const link = "00000000-0000-4000-8000-000000000001";
+
+  it("match the relay's test vectors", () => {
+    expect(relaySandboxPasswordFor("test-egress-secret", link)).toBe(
+      "3a8e4baf330a77655df3d91ea217bc3c343ca15a6f8769f75a7010802e8ff27c",
+    );
+    expect(relayDesktopPasswordFor("test-egress-secret", link, 1_800_000_000)).toBe(
+      "cae751b5017b14cfb161c77ee8aa02033be7a944bfcf73a1b56299aec63a126f",
+    );
+  });
+
+  it("never pass for another role's, another link's or another deadline's", () => {
+    const sandbox = relaySandboxPasswordFor("secret", link);
+    const desktop = relayDesktopPasswordFor("secret", link, 1_800_000_000);
+    const other = "00000000-0000-4000-8000-000000000002";
+    expect(new Set([sandbox, desktop, egressPasswordFor("secret", `link:${link}`)]).size).toBe(3);
+    expect(relaySandboxPasswordFor("secret", other)).not.toBe(sandbox);
+    expect(relaySandboxPasswordFor("other-secret", link)).not.toBe(sandbox);
+    expect(relayDesktopPasswordFor("secret", link, 1_800_000_001)).not.toBe(desktop);
+    expect(relayDesktopPasswordFor("secret", other, 1_800_000_000)).not.toBe(desktop);
+  });
+});
+
+describe("configureEgressRoutes", () => {
+  const egress = {
+    host: "203.0.113.10",
+    port: 443,
+    fingerprint: "0123456789abcdef".repeat(4),
+    secret: "test-egress-secret",
+  };
+  const link = "00000000-0000-4000-8000-000000000001";
+  const route = { screenId: "bot-1", linkId: link };
+  const sandboxPassword = "3a8e4baf330a77655df3d91ea217bc3c343ca15a6f8769f75a7010802e8ff27c";
+
+  function routesClient(reply: () => Response) {
+    const recorder = recordingFetch(reply);
+    const client = createComputerControlClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetchImpl: recorder.fetchImpl,
+      // Not a screen route: the table is the machine's, naming each screen itself.
+      screenId: "bot-9",
+    });
+    return { client, sent: recorder.sent };
+  }
+
+  it("replaces the machine's routes with each screen's link login, never the secret", async () => {
+    const { client, sent } = routesClient(() => Response.json({ ok: true }));
+    const unrouted = await configureEgressRoutes(client, egress, [
+      route,
+      { screenId: "bot-2", linkId: "00000000-0000-4000-8000-000000000002" },
+    ]);
+    expect(unrouted).toEqual(new Set());
+    expect(sent).toEqual([
+      {
+        url: `${BASE_URL}/v1/egress/routes`,
+        method: "POST",
+        authorization: `Bearer ${TOKEN}`,
+        body: {
+          routes: [
+            { screen: "bot-1", username: `link:${link}`, password: sandboxPassword },
+            {
+              screen: "bot-2",
+              username: "link:00000000-0000-4000-8000-000000000002",
+              password: relaySandboxPasswordFor(
+                egress.secret,
+                "00000000-0000-4000-8000-000000000002",
+              ),
+            },
+          ],
+        },
+      },
+    ]);
+    expect(JSON.stringify(sent)).not.toContain(egress.secret);
+  });
+
+  it("clears every route with an empty table", async () => {
+    const { client, sent } = routesClient(() => Response.json({ ok: true }));
+    await configureEgressRoutes(client, egress, []);
+    expect(sent.map((request) => request.body)).toEqual([{ routes: [] }]);
+  });
+
+  it("names every routed screen of a control server from before routes (404) as unrouted", async () => {
+    const missing = () => Response.json({ error: "not found" }, { status: 404 });
+    await expect(configureEgressRoutes(routesClient(missing).client, egress, [])).resolves.toEqual(
+      new Set(),
+    );
+    // Only those screens fail closed, not the whole machine.
+    await expect(
+      configureEgressRoutes(routesClient(missing).client, egress, [
+        route,
+        { screenId: "bot-2", linkId: link },
+      ]),
+    ).resolves.toEqual(new Set(["bot-1", "bot-2"]));
+  });
+
+  it("never sends more routes than a control server takes, naming the rest unrouted", async () => {
+    const { client, sent } = routesClient(() => Response.json({ ok: true }));
+    const many = Array.from({ length: MAX_EGRESS_ROUTES + 2 }, (_, index) => ({
+      screenId: `bot-${index}`,
+      linkId: link,
+    }));
+    const unrouted = await configureEgressRoutes(client, egress, many);
+    const body = sent[0]?.body as { routes: Array<{ screen: string }> };
+    expect(body.routes.map((each) => each.screen)).toEqual(
+      many.slice(0, MAX_EGRESS_ROUTES).map((each) => each.screenId),
+    );
+    expect(unrouted).toEqual(new Set([`bot-${MAX_EGRESS_ROUTES}`, `bot-${MAX_EGRESS_ROUTES + 1}`]));
+  });
+
+  it("caps the routes exactly where the control server does", () => {
+    // More than an owner's every bot and task session: (20 + 1) x (1 + 20).
+    expect(MAX_EGRESS_ROUTES).toBeGreaterThanOrEqual(21 * 21);
+    const control = readFileSync(
+      new URL("../../../infra/computer/control.py", import.meta.url),
+      "utf8",
+    );
+    expect(control).toMatch(new RegExp(`^MAX_EGRESS_ROUTES = ${MAX_EGRESS_ROUTES}$`, "m"));
+  });
+
+  it.each([400, 401, 500])("fails on a %i so the caller fails closed", async (status) => {
+    const { client } = routesClient(() => Response.json({ error: "invalid egress" }, { status }));
+    await expect(configureEgressRoutes(client, egress, [])).rejects.toThrow(
+      `Computer control /v1/egress/routes failed (${status})`,
+    );
+  });
+
+  it("redacts each route's password from a failure", async () => {
+    const { client } = routesClient(() =>
+      Response.json({ error: `echoed ${sandboxPassword}` }, { status: 400 }),
+    );
+    const error = await configureEgressRoutes(client, egress, [route]).then(
+      () => undefined,
+      (cause: unknown) => cause as Error,
+    );
+    expect(error?.message).toContain("[redacted]");
+    expect(error?.message).not.toContain(sandboxPassword);
   });
 });
 

@@ -1,5 +1,6 @@
 import type { HttpBindings } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
+import type { ComputerEgress } from "@hush/adapters";
 import type { ComputerSurface, SystemStatus } from "@hush/contracts";
 import {
   COMPUTER_FRAME_MAX_BYTES,
@@ -75,6 +76,11 @@ export interface AppOptions {
   runtime?: AgentRuntime | null;
   /** The cloud backend serving each owner's shared Confidential machine; null when off. */
   computers?: ComputerProvider | null;
+  /**
+   * The machines' egress proxy, which is also the relay to owners' Macs; null
+   * when their browsers use the sandbox's network.
+   */
+  egress?: ComputerEgress | null;
   /**
    * The owner's own machine, additive to the Confidential one.
    * Null when the host backend is off.
@@ -233,6 +239,7 @@ export function createApp(options: AppOptions): Hono {
   const trustedProxy = options.trustedProxy ?? "none";
   const runtime = options.runtime ?? null;
   const computers = options.computers ?? null;
+  const egress = computers ? (options.egress ?? null) : null;
   const localComputers = options.localComputers ?? null;
   const events = createBotEvents(options.repos.events, options.repos.bots);
   const liveRuns = createLiveRuns();
@@ -298,6 +305,7 @@ export function createApp(options: AppOptions): Hono {
       liveRuns,
       executor,
       computers,
+      egress,
       localComputers,
       boots,
       control,
@@ -308,7 +316,11 @@ export function createApp(options: AppOptions): Hono {
       system: {
         modelConnected: runtime !== null,
         model: runtime ? (options.model ?? null) : null,
-        computers: { cloud: cloudBackend(computers), host: hostBackend(localComputers) },
+        computers: {
+          cloud: cloudBackend(computers),
+          host: hostBackend(localComputers),
+          egress: egress !== null,
+        },
       },
     }),
   );

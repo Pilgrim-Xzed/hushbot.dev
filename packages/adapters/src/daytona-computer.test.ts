@@ -2,11 +2,18 @@ import { createHmac } from "node:crypto";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Computer, ComputerAction, ComputerProvider, ScreenRef } from "@hush/core";
+import type {
+  Computer,
+  ComputerAction,
+  ComputerProvider,
+  EgressRoute,
+  ScreenRef,
+} from "@hush/core";
 import { botScreen } from "@hush/core";
 import { describe, expect, it, vi } from "vitest";
 import { describeComputerConformance } from "./computer-conformance.test.js";
 import type { ComputerEgress } from "./computer-control-client.js";
+import { EGRESS_UNROUTED_MESSAGE } from "./computer-control-client.js";
 import type { DaytonaSandboxApi, DaytonaSandboxRow } from "./daytona-computer.js";
 import { createDaytonaComputerProvider, createDaytonaSandboxApi } from "./daytona-computer.js";
 import type { FakeComputerInspection } from "./fake-computer.js";
@@ -123,6 +130,8 @@ interface FakeSandbox {
   booted: boolean;
   /** The egress login the running control server holds in memory. */
   egress?: unknown;
+  /** The routes table the running control server holds in memory. */
+  routes?: unknown;
   /** Shown instead of `state` for this many more API reads: a transition in progress. */
   transient?: { state: string; reads: number };
   /** Forces every control request to fail with this response. */
@@ -141,12 +150,15 @@ function createFakeDaytona() {
   const calls: string[] = [];
   const creates: CreateOptions[] = [];
   const egressPosts: Array<{ sandboxId: string; previewToken: string; body: unknown }> = [];
+  const routesPosts: Array<{ sandboxId: string; body: unknown }> = [];
   const computers = createFakeComputerProvider();
   const control: {
     failure?: Error;
     touchFailure?: Error;
     /** How every control server answers POST /v1/egress, instead of taking the login. */
     egressReply?: { status: number; body: string };
+    /** How every control server answers POST /v1/egress/routes, instead of taking them. */
+    routesReply?: { status: number; body: string };
   } = {};
   let nextId = 1;
   let nextToken = 1;
@@ -208,6 +220,7 @@ function createFakeDaytona() {
     sandbox.previewToken = `preview-token-${nextToken++}`;
     sandbox.booted = Boolean(sandbox.env.HUSH_CONTROL_TOKEN);
     delete sandbox.egress;
+    delete sandbox.routes;
   }
 
   /** Stopping ends every process; files survive. */
@@ -215,6 +228,7 @@ function createFakeDaytona() {
     sandbox.state = "stopped";
     sandbox.booted = false;
     delete sandbox.egress;
+    delete sandbox.routes;
   }
 
   /** Names are unique per organization. */
@@ -296,6 +310,7 @@ function createFakeDaytona() {
     calls,
     creates,
     egressPosts,
+    routesPosts,
     computers,
     control,
     seed,
@@ -601,6 +616,18 @@ async function startControlStub(fake: FakeDaytona) {
       respondJson(res, 200, { ok: true });
       return;
     }
+    if (req.method === "POST" && pathname === "/v1/egress/routes") {
+      fake.routesPosts.push({ sandboxId: sandbox.id, body });
+      const reply = fake.control.routesReply;
+      if (reply) {
+        res.writeHead(reply.status, { "content-type": "application/json" });
+        res.end(reply.body);
+        return;
+      }
+      sandbox.routes = body;
+      respondJson(res, 200, { ok: true });
+      return;
+    }
     // Files live per sandbox, shared by its screens, and survive a stop like
     // the sandbox's disk.
     const computer = fake.computers.computer({
@@ -728,6 +755,7 @@ async function startHarness(
     autoStopMinutes?: number;
     timezone?: string;
     egress?: ComputerEgress;
+    egressRoutes?: (screen: ScreenRef) => Promise<EgressRoute[]>;
     wrapApi?: (fake: FakeDaytona) => DaytonaSandboxApi;
   } = {},
 ): Promise<DaytonaHarness> {
@@ -747,6 +775,7 @@ async function startHarness(
         : { autoStopMinutes: options.autoStopMinutes }),
       ...(options.timezone ? { timezone: options.timezone } : {}),
       ...(egress ? { egress } : {}),
+      ...(options.egressRoutes ? { egressRoutes: options.egressRoutes } : {}),
     });
   return {
     provider: providerWith(options.egress),
@@ -1782,6 +1811,133 @@ describe("daytona computer egress", () => {
         expect(error?.message).toContain("[redacted]");
         for (const secret of secrets) expect(error?.message).not.toContain(secret);
       }
+    } finally {
+      await harness.cleanup();
+    }
+  });
+});
+
+describe("daytona computer owner routes", () => {
+  const link = "00000000-0000-4000-8000-00000000000a";
+  const routed: EgressRoute[] = [{ screenId: "bot-1", linkId: link }];
+  const routedBody = {
+    routes: [
+      {
+        screen: "bot-1",
+        username: `link:${link}`,
+        password: createHmac("sha256", EGRESS.secret)
+          .update(`hush-relay-sandbox-v1:${link}`)
+          .digest("hex"),
+      },
+    ],
+  };
+
+  function routes(harness: DaytonaHarness): string[] {
+    return harness.seen.map((request) => request.pathname);
+  }
+
+  it("hands every start its screens' routes after the login, and refreshes them without starting", async () => {
+    let table: EgressRoute[] = routed;
+    const asked: ScreenRef[] = [];
+    const harness = await startHarness({
+      egress: EGRESS,
+      egressRoutes: async (screen) => {
+        asked.push(screen);
+        return table;
+      },
+    });
+    try {
+      const machineId = "m-routes-boot";
+      const computer = harness.provider.computer(screenOn(machineId));
+      await computer.refreshEgress?.();
+      expect(harness.fake.creates).toEqual([]);
+      expect(harness.seen).toEqual([]);
+
+      await computer.ensureRunning();
+      expect(routes(harness)).toEqual(["/healthz", "/v1/egress", "/v1/egress/routes"]);
+      expect(asked).toEqual([screenOn(machineId)]);
+      const sandbox = harness.fake.byId("sbx-1");
+      expect(sandbox?.routes).toEqual(routedBody);
+      expect(JSON.stringify(harness.fake.routesPosts)).not.toContain(EGRESS.secret);
+
+      table = [];
+      await computer.refreshEgress?.();
+      expect(sandbox?.routes).toEqual({ routes: [] });
+
+      // Stopped: the next start gets them; a refresh never starts it.
+      await computer.stop();
+      const calls = harness.fake.calls.length;
+      await computer.refreshEgress?.();
+      expect(callsOf(harness.fake, "start")).toEqual([]);
+      expect(harness.fake.calls.slice(calls).every((call) => !call.startsWith("start"))).toBe(true);
+      expect(await computer.status()).toBe("off");
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("fails only the routed screens closed on an image from before routes", async () => {
+    const harness = await startHarness({ egress: EGRESS, egressRoutes: async () => routed });
+    try {
+      const machineId = "m-routes-legacy";
+      harness.fake.control.routesReply = { status: 404, body: '{"error": "not found"}' };
+      const computer = harness.provider.computer(screenOn(machineId));
+      // The machine still starts, and every other bot keeps its computer.
+      await computer.ensureRunning();
+      const other = harness.provider.computer(screenOn(machineId, "bot-2"));
+      expect((await other.exec("echo other")).stdout).toContain("echo other");
+      await expect(computer.exec("echo leaked")).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
+      expect(screensOf(harness.fake, machineId).get("bot-1")?.execs ?? []).toEqual([]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("routes a task session created since the last send before its first request", async () => {
+    let table: EgressRoute[] = routed;
+    const harness = await startHarness({ egress: EGRESS, egressRoutes: async () => table });
+    try {
+      const machineId = "m-routes-new-session";
+      const parent = harness.provider.computer(screenOn(machineId));
+      await parent.ensureRunning();
+      table = [...routed, { screenId: "session-1", linkId: link }];
+      const session = harness.provider.computer(screenOn(machineId, "session-1"));
+      const before = harness.seen.length;
+      await session.exec("echo session");
+      expect(routes(harness).slice(before)).toEqual([
+        "/v1/egress",
+        "/v1/egress/routes",
+        "/v1/shell",
+      ]);
+      expect(harness.fake.byId("sbx-1")?.routes).toEqual({
+        routes: [routedBody.routes[0], { ...routedBody.routes[0], screen: "session-1" }],
+      });
+      await session.exec("echo again");
+      await parent.exec("echo parent");
+      expect(routes(harness).slice(before + 3)).toEqual(["/v1/shell", "/v1/shell"]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("sends the routes before the next request when a refresh fails before the send", async () => {
+    let table: EgressRoute[] = [];
+    const harness = await startHarness({ egress: EGRESS, egressRoutes: async () => table });
+    try {
+      const computer = harness.provider.computer(screenOn("m-routes-refresh-fails"));
+      await computer.ensureRunning();
+      table = routed;
+      harness.fake.control.failure = new Error("Daytona list failed");
+      await expect(computer.refreshEgress?.()).rejects.toThrow("Daytona list failed");
+      delete harness.fake.control.failure;
+      const before = harness.seen.length;
+      await computer.exec("echo routed");
+      expect(routes(harness).slice(before)).toEqual([
+        "/v1/egress",
+        "/v1/egress/routes",
+        "/v1/shell",
+      ]);
+      expect(harness.fake.byId("sbx-1")?.routes).toEqual(routedBody);
     } finally {
       await harness.cleanup();
     }

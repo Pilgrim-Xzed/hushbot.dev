@@ -40,6 +40,8 @@ const computer = vi.hoisted(() => ({
   input: vi.fn(),
   takeOver: vi.fn(),
   returnControl: vi.fn(),
+  allowEgress: vi.fn(),
+  revokeEgress: vi.fn(),
 }));
 const teams = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }));
 const system = vi.hoisted(() => ({ status: vi.fn() }));
@@ -81,6 +83,7 @@ const OWNER_CONTROL: ComputerControl = { holder: "owner", request: null };
 const NO_COMPUTERS: SystemStatus["computers"] = {
   cloud: "none",
   host: "none",
+  egress: false,
 };
 const CLOUD_COMPUTER: SystemStatus["computers"] = { ...NO_COMPUTERS, cloud: "e2b" };
 
@@ -4155,4 +4158,261 @@ test("release notes turned off stay quiet but are still marked seen, and the web
   expect(screen.queryByRole("button", { name: "Restart to update" })).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(whatsNew).toHaveBeenCalledOnce();
+});
+
+const EGRESS_ON = { on: true, since: "2026-10-09T00:00:00.000Z" };
+const EGRESS_OFF = { on: false, since: null };
+
+/**
+ * A macOS shell whose bridge can carry bots' browsers. It records each sync,
+ * and a re-read reports `afterSync`, when set, as the links it now holds.
+ */
+function installEgressDesktop(
+  overrides: Partial<HushDesktop> = {},
+  initial: unknown = { status: "off", bots: {} },
+) {
+  const syncs: string[] = [];
+  const listeners = new Set<(state: unknown) => void>();
+  let state = initial;
+  const emit = (next: unknown) => {
+    state = next;
+    for (const listener of listeners) listener(next);
+  };
+  const shell = { syncs, emit, afterSync: undefined as unknown };
+  installDesktop({
+    egress: {
+      deviceId: "test-device",
+      subscribe: (callback) => {
+        listeners.add(callback);
+        callback(state);
+        return () => {
+          listeners.delete(callback);
+        };
+      },
+      sync: async () => {
+        syncs.push("sync");
+        if (shell.afterSync !== undefined) emit(shell.afterSync);
+      },
+    },
+    ...overrides,
+  });
+  return shell;
+}
+
+/** A bot whose own computer is off, on a server with a relay for its browser. */
+function offerEgress(egress: { on: boolean; since: string | null } = EGRESS_OFF) {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: { ...CLOUD_COMPUTER, egress: true },
+  });
+  computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL, egress });
+  computer.allowEgress.mockResolvedValue({ egress: EGRESS_ON });
+  computer.revokeEgress.mockResolvedValue({ egress: EGRESS_OFF });
+}
+
+const egressSwitch = () =>
+  screen.queryByRole<HTMLInputElement>("switch", { name: "Through your Mac" });
+const egressLine = () => document.querySelector(".computer-egress-state")?.textContent;
+
+const CONSENT = "Sites will see your Mac’s address.";
+
+async function findEgressSwitch(): Promise<HTMLInputElement> {
+  return waitFor(() => {
+    const found = egressSwitch();
+    if (!found) throw new Error("No egress switch");
+    return found;
+  });
+}
+
+test("Through your Mac asks the server with this Mac's id, then the shell syncs and the bot's link shows", async () => {
+  const shell = installEgressDesktop();
+  offerEgress();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await openComputer();
+  const toggle = await findEgressSwitch();
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(egressLine()).toBe(CONSENT);
+  // The consent is read with the switch, before it is turned on.
+  const describedBy = toggle.getAttribute("aria-describedby") ?? "";
+  expect(document.getElementById(describedBy)?.textContent).toBe(CONSENT);
+  // Home asks the shell once on its own: a sign-in since launch brings the links up.
+  expect(shell.syncs).toEqual(["sync"]);
+
+  shell.afterSync = { status: "connecting", bots: { [EXISTING_BOT.id]: "connecting" } };
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  expect(computer.allowEgress).toHaveBeenCalledExactlyOnceWith({
+    botId: EXISTING_BOT.id,
+    deviceId: "test-device",
+  });
+  expect(shell.syncs).toEqual(["sync", "sync"]);
+  expect(egressLine()).toBe("Connecting…");
+  shell.emit({ status: "connected", bots: { [EXISTING_BOT.id]: "connected" } });
+  expect(egressLine()).toBe("Browsing through your Mac");
+  shell.emit({ status: "offline", bots: { [EXISTING_BOT.id]: "offline" } });
+  expect(egressLine()).toBe("Your Mac is offline");
+
+  shell.afterSync = { status: "off", bots: {} };
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+  expect(computer.revokeEgress).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id });
+  expect(shell.syncs).toEqual(["sync", "sync", "sync"]);
+  expect(egressLine()).toBe(CONSENT);
+});
+
+test("a switch from another Mac makes this Mac re-read its links, and a bot it does not carry reads as elsewhere", async () => {
+  const shell = installEgressDesktop();
+  offerEgress();
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await openComputer();
+  const toggle = await findEgressSwitch();
+  expect(shell.syncs).toEqual(["sync"]);
+
+  // Turned on from another Mac: the switch moves, and this Mac learns it holds no link for it.
+  await emit({ type: "computer.egress", seq: 1, egress: EGRESS_ON });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(shell.syncs).toEqual(["sync", "sync"]);
+  await settle();
+  expect(egressLine()).toBe("On another Mac");
+  // Another bot's link here says nothing about this one.
+  shell.emit({ status: "connected", bots: { "test-other-bot": "connected" } });
+  expect(egressLine()).toBe("On another Mac");
+
+  // Turned off elsewhere: this Mac re-reads again, so a revoked link goes at once.
+  await emit({ type: "computer.egress", seq: 2, egress: EGRESS_OFF });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(shell.syncs).toEqual(["sync", "sync", "sync"]);
+  expect(egressLine()).toBe(CONSENT);
+});
+
+test("a late answer to this Mac's switch does not undo a newer switch from another Mac", async () => {
+  const shell = installEgressDesktop();
+  offerEgress();
+  const emit = streamEvents();
+  let answer: ((result: { egress: typeof EGRESS_ON }) => void) | undefined;
+  computer.allowEgress.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await openComputer();
+  const toggle = await findEgressSwitch();
+  fireEvent.click(toggle);
+  await waitFor(() => expect(computer.allowEgress).toHaveBeenCalledOnce());
+  // This switch's own event, then another Mac turning it off, both reach the stream first.
+  await emit({ type: "computer.egress", seq: 1, egress: EGRESS_ON });
+  await emit({ type: "computer.egress", seq: 2, egress: EGRESS_OFF });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  answer?.({ egress: EGRESS_ON });
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  await settle();
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(egressLine()).toBe(CONSENT);
+  // The answer still has this Mac re-read its links.
+  expect(shell.syncs.length).toBeGreaterThanOrEqual(4);
+});
+
+test("an older shell's one status covers the bots it carries, and none means another Mac", async () => {
+  const shell = installEgressDesktop({}, { status: "off" });
+  offerEgress(EGRESS_ON);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await openComputer();
+  const toggle = await findEgressSwitch();
+  await settle();
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(egressLine()).toBe("On another Mac");
+  shell.emit({ status: "connected" });
+  expect(egressLine()).toBe("Browsing through your Mac");
+});
+
+test("a refused Through your Mac leaves the switch off and the shell alone", async () => {
+  const shell = installEgressDesktop();
+  offerEgress();
+  computer.allowEgress.mockRejectedValue(new ORPCError("NOT_FOUND"));
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await openComputer();
+  const toggle = await waitFor(() => {
+    const found = egressSwitch();
+    if (!found) throw new Error("No egress switch");
+    return found;
+  });
+  fireEvent.click(toggle);
+  await waitFor(() => expect(computer.allowEgress).toHaveBeenCalledOnce());
+  await settle();
+  expect(toggle.disabled).toBe(false);
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(shell.syncs).toEqual(["sync"]);
+});
+
+test("without a plan, turning Through your Mac on opens the plans instead", async () => {
+  installEgressDesktop();
+  offerEgress();
+  const onPlans = vi.fn();
+  render(() => <Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
+  await openComputer();
+  const toggle = await waitFor(() => {
+    const found = egressSwitch();
+    if (!found) throw new Error("No egress switch");
+    return found;
+  });
+  fireEvent.click(toggle);
+  await settle();
+  expect(onPlans).toHaveBeenCalledOnce();
+  expect(computer.allowEgress).not.toHaveBeenCalled();
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+});
+
+test.each([
+  ["a browser", () => {}, true],
+  ["a shell without the link", () => void installDesktop(), true],
+  ["a shell on another platform", () => void installEgressDesktop({ platform: "win32" }), true],
+  ["a server without a relay", () => void installEgressDesktop(), false],
+])("Through your Mac is not offered in %s", async (_name, setUp, relay) => {
+  setUp();
+  offerEgress(EGRESS_ON);
+  if (!relay) {
+    system.status.mockResolvedValue({
+      modelConnected: true,
+      model: "test/model",
+      computers: CLOUD_COMPUTER,
+    });
+  }
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await openComputer();
+  await screen.findByRole("button", { name: "Start" });
+  await settle();
+  expect(egressSwitch()).toBeNull();
+  expect(document.querySelector(".computer-egress")).toBeNull();
+});
+
+test("a sub-task shows its parent's routing through its parent's link, and no switch of its own", async () => {
+  const shell = installEgressDesktop(
+    {},
+    { status: "offline", bots: { [EXISTING_BOT.id]: "offline" } },
+  );
+  offerEgress(EGRESS_ON);
+  const emit = streamEvents();
+  const task: Bot = {
+    ...EXISTING_BOT,
+    id: "test-task",
+    name: "Task",
+    parentBotId: EXISTING_BOT.id,
+  };
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, task] });
+  render(() => <Home {...HOME_PROPS} initialBotId={task.id} onSignOut={() => {}} />);
+  await openComputer();
+  await screen.findByRole("button", { name: "Start" });
+  await settle();
+  expect(egressSwitch()).toBeNull();
+  expect(egressLine()).toBe("Your Mac is offline");
+  shell.emit({ status: "connected", bots: { [EXISTING_BOT.id]: "connected" } });
+  expect(egressLine()).toBe("Browsing through your Mac");
+  // The parent turned off: a task session has nothing to say then.
+  await emit({ type: "computer.egress", seq: 1, egress: EGRESS_OFF }, task.id);
+  expect(document.querySelector(".computer-egress")).toBeNull();
 });

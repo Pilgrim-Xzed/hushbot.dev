@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Limits } from "./limits.js";
 import {
+  createLinkLimiter,
   createPendingLimiter,
   createResolutionLimiter,
   createTunnelLimiter,
   DEFAULT_LIMITS,
+  linkSource,
 } from "./limits.js";
 
 function clock(): { now: () => number; advance: (ms: number) => void } {
@@ -91,6 +93,41 @@ describe("connections before login", () => {
     first?.();
     expect(pending.admit()).not.toBeNull();
     expect(pending.admit()).toBeNull();
+  });
+});
+
+describe("owners' links", () => {
+  it("leaves room for many sources, each with one owner's links twice over", () => {
+    expect(DEFAULT_LIMITS).toMatchObject({ links: 256, linksPerSource: 64 });
+    expect(DEFAULT_LIMITS.links / DEFAULT_LIMITS.linksPerSource).toBeGreaterThanOrEqual(4);
+  });
+
+  it("caps one source's links and frees a place exactly once", () => {
+    const sources = createLinkLimiter(limits({ linksPerSource: 2 }));
+    const first = sources.admit("198.51.100.7");
+    expect(first).not.toBeNull();
+    expect(sources.admit("198.51.100.7")).not.toBeNull();
+    expect(sources.admit("198.51.100.7")).toBeNull();
+    expect(sources.admit("198.51.100.8")).not.toBeNull();
+    first?.();
+    first?.();
+    expect(sources.admit("198.51.100.7")).not.toBeNull();
+    expect(sources.admit("198.51.100.7")).toBeNull();
+  });
+
+  it("counts an IPv6 source by its /64 and a mapped IPv4 address as itself", () => {
+    expect(linkSource("2001:db8:1:2:aaaa::1")).toBe("2001:db8:1:2:0:0:0:0/64");
+    expect(linkSource("2001:db8:1:2:bbbb:cccc:dddd:eeee")).toBe("2001:db8:1:2:0:0:0:0/64");
+    expect(linkSource("2001:db8:1:3::1")).toBe("2001:db8:1:3:0:0:0:0/64");
+    expect(linkSource("::ffff:198.51.100.7")).toBe("198.51.100.7");
+    expect(linkSource("198.51.100.7")).toBe("198.51.100.7");
+
+    const sources = createLinkLimiter(limits({ linksPerSource: 1 }));
+    expect(sources.admit("2001:db8:1:2::1")).not.toBeNull();
+    expect(sources.admit("2001:db8:1:2::2")).toBeNull();
+    expect(sources.admit("2001:db8:1:3::1")).not.toBeNull();
+    expect(sources.admit("198.51.100.7")).not.toBeNull();
+    expect(sources.admit("::ffff:198.51.100.7")).toBeNull();
   });
 });
 

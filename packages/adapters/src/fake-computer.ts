@@ -141,6 +141,9 @@ function createFakeComputer(
     async stop() {
       record.state = "off";
     },
+    async refreshEgress() {
+      // A fake machine has no egress to hand over.
+    },
     async exec(command) {
       assertRunning();
       record.execs.push(command);

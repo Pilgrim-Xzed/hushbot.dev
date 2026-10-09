@@ -2,7 +2,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { connect, createServer, isIP, isIPv4 } from "node:net";
 import type { SecureContext } from "node:tls";
 import { TLSSocket } from "node:tls";
-import { createLoginCheck } from "./auth.js";
+import { createLinkLoginCheck, createLoginCheck, LINK_LOGIN_PREFIX } from "./auth.js";
 import type { Limits } from "./limits.js";
 import {
   createPendingLimiter,
@@ -11,11 +11,13 @@ import {
   DEFAULT_LIMITS,
 } from "./limits.js";
 import type { DestinationPolicy } from "./policy.js";
+import { createRelay, seenAddress } from "./relay.js";
 import type { Lookup } from "./resolve.js";
 import { createLookup } from "./resolve.js";
 import type { Destination, Reader } from "./socks.js";
 import {
   createReader,
+  encodeAddress,
   LOGIN_FAILED,
   LOGIN_OK,
   METHOD_LOGIN,
@@ -27,7 +29,7 @@ import {
   reply,
   replyForError,
 } from "./socks.js";
-import { ALPN } from "./tls.js";
+import { ALPN, RELAY_ALPN } from "./tls.js";
 
 export interface EgressServerOptions {
   secret: string;
@@ -40,13 +42,15 @@ export interface EgressServerOptions {
   policy: DestinationPolicy;
   lookup?: Lookup;
   limits?: Limits;
-  /** A monotonic clock in milliseconds, for the rate limits. */
+  /** A monotonic clock in milliseconds, for the rate limits and links' liveness. */
   now?: () => number;
+  /** Wall-clock milliseconds since the epoch, for when desktop credentials expire. */
+  clock?: () => number;
 }
 
 export interface EgressServer {
   listen(port: number, host: string): Promise<AddressInfo>;
-  /** Stops accepting and destroys every open connection. */
+  /** Stops accepting, sends every link GOAWAY and destroys every other connection. */
   close(): void;
 }
 
@@ -61,14 +65,16 @@ function finish(socket: Socket, bytes: Buffer): void {
   setTimeout(() => socket.destroy(), LINGER_MS).unref();
 }
 
-/** Waits for the TLS handshake: false unless it settled on our ALPN protocol. */
-function handshake(client: TLSSocket): Promise<boolean> {
+/** Waits for the TLS handshake: the ALPN protocol it settled on, or null. */
+function handshake(client: TLSSocket): Promise<string | null> {
   return new Promise((resolve) => {
-    client.once("secure", () => resolve(client.alpnProtocol === ALPN));
+    client.once("secure", () =>
+      resolve(typeof client.alpnProtocol === "string" ? client.alpnProtocol : null),
+    );
     // The socket is half-open capable, so a peer that sends FIN before its
     // handshake would otherwise hold its place until the deadline.
-    client.once("end", () => resolve(false));
-    client.once("close", () => resolve(false));
+    client.once("end", () => resolve(null));
+    client.once("close", () => resolve(null));
   });
 }
 
@@ -128,8 +134,10 @@ function connectTo(host: string, port: number, signal: AbortSignal): Promise<Soc
 
 /**
  * The egress proxy: SOCKS5 with a per-machine login (RFC 1928/1929) inside
- * TLS 1.3. Nothing is logged per connection: no destinations, machines,
- * errors or counts.
+ * TLS 1.3. It is also the relay for owners' links (relay.ts): a sandbox that
+ * logs in as `link:<linkId>` has its CONNECTs carried to that owner's
+ * desktop, which dials the site. Nothing is logged per connection: no
+ * destinations, machines, links, errors or counts.
  */
 export function createEgressServer(options: EgressServerOptions): EgressServer {
   const limits = options.limits ?? DEFAULT_LIMITS;
@@ -137,6 +145,13 @@ export function createEgressServer(options: EgressServerOptions): EgressServer {
   const lookup = options.lookup ?? createLookup();
   const { policy, secureContext } = options;
   const checkLogin = createLoginCheck(options.secret);
+  const checkLinkLogin = createLinkLoginCheck(options.secret);
+  const relay = createRelay({
+    secret: options.secret,
+    limits,
+    now,
+    clock: options.clock ?? (() => Date.now()),
+  });
   const tunnels = createTunnelLimiter(limits, now);
   const pending = createPendingLimiter(limits);
   const resolutions = createResolutionLimiter(limits);
@@ -246,28 +261,88 @@ export function createEgressServer(options: EgressServerOptions): EgressServer {
     upstream.pipe(client);
   }
 
-  async function serve(client: TLSSocket, loggedIn: () => void): Promise<void> {
+  /**
+   * A CONNECT carried over the owner's link: the relay never resolves or
+   * dials, and with no live link the answer is 0x03, never another way out.
+   */
+  async function linkTunnel(
+    client: TLSSocket,
+    reader: Reader,
+    username: string,
+    destination: Destination,
+  ): Promise<void> {
+    // Defence in depth: the owner's desktop refuses these too, after resolving,
+    // and the owner's own public address with them (hairpin NAT reaches their router).
+    const literal = isIP(destination.host) !== 0;
+    const linkId = username.slice(LINK_LOGIN_PREFIX.length);
+    if (
+      !policy.allowsPort(destination.port) ||
+      (literal && !policy.allowsAddress(destination.host)) ||
+      (literal && seenAddress(destination.host) === relay.seenOf(linkId))
+    ) {
+      return finish(client, reply(REPLY.RULESET));
+    }
+    const release = tunnels.open(username);
+    if (!release) return finish(client, reply(REPLY.GENERAL));
+    client.once("close", release);
+    client.pause();
+    const gone = new AbortController();
+    const onGone = (): void => gone.abort();
+    client.once("close", onGone);
+    const outcome = await relay.open(linkId, encodeAddress(destination), gone.signal);
+    client.off("close", onGone);
+    if (typeof outcome === "number") {
+      release();
+      return finish(client, reply(outcome));
+    }
+    if (client.destroyed) return outcome.reset();
+    const early = reader.detach();
+    client.write(reply(REPLY.OK));
+    client.setTimeout(limits.idleTimeoutMs, () => client.destroy());
+    outcome.attach(client, early);
+  }
+
+  /** `source` is the peer's address, which only the relay's per-source link cap reads. */
+  async function serve(client: TLSSocket, loggedIn: () => void, source: string): Promise<void> {
     const deadline = setTimeout(() => client.destroy(), limits.negotiationTimeoutMs);
     client.once("close", () => clearTimeout(deadline));
     const reader = createReader(client);
     try {
-      if (!(await handshake(client))) {
+      const protocol = await handshake(client);
+      if (protocol === RELAY_ALPN) {
+        // An owner's desktop: under the same cap and deadline until its HELLO proves it.
+        return relay.accept(
+          client,
+          reader.detach(),
+          () => {
+            clearTimeout(deadline);
+            loggedIn();
+            // From here the relay ends it, with a GOAWAY on close().
+            open.delete(client);
+          },
+          source,
+        );
+      }
+      if (protocol !== ALPN) {
         client.destroy();
         return;
       }
       if (!(await readGreeting(reader))) return finish(client, NO_ACCEPTABLE_METHODS);
       client.write(METHOD_LOGIN);
       const login = await readLogin(reader);
+      const linked = login.username.startsWith(LINK_LOGIN_PREFIX);
       // A failed login shuts out nobody: passwords are 256-bit HMACs, so guessing
       // online is futile, while a ban keyed on the source address would let one
       // co-tenant behind a provider's shared NAT cut off every machine behind it.
-      if (!checkLogin(login.username, login.password)) return finish(client, LOGIN_FAILED);
+      const check = linked ? checkLinkLogin : checkLogin;
+      if (!check(login.username, login.password)) return finish(client, LOGIN_FAILED);
       loggedIn();
       client.write(LOGIN_OK);
       const request = await readRequest(reader);
       clearTimeout(deadline);
       if ("refuse" in request) return finish(client, reply(request.refuse));
-      await tunnel(client, reader, login.username, request.destination);
+      if (linked) await linkTunnel(client, reader, login.username, request.destination);
+      else await tunnel(client, reader, login.username, request.destination);
     } catch {
       client.destroy();
     }
@@ -291,12 +366,12 @@ export function createEgressServer(options: EgressServerOptions): EgressServer {
       const client = new TLSSocket(raw, {
         isServer: true,
         secureContext,
-        ALPNProtocols: [ALPN],
+        ALPNProtocols: [ALPN, RELAY_ALPN],
       });
       track(client);
       client.once("close", settle);
       client.on("error", () => client.destroy());
-      void serve(client, settle);
+      void serve(client, settle, raw.remoteAddress ?? "");
     },
   );
 
@@ -314,6 +389,7 @@ export function createEgressServer(options: EgressServerOptions): EgressServer {
     },
     close() {
       server.close();
+      relay.close();
       for (const socket of open) socket.destroy();
     },
   };

@@ -325,8 +325,9 @@ jobs:
           # reads at runtime.
           node scripts/check-asar.mjs "release/mac-universal/Hush bot.app/Contents/Resources/app.asar" \
             node_modules/electron-updater/package.json \
-            dist/main.js dist/main-preload.cjs dist/pet-preload.cjs dist/tokens.css \
-            dist/changelog.json dist/renderer/index.html dist/renderer/hush-appearance.js
+            dist/main.js dist/main-preload.cjs dist/pet-preload.cjs dist/link-child.js \
+            dist/tokens.css dist/changelog.json dist/renderer/index.html \
+            dist/renderer/hush-appearance.js
           # The feed is baked into the packaged package.json; a release without it would never update.
           feed="$(node scripts/check-asar.mjs "release/mac-universal/Hush bot.app/Contents/Resources/app.asar" \
             --print package.json | jq -r '.hushUpdateUrl // ""')"

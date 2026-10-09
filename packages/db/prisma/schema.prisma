@@ -106,6 +106,7 @@ model Bot {
   runs           Run[]
   events         Event[]
   localGrant     LocalComputerGrant?
+  egressGrant    EgressGrant?
   schedules      Schedule[]
   skills         BotSkill[]
 
@@ -217,6 +218,19 @@ model Event {
 // revokedAt set ends access at once.
 model LocalComputerGrant {
   botId     String    @id
+  deviceId  String
+  createdAt DateTime
+  revokedAt DateTime?
+  bot       Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+}
+
+// The owner's consent for a bot's browser to reach the internet from their own
+// Mac. Keyed on an opaque, device-generated id; nothing about the Mac's address
+// is stored. linkId is fresh for every consent and never reused after a revoke.
+// One per bot; revokedAt set ends it at once.
+model EgressGrant {
+  botId     String    @id
+  linkId    String    @unique
   deviceId  String
   createdAt DateTime
   revokedAt DateTime?

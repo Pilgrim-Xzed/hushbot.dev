@@ -1,7 +1,7 @@
 import { isIPv4 } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { E2bComputerProviderOptions } from "@hush/adapters";
+import type { ComputerEgress } from "@hush/adapters";
 import {
   createDaytonaComputerProvider,
   createE2bComputerProvider,
@@ -10,7 +10,13 @@ import {
   createNearRuntime,
   createScriptedRuntime,
 } from "@hush/adapters";
-import type { AgentRuntime, ChatImageStore, ComputerProvider } from "@hush/core";
+import type {
+  AgentRuntime,
+  ChatImageStore,
+  ComputerProvider,
+  EgressRoute,
+  ScreenRef,
+} from "@hush/core";
 import { COMPUTER_IDLE_MS } from "@hush/core";
 
 const DEFAULT_NEAR_MODEL = "z-ai/glm-5.3-flash";
@@ -71,8 +77,15 @@ export function resolveAgentRuntime(env: NodeJS.ProcessEnv): ResolvedRuntime | n
 export interface ResolvedComputers {
   /** Null when no cloud backend is configured. */
   provider: ComputerProvider | null;
+  /** The browsers' egress proxy and relay; null when browsers use the sandbox's network. */
+  egress: ComputerEgress | null;
   /** Values that must never appear in persisted errors. */
   secrets: string[];
+}
+
+export interface ComputerProviderDeps {
+  /** The screens on a machine routed through their owner's Mac, as the grants stand. */
+  egressRoutes?: (screen: ScreenRef) => Promise<EgressRoute[]>;
 }
 
 /** Names the missing variable only; never echoes configured values. */
@@ -90,11 +103,14 @@ function requireVar(env: NodeJS.ProcessEnv, setting: string, name: string): stri
  * HUSH_COMPUTER_CLOUD=daytona. `secrets` carries the provider's credentials
  * for run-error sanitization.
  */
-export function resolveComputerProvider(env: NodeJS.ProcessEnv): ResolvedComputers {
+export function resolveComputerProvider(
+  env: NodeJS.ProcessEnv,
+  deps: ComputerProviderDeps = {},
+): ResolvedComputers {
   const mode = env.HUSH_COMPUTER_CLOUD ?? "";
-  if (mode === "" || mode === "none") return { provider: null, secrets: [] };
-  if (mode === "e2b") return resolveE2bProvider(env);
-  if (mode === "daytona") return resolveDaytonaProvider(env);
+  if (mode === "" || mode === "none") return { provider: null, egress: null, secrets: [] };
+  if (mode === "e2b") return resolveE2bProvider(env, deps);
+  if (mode === "daytona") return resolveDaytonaProvider(env, deps);
   throw new Error(
     `Unknown HUSH_COMPUTER_CLOUD value "${mode}" (expected "e2b", "daytona" or "none")`,
   );
@@ -137,7 +153,7 @@ function isTimeZone(value: string): boolean {
 export function resolveComputerEgress(
   env: NodeJS.ProcessEnv,
   controlSecret: string,
-): E2bComputerProviderOptions["egress"] {
+): ComputerEgress | undefined {
   const setting = EGRESS_VARS.find((name) => env[name]?.trim());
   if (!setting) return undefined;
   const address = requireVar(env, setting, "HUSH_EGRESS_ADDRESS").trim();
@@ -174,7 +190,16 @@ export function resolveComputerEgress(
   return { host, port, fingerprint, secret };
 }
 
-function resolveE2bProvider(env: NodeJS.ProcessEnv): ResolvedComputers {
+/** Owner routes ride on the egress login, so they exist only with it. */
+function egressOptions(
+  egress: ComputerEgress | undefined,
+  deps: ComputerProviderDeps,
+): { egress?: ComputerEgress; egressRoutes?: ComputerProviderDeps["egressRoutes"] } {
+  if (!egress) return {};
+  return deps.egressRoutes ? { egress, egressRoutes: deps.egressRoutes } : { egress };
+}
+
+function resolveE2bProvider(env: NodeJS.ProcessEnv, deps: ComputerProviderDeps): ResolvedComputers {
   const setting = "HUSH_COMPUTER_CLOUD=e2b";
   const apiKey = requireVar(env, setting, "E2B_API_KEY");
   const controlSecret = requireVar(env, setting, "E2B_CONTROL_SECRET");
@@ -189,13 +214,17 @@ function resolveE2bProvider(env: NodeJS.ProcessEnv): ResolvedComputers {
       controlSecret,
       ...(domain ? { domain } : {}),
       ...(timezone ? { timezone } : {}),
-      ...(egress ? { egress } : {}),
+      ...egressOptions(egress, deps),
     }),
+    egress: egress ?? null,
     secrets: [apiKey, controlSecret, ...(egress ? [egress.secret] : [])],
   };
 }
 
-function resolveDaytonaProvider(env: NodeJS.ProcessEnv): ResolvedComputers {
+function resolveDaytonaProvider(
+  env: NodeJS.ProcessEnv,
+  deps: ComputerProviderDeps,
+): ResolvedComputers {
   const setting = "HUSH_COMPUTER_CLOUD=daytona";
   // No Daytona SDK is loaded, but refuse its telemetry switches anyway: hush sends none.
   for (const name of DAYTONA_OTEL_VARS) {
@@ -227,8 +256,9 @@ function resolveDaytonaProvider(env: NodeJS.ProcessEnv): ResolvedComputers {
       ...(target ? { target } : {}),
       ...(autoStopMinutes !== undefined ? { autoStopMinutes } : {}),
       ...(timezone ? { timezone } : {}),
-      ...(egress ? { egress } : {}),
+      ...egressOptions(egress, deps),
     }),
+    egress: egress ?? null,
     secrets: [apiKey, controlSecret, ...(egress ? [egress.secret] : [])],
   };
 }

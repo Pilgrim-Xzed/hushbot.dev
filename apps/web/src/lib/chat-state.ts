@@ -4,6 +4,7 @@ import type {
   ComputerControl,
   ComputerState,
   ComputerStatus,
+  EgressState,
   LiveRun,
   LocalGrantState,
   Message,
@@ -49,6 +50,8 @@ export type ComputerSurfaces = {
   pointer: ComputerPointer | null;
   /** The owner's own machine, resolved independently of the bot's computer type. */
   local: LocalSurfaceState;
+  /** Whether the bot's browser goes through its owner's Mac; null until reported. */
+  egress: EgressState | null;
 };
 
 /** The run side of a chat that decides whether the bot is busy. */
@@ -61,6 +64,7 @@ export function initialComputerSurfaces(): ComputerSurfaces {
     control: BOT_CONTROL,
     pointer: null,
     local: { computer: null, control: OWNER_CONTROL, pointer: null, grant: null },
+    egress: null,
   };
 }
 
@@ -150,6 +154,13 @@ export function applyLocalComputer<S extends ComputerSurfaces>(
   return { ...state, local: { ...prev, computer, control, grant } };
 }
 
+/** Merge a "Through your Mac" state from a status answer, a toggle or an event. */
+export function applyEgress<S extends ComputerSurfaces>(state: S, egress: EgressState): S {
+  const prev = state.egress;
+  if (prev?.on === egress.on && prev.since === egress.since) return state;
+  return { ...state, egress };
+}
+
 /**
  * The computer events, and the end of a run, which lifts the bot's pointer off
  * both desktops. Every other event leaves the computer state as it is. Cursor
@@ -200,6 +211,8 @@ export function reduceComputerEvent<S extends ComputerSurfaces>(state: S, event:
       // Keys and typing happen where the cursor already is; without one there is nothing to show.
       return state.pointer ? { ...state, pointer: { ...state.pointer, kind, seq } } : state;
     }
+    case "computer.egress":
+      return applyEgress(state, event.egress);
     default:
       return state;
   }

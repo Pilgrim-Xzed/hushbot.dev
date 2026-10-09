@@ -17,6 +17,7 @@ vi.mock("./lib/rpc", () => ({ rpc: { bots, chat, system, auth } }));
 const NO_COMPUTERS: SystemStatus["computers"] = {
   cloud: "none",
   host: "none",
+  egress: false,
 };
 
 const ARCHIVE: Bot = {

@@ -9,6 +9,7 @@ import type { ComputerPointer } from "./lib/chat-state";
 import { HOVER_INTERVAL_MS } from "./lib/computer-input";
 import { COMPUTER_SHARE_DEFAULT } from "./lib/computer-share";
 import { FRAME_INTERVAL_MS, RECONNECT_MIN_MS } from "./lib/computer-stream";
+import type { EgressBotLink } from "./lib/desktop";
 import { Keyed } from "./lib/solid";
 import { renderWithProps } from "./test-solid";
 
@@ -449,6 +450,138 @@ test("the local computer tabs support roving keyboard focus", async () => {
   fireEvent.keyDown(local, { key: "Home" });
   expect(own.getAttribute("aria-selected")).toBe("true");
   expect(document.activeElement).toBe(own);
+});
+
+test("Through your Mac waits on the server, then its line follows the Mac's link", async () => {
+  const changes: { on: boolean; finish: () => void; fail: () => void }[] = [];
+  const [on, setOn] = createSignal(false);
+  const [link, setLink] = createSignal<EgressBotLink | null>(null);
+  render(() => (
+    <ComputerSidePanel
+      botId="test-bot"
+      botName="Archive"
+      state="off"
+      control={BOT_CONTROL}
+      pointer={null}
+      open
+      runActive={false}
+      {...handlers()}
+      egress={{ on: on(), link: link() }}
+      onEgressChange={(next) =>
+        new Promise<void>((resolve, reject) => {
+          changes.push({
+            on: next,
+            finish: () => {
+              setOn(next);
+              resolve();
+            },
+            fail: () => reject(new Error("refused")),
+          });
+        })
+      }
+    />
+  ));
+  const toggle = screen.getByRole<HTMLInputElement>("switch", { name: "Through your Mac" });
+  const line = () => document.querySelector(".computer-egress-state");
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(line()?.textContent).toBe("Sites will see your Mac’s address.");
+  expect(line()?.getAttribute("role")).toBe("status");
+  // The consent is read with the switch, before it is turned on.
+  const describedBy = toggle.getAttribute("aria-describedby");
+  expect(describedBy).toBeTruthy();
+  expect(document.getElementById(describedBy ?? "")).toBe(line());
+
+  // A refusal leaves the switch off and usable again.
+  fireEvent.click(toggle);
+  expect(changes.map((change) => change.on)).toEqual([true]);
+  expect(toggle.disabled).toBe(true);
+  expect(toggle.checked).toBe(false);
+  changes[0]?.fail();
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+  // The switch holds its state until the server answers.
+  fireEvent.click(toggle);
+  expect(toggle.checked).toBe(false);
+  changes[1]?.finish();
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(line()?.textContent).toBe("Connecting…");
+  for (const [status, text] of [
+    ["connecting", "Connecting…"],
+    ["connected", "Browsing through your Mac"],
+    ["offline", "Your Mac is offline"],
+    ["replaced", "In use on another Mac"],
+    ["elsewhere", "On another Mac"],
+  ] as const) {
+    setLink(status);
+    expect(line()?.textContent).toBe(text);
+    expect(line()?.getAttribute("data-state")).toBe(status);
+  }
+  fireEvent.click(toggle);
+  expect(changes[2]?.on).toBe(false);
+  changes[2]?.finish();
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+  expect(line()?.textContent).toBe("Sites will see your Mac’s address.");
+});
+
+test("Through your Mac shows only on the bot's own computer, offered and reported", () => {
+  const { setProps } = renderWithProps(ComputerSidePanel, {
+    botId: "test-bot",
+    botName: "Archive",
+    state: "off" as ComputerState | null,
+    control: BOT_CONTROL,
+    pointer: null,
+    open: true,
+    runActive: false,
+    ...handlers(),
+    surface: "own" as "own" | "local",
+    egress: { on: false, link: null } as {
+      on: boolean;
+      link: EgressBotLink | null;
+    } | null,
+    onEgressChange: undefined as ((on: boolean) => Promise<void>) | undefined,
+  });
+  const toggle = () => screen.queryByRole("switch", { name: "Through your Mac" });
+  // Without a switch, routing that is off has nothing to say.
+  expect(document.querySelector(".computer-egress")).toBeNull();
+  setProps({ onEgressChange: async () => {} });
+  expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+  setProps({ egress: { on: true, link: "connected" } });
+  expect(toggle()?.getAttribute("aria-checked")).toBe("true");
+  setProps({ surface: "local" });
+  expect(toggle()).toBeNull();
+  setProps({ surface: "own", state: "unavailable" });
+  expect(toggle()).toBeNull();
+  setProps({ state: "off", egress: null });
+  expect(toggle()).toBeNull();
+  expect(document.querySelector(".computer-egress")).toBeNull();
+});
+
+test("a task session's routing reads alone, without a switch, and only while on", () => {
+  const { setProps } = renderWithProps(ComputerSidePanel, {
+    botId: "test-task",
+    botName: "Task",
+    state: "running" as ComputerState | null,
+    control: BOT_CONTROL,
+    pointer: null,
+    open: true,
+    runActive: false,
+    ...handlers(),
+    egress: { on: true, link: "offline" } as {
+      on: boolean;
+      link: EgressBotLink | null;
+    } | null,
+  });
+  const line = () => document.querySelector(".computer-egress-state");
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.getByText("Through your Mac").tagName).toBe("SPAN");
+  expect(line()?.textContent).toBe("Your Mac is offline");
+  expect(line()?.getAttribute("role")).toBe("status");
+  setProps({ egress: { on: true, link: "elsewhere" } });
+  expect(line()?.textContent).toBe("On another Mac");
+  setProps({ egress: { on: false, link: null } });
+  expect(document.querySelector(".computer-egress")).toBeNull();
 });
 
 test("no computer carries a shield: it marks private inference in the chat alone", () => {

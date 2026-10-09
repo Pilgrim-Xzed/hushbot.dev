@@ -4,6 +4,7 @@ import type {
   BotEvent,
   ComputerControl,
   ComputerStatus,
+  EgressState,
   LiveEvent,
   LiveRun,
   LocalGrantState,
@@ -21,6 +22,7 @@ import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { ComputerSurfaces } from "./chat-state";
 import {
   applyComputerStatus,
+  applyEgress,
   applyLocalComputer,
   initialComputerSurfaces,
   reduceComputerEvent,
@@ -87,6 +89,8 @@ export type WorkspaceStore = {
     botId: string,
     patch: { status?: ComputerStatus; control?: ComputerControl; grant?: LocalGrantState | null },
   ): void;
+  /** Merge whether the bot's browser goes through its owner's Mac. */
+  applyEgress(botId: string, egress: EgressState): void;
 };
 
 const ACTIVE_STATUSES: readonly RunStatus[] = RUN_ACTIVE_STATUSES;
@@ -224,6 +228,7 @@ export function createWorkspaceStore(): WorkspaceStore {
     if (next.control !== prev.control) patch.control = next.control;
     if (next.pointer !== prev.pointer) patch.pointer = next.pointer;
     if (next.local !== prev.local) patch.local = next.local;
+    if (next.egress !== prev.egress) patch.egress = next.egress;
     setState("chats", botId, patch);
   };
 
@@ -235,6 +240,7 @@ export function createWorkspaceStore(): WorkspaceStore {
       control: raw.control,
       pointer: raw.pointer,
       local: raw.local,
+      egress: raw.egress,
     };
   };
 
@@ -434,6 +440,11 @@ export function createWorkspaceStore(): WorkspaceStore {
       ensure(botId);
       const prev = surfacesOf(botId);
       writeSurfaces(botId, prev, applyLocalComputer(prev, patch));
+    },
+    applyEgress(botId, egress) {
+      ensure(botId);
+      const prev = surfacesOf(botId);
+      writeSurfaces(botId, prev, applyEgress(prev, egress));
     },
   };
 }
