@@ -1,36 +1,23 @@
-import type { Bot, Me, Subscription, SystemStatus } from "@hush/contracts";
+import type { Bot, Me, Subscription } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { QuickSetup } from "./screens/QuickSetup";
 
 const mocks = vi.hoisted(() => ({
   me: vi.fn(),
   subscribe: vi.fn(),
-  list: vi.fn(),
   create: vi.fn(),
   workspaceAssistant: vi.fn(),
   systemStatus: vi.fn(),
-  computerStatus: vi.fn(),
-  start: vi.fn(),
-  allowLocal: vi.fn(),
 }));
 
 vi.mock("./lib/rpc", () => ({
   rpc: {
     auth: { me: mocks.me },
     billing: { subscribe: mocks.subscribe },
-    bots: {
-      list: mocks.list,
-      create: mocks.create,
-      workspaceAssistant: mocks.workspaceAssistant,
-    },
+    bots: { create: mocks.create, workspaceAssistant: mocks.workspaceAssistant },
     system: { status: mocks.systemStatus },
-    computer: {
-      status: mocks.computerStatus,
-      start: mocks.start,
-      allowLocal: mocks.allowLocal,
-    },
   },
 }));
 
@@ -48,26 +35,13 @@ const ME: Me = {
   team: { id: "test-team", name: "Quiet Harbor", createdAt: CREATED_AT },
   subscription: null,
 };
-const BOT: Bot = {
-  id: "test-created-bot",
-  name: "My bot",
-  description: "",
-  character: "hush",
-  computerType: "confidential",
-  createdAt: CREATED_AT,
-};
 const ASSISTANT: Bot = {
-  ...BOT,
   id: "test-workspace-assistant",
   name: "Hush",
-  computerType: "container",
+  description: "",
+  character: "hush",
+  createdAt: CREATED_AT,
   isWorkspaceAssistant: true,
-};
-const SYSTEM: SystemStatus = {
-  modelConnected: false,
-  privateModelConnected: false,
-  model: null,
-  computers: { confidential: "e2b", cloud: "e2b", container: "docker", host: "none" },
 };
 
 /** Lets every pending request step settle, as a wrapped React act did. */
@@ -89,32 +63,21 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.me.mockResolvedValue(ME);
   mocks.subscribe.mockResolvedValue({ subscription: ACTIVE, checkout: { status: "complete" } });
-  mocks.list.mockResolvedValue({ bots: [] });
-  mocks.create.mockResolvedValue({ bot: BOT });
   mocks.workspaceAssistant.mockResolvedValue({ bot: ASSISTANT });
-  mocks.systemStatus.mockResolvedValue(SYSTEM);
-  mocks.computerStatus.mockResolvedValue({ status: { state: "running" } });
-  mocks.start.mockResolvedValue({ status: { state: "running" } });
 });
 
 afterEach(() => {
-  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-async function renderSetup(me: Me = ME, chooseBot = true) {
+async function renderSetup(me: Me = ME) {
   const onComplete = vi.fn();
   const onSubscriptionChange = vi.fn();
   const { unmount } = render(() => (
     <QuickSetup me={me} onComplete={onComplete} onSubscriptionChange={onSubscriptionChange} />
   ));
   await settle();
-  if (chooseBot) continueToBot();
   return { onComplete, onSubscriptionChange, unmount };
-}
-
-function continueToBot() {
-  fireEvent.click(screen.getByRole("button", { name: /^Continue with / }));
 }
 
 async function submit() {
@@ -122,218 +85,200 @@ async function submit() {
   await settle();
 }
 
-/** The line under a computer choice. */
-function hintOf(name: string) {
-  const radio = screen.getByRole("radio", { name });
-  return document.getElementById(radio.getAttribute("aria-describedby") ?? "")?.textContent;
+function button(name: string) {
+  return screen.getByRole<HTMLButtonElement>("button", { name });
 }
 
-function expectNoComputerGrant() {
-  expect(mocks.allowLocal).not.toHaveBeenCalled();
+/** Opens the new bot's chat: completion without a bot. */
+function expectNewBotChat(onComplete: ReturnType<typeof vi.fn>) {
+  expect(onComplete).toHaveBeenCalledExactlyOnceWith(undefined);
 }
 
-test("mount and selection only read availability; billing and computers wait for submission", async () => {
-  const props = await renderSetup(ME, false);
-  expect(mocks.systemStatus).toHaveBeenCalledOnce();
-  expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
-  expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
-  expect(screen.queryByRole("group", { name: "Computer" })).toBeNull();
+function expectNoBotWork() {
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(mocks.systemStatus).not.toHaveBeenCalled();
+}
+
+test("one screen offers the plan; mount and selection wait for an explicit submission", async () => {
+  const props = await renderSetup();
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Ready for your first message." }),
+  ).toBeTruthy();
+  expect(screen.getByText("Choose a plan, then say hello.")).toBeTruthy();
+  expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.getByText("$49 USD for 1 month · No auto-renewal")).toBeTruthy();
+  expect(button("Subscribe & open chat").disabled).toBe(false);
   fireEvent.click(screen.getByRole("radio", { name: "Top Secret" }));
-  fireEvent.click(screen.getByRole("button", { name: "Yearly" }));
+  fireEvent.click(button("Yearly"));
   expect(screen.getByText("$1,490 USD for 1 year · No auto-renewal")).toBeTruthy();
-  continueToBot();
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Confidential" }).checked).toBe(true);
-  expect(hintOf("Confidential")).toBe("Private model, own cloud computer");
-  expect(screen.getByRole("heading", { name: "Set up your bot." })).toBe(document.activeElement);
-  expect(screen.getByText("$1,490 USD for 1 year · No auto-renewal")).toBeTruthy();
-  expect(screen.queryByRole("group", { name: "Plan" })).toBeNull();
+  await settle();
   expect(mocks.me).not.toHaveBeenCalled();
   expect(mocks.subscribe).not.toHaveBeenCalled();
-  expect(mocks.create).not.toHaveBeenCalled();
   expect(mocks.workspaceAssistant).not.toHaveBeenCalled();
-  expect(mocks.computerStatus).not.toHaveBeenCalled();
-  expect(mocks.start).not.toHaveBeenCalled();
-  expectNoComputerGrant();
+  expectNoBotWork();
+  expect(props.onSubscriptionChange).not.toHaveBeenCalled();
   expect(props.onComplete).not.toHaveBeenCalled();
 });
 
-test("explicit submission confirms billing before creation and blocks duplicate submissions", async () => {
+test("explicit submission reconciles, subscribes once and blocks duplicate submissions", async () => {
   const purchase = deferred<{ subscription: Subscription; checkout: { status: "complete" } }>();
   mocks.subscribe.mockReturnValue(purchase.promise);
   const props = await renderSetup();
-  fireEvent.input(screen.getByRole("textbox", { name: "Name" }), {
-    target: { value: "  Research  " },
-  });
   const form = screen.getByRole("form", { name: "Finish setup" });
   fireEvent.submit(form);
   fireEvent.submit(form);
   await settle();
+  expect(mocks.me).toHaveBeenCalledOnce();
   expect(mocks.subscribe).toHaveBeenCalledExactlyOnceWith({ planId: "classified", term: "month" });
-  expect(mocks.create).not.toHaveBeenCalled();
-  expect(mocks.start).not.toHaveBeenCalled();
-  expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: "Confirming your plan…" }).disabled,
-  ).toBe(true);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Set up later" }).disabled).toBe(
-    true,
+  expect(mocks.me.mock.invocationCallOrder[0]).toBeLessThan(
+    mocks.subscribe.mock.invocationCallOrder[0] ?? 0,
   );
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Change plan" }).disabled).toBe(
-    true,
-  );
+  expect(button("Confirming your plan…").disabled).toBe(true);
+  expect(button("Set up later").disabled).toBe(true);
+  expect(screen.getByRole("group", { name: "Plan" }).hasAttribute("disabled")).toBe(true);
+  expect(props.onComplete).not.toHaveBeenCalled();
   purchase.resolve({ subscription: ACTIVE, checkout: { status: "complete" } });
   await settle();
-  expect(mocks.create).toHaveBeenCalledExactlyOnceWith({
-    name: "Research",
-    description: "",
-    character: "hush",
-    computerType: "confidential",
-  });
+  expect(mocks.subscribe).toHaveBeenCalledOnce();
   expect(props.onSubscriptionChange).toHaveBeenLastCalledWith(ACTIVE);
-  expect(props.onComplete).toHaveBeenCalledExactlyOnceWith(BOT);
-  expectNoComputerGrant();
+  expectNewBotChat(props.onComplete);
+  expect(mocks.workspaceAssistant).not.toHaveBeenCalled();
+  expectNoBotWork();
+});
+
+test("the chosen plan and term are the ones purchased", async () => {
+  mocks.subscribe.mockResolvedValue({
+    subscription: { ...ACTIVE, planId: "restricted", term: "year" },
+    checkout: { status: "complete" },
+  });
+  const props = await renderSetup();
+  fireEvent.click(screen.getByRole("radio", { name: "Restricted" }));
+  fireEvent.click(button("Yearly"));
+  await submit();
+  expect(mocks.subscribe).toHaveBeenCalledExactlyOnceWith({ planId: "restricted", term: "year" });
+  expectNewBotChat(props.onComplete);
 });
 
 test("an active plan keeps its paid term and opens chat without buying again", async () => {
   const me: Me = { ...ME, subscription: { ...ACTIVE, term: "year" } };
   mocks.me.mockResolvedValue(me);
-  const props = await renderSetup(me, false);
-  expect(screen.getByRole("button", { name: "Yearly" }).getAttribute("aria-pressed")).toBe("true");
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Monthly" }).disabled).toBe(true);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Yearly" }).disabled).toBe(true);
-  continueToBot();
+  const props = await renderSetup(me);
+  expect(button("Yearly").getAttribute("aria-pressed")).toBe("true");
+  expect(button("Monthly").disabled).toBe(true);
+  expect(button("Yearly").disabled).toBe(true);
   expect(
     screen.getByText("$490 USD for 1 year · Current plan, no new purchase · No auto-renewal"),
   ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Create bot & open chat" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Subscribe & open chat" })).toBeNull();
   await submit();
+  expect(mocks.me).toHaveBeenCalledOnce();
   expect(mocks.subscribe).not.toHaveBeenCalled();
-  expect(mocks.create).toHaveBeenCalledOnce();
-  expect(props.onComplete).toHaveBeenCalledExactlyOnceWith(BOT);
+  expectNewBotChat(props.onComplete);
+  expectNoBotWork();
 });
 
-test("a lost checkout result is reconciled from the current subscription before retrying", async () => {
+test("a lost checkout result is reconciled from the account before retrying", async () => {
   mocks.subscribe.mockRejectedValueOnce(new Error("Checkout response lost"));
   const props = await renderSetup();
   await submit();
-  expect(mocks.create).not.toHaveBeenCalled();
-  expect(screen.getByRole("alert").textContent).toMatch(/completed steps will be kept/);
+  expect(screen.getByRole("alert").textContent).toBe("Couldn’t finish setup. Try again.");
+  expect(props.onComplete).not.toHaveBeenCalled();
+  expect(button("Subscribe & open chat").disabled).toBe(false);
+  // The purchase went through; only its response was lost.
   mocks.me.mockResolvedValue({ ...ME, subscription: ACTIVE });
   await submit();
+  expect(mocks.me).toHaveBeenCalledTimes(2);
   expect(mocks.subscribe).toHaveBeenCalledOnce();
-  expect(mocks.create).toHaveBeenCalledOnce();
-  expect(props.onComplete).toHaveBeenCalledExactlyOnceWith(BOT);
+  expect(props.onSubscriptionChange).toHaveBeenLastCalledWith(ACTIVE);
+  expectNewBotChat(props.onComplete);
 });
 
-test("creation opens chat immediately without querying or starting the computer", async () => {
-  const unavailable = deferred<{ status: { state: "running" } }>();
-  mocks.computerStatus.mockReturnValue(unavailable.promise);
-  mocks.start.mockReturnValue(unavailable.promise);
-  const props = await renderSetup();
-  await submit();
-  expect(props.onComplete).toHaveBeenCalledExactlyOnceWith(BOT);
-  expect(mocks.computerStatus).not.toHaveBeenCalled();
-  expect(mocks.start).not.toHaveBeenCalled();
-  expect(screen.queryByRole("region", { name: "Computer startup" })).toBeNull();
-  expect(screen.queryByRole("progressbar")).toBeNull();
-  expectNoComputerGrant();
-});
-
-test("starts from Cloud when the server has no private model for Confidential", async () => {
-  // A cloud backend without a private model leaves Confidential off.
-  mocks.systemStatus.mockResolvedValue({
-    ...SYSTEM,
-    computers: { ...SYSTEM.computers, confidential: "none" },
-  });
-  await renderSetup();
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Cloud" }).checked).toBe(true);
-  expect(hintOf("Confidential")).toBe("Not configured on this server");
-  expect(hintOf("Cloud")).toBe("Shared cloud computer");
-  expect(screen.queryByText(/this computer can’t start yet/)).toBeNull();
-  await submit();
-  expect(mocks.create).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ computerType: "cloud" }),
+test("a subscription refusal asks to check the selection and unlocks the choices", async () => {
+  mocks.subscribe.mockRejectedValueOnce(
+    new ORPCError("SUBSCRIPTION_REQUIRED", { status: 402, data: { reason: "no_team" } }),
   );
-});
-
-test("missing providers stay explicit and never delay entry to the saved bot's chat", async () => {
-  mocks.systemStatus.mockResolvedValue({
-    ...SYSTEM,
-    computers: { ...SYSTEM.computers, confidential: "none", cloud: "none" },
-  });
-  const props = await renderSetup();
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Confidential" }).checked).toBe(true);
-  expect(hintOf("Confidential")).toBe("Not configured on this server");
-  expect(hintOf("Cloud")).toBe("Not configured on this server");
-  expect(
-    screen.getByText(
-      "Not configured on this server. You can finish setup, but this computer can’t start yet.",
-    ),
-  ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Subscribe & open chat" })).toBeTruthy();
-  await submit();
-  expect(props.onComplete).toHaveBeenCalledExactlyOnceWith(BOT);
-  expect(mocks.computerStatus).not.toHaveBeenCalled();
-  expect(mocks.start).not.toHaveBeenCalled();
-  expect(screen.queryByRole("progressbar")).toBeNull();
-});
-
-test("completion is delivered once and late submissions do not purchase or create again", async () => {
   const props = await renderSetup();
   await submit();
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Your plan couldn’t be applied. Check your selection and try again.",
+  );
+  expect(screen.getByRole("group", { name: "Plan" }).hasAttribute("disabled")).toBe(false);
+  expect(button("Set up later").disabled).toBe(false);
+  expect(props.onComplete).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("radio", { name: "Restricted" }));
+  expect(screen.getByText("$19 USD for 1 month · No auto-renewal")).toBeTruthy();
+  expect(mocks.subscribe).toHaveBeenCalledOnce();
+});
+
+test.each(["javascript:alert(1)", "file:///test-checkout", "not a URL"])(
+  "rejects invalid checkout destination %s",
+  async (url) => {
+    mocks.subscribe.mockResolvedValue({
+      subscription: null,
+      checkout: { status: "redirect", url },
+    });
+    const props = await renderSetup();
+    await submit();
+    expect(screen.getByRole("alert").textContent).toBe("Couldn’t finish setup. Try again.");
+    expect(props.onComplete).not.toHaveBeenCalled();
+    expectNoBotWork();
+  },
+);
+
+test.each([null, { ...ACTIVE, status: "expired" }, { ...ACTIVE, planId: "restricted" }])(
+  "does not open chat when a completed checkout fails to confirm the chosen plan: %j",
+  async (subscription) => {
+    mocks.subscribe.mockResolvedValue({ subscription, checkout: { status: "complete" } });
+    const props = await renderSetup();
+    await submit();
+    expect(screen.getByRole("alert")).toBeTruthy();
+    // Only the reconciled account's own answer was reported.
+    expect(props.onSubscriptionChange).toHaveBeenCalledExactlyOnceWith(null);
+    expect(props.onComplete).not.toHaveBeenCalled();
+  },
+);
+
+test("an account change stops setup before any purchase", async () => {
+  mocks.me.mockResolvedValue({ ...ME, userId: "test-other-user", subscription: ACTIVE });
+  const props = await renderSetup();
   await submit();
+  expect(screen.getByRole("alert").textContent).toBe("Couldn’t finish setup. Try again.");
+  expect(mocks.subscribe).not.toHaveBeenCalled();
+  expect(props.onSubscriptionChange).not.toHaveBeenCalled();
+  expect(props.onComplete).not.toHaveBeenCalled();
+});
+
+test("completion is delivered once and late actions do not purchase again", async () => {
+  const props = await renderSetup();
+  await submit();
+  await submit();
+  fireEvent.click(button("Open chat"));
+  fireEvent.click(button("Set up later"));
+  await settle();
   expect(mocks.me).toHaveBeenCalledOnce();
   expect(mocks.subscribe).toHaveBeenCalledOnce();
-  expect(mocks.create).toHaveBeenCalledOnce();
-  expect(props.onComplete).toHaveBeenCalledExactlyOnceWith(BOT);
-  expect(mocks.computerStatus).not.toHaveBeenCalled();
-  expect(mocks.start).not.toHaveBeenCalled();
+  expect(mocks.workspaceAssistant).not.toHaveBeenCalled();
+  expectNewBotChat(props.onComplete);
 });
 
-test("a creation completed after leaving setup cannot reopen the old account's chat", async () => {
-  const creation = deferred<{ bot: Bot }>();
-  mocks.create.mockReturnValue(creation.promise);
+test("a purchase completed after leaving setup cannot open chat", async () => {
+  const purchase = deferred<{ subscription: Subscription; checkout: { status: "complete" } }>();
+  mocks.subscribe.mockReturnValue(purchase.promise);
   const props = await renderSetup();
   await submit();
-  expect(mocks.create).toHaveBeenCalledOnce();
-  expect(props.onComplete).not.toHaveBeenCalled();
+  expect(mocks.subscribe).toHaveBeenCalledOnce();
   props.unmount();
-  creation.resolve({ bot: BOT });
+  purchase.resolve({ subscription: ACTIVE, checkout: { status: "complete" } });
   await settle();
+  expect(props.onSubscriptionChange).toHaveBeenCalledExactlyOnceWith(null);
   expect(props.onComplete).not.toHaveBeenCalled();
-  expect(mocks.computerStatus).not.toHaveBeenCalled();
-  expect(mocks.start).not.toHaveBeenCalled();
 });
 
-test("switching to a restricted plan replaces an unsupported computer before submission", async () => {
-  mocks.subscribe.mockResolvedValue({
-    subscription: { ...ACTIVE, planId: "restricted", term: "year" },
-    checkout: { status: "complete" },
-  });
-  await renderSetup(ME, false);
-  fireEvent.click(screen.getByRole("radio", { name: "Restricted" }));
-  fireEvent.click(screen.getByRole("button", { name: "Yearly" }));
-  continueToBot();
-  const computers = within(screen.getByRole("group", { name: "Computer" }));
-  expect(computers.getByRole<HTMLInputElement>("radio", { name: "Cloud" }).checked).toBe(true);
-  expect(computers.getByRole<HTMLInputElement>("radio", { name: "Confidential" }).disabled).toBe(
-    true,
-  );
-  expect(computers.getAllByRole("radio").map((option) => option.getAttribute("value"))).toEqual([
-    "confidential",
-    "cloud",
-    "container",
-  ]);
-  await submit();
-  expect(mocks.subscribe).toHaveBeenCalledExactlyOnceWith({ planId: "restricted", term: "year" });
-  expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ computerType: "cloud" }));
-});
-
-test("Set up later opens the persistent assistant without billing, creation, or computer grants", async () => {
+test("Set up later opens the workspace assistant without billing", async () => {
   const assistant = deferred<{ bot: Bot }>();
   mocks.workspaceAssistant.mockReturnValue(assistant.promise);
-  const props = await renderSetup(ME, false);
-  const skip = screen.getByRole("button", { name: "Set up later" });
+  const props = await renderSetup();
+  const skip = button("Set up later");
   const requirement = document.getElementById(skip.getAttribute("aria-describedby") ?? "");
   expect(requirement?.textContent).toBe(
     "A subscription is required to send messages and start computers.",
@@ -342,180 +287,25 @@ test("Set up later opens the persistent assistant without billing, creation, or 
   fireEvent.click(skip);
   await settle();
   expect(mocks.workspaceAssistant).toHaveBeenCalledOnce();
+  expect(skip.disabled).toBe(true);
+  expect(button("Subscribe & open chat").disabled).toBe(true);
   assistant.resolve({ bot: ASSISTANT });
   await settle();
   expect(props.onComplete).toHaveBeenCalledExactlyOnceWith(ASSISTANT);
   expect(mocks.me).not.toHaveBeenCalled();
   expect(mocks.subscribe).not.toHaveBeenCalled();
-  expect(mocks.create).not.toHaveBeenCalled();
-  expect(mocks.start).not.toHaveBeenCalled();
-  expect(mocks.computerStatus).not.toHaveBeenCalled();
-  expectNoComputerGrant();
+  expectNoBotWork();
 });
 
-test.each(["javascript:alert(1)", "file:///test-checkout", "not a URL"])(
-  "rejects invalid checkout destination %s before creating a bot",
-  async (url) => {
-    mocks.subscribe.mockResolvedValue({
-      subscription: null,
-      checkout: { status: "redirect", url },
-    });
-    const props = await renderSetup();
-    await submit();
-    expect(screen.getByRole("alert").textContent).toMatch(/Couldn’t finish setup/);
-    expect(mocks.create).not.toHaveBeenCalled();
-    expect(mocks.start).not.toHaveBeenCalled();
-    expect(props.onComplete).not.toHaveBeenCalled();
-  },
-);
-
-test.each([null, { ...ACTIVE, status: "expired" }, { ...ACTIVE, planId: "restricted" }])(
-  "does not create when completed checkout fails to confirm the selected plan: %j",
-  async (subscription) => {
-    mocks.subscribe.mockResolvedValue({ subscription, checkout: { status: "complete" } });
-    const props = await renderSetup();
-    await submit();
-    expect(screen.getByRole("alert")).toBeTruthy();
-    expect(mocks.create).not.toHaveBeenCalled();
-    expect(props.onComplete).not.toHaveBeenCalled();
-  },
-);
-
-test("a lost creation response recovers the new bot and ignores existing or parent matches", async () => {
-  const existing = { ...BOT, id: "test-older-bot" };
-  const parent = { ...BOT, id: "test-parent", isWorkspaceAssistant: true };
-  mocks.list
-    .mockResolvedValueOnce({ bots: [existing] })
-    .mockResolvedValue({ bots: [existing, parent, BOT] });
-  mocks.create.mockRejectedValueOnce(new Error("Create response lost"));
+test("a failed Set up later stays on setup and can be retried", async () => {
+  mocks.workspaceAssistant.mockRejectedValueOnce(new Error("Offline test failure"));
   const props = await renderSetup();
-  await submit();
-  expect(screen.getByRole("alert")).toBeTruthy();
-  expect(screen.getByRole("group", { name: "Your bot" }).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Set up later" }).disabled).toBe(
-    true,
-  );
-  mocks.me.mockResolvedValue({ ...ME, subscription: ACTIVE });
-  await submit();
-  expect(mocks.subscribe).toHaveBeenCalledOnce();
-  expect(mocks.create).toHaveBeenCalledOnce();
-  expect(mocks.computerStatus).not.toHaveBeenCalled();
-  expect(mocks.start).not.toHaveBeenCalled();
-  expect(props.onComplete).toHaveBeenCalledExactlyOnceWith(BOT);
-});
-
-test("an uncertain creation only rechecks empty results until the original bot appears", async () => {
-  mocks.create.mockRejectedValueOnce(new Error("Create response lost before commit"));
-  const props = await renderSetup();
-  await submit();
-  expect(mocks.create).toHaveBeenCalledOnce();
-  mocks.me.mockResolvedValue({ ...ME, subscription: ACTIVE });
-
-  // The original request may still be committing when this first read returns empty.
-  await submit();
-  expect(mocks.create).toHaveBeenCalledOnce();
-  expect(mocks.subscribe).toHaveBeenCalledOnce();
-  expect(mocks.computerStatus).not.toHaveBeenCalled();
-  expect(props.onComplete).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Open workspace" })).toBeTruthy();
-  expect(screen.getByRole("group", { name: "Your bot" }).hasAttribute("disabled")).toBe(true);
-
-  fireEvent.click(screen.getByRole("button", { name: "Check setup" }));
+  fireEvent.click(button("Set up later"));
   await settle();
-  expect(mocks.list).toHaveBeenCalledTimes(3);
-  expect(mocks.create).toHaveBeenCalledOnce();
-  expect(mocks.subscribe).toHaveBeenCalledOnce();
+  expect(screen.getByRole("alert").textContent).toBe("Couldn’t open chat. Try again.");
   expect(props.onComplete).not.toHaveBeenCalled();
-
-  mocks.list.mockResolvedValue({ bots: [BOT] });
-  fireEvent.click(screen.getByRole("button", { name: "Check setup" }));
+  fireEvent.click(button("Set up later"));
   await settle();
-  expect(mocks.list).toHaveBeenCalledTimes(4);
-  expect(mocks.create).toHaveBeenCalledOnce();
-  expect(mocks.subscribe).toHaveBeenCalledOnce();
-  expect(mocks.computerStatus).not.toHaveBeenCalled();
-  expect(mocks.start).not.toHaveBeenCalled();
-  expect(props.onComplete).toHaveBeenCalledExactlyOnceWith(BOT);
-});
-
-test("ambiguous lost-response recovery creates nothing else and offers the workspace", async () => {
-  mocks.list
-    .mockResolvedValueOnce({ bots: [] })
-    .mockResolvedValue({ bots: [BOT, { ...BOT, id: "test-other-match" }] });
-  mocks.create.mockRejectedValueOnce(new Error("Create response lost"));
-  const props = await renderSetup();
-  await submit();
-  mocks.me.mockResolvedValue({ ...ME, subscription: ACTIVE });
-  await submit();
-  expect(screen.getByRole("alert").textContent).toMatch(/More than one matching bot/);
-  expect(screen.getByRole("button", { name: "Open workspace" })).toBeTruthy();
-  expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: "Create bot & open chat" }).disabled,
-  ).toBe(true);
-  expect(mocks.create).toHaveBeenCalledOnce();
-  expect(mocks.computerStatus).not.toHaveBeenCalled();
-  expect(props.onComplete).not.toHaveBeenCalled();
-});
-
-test("an explicit creation refusal unlocks choices so the selection can be corrected", async () => {
-  mocks.create.mockRejectedValueOnce(new ORPCError("BAD_REQUEST"));
-  await renderSetup();
-  await submit();
-  expect(screen.getByRole("group", { name: "Your bot" }).hasAttribute("disabled")).toBe(false);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Set up later" }).disabled).toBe(
-    false,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Change plan" }));
-  expect(screen.getByRole("group", { name: "Plan" }).hasAttribute("disabled")).toBe(false);
-});
-
-test("changing the plan preserves bot details and still requires explicit final submission", async () => {
-  const props = await renderSetup();
-  fireEvent.input(screen.getByRole("textbox", { name: "Name" }), {
-    target: { value: "Research" },
-  });
-  fireEvent.click(screen.getByRole("radio", { name: "Local container" }));
-  fireEvent.click(screen.getByRole("button", { name: "Change plan" }));
-  expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
-  expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
-  fireEvent.click(screen.getByRole("radio", { name: "Restricted" }));
-  continueToBot();
-  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Name" }).value).toBe("Research");
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Local container" }).checked).toBe(
-    true,
-  );
-  expect(screen.getByText("$19 USD for 1 month · No auto-renewal")).toBeTruthy();
-  expect(mocks.subscribe).not.toHaveBeenCalled();
-  expect(mocks.create).not.toHaveBeenCalled();
-  expect(mocks.start).not.toHaveBeenCalled();
-  expect(props.onComplete).not.toHaveBeenCalled();
-});
-
-test("an account change stops setup before any purchase or creation", async () => {
-  mocks.me.mockResolvedValue({ ...ME, userId: "test-other-user" });
-  const props = await renderSetup();
-  await submit();
-  expect(screen.getByRole("alert")).toBeTruthy();
-  expect(mocks.subscribe).not.toHaveBeenCalled();
-  expect(mocks.create).not.toHaveBeenCalled();
-  expect(props.onSubscriptionChange).not.toHaveBeenCalled();
-  expect(props.onComplete).not.toHaveBeenCalled();
-});
-
-test("availability failure is retryable and blocks setup until the real configuration arrives", async () => {
-  mocks.systemStatus.mockRejectedValueOnce(new Error("Unavailable"));
-  await renderSetup();
-  expect(screen.getByRole("alert").textContent).toMatch(/Couldn’t check available computers/);
-  await submit();
-  expect(mocks.subscribe).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  await settle();
-  expect(mocks.systemStatus).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: "Subscribe & open chat" }).disabled,
-  ).toBe(false);
-  fireEvent.input(screen.getByRole("textbox", { name: "Name" }), { target: { value: "  " } });
-  await submit();
-  expect(mocks.subscribe).not.toHaveBeenCalled();
+  expect(props.onComplete).toHaveBeenCalledExactlyOnceWith(ASSISTANT);
 });

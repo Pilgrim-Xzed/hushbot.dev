@@ -29,7 +29,11 @@ vi.mock("./screens/Home", () => ({
     onSignOut: () => void;
   }) => (
     <main aria-label="Test home">
-      <p>{props.initialCreating ? "Create first bot" : "Home"}</p>
+      {props.initialCreating ? (
+        <input aria-label="Bot name" placeholder="Name your bot" />
+      ) : (
+        <p>Home</p>
+      )}
       <p>{props.me.team?.name}</p>
       <p>{props.initialBotId ? `Selected ${props.initialBotId}` : "Default selection"}</p>
       <p>{props.initialComputerOpen ? "Computer sidebar open" : "Computer sidebar closed"}</p>
@@ -47,7 +51,7 @@ vi.mock("./screens/Home", () => ({
 
 type SetupProps = {
   me: Me;
-  onComplete: (bot: Bot) => void;
+  onComplete: (bot?: Bot) => void;
   onSubscriptionChange: (subscription: Me["subscription"]) => void;
 };
 vi.mock("./screens/QuickSetup", () => ({
@@ -60,11 +64,11 @@ vi.mock("./screens/QuickSetup", () => ({
         <button type="button" onClick={() => props.onSubscriptionChange(SUBSCRIPTION)}>
           Apply chosen plan
         </button>
-        <button type="button" onClick={() => props.onComplete(ASSISTANT)}>
-          Finish setup
+        <button type="button" onClick={() => props.onComplete()}>
+          Open chat
         </button>
-        <button type="button" onClick={() => props.onComplete(FIRST_BOT)}>
-          Finish bot setup
+        <button type="button" onClick={() => props.onComplete(ASSISTANT)}>
+          Set up later
         </button>
       </main>
     );
@@ -79,7 +83,6 @@ const ASSISTANT: Bot = {
   name: "Hush",
   description: "Your workspace assistant",
   character: "hush",
-  computerType: "container",
   createdAt: CREATED_AT,
   isWorkspaceAssistant: true,
 };
@@ -89,12 +92,6 @@ const SUBSCRIPTION = {
   status: "active",
   currentPeriodEnd: "2099-01-01T00:00:00.000Z",
 } as const;
-const FIRST_BOT: Bot = {
-  ...ASSISTANT,
-  id: "test-first-bot",
-  name: "My bot",
-  isWorkspaceAssistant: false,
-};
 const NEW_ME: Me = {
   userId: "test-user",
   createdAt: CREATED_AT,
@@ -105,6 +102,7 @@ const NEW_ME: Me = {
 const SAVED_ME: Me = { ...NEW_ME, backupConfirmed: true };
 const TEAM_ME: Me = { ...SAVED_ME, team: TEAM };
 const ENTITLED_ME: Me = { ...TEAM_ME, subscription: SUBSCRIPTION };
+const EXPIRED_ME: Me = { ...TEAM_ME, subscription: { ...SUBSCRIPTION, status: "expired" } };
 
 /** Lets every pending promise settle, as React's async `act` did. */
 function settle(): Promise<void> {
@@ -255,10 +253,10 @@ test("a new account saves its once-only key, prepares a workspace, then explicit
   await settle();
   await screen.findByRole("main", { name: "Test quick setup" });
   expect(screen.queryByRole("main", { name: "Test home" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Finish setup" }));
+  fireEvent.click(screen.getByRole("button", { name: "Set up later" }));
   const home = within(await screen.findByRole("main", { name: "Test home" }));
   expect(home.getByText("Home")).toBeTruthy();
-  expect(home.queryByText("Create first bot")).toBeNull();
+  expect(home.queryByRole("textbox", { name: "Bot name" })).toBeNull();
   expect(home.getByText("Quiet Harbor")).toBeTruthy();
   expect(home.getByText("No plan")).toBeTruthy();
   expect(home.getByText(`Selected ${ASSISTANT.id}`)).toBeTruthy();
@@ -415,7 +413,9 @@ test("stale setup completion and subscription callbacks cannot replace a newer a
   const home = await screen.findByRole("main", { name: "Test home" });
   previous.onSubscriptionChange(SUBSCRIPTION);
   previous.onComplete(ASSISTANT);
+  previous.onComplete();
   expect(within(home).getByText("Other team")).toBeTruthy();
+  expect(within(home).queryByRole("textbox", { name: "Bot name" })).toBeNull();
   expect(within(home).getByText("No plan")).toBeTruthy();
   expect(within(home).getByText("Default selection")).toBeTruthy();
   tab.channel.close();
@@ -432,32 +432,44 @@ test("a saved account without a workspace prepares it before plan and computer c
   expect(auth.onboard).not.toHaveBeenCalled();
   fireEvent.click(form.getByRole("button", { name: "Apply chosen plan" }));
   expect(form.getByText("Plan classified")).toBeTruthy();
-  fireEvent.click(form.getByRole("button", { name: "Finish setup" }));
+  fireEvent.click(form.getByRole("button", { name: "Set up later" }));
   const home = within(await screen.findByRole("main", { name: "Test home" }));
   expect(home.getByText("Plan classified")).toBeTruthy();
   expect(home.getByText(`Selected ${ASSISTANT.id}`)).toBeTruthy();
   expect(home.getByText("Computer sidebar closed")).toBeTruthy();
 });
 
-test("finishing bot setup opens its chat and computer sidebar immediately", async () => {
+test("finishing setup opens the new bot's chat with the chosen plan", async () => {
   auth.me.mockResolvedValue(TEAM_ME);
   bots.list.mockResolvedValue({ bots: [] });
   render(() => <App />);
   const form = within(await screen.findByRole("main", { name: "Test quick setup" }));
   fireEvent.click(form.getByRole("button", { name: "Apply chosen plan" }));
-  fireEvent.click(form.getByRole("button", { name: "Finish bot setup" }));
+  fireEvent.click(form.getByRole("button", { name: "Open chat" }));
   const home = within(await screen.findByRole("main", { name: "Test home" }));
-  expect(home.getByText(`Selected ${FIRST_BOT.id}`)).toBeTruthy();
-  expect(home.getByText("Computer sidebar open")).toBeTruthy();
+  expect(home.getByRole("textbox", { name: "Bot name" }).getAttribute("placeholder")).toBe(
+    "Name your bot",
+  );
+  expect(home.getByText("Default selection")).toBeTruthy();
+  expect(home.getByText("Computer sidebar closed")).toBeTruthy();
   expect(home.getByText("Plan classified")).toBeTruthy();
+  expect(bots.workspaceAssistant).not.toHaveBeenCalled();
 });
 
-test("an existing empty workspace resumes quick setup after checkout or reload", async () => {
+test("an existing empty workspace opens the new bot's chat with a plan, else resumes quick setup", async () => {
   auth.me.mockResolvedValue(ENTITLED_ME);
   bots.list.mockResolvedValue({ bots: [] });
   render(() => <App />);
-  const form = within(await screen.findByRole("main", { name: "Test quick setup" }));
-  expect(form.getByText("Plan classified")).toBeTruthy();
+  const home = within(await screen.findByRole("main", { name: "Test home" }));
+  expect(home.getByRole("textbox", { name: "Bot name" })).toBeTruthy();
+  expect(home.getByText("Plan classified")).toBeTruthy();
+  expect(screen.queryByRole("main", { name: "Test quick setup" })).toBeNull();
+  cleanup();
+
+  auth.me.mockResolvedValue(EXPIRED_ME);
+  render(() => <App />);
+  await screen.findByRole("main", { name: "Test quick setup" });
+  expect(screen.queryByRole("main", { name: "Test home" })).toBeNull();
   expect(teams.create).not.toHaveBeenCalled();
   expect(billing.subscribe).not.toHaveBeenCalled();
   expect(auth.onboard).not.toHaveBeenCalled();

@@ -15,9 +15,7 @@ const auth = vi.hoisted(() => ({ me: vi.fn() }));
 vi.mock("./lib/rpc", () => ({ rpc: { bots, chat, system, auth } }));
 
 const NO_COMPUTERS: SystemStatus["computers"] = {
-  confidential: "none",
   cloud: "none",
-  container: "none",
   host: "none",
 };
 
@@ -26,7 +24,6 @@ const ARCHIVE: Bot = {
   name: "Archive",
   description: "Keeps useful notes.",
   character: "lens",
-  computerType: "confidential",
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 const FIELD: Bot = {
@@ -34,7 +31,6 @@ const FIELD: Bot = {
   name: "Field notes",
   description: "Keeps research together.",
   character: "patch",
-  computerType: "container",
   createdAt: "2026-01-02T00:00:00.000Z",
 };
 
@@ -70,7 +66,6 @@ beforeEach(() => {
   chat.send.mockResolvedValue({ runId: "run-sent" });
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "test/model",
     computers: NO_COMPUTERS,
   });
@@ -308,7 +303,6 @@ test("a send never hides replies that were already waiting, nor counts itself", 
 test("sending follows the composer's rules", async () => {
   system.status.mockResolvedValue({
     modelConnected: false,
-    privateModelConnected: false,
     model: null,
     computers: NO_COMPUTERS,
   });
@@ -329,7 +323,6 @@ test("sending follows the composer's rules", async () => {
 
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "test/model",
     computers: NO_COMPUTERS,
   });
@@ -350,7 +343,6 @@ test("sending follows the composer's rules", async () => {
 test("no connected model means no send, even with nothing running", async () => {
   system.status.mockResolvedValue({
     modelConnected: false,
-    privateModelConnected: false,
     model: null,
     computers: NO_COMPUTERS,
   });

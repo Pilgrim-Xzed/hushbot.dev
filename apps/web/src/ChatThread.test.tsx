@@ -11,7 +11,6 @@ const bot: Bot = {
   name: "Archive",
   description: "Organizes sample notes.",
   character: "lens",
-  computerType: "confidential",
   createdAt: "2026-10-03T12:00:00.000Z",
 };
 const user: Message = {

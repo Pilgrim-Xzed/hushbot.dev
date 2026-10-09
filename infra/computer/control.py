@@ -58,6 +58,15 @@ DESKTOP = "/opt/hush/desktop"
 DEFAULT_DISPLAY = 1
 # Named screens take displays :2 to :21; start.sh clears their stale locks.
 MAX_SCREENS = 20
+# With every display taken, a new screen takes over the display of the least
+# recently used screen no request has touched for this long. A request in
+# flight (a shell, an input batch, an open stream) always keeps its screen;
+# the window covers the gaps between requests: a live viewer polls frames
+# every fraction of a second and reconnects within seconds, and a bot's next
+# step follows its model's reply, usually seconds away. A minute clears both
+# with margin, yet a bot that finds every display taken gets one about a
+# minute after another bot goes quiet.
+SCREEN_IDLE_SEC = 60
 # 16:10 like the app's screen panel, at 1.5x (144 dpi): UI text stays crisp
 # both when the frame is scaled down and when the full view blows it up.
 SCREEN_GEOMETRY = "1920x1200x24"
@@ -120,7 +129,7 @@ class RequestError(Exception):
 
 
 class NoFreeScreen(Exception):
-    """Every named screen is taken."""
+    """Every named screen is in use."""
 
 
 class ScreenError(Exception):
@@ -218,6 +227,21 @@ def _browser_pids():
     return pids
 
 
+def _screen_browser_pids(screen_id):
+    """The Chromium processes of a named screen: they carry its HUSH_SCREEN,
+    which picks their profile (90-hush)."""
+    marker = b"HUSH_SCREEN=" + screen_id.encode("ascii")
+    pids = []
+    for pid in _browser_pids():
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as handle:
+                if marker in handle.read().split(b"\0"):
+                    pids.append(pid)
+        except OSError:
+            pass
+    return pids
+
+
 def _alive(pid):
     try:
         os.kill(pid, 0)
@@ -226,19 +250,43 @@ def _alive(pid):
     return True
 
 
-def stop_children():
-    """Browsers first, so they write their profiles (sign-ins included) while
-    their display still exists; then the desktops. Bounded, so `docker stop`
-    stays fast."""
-    browsers = _browser_pids()
-    for pid in browsers:
+def _stop_browsers(pids):
+    """Ask browsers to quit and wait (bounded) while they write their profiles."""
+    for pid in pids:
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
     deadline = time.monotonic() + BROWSER_STOP_GRACE_SEC
-    while time.monotonic() < deadline and any(_alive(pid) for pid in browsers):
+    while time.monotonic() < deadline and any(_alive(pid) for pid in pids):
         time.sleep(0.05)
+
+
+def _await_children(pids, grace):
+    """Whether every one of these children is reaped within grace seconds."""
+    deadline = time.monotonic() + grace
+    while any(pid in CHILDREN for pid in pids):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _clear_display(number):
+    """What an X server killed outright leaves on its display; start.sh
+    clears the same at boot."""
+    for path in (f"/tmp/.X{number}-lock", f"/tmp/.X11-unix/X{number}"):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def stop_children():
+    """Browsers first, so they write their profiles (sign-ins included) while
+    their display still exists; then the desktops. Bounded, so `docker stop`
+    stays fast."""
+    _stop_browsers(_browser_pids())
     desktops = list(CHILDREN)
     for pid in desktops:
         _signal_group(pid, signal.SIGTERM)
@@ -253,7 +301,7 @@ class Screen:
     its DISPLAY; a named screen's also carry HUSH_SCREEN, which picks its
     Chromium profile (90-hush), so a browser started there opens there."""
 
-    def __init__(self, screen_id, number):
+    def __init__(self, screen_id, number, replaces=None):
         self.id = screen_id
         self.number = number
         self.display = f":{number}"
@@ -268,6 +316,12 @@ class Screen:
         self._start_lock = threading.Lock()
         self._xvfb = None
         self._procs = []
+        # The retired screen whose display this one takes over (Screens).
+        self._replaces = replaces
+        # Requests using this screen now, and when one last did; Screens keeps
+        # both under its lock.
+        self.leases = 0
+        self.last_used = 0.0
 
     def log_path(self, program):
         suffix = "" if self.id is None else f"-{self.number}"
@@ -279,6 +333,10 @@ class Screen:
         with self._start_lock:
             if self._xvfb is not None and self._xvfb.returncode is None:
                 return
+            if self._replaces is not None:
+                # The display is free only once its previous screen is down.
+                self._replaces.retire()
+                self._replaces = None
             self._stop()
             try:
                 self._start()
@@ -286,7 +344,30 @@ class Screen:
                 self._stop()
                 raise
 
+    def retire(self):
+        """Take this screen down for good, freeing its display for another:
+        its browsers first, so they write their profiles (which stay on disk,
+        so the screen comes back with its sign-ins), then its desktop."""
+        with self._start_lock:
+            if self.id is not None:
+                _stop_browsers(_screen_browser_pids(self.id))
+            pids = [proc.pid for proc in self._procs if proc.returncode is None]
+            self._stop()
+            if not _await_children(pids, DESKTOP_STOP_GRACE_SEC):
+                for pid in pids:
+                    if pid in CHILDREN:
+                        _signal_group(pid, signal.SIGKILL)
+                if not _await_children(pids, DESKTOP_STOP_GRACE_SEC):
+                    # Never unlink a live X server's lock; the next start on
+                    # this display fails visibly instead.
+                    return
+            _clear_display(self.number)
+
     def _start(self):
+        if self.id is not None:
+            # A browser still on this screen's profile from its previous
+            # desktop (retired, or its display died) would take every launch.
+            _stop_browsers(_screen_browser_pids(self.id))
         self._xvfb = self._spawn(
             "xvfb",
             [
@@ -359,10 +440,18 @@ class Screen:
 
 
 class Screens:
-    def __init__(self):
+    """The default screen and up to MAX_SCREENS named ones. A named screen is
+    leased to each request that gets it until that request ends (Handler
+    releases it), and only a screen with no lease, idle for SCREEN_IDLE_SEC,
+    can give up its display to a new screen."""
+
+    def __init__(self, clock=time.monotonic):
         self.default = Screen(None, DEFAULT_DISPLAY)
         self._named = {}
         self._lock = threading.Lock()
+        self._clock = clock
+        # The named screens the current request thread has leased.
+        self._held = threading.local()
 
     def get(self, screen_id):
         """The screen a request names, started on first use."""
@@ -370,13 +459,49 @@ class Screens:
             screen = self.default
         else:
             with self._lock:
-                screen = self._named.get(screen_id)
-                if screen is None:
-                    if len(self._named) >= MAX_SCREENS:
-                        raise NoFreeScreen()
-                    screen = Screen(screen_id, DEFAULT_DISPLAY + 1 + len(self._named))
-                    self._named[screen_id] = screen
+                screen = self._named.get(screen_id) or self._add(screen_id)
+                screen.leases += 1
+                screen.last_used = self._clock()
+            held = getattr(self._held, "screens", None)
+            if held is None:
+                held = self._held.screens = []
+            held.append(screen)
         screen.ensure_started()
+        return screen
+
+    def release(self):
+        """End the current request's leases; its screens were used just now."""
+        held = getattr(self._held, "screens", None)
+        if not held:
+            return
+        self._held.screens = []
+        with self._lock:
+            now = self._clock()
+            for screen in held:
+                screen.leases -= 1
+                screen.last_used = now
+
+    def _add(self, screen_id):
+        """A new screen on a free display; with none free, on the display of
+        the least recently used idle screen, which it retires before it
+        starts. Called under the lock."""
+        taken = {screen.number for screen in self._named.values()}
+        numbers = range(DEFAULT_DISPLAY + 1, DEFAULT_DISPLAY + 1 + MAX_SCREENS)
+        number = next((n for n in numbers if n not in taken), None)
+        retired = None
+        if number is None:
+            now = self._clock()
+            idle = [
+                screen for screen in self._named.values()
+                if screen.leases == 0 and now - screen.last_used >= SCREEN_IDLE_SEC
+            ]
+            if not idle:
+                raise NoFreeScreen()
+            retired = min(idle, key=lambda screen: screen.last_used)
+            del self._named[retired.id]
+            number = retired.number
+        screen = Screen(screen_id, number, replaces=retired)
+        self._named[screen_id] = screen
         return screen
 
     def find(self, screen_id):
@@ -945,6 +1070,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *_args):
         pass
+
+    def handle_one_request(self):
+        # A screen leased by this request (a stream for as long as it is
+        # watched) stays leased until the request ends, however it ends.
+        try:
+            super().handle_one_request()
+        finally:
+            SCREENS.release()
 
     def _authorized(self):
         presented = self.headers.get("Authorization", "").removeprefix("Bearer ")

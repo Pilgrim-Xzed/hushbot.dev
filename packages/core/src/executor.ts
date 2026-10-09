@@ -15,12 +15,7 @@ import type { AgentMailProvider } from "./agent-mail.js";
 import { messageText, wireMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { CHAT_IMAGE_MAX_BYTES } from "./chat-images.js";
-import type {
-  BotComputer,
-  ComputerAction,
-  ComputerProvider,
-  ComputerProviders,
-} from "./computer.js";
+import type { BotComputer, ComputerAction, ComputerProvider } from "./computer.js";
 import { botComputerFor, isComputerGone, localComputerFor } from "./computer.js";
 import type { ComputerBoots } from "./computer-boot.js";
 import type { ComputerControl } from "./computer-control.js";
@@ -78,14 +73,13 @@ export interface ExecutorDeps {
   events: BotEvents;
   /** The reply of every run in flight; shared with `chat.get` and the stream. */
   liveRuns: LiveRuns;
-  /** The model every other bot runs on. */
+  /** The private model every bot runs on. */
   runtime: AgentRuntime;
-  /** The model Confidential bots run on: private inference only, never `runtime`. */
-  privateRuntime: AgentRuntime;
-  computers: ComputerProviders | null;
+  /** The cloud backend serving each owner's shared Confidential machine; null when off. */
+  computers: ComputerProvider | null;
   /**
-   * The owner's own machine, resolved independently of computerType and gated
-   * by a per-bot grant. Null when the host backend is off.
+   * The owner's own machine, additive to the Confidential one and gated by a
+   * per-bot grant. Null when the host backend is off.
    */
   localComputers: ComputerProvider | null;
   /** Shared with the router, so a run joins a boot its owner or bot creation began. */
@@ -152,8 +146,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       if (!bot) return null;
       run.status = "running";
       await deps.repos.runs.update(run);
-      // Resolved once, so the inference recorded is the model that ran.
-      const runtime = bot.computerType === "confidential" ? deps.privateRuntime : deps.runtime;
+      const runtime = deps.runtime;
       // The reply shell: written now, filled at each block boundary.
       const reply = await deps.repos.messages.append(bot.id, (seq) => ({
         id: randomUUID(),
@@ -231,10 +224,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           .filter((m) => m.text.length > 0);
 
     // A scheduled run told to leave the computer alone never sees or boots it.
-    // The bot's own screen, on the machine it may share with its owner's other bots.
+    // The bot's own screen, on the machine it shares with its owner's other bots.
     const own = options?.useComputer === false ? null : botComputerFor(deps.computers, bot);
     const ownComputer = own?.computer ?? null;
-    // Resolved independently of computerType: the owner's own machine, gated by
+    // Additive to the bot's own screen: the owner's own machine, gated by
     // an active grant. Null when the host is off or the bot has no grant — the
     // single chokepoint that blocks any touch of the Mac without consent — and
     // always for a scheduled run, since that surface is driven only attended.
@@ -259,10 +252,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     let boot: Promise<void> | null = null;
     let bootFailures = 0;
     const ensureComputer = async (target: BotComputer): Promise<void> => {
-      await requireEntitlement(deps, bot.userId, {
-        kind: "start_computer",
-        computerType: bot.computerType,
-      });
+      await requireEntitlement(deps, bot.userId, { kind: "start_computer" });
       if (!boot) {
         const attempt: Promise<void> = deps.boots.start(botId, target).catch((error: unknown) => {
           bootFailures += 1;
@@ -491,10 +481,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         }
         const generation = deps.control.generation(botId, "local");
         try {
-          await requireEntitlement(deps, bot.userId, {
-            kind: "start_computer",
-            computerType: bot.computerType,
-          });
+          await requireEntitlement(deps, bot.userId, { kind: "start_computer" });
           await localComputer.ensureRunning();
           if (!desktopCurrent("local", generation)) return desktopChanged();
           if (
@@ -719,7 +706,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     const release = own ? deps.boots.hold(botId, own) : undefined;
     try {
       // A queued run can outlive its plan before an executor claims it.
-      await requireEntitlement(deps, bot.userId, { kind: "send", computerType: bot.computerType });
+      await requireEntitlement(deps, bot.userId, { kind: "send" });
       await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
       const request = {
         runId: run.id,

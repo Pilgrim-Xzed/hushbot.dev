@@ -83,12 +83,10 @@ and behavior remain Hush's own.
 
 - `brand/`: `logo-light.svg` / `logo-dark.svg` wordmarks, `monochrome-mark.svg`,
   `app-icon.svg`, `app-icon-192.png` (favicon → `app-icon.svg`).
-- `bots/`: HUSH, LENS, SCOUT, PATCH character art, each with `-confidential` and `-open`
-  variants. Use each bot's stored character and computer type: Confidential uses the
-  `-confidential` variant; Cloud and Local container use `-open`. New bots default to
-  HUSH. Quick setup initially selects Confidential when the chosen plan includes it;
-  Home's `New bot` form defaults to Local container. Identity is chosen explicitly,
-  never derived from the bot id.
+- `bots/`: HUSH, LENS, SCOUT, PATCH character art, `{character}-confidential.png`. Every
+  bot is Confidential, so a bot's stored character alone picks its art. A new bot's
+  look starts at the next character in rotation (HUSH for the first) and is chosen
+  explicitly before its first message, never derived from the bot id.
 - `hush.png` (mascot still), `hush-working.gif` (working-state loop; only play while
   a real run is active; otherwise use stills).
 
@@ -97,11 +95,19 @@ and behavior remain Hush's own.
 `packages/contracts/src/plans.ts` is the price and entitlement source of truth for the
 desktop and public site. The launch catalog is in USD:
 
-| Plan | Monthly | Yearly total | Bot limit | Computer types |
-| --- | --- | --- | --- | --- |
-| Restricted | $19 | $190 | 1 | Cloud, Local container |
-| Classified | $49 | $490 | 5 | Cloud, Local container, Confidential |
-| Top Secret | $149 | $1,490 | 20 | Cloud, Local container, Confidential |
+| Plan | Monthly | Yearly total | Bot limit |
+| --- | --- | --- | --- |
+| Restricted | $19 | $190 | 1 |
+| Classified | $49 | $490 | 5 |
+| Top Secret | $149 | $1,490 | 20 |
+
+Every plan includes the same Confidential setup; plans differ only in bot limit and price.
+Every bot runs on the private model (NEAR AI, inside hardware enclaves), never a standard
+gateway, and gets a screen on its owner's one shared cloud machine (E2B, or Daytona with
+`HUSH_COMPUTER_CLOUD=daytona`). An owner's bots share that machine's files, shell and
+browser sign-ins (signing in once serves them all); each drives its own screen, so several
+work side by side. Bots stay apart by personality and workspace, not by machine. There is
+no computer choice anywhere in the product.
 
 A monthly term lasts 30 days; a yearly term lasts 365 days and costs ten monthly prices,
 about 16.7% less than twelve monthly purchases. Nothing auto-renews. These are launch
@@ -115,8 +121,7 @@ Provider costs, usage allowances and sustainable margins still need validation b
 production billing is promised.
 
 An active subscription is required for sending messages, starting computers and running
-schedules on every computer type, including Local container and the Hush workspace
-assistant. Regular bot creation also requires coverage, and every regular bot counts
+schedules for every bot, including the Hush workspace assistant. Regular bot creation also requires coverage, and every regular bot counts
 toward its plan's limit. The canonical Hush record can be created for exploration without
 a subscription and is excluded from that bot count; its compute is still gated.
 
@@ -170,42 +175,29 @@ focused on the current account, workspace, plan or bot choice.
   reuses an already-created workspace. This step creates no subscription, bot or computer.
   The owner can rename the workspace later in Teams; workspace names are user content
   and are never logged.
-- **Quick setup**: two compact screens keep each choice within the desktop window, with
-  no numbered tracker. The first, `Ready for your first message.`, holds the shared plan
-  picker, `Monthly`/`Yearly`, the full selected total and `Continue with {plan}`. Continue
-  only changes screens; it creates no subscription, bot or computer. The initial plan is
-  the active plan or Classified.
-  - `Set up your bot.` then shows `Name`, initially `My bot`, and three compact native
-    radio choices for Confidential, Cloud and Local container. Unsupported choices remain
-    visible and disabled, with the required plan named. Actual provider availability and
-    the selected computer's trade-offs stay visible. `Change plan` goes back without
-    losing the name or a still-supported computer selection; focus follows the screen.
-    Short or narrow windows can scroll without clipping the form.
-  - The final action explicitly says `Subscribe & open chat`, or `Create bot & open chat`
-    when an active plan already covers the choice. Existing coverage is reused without another
-    purchase; its term is displayed and locked. `No auto-renewal.` stays beside the action.
-    The selected catalog total and full month/year term appear immediately above the
-    action. The current catalog has announced prices; a future missing price retains a
-    truthful fallback. Hosted checkout hands off to its validated web URL; a return or
-    reload resumes setup while the account has no bot.
-  - Submission confirms coverage and saves the bot, then opens chat immediately. The API
-    already requests computer auto-start; setup performs no separate status check, start
-    request or startup polling before entering chat. Recovering a created bot after a lost
-    response takes the same immediate route without purchasing or creating it again.
-  - The new bot's computer sidebar opens alongside chat and owns actual startup progress,
-    unavailable/error states and retry controls. Unconfigured computers are also identified
-    before submission. Startup never blocks entry to chat, and opening chat is not proof
-    that a model or computer provider is connected.
+- **Quick setup**: one compact screen within the desktop window, with no numbered
+  tracker. `Ready for your first message.` (`Choose a plan, then say hello.`) holds the
+  shared plan picker, `Monthly`/`Yearly` and the full selected total. There is no bot or
+  computer step: the first bot is made in chat. The initial plan is the active plan or
+  Classified.
+  - The action says `Subscribe & open chat`, or `Open chat` when an active plan already
+    covers the choice; `Confirming your plan…` while it works. Existing coverage is reused
+    without another purchase; its term is displayed and locked. `No auto-renewal` stays
+    beside the selected total. A lost checkout response is reconciled from the current
+    subscription before any retry purchases again. Hosted checkout hands off to its
+    validated web URL; a return or reload lands in the new bot's chat once the plan is
+    active, and back in setup until then.
+  - Success opens Home on a new bot's chat (below); setup itself creates no bot and starts
+    no computer. Failures read `Your plan couldn’t be applied. Check your selection and
+    try again.` for a refused plan and `Couldn’t finish setup. Try again.` otherwise.
   - Before the actions, one quiet line says `A subscription is required to send messages
     and start computers.` It also describes `Set up later` for assistive technology.
-    Explicit `Set up later` creates or retrieves the Local container Hush workspace
-    assistant and opens the workspace for exploration with its computer sidebar closed.
-    This path makes no billing or
-    computer-start request and starts no model run. Sending, startup and schedules stay
-    locked without an active subscription; provider availability remains visible.
+    Explicit `Set up later` creates or retrieves the Hush workspace assistant and opens its
+    chat; this path makes no billing or computer-start request and starts no model run.
+    Sending, startup and schedules stay locked without an active subscription.
 - **Pricing** (`Choose a plan.`): opened on demand from Home with simple brand/theme
   chrome and `Back`. The shared `PlanPicker` presents three native radio rows with plan
-  name, bot limit, computer access and catalog-backed price per selected term. `Monthly`
+  name, bot limit and catalog-backed price per selected term. `Monthly`
   and `Yearly` remain compact controls; current or recommended plans are marked.
   Prices and month/year totals come from the shared catalog. Existing access expiry stays visible.
   The selected plan and `No auto-renewal` sit above the explicit subscribe, switch or extend
@@ -216,73 +208,27 @@ focused on the current account, workspace, plan or bot choice.
   show the single line `Something went wrong.` in `--danger` beside
   the control that failed, only while the failure state is live. Creation, chat-load,
   task-load, page-load, and skill-load failures use the recovery copy specified below.
-- **Create bot**: Home's `New bot` actions open `Create a bot.`, with or without a plan.
-  `Back` returns to Home. This is the normal creation form after initial setup.
-  - Creating a regular bot requires an active plan that includes its computer type.
-    Local container bots count toward the same limit as other regular bots. The canonical
-    Hush workspace assistant is the only record excluded from that limit; its compute
-    still requires coverage. The server enforces this; the UI follows it.
-  - A compact live preview beside the title follows the selected HUSH, LENS, SCOUT or
-    PATCH character and computer type. Selection uses labeled radio groups and matching
-    vendored art, without an outer form card or decorative wallpaper.
-  - One form shows `Name`, character selection and `Create bot`. `More options` reveals
-    optional `Description` and `Computer type`; the closed section is hidden and inert,
-    retaining its values. Local container is the initial choice and is included in every
-    plan. Without coverage, creation stays disabled and the form offers `See plans`.
-    The form says `Subscribe to create bots.` when coverage is missing. Configuration and
-    actual connection status remain separate from choosing a computer type.
-  - `Name` is required, trimmed, and limited to 64 characters; it uses the existing bot
-    `name` field. `Description` is optional, trimmed, and limited to 280 characters.
-  - `Computer type` offers exactly `Confidential`, `Cloud`, and `Local container`, and
-    decides where the bot's computer runs. Each is a row (`ComputerPicker.tsx`): a small
-    scene of the place (a screen with a lock; a screen a cloud's eye watches; a container on
-    a laptop) that plays once when chosen, the name and a tagline (`For private
-    conversations`, `For quick everyday tasks`, `For work that stays here`), and at the
-    inline end three pip meters out of three: `Private`, `Quick start`, `Keeps files`
-    (screen readers hear `n of 3.`); on narrow screens the pips sit under the name. The
-    chosen row opens onto its brief, inside the same card: one `Best for …` line, then
-    `Why pick it` (filled pixel bullets) and `Trade-offs` (hollow ones). The pips and the
-    brief come from one source (`computerBrief` in `lib/bot-identity.ts`) and follow the
-    configured backend.
-    - One computer per owner for each shared type, not one per bot: an owner's Cloud bots
-      share one machine, as do their Local container bots, with its files, shell and
-      browser sign-ins (signing in once serves them all). Each bot drives its own screen
-      on it, so several work side by side. Bots stay apart by personality and workspace,
-      not by machine; a Confidential bot is the exception, with a cloud machine of its own.
-      The brief says so in one line (for Local container, folded into its files line):
-      the form has no height to spare.
-    - Confidential provisions one machine per bot from the Cloud backend (E2B or Daytona)
-      and runs only on a private model (NEAR AI, inside hardware enclaves), never the
-      standard gateway. Without both a cloud computer and a private model it is
-      unavailable. `Best for conversations you want kept private.` Why pick it: `Its model
-      runs privately, inside hardware enclaves.` · `A cloud computer of its own, shared
-      with no other bot.` plus the Cloud files line. Trade-offs: `The cloud provider can
-      see what its computer does.`
-    - Cloud provisions one E2B sandbox per owner, or a Daytona one
-      (`HUSH_COMPUTER_CLOUD=daytona`). `Best for everyday tasks that should start right
-      away.` Why pick it: `Ready in seconds.` plus `Pauses and picks up where it left off.`
-      (E2B) or `Keeps its files between sessions.` (Daytona), then `Shares files and
-      sign-ins with all your cloud bots.` Trade-offs: `The cloud provider can see what the
-      bot does.`
-    - Local container provisions one Docker container per owner on the host, or a
-      microsandbox microVM (`HUSH_COMPUTER=microsandbox`). `Best for work that should stay
-      on this machine.` Why pick it: `Runs on this machine, not a cloud provider’s.` ·
-      `Isolated in a container.` (Docker) or `Hardware-isolated in a VM.` (microsandbox) ·
-      `Keeps files and sign-ins for all your local bots.` Trade-offs: `Stops when this
-      machine sleeps.` · `Whoever runs this machine can look in.`
-  - Computer types the team's plan does not include (without a plan: every type)
-    stay visible but disabled (dashed row, dimmed scene and pips, a lock),
-    with a muted note naming the cheapest plan that has them: `Included with Classified`.
-    The selection falls back to the first type the team may use.
-  - `Create bot` saves the selected character, name, description, and computer type, then
-    opens the new bot in Home. A failed request retains all form values and shows
-    `Couldn’t create your bot. Try again.` beside the action. A full plan instead shows
-    `Your plan holds 5 bots.` (its own limit; `1 bot` for Restricted) with the text button
-    `See plans`. A computer the plan doesn't cover (no plan, expired, or not in it; only
-    reachable when the account changed under the form) names the plan that has it,
-    `Confidential is included with Classified.`, with the same button. The refused choice
-    stays chosen and locked, and `Create bot` stays disabled, until another computer is
-    picked: a retry never submits a computer nobody chose.
+- **New bot**: every `New bot` action, and finishing Quick setup, opens a new bot's chat
+  inside the workspace, with or without a plan. Nothing is saved until its first message,
+  so an explored, unsent new bot costs no room on the plan. Choosing another bot, an area
+  or the overview leaves it.
+  - The header reads `New bot` (then the typed name) beside the chosen look. The empty
+    chat centres the bot: a large portrait, a borderless display-type field `Name your
+    bot` (focused on open; Enter moves to the composer) and a radio row `Look` of the four
+    characters. Conversation starters and the composer sit below as in any empty chat.
+  - The first message saves the bot with the typed name, or, left blank, the opening
+    words of that message (cut at a word, at most 32 characters; `New bot` if nothing is
+    left), then opens its chat and sends the message there. A message that fails to send
+    after the bot is saved waits in its composer.
+  - Without coverage the composer is locked with `Subscribe to send messages.` and
+    `See plans`. A full plan shows `Your plan holds 5 bots.` (its own limit; `1 bot` for
+    Restricted) with `See plans`, keeping the name and message. Every regular bot counts
+    toward the plan's limit; the canonical Hush workspace assistant is the only record
+    excluded, and its compute still requires coverage. The server enforces this.
+  - A bot's name renames in place: clicking it in the chat header turns it into a field;
+    Enter or leaving saves, Escape keeps the old name, and a failed save keeps the field
+    with `Couldn’t rename. Try again.` in the status line. Names are trimmed, 1–64
+    characters, and never logged. Sub tasks keep their breadcrumb.
 - **Home — the desktop workspace** (the app's main face):
   - A 44px titlebar reserves the native window controls and provides sidebar visibility,
     previous/next bot navigation, and a single computer icon. Unavailable navigation
@@ -377,8 +323,8 @@ focused on the current account, workspace, plan or bot choice.
   owner, never through the editable name. An ordinary bot named Hush remains ordinary.
   It uses the existing bot repositories and account ownership checks.
 - It has normal chat, schedule and enabled-skill behavior, including access to the shared
-  workspace pages through the existing tools. Its Local container record can be created
-  without a subscription and still requires a team. Sending, starting computers and
+  workspace pages through the existing tools. Like any bot it is Confidential; its record
+  can be created without a subscription and still requires a team. Sending, starting computers and
   running schedules require active coverage. Provisioning the record starts no model run
   or computer; actual model and computer availability remain explicit.
 - This entry does not add cross-bot delegation, access to other bots' conversation history,
@@ -439,8 +385,8 @@ focused on the current account, workspace, plan or bot choice.
   draft, an oversized draft, an unavailable model, an unloaded or failed chat, and a send
   already in flight. An active run shows Stop and cannot accept another send. A disconnected
   model shows `No model connected`; there are no simulated sends or attachment controls.
-  Without an active plan, every bot's composer is locked, including Local container bots
-  and the permanent Hush assistant: drafting stays possible, Send stays
+  Without an active plan, every bot's composer is locked, including the permanent Hush
+  assistant: drafting stays possible, Send stays
   disabled, and the status line reads `Subscribe to send messages.` beside the text button
   `See plans`. That line outranks `No model connected` and a failed send's line. A send the
   server refuses for the plan (402) restores the draft, locks the composer, and re-reads
@@ -476,8 +422,8 @@ focused on the current account, workspace, plan or bot choice.
   connected`. A start the plan does not cover (402) adds one muted line under the pane's
   head: `Subscribe to start the computer.` No fabricated desktop, screenshot, or active session: Start acts only
   through the existing computer capabilities and their real availability.
-- On a shared computer (Cloud, Local container) the pane shows the bot's own screen, while
-  the state word is the machine's: `Start` on one bot starts it for all of them, a bot
+- The owner's cloud machine is shared by all their bots: the pane shows the bot's own
+  screen, while the state word is the machine's: `Start` on one bot starts it for all of them, a bot
   whose computer is already running joins it without a second boot, and taking over one
   bot's screen leaves the others working.
 - The live screen is a streamed desktop in a rounded frame on `--canvas`. While the bot
@@ -582,8 +528,8 @@ focused on the current account, workspace, plan or bot choice.
   line above the list, `Subscribe to run schedules.`, with the text button `See plans`; a
   save or toggle the server refuses for the plan (402) shows the same line. `New task` and
   turning a task on stay disabled; turning one off and editing an off one still work. A
-  full list shows `A bot can have 10 tasks.` there instead. Local container bots and the
-  permanent Hush assistant follow the same subscription gate.
+  full list shows `A bot can have 10 tasks.` there instead. The permanent Hush assistant
+  follows the same subscription gate.
 - A task fires on the server, never in the app: at its time, on its days, in its stored
   zone, at most once a day, as the bot working in its own chat (see Conversation). A local
   time skipped by a clock change fires right after the gap; a repeated one fires once. A

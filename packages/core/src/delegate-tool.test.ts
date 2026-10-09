@@ -22,10 +22,7 @@ type Script = (
   execute: (name: string, input: unknown) => Promise<AgentToolResult>,
 ) => AsyncGenerator<AgentRuntimeEvent>;
 
-async function setup(
-  script: Script,
-  options: { computerType?: Bot["computerType"]; privateScript?: Script } = {},
-) {
+async function setup(script: Script) {
   const repos = createMemoryRepos();
   await repos.users.create({
     id: "user-1",
@@ -40,7 +37,6 @@ async function setup(
     name: "Parent",
     description: "",
     character: "hush",
-    computerType: options.computerType ?? "cloud",
     createdAt: now(),
   };
   await repos.bots.create(parent);
@@ -50,19 +46,18 @@ async function setup(
   const control = createComputerControl({ events });
   const boots = createComputerBoots({ events, control });
   const requests: AgentRunRequest[] = [];
-  const runtimeFor = (run: Script, inference: "standard" | "confidential"): AgentRuntime => ({
-    inference,
+  const runtime: AgentRuntime = {
+    inference: "confidential",
     run(request) {
       requests.push(request);
-      return run(request, request.executeTool);
+      return script(request, request.executeTool);
     },
-  });
+  };
   const executor = createRunExecutor({
     repos,
     events,
     liveRuns,
-    runtime: runtimeFor(script, "standard"),
-    privateRuntime: runtimeFor(options.privateScript ?? script, "confidential"),
+    runtime,
     computers: null,
     localComputers: null,
     boots,
@@ -132,7 +127,6 @@ describe("delegate tool", () => {
     const [child] = await fixture.children();
     expect(child).toMatchObject({
       parentBotId: "bot-1",
-      computerType: "cloud",
       name: "Find three hotels in Lisbon",
       task: "Find three hotels in Lisbon.",
     });
@@ -306,32 +300,18 @@ describe("delegate tool", () => {
     expect(delegateToolDefs({}).map((tool) => tool.name)).toEqual(["delegate"]);
   });
 
-  it("runs a Confidential parent's sub task on the private model", async () => {
-    const fixture = await setup(
-      async function* (request, execute) {
-        if (request.prompt === "Go.") {
-          await execute("delegate", { task: "Private work." });
-          yield { type: "done", text: "ok" };
-          return;
-        }
-        yield { type: "done", text: "standard child" };
-      },
-      {
-        computerType: "confidential",
-        privateScript: async function* (request, execute) {
-          if (request.prompt === "Go.") {
-            await execute("delegate", { task: "Private work." });
-            yield { type: "done", text: "ok" };
-            return;
-          }
-          yield { type: "done", text: "private child" };
-        },
-      },
-    );
+  it("runs a sub task on the private model", async () => {
+    const fixture = await setup(async function* (request, execute) {
+      if (request.prompt === "Go.") {
+        await execute("delegate", { task: "Private work." });
+        yield { type: "done", text: "ok" };
+        return;
+      }
+      yield { type: "done", text: "private child" };
+    });
     const runId = await fixture.send("bot-1", "Go.");
     await fixture.executor.wait(runId);
     const [child] = await fixture.children();
-    expect(child?.computerType).toBe("confidential");
     expect(await fixture.replyText(child!.id)).toBe("private child");
     expect((await fixture.repos.messages.listByBot(child!.id)).at(-1)?.inference).toBe(
       "confidential",

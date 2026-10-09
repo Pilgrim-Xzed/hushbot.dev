@@ -3,7 +3,7 @@ import type { Computer, ComputerAction, ComputerProvider, FileEntry } from "@hus
 
 /**
  * In-memory computer for tests and offline development. Semantics mirror the
- * Docker provider: off until booted, paths jailed to the home directory, exec
+ * cloud providers: off until booted, paths jailed to the home directory, exec
  * echoes its command back so transcripts stay deterministic. Screens on one
  * machine share its state and home, and keep their own input and views.
  */
@@ -99,7 +99,7 @@ function liveStream(
 
 /**
  * Resolves a path relative to the computer home, rejecting absolute paths and
- * any traversal that would escape it — the same jail the Docker computer's
+ * any traversal that would escape it — the same jail the computer image's
  * control server enforces.
  */
 function normalizeHomePath(input: string): string {

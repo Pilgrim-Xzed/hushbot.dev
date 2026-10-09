@@ -378,6 +378,10 @@ export function createMemoryRepos(): Repos {
         if (bot?.parentBotId && bot.name === DEFAULT_TASK_SESSION_NAME && !bot.task)
           bots.set(id, { ...bot, name, task });
       },
+      async rename(id, name) {
+        const bot = bots.get(id);
+        if (bot) bots.set(id, { ...bot, name });
+      },
       async findById(id) {
         const bot = bots.get(id);
         return bot ? { ...bot } : null;

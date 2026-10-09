@@ -26,7 +26,6 @@ async function setup() {
     name: "Helper",
     description: "Keep work concise.",
     character: "scout",
-    computerType: "cloud",
   });
   const create = (name: string) =>
     createBotSession(deps, {
@@ -53,7 +52,6 @@ describe("bot task sessions", () => {
       task: "Draft content ideas.",
       description: parent.description,
       character: parent.character,
-      computerType: parent.computerType,
     });
     expect(session.id).not.toBe(parent.id);
     expect(await deps.repos.bots.findById(session.id)).toEqual(session);
@@ -90,26 +88,12 @@ describe("bot task sessions", () => {
     expect(await deps.repos.bots.listAll()).toHaveLength(2);
   });
 
-  it("checks the current subscription and computer entitlement", async () => {
-    const { deps, repos, create } = await setup();
-    const confidential = await createBot(deps, {
-      userId: "owner",
-      name: "Confidential helper",
-      computerType: "confidential",
-    });
+  it("checks the current subscription", async () => {
+    const { repos, create } = await setup();
     const subscription = (await repos.subscriptions.findByTeamId("team-owner"))!;
     await repos.subscriptions.save({ ...subscription, currentPeriodEnd: now() });
     await expect(create("Instagram")).rejects.toMatchObject({ reason: "expired" });
-    await repos.subscriptions.save({ ...subscription, planId: "restricted" });
-    await expect(
-      createBotSession(deps, {
-        userId: "owner",
-        botId: confidential.id,
-        name: "Task",
-        task: "Draft ideas.",
-      }),
-    ).rejects.toMatchObject({ reason: "computer_type" });
-    expect(await repos.bots.listAll()).toHaveLength(2);
+    expect(await repos.bots.listAll()).toHaveLength(1);
   });
 
   it("holds the task-session limit against concurrent creates", async () => {
@@ -130,13 +114,12 @@ describe("bot task sessions", () => {
     const { deps, create } = await setup();
     await Promise.all([create("Instagram"), create("Facebook"), create("X"), create("Google Ads")]);
     for (let index = 0; index < 4; index += 1) {
-      await createBot(deps, { userId: "owner", name: `Helper ${index}`, computerType: "cloud" });
+      await createBot(deps, { userId: "owner", name: `Helper ${index}` });
     }
     await expect(
       createBot(deps, {
         userId: "owner",
         name: "Over limit",
-        computerType: "cloud",
       }),
     ).rejects.toMatchObject({ reason: "bot_limit" });
     await expect(create("Another task")).resolves.toHaveProperty("parentBotId");
@@ -209,7 +192,6 @@ describe("bot task sessions", () => {
       control,
       boots,
       runtime,
-      privateRuntime: runtime,
       computers: null,
       localComputers: null,
     });

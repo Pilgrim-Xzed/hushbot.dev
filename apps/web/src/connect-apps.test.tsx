@@ -10,7 +10,6 @@ const bots: Bot[] = [
     name: "Archive",
     character: "hush",
     description: "",
-    computerType: "cloud",
     createdAt: "2026-01-01T00:00:00.000Z",
   },
   {
@@ -18,7 +17,6 @@ const bots: Bot[] = [
     name: "Scout",
     character: "hush",
     description: "",
-    computerType: "container",
     createdAt: "2026-01-01T00:00:00.000Z",
   },
 ];

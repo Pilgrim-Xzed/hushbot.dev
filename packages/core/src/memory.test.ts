@@ -30,7 +30,6 @@ const bot: Bot = {
   name: "alpha",
   description: "Find useful references.",
   character: "lens",
-  computerType: "container",
   createdAt,
 };
 
@@ -114,7 +113,6 @@ describe("createMemoryRepos", () => {
     foundBot!.name = "tampered";
     foundBot!.description = "tampered";
     foundBot!.character = "patch";
-    foundBot!.computerType = "confidential";
     expect((await repos.bots.listByUserId("u1"))[0]).toEqual(bot);
     expect(await repos.bots.listAll()).toEqual([bot]);
   });

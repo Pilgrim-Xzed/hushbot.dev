@@ -11,7 +11,6 @@ const BOT: Bot = {
   name: "Notebook",
   description: "",
   character: "hush",
-  computerType: "container",
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 const MESSAGE: Message = {

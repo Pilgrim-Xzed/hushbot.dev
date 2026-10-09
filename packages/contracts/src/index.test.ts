@@ -6,7 +6,6 @@ import {
   AccountNumberSchema,
   appContract,
   BOOT_STEP_IDS,
-  BOT_COMPUTER_TYPES,
   BOT_CONTROL,
   BOT_DESCRIPTION_MAX_LENGTH,
   BOT_NAME_MAX_LENGTH,
@@ -21,14 +20,12 @@ import {
   CreateBotInput,
   CreateBotSessionInput,
   CreateScheduleInput,
-  computerAllowed,
   findPlan,
   isValidTimeZone,
   LIMITS,
   LiveEventSchema,
   LocalGrantStateSchema,
   limitErrors,
-  lowestPlanWith,
   MESSAGE_TEXT_MAX_LENGTH,
   MeSchema,
   MessageBlockSchema,
@@ -125,13 +122,11 @@ describe("CreateBotInput", () => {
       name: "Research",
       description: "",
       character: "hush",
-      computerType: "confidential",
     });
     expect(CreateBotInput.parse({ name: "a".repeat(BOT_NAME_MAX_LENGTH) })).toEqual({
       name: "a".repeat(BOT_NAME_MAX_LENGTH),
       description: "",
       character: "hush",
-      computerType: "confidential",
     });
     expect(CreateBotInput.safeParse({ name: "" }).success).toBe(false);
     expect(CreateBotInput.safeParse({ name: "   " }).success).toBe(false);
@@ -140,19 +135,17 @@ describe("CreateBotInput", () => {
     );
   });
 
-  it("trims and bounds the description while preserving character and computer choices", () => {
+  it("trims and bounds the description while preserving the character choice", () => {
     expect(
       CreateBotInput.parse({
         name: "Research",
         description: "  Find useful references.  ",
         character: "lens",
-        computerType: "container",
       }),
     ).toEqual({
       name: "Research",
       description: "Find useful references.",
       character: "lens",
-      computerType: "container",
     });
     expect(CreateBotInput.parse({ name: "Research", description: "   " }).description).toBe("");
     expect(
@@ -169,21 +162,13 @@ describe("CreateBotInput", () => {
     ).toBe(false);
   });
 
-  it("accepts each character and computer type and rejects unsupported ones", () => {
+  it("accepts each character and rejects unsupported ones", () => {
     for (const character of ["hush", "lens", "scout", "patch"]) {
       expect(CreateBotInput.parse({ name: "Research", character }).character).toBe(character);
     }
     expect(CreateBotInput.safeParse({ name: "Research", character: "unknown" }).success).toBe(
       false,
     );
-    for (const computerType of ["confidential", "cloud", "container"]) {
-      expect(CreateBotInput.parse({ name: "Research", computerType }).computerType).toBe(
-        computerType,
-      );
-    }
-    for (const computerType of ["local", "non-confidential", "non_confidential", "linux"]) {
-      expect(CreateBotInput.safeParse({ name: "Research", computerType }).success).toBe(false);
-    }
   });
 });
 
@@ -213,7 +198,6 @@ describe("BotSchema", () => {
     name: "Research",
     description: "Find useful references.",
     character: "lens",
-    computerType: "container",
     createdAt: "2026-01-02T03:04:05.000Z",
   };
 
@@ -235,7 +219,6 @@ describe("BotSchema", () => {
     expect(BotSchema.safeParse({ ...wireBot, id: "" }).success).toBe(false);
     expect(BotSchema.safeParse({ ...wireBot, name: "" }).success).toBe(false);
     expect(BotSchema.safeParse({ ...wireBot, character: "unknown" }).success).toBe(false);
-    expect(BotSchema.safeParse({ ...wireBot, computerType: "unknown" }).success).toBe(false);
   });
 });
 
@@ -447,15 +430,6 @@ describe("plans", () => {
     expect(PLANS.filter((plan) => plan.recommended).map((plan) => plan.id)).toEqual(["classified"]);
   });
 
-  it("only offers known computer types", () => {
-    for (const plan of PLANS) {
-      expect(plan.computers.length).toBeGreaterThan(0);
-      for (const computer of plan.computers) {
-        expect(BOT_COMPUTER_TYPES).toContain(computer);
-      }
-    }
-  });
-
   it("finds plans by id and throws on unknown ids", () => {
     for (const id of PLAN_IDS) expect(findPlan(id).id).toBe(id);
     expect(() => findPlan("free" as PlanId)).toThrow();
@@ -476,19 +450,6 @@ describe("plans", () => {
     expect(PLAN_CURRENCY).toBe("USD");
   });
 
-  it("names the cheapest plan that includes a computer type", () => {
-    expect(lowestPlanWith("cloud").id).toBe("restricted");
-    expect(lowestPlanWith("container").id).toBe("restricted");
-    expect(lowestPlanWith("confidential").id).toBe("classified");
-  });
-
-  it("requires a plan for every computer and includes local access in the entry tier", () => {
-    for (const type of BOT_COMPUTER_TYPES) expect(computerAllowed(null, type)).toBe(false);
-    expect(computerAllowed(findPlan("restricted"), "container")).toBe(true);
-    expect(computerAllowed(findPlan("restricted"), "cloud")).toBe(true);
-    expect(computerAllowed(findPlan("restricted"), "confidential")).toBe(false);
-  });
-
   it("is importable as a zod-free subpath", async () => {
     const plans = await import("@hush/contracts/plans");
     expect(plans.PLANS).toBe(PLANS);
@@ -498,9 +459,8 @@ describe("plans", () => {
 describe("SystemStatusSchema", () => {
   const status = {
     modelConnected: true,
-    privateModelConnected: true,
-    model: "anthropic/claude-sonnet-4.5",
-    computers: { confidential: "e2b", cloud: "e2b", container: "docker", host: "macos" },
+    model: "z-ai/glm-5.3-flash",
+    computers: { cloud: "e2b", host: "macos" },
   };
 
   it("parses each cloud backend", () => {
@@ -518,45 +478,6 @@ describe("SystemStatusSchema", () => {
       expect(
         SystemStatusSchema.safeParse({ ...status, computers: { ...status.computers, cloud } })
           .success,
-      ).toBe(false);
-    }
-  });
-
-  it("parses each confidential backend and rejects others", () => {
-    for (const confidential of ["e2b", "daytona", "none"]) {
-      const parsed = SystemStatusSchema.parse({
-        ...status,
-        computers: { ...status.computers, confidential },
-      });
-      expect(parsed.computers.confidential).toBe(confidential);
-    }
-    for (const confidential of ["tinfoil", "docker", ""]) {
-      expect(
-        SystemStatusSchema.safeParse({
-          ...status,
-          computers: { ...status.computers, confidential },
-        }).success,
-      ).toBe(false);
-    }
-  });
-
-  it("parses each container backend", () => {
-    for (const container of ["docker", "microsandbox", "none"]) {
-      const parsed = SystemStatusSchema.parse({
-        ...status,
-        computers: { ...status.computers, container },
-      });
-      expect(parsed.computers.container).toBe(container);
-    }
-  });
-
-  it("rejects unknown container backends", () => {
-    for (const container of ["podman", "Microsandbox", "msb", "", "e2b"]) {
-      expect(
-        SystemStatusSchema.safeParse({
-          ...status,
-          computers: { ...status.computers, container },
-        }).success,
       ).toBe(false);
     }
   });
@@ -1188,6 +1109,7 @@ describe("appContract", () => {
       "workspaceAssistant",
       "create",
       "createSession",
+      "rename",
     ]);
     expect(Object.keys(appContract.chat)).toEqual(["previews", "get", "send", "stop"]);
     expect(Object.keys(appContract.events)).toEqual(["subscribe"]);

@@ -24,9 +24,9 @@ async function setup(options: { plan?: "active" | "expired" | "none" } = {}) {
   const repos = createMemoryRepos();
   let current = Date.parse(T0);
   const bots = [
-    { id: "bot-1", userId: "user-1", computerType: "confidential" },
-    { id: "bot-free", userId: "user-1", computerType: "container" },
-    { id: "bot-other", userId: "user-2", computerType: "confidential" },
+    { id: "bot-1", userId: "user-1" },
+    { id: "bot-free", userId: "user-1" },
+    { id: "bot-other", userId: "user-2" },
   ] as const;
   for (const bot of bots) {
     await repos.bots.create({
@@ -241,7 +241,7 @@ describe("skills", () => {
     expect(await repos.skills.find("bot-1", "bug_triage")).not.toBeNull();
   });
 
-  it("adds container skills without runnable starter tasks when there is no plan", async () => {
+  it("adds skills without runnable starter tasks when there is no plan", async () => {
     const { repos, deps } = await setup({ plan: "none" });
     const free = { userId: "user-1", botId: "bot-free" };
     const added = await addSkill(deps, {

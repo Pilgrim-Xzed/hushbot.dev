@@ -1,4 +1,4 @@
-import type { BotComputerType, ScheduleDay } from "@hush/contracts";
+import type { ScheduleDay } from "@hush/contracts";
 import { SCHEDULE_OPTION_DEFAULTS, SCHEDULES_PER_BOT_MAX } from "@hush/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BotNotFoundError, sendMessage } from "./chat.js";
@@ -190,9 +190,7 @@ describe("nextOccurrence", () => {
 const T0 = "2026-03-02T08:00:00.000Z";
 const INSTRUCTION = "Summarize my inbox.";
 
-async function setup(
-  options: { plan?: boolean; computerType?: BotComputerType; currentPeriodEnd?: Date } = {},
-) {
+async function setup(options: { plan?: boolean; currentPeriodEnd?: Date } = {}) {
   const repos = createMemoryRepos();
   let current = Date.parse(T0);
   await repos.users.create({
@@ -211,7 +209,6 @@ async function setup(
       name: "Testbot",
       description: "",
       character: "hush",
-      computerType: options.computerType ?? "confidential",
       createdAt: new Date(T0),
     });
   }
@@ -319,8 +316,8 @@ describe("createSchedule", () => {
     );
   });
 
-  it("requires a subscription before storing a container schedule", async () => {
-    const { repos, deps } = await setup({ plan: false, computerType: "container" });
+  it("requires a subscription before storing a schedule", async () => {
+    const { repos, deps } = await setup({ plan: false });
     await repos.teams.create({
       id: "t1",
       ownerId: "user-1",
@@ -626,7 +623,6 @@ describe("fireDueSchedules", () => {
 
   it("does not fire a container schedule after its subscription expires", async () => {
     const { repos, deps, started, at } = await setup({
-      computerType: "container",
       currentPeriodEnd: new Date("2026-03-02T08:30:00.000Z"),
     });
     const schedule = await createSchedule(deps, weekdays9am);

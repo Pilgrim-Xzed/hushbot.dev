@@ -1,10 +1,9 @@
-# Cloud computer on E2B
+# Bot computers on E2B
 
-Operator runbook for serving `cloud` bots from [E2B](https://e2b.dev) sandboxes. Cloud
-computers start fast and resume where they left off, but E2B can read everything in them.
-Confidential bots also run here, one sandbox each, with a private model (`NEAR_AI_API_KEY`);
-only the model is private. The cloud slot is optional: leave `HUSH_COMPUTER_CLOUD` unset (or
-`none`) to run without it, and without Confidential bots.
+Operator runbook for serving bots' computers from [E2B](https://e2b.dev) sandboxes. They
+start fast and resume where they left off, but E2B can read everything in them; only the
+model (`NEAR_AI_API_KEY`) is private. Computers are optional: leave `HUSH_COMPUTER_CLOUD`
+unset (or `none`) and no bot has one.
 
 ## One-time setup
 
@@ -33,22 +32,24 @@ only the model is private. The cloud slot is optional: leave `HUSH_COMPUTER_CLOU
 
 ## What to expect
 
-- One sandbox per owner, shared by all of their cloud bots. The bots share its home, shell
-  credentials, and browser sign-ins; each drives a screen of its own. The sandbox is tagged
-  only with an opaque machine id, which does not reveal the owner. Sandbox URLs are not
+- One sandbox per owner, shared by all of their bots (task sessions and the workspace
+  assistant included). They share its home, shell credentials, and browser sign-ins; each
+  drives a screen of its own. The sandbox is tagged only with an opaque machine id
+  (`hushMachineId`, an `m…` id), which does not reveal the owner. Sandbox URLs are not
   public: every request needs the sandbox's traffic token as well as the machine's
   control token.
-- Each Confidential bot gets a sandbox of its own, tagged with its bot id as the machine id
-  and shared with no other bot. It pauses and resumes like any other.
-- Stopping a cloud computer pauses its sandbox, for every bot on it. Paused sandboxes keep
+- Stopping a computer pauses its sandbox, for every bot on it. Paused sandboxes keep
   memory and disk, are not billed for compute, and resume in about a second. A sandbox also
   pauses when its session times out (30 minutes by default).
 - Deleting a sandbox (for example from the E2B dashboard) destroys its files for good.
 - Sandboxes from before bots shared a machine (one per bot, tagged `hushBotId`) are left as
   they were, files included. hush no longer uses them and never deletes them; delete them
   from the dashboard once nothing in them is needed.
+- Sandboxes Confidential bots had of their own, from before every bot shared its owner's
+  machine, are left the same way: their `hushMachineId` is a bot id rather than an `m…`
+  machine id. Their bots now start on the shared machine without those files and sign-ins;
+  delete the old sandboxes once nothing in them is needed.
 - Plan limits: Hobby (free) allows 1-hour sessions and 20 concurrent sandboxes (one per
-  owner with a cloud computer running, plus one per Confidential bot with its computer
-  running); Pro ($150/month) allows 24-hour sessions and more concurrency.
-- E2B can read every sandbox's contents, a Confidential bot's included: files, memory, and
-  the screens.
+  owner with a computer running); Pro ($150/month) allows 24-hour sessions and more
+  concurrency.
+- E2B can read every sandbox's contents: files, memory, and the screens.

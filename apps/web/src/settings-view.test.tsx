@@ -259,8 +259,6 @@ test("plan pricing and allowances come from the catalog for the purchased term",
   expect(subscription.getByText(price(termPrice(plan, "month") ?? 0))).toBeTruthy();
   expect(subscription.getByText(`/ ${TERM_DAYS.month} days`)).toBeTruthy();
   expect(subscription.getByText(`Up to ${plan.maxBots} bots`)).toBeTruthy();
-  expect(subscription.getByText("Cloud")).toBeTruthy();
-  expect(subscription.getByText("Local container")).toBeTruthy();
   expect(subscription.getByText("Confidential")).toBeTruthy();
   expect(subscription.getByText("No automatic renewal")).toBeTruthy();
   expect(subscription.getByText("Current catalog price")).toBeTruthy();
@@ -270,13 +268,13 @@ test("plan pricing and allowances come from the catalog for the purchased term",
   expect(subscription.queryByText(price(termPrice(plan, "month") ?? 0))).toBeNull();
 });
 
-test("Restricted access does not claim Confidential computers or invented usage", () => {
+test("Restricted access includes Confidential without invented usage", () => {
   if (!ME.subscription) throw new Error("Fixture requires a subscription");
   renderSettings({ ...ME, subscription: { ...ME.subscription, planId: "restricted" } });
   fireEvent.click(screen.getByRole("button", { name: "Subscription" }));
   const subscription = within(screen.getByRole("region", { name: "Subscription" }));
   expect(subscription.getByText("Up to 1 bot")).toBeTruthy();
-  expect(subscription.queryByText("Confidential")).toBeNull();
+  expect(subscription.getByText("Confidential")).toBeTruthy();
   expect(subscription.queryByRole("progressbar")).toBeNull();
   expect(subscription.queryByRole("button", { name: /cancel|payment|invoice/i })).toBeNull();
 });

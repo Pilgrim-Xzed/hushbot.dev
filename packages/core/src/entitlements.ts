@@ -1,5 +1,4 @@
 import type {
-  BotComputerType,
   Plan,
   SubscriptionRequiredReason,
   Subscription as WireSubscription,
@@ -14,14 +13,8 @@ export interface EntitlementDeps {
   now: () => Date;
 }
 
-/**
- * A server-enforced, plan-gated action on a bot with this computer type. Reads
- * are never gated. Every computer type requires an active subscription.
- */
-export type GatedAction = {
-  kind: "create_bot" | "send" | "start_computer";
-  computerType: BotComputerType;
-};
+/** A server-enforced, plan-gated action on a bot. Reads are never gated. */
+export type GatedAction = { kind: "create_bot" | "send" | "start_computer" };
 
 /** Thrown when the caller's team has no plan that covers the action. */
 export class SubscriptionRequiredError extends Error {
@@ -62,8 +55,8 @@ export async function getEntitlement(
 
 /**
  * Throws SubscriptionRequiredError unless the user's team may take the action.
- * Checked in order: team, subscription, expiry, the creation limit when applicable,
- * and the plan's computer types. The canonical workspace assistant and task
+ * Checked in order: team, subscription, expiry, and the creation limit when
+ * applicable. The canonical workspace assistant and task
  * sessions are excluded from the regular-bot count; their runs remain gated.
  */
 export async function requireEntitlement(
@@ -77,12 +70,11 @@ export async function requireEntitlement(
   if (!active) throw new SubscriptionRequiredError("expired");
   if (action.kind === "create_bot") {
     const bots = await deps.repos.bots.listByUserId(userId);
-    if (bots.filter((bot) => !bot.parentBotId && !isWorkspaceAssistant(bot)).length >= plan.maxBots) {
+    if (
+      bots.filter((bot) => !bot.parentBotId && !isWorkspaceAssistant(bot)).length >= plan.maxBots
+    ) {
       throw new SubscriptionRequiredError("bot_limit");
     }
-  }
-  if (!plan.computers.includes(action.computerType)) {
-    throw new SubscriptionRequiredError("computer_type");
   }
 }
 

@@ -23,7 +23,6 @@ infra/computer-host
 infra/daytona
 infra/e2b
 infra/gcp
-infra/microsandbox
 apps/api/src
 apps/desktop/assets
 apps/desktop/scripts

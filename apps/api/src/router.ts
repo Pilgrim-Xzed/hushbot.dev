@@ -23,7 +23,6 @@ import type {
   ComputerBoots,
   ComputerControl,
   ComputerProvider,
-  ComputerProviders,
   LiveRuns,
   LocalComputerGrant,
   Page,
@@ -82,6 +81,7 @@ import {
   RunActiveError,
   removeSkill,
   removeTeamMember,
+  renameBot,
   renameSpace,
   renameTeam,
   requireBot,
@@ -132,7 +132,6 @@ export interface RequestContext {
 
 export interface SystemInfo {
   modelConnected: boolean;
-  privateModelConnected: boolean;
   model: string | null;
   computers: SystemStatus["computers"];
 }
@@ -147,8 +146,8 @@ export interface RouterDeps {
   /** The replies in flight, handed to `chat.get` and to new stream subscribers. */
   liveRuns: LiveRuns;
   executor: RunExecutor;
-  computers: ComputerProviders | null;
-  /** The owner's own machine, additive to and independent of computerType. */
+  computers: ComputerProvider | null;
+  /** The owner's own machine, additive to the Confidential one. */
   localComputers: ComputerProvider | null;
   /**
    * Shared with the run executor, so every boot of a machine is one boot,
@@ -510,6 +509,13 @@ export function createRouter({
         autoStart(bot);
         return { bot: wireBot(bot) };
       }),
+      rename: authed.bots.rename.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() =>
+          renameBot(services, { ...input, userId: context.user.id }),
+        );
+        events.publishBot(bot);
+        return { bot: wireBot(bot) };
+      }),
     },
     chat: {
       previews: authed.chat.previews.handler(async ({ context }) => ({
@@ -643,8 +649,7 @@ export function createRouter({
         }
         // Provisioning can take minutes. A revoked session, removed bot or
         // expired plan must never open a browser once that wait has finished.
-        const current = await authorizedBot();
-        if (current.computerType !== bot.computerType) throw new ORPCError("CONFLICT");
+        await authorizedBot();
         await control.takeOver(bot.id, "own");
         // The control event is asynchronous too; check again before executing.
         await authorizedBot();
@@ -847,7 +852,6 @@ export function createRouter({
     system: {
       status: authed.system.status.handler(async () => ({
         modelConnected: system.modelConnected,
-        privateModelConnected: system.privateModelConnected,
         model: system.model,
         computers: system.computers,
       })),

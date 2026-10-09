@@ -1,5 +1,5 @@
 import type { Bot, ChatPreview, Plan, SystemStatus } from "@hush/contracts";
-import { computerAllowed, MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
+import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
 import {
   batch,
@@ -14,7 +14,6 @@ import {
   Switch,
 } from "solid-js";
 import { onAuthChange } from "./lib/auth-events";
-import { botModelConnected } from "./lib/bot-identity";
 import { formatUnread, loadSeen, SEEN_STORAGE_KEY, saveSeen } from "./lib/chat-seen";
 import type { DeepLink } from "./lib/deep-link";
 import { formatDeepLink } from "./lib/deep-link";
@@ -333,14 +332,14 @@ export function Pet() {
   const text = createMemo(() => draftText().trim());
   const locked = createMemo(() => {
     const bot = composeBot();
-    return refused() || !bot || !computerAllowed(plan(), bot.computerType);
+    return refused() || !bot || plan() === null;
   });
   const canSend = createMemo(() => {
     const bot = composeBot();
     return (
       bot !== undefined &&
       !locked() &&
-      botModelConnected(system(), bot) &&
+      (system()?.modelConnected ?? false) &&
       !sending() &&
       !isWorking(composePreview()) &&
       text().length > 0 &&
@@ -365,12 +364,9 @@ export function Pet() {
       current.now,
     );
   });
-  const note = (bot: Bot): string => {
+  const note = (): string => {
     if (refused() || planState() === "ready") {
-      const current = plan();
-      return current && !computerAllowed(current, bot.computerType)
-        ? "Your plan doesn’t include this computer."
-        : "Subscribe to send messages.";
+      return "Subscribe to send messages.";
     }
     return planState() === "error"
       ? "Couldn’t check your subscription."
@@ -468,7 +464,7 @@ export function Pet() {
       <Show when={locked() && composeBot()}>
         {(bot) => (
           <p ref={planNote} class="pet-note" role="alert">
-            {note(bot())}
+            {note()}
             <button
               type="button"
               class="text-btn"

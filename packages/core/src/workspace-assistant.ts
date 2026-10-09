@@ -32,7 +32,6 @@ export async function ensureWorkspaceAssistant(
       name: "Hush",
       description: "Your workspace assistant.",
       character: "hush",
-      computerType: "container",
       createdAt: deps.now(),
     };
     try {

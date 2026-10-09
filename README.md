@@ -18,20 +18,18 @@ it is shown exactly once and cannot be recovered.
 
 ## Talking to bots
 
-Bots reply through a provider-neutral runtime interface with two built-in providers:
-the [Vercel AI Gateway](https://vercel.com/ai-gateway) and
-[NEAR AI Cloud](https://docs.near.ai/), whose models run inside trusted execution
-environments (private inference). Add a key and restart:
+Every bot is Confidential: it replies through a provider-neutral runtime interface
+backed by [NEAR AI Cloud](https://docs.near.ai/), whose models run inside trusted
+execution environments (private inference), and runs that its metadata doesn't confirm
+private are refused. Add a key and restart:
 
 ```bash
-cp .env.example .env   # paste a key into AI_GATEWAY_API_KEY or NEAR_AI_API_KEY
+cp .env.example .env   # paste a key into NEAR_AI_API_KEY
 pnpm dev
 ```
 
-`HUSH_MODEL` picks the gateway model (default `anthropic/claude-sonnet-4.5`) and
-`NEAR_AI_MODEL` the NEAR AI model (default `z-ai/glm-5.3-flash`); use vision-capable
-models so the bot can see its screen. With both keys set, `HUSH_AGENT_RUNTIME=near`
-selects NEAR AI. Without a key the composer stays disabled.
+`NEAR_AI_MODEL` picks the model (default `z-ai/glm-5.3-flash`); use a vision-capable
+model so the bot can see its screen. Without a key the composer stays disabled.
 `HUSH_AGENT_RUNTIME=scripted` runs a deterministic offline runtime instead — no key,
 no network.
 
@@ -39,8 +37,8 @@ no network.
 
 Open a bot and choose **Sub task** to open a separate chat directly. Each task has
 its own conversation, run, cancellation, and desktop screen; switching chats does
-not stop the work. Tasks share their parent bot's current skills, files, and browser
-sign-ins. A Confidential bot's tasks stay on that bot's confidential machine.
+not stop the work. Tasks share their parent bot's current skills, and the account's
+one machine — files and browser sign-ins included — with every other bot.
 The owner's physical computer is handed to only one conversation at a time.
 
 The first message names and starts a blank subtask. A **Parent › title** breadcrumb
@@ -85,32 +83,21 @@ Provider references: [AgentMail](https://docs.agentmail.to/) and
 
 ## Bot computers
 
-With Docker running and `HUSH_COMPUTER=docker` set, subscribed accounts can start a
-Local container computer: a sandboxed Linux desktop
-(Debian, Openbox, a three-app dock with Chromium, a terminal and a file manager) with a
-persistent home under `DATA_DIR/homes/<machineId>`. It is one machine per account, not
-per bot: every Local container bot of the account shares it — files, shell and browser
-sign-ins included, so signing in once serves them all — and each bot drives its own
-screen on it, so several can work at once. Cloud bots share one cloud machine the same
-way; only a Confidential bot gets one of its own. Confidential needs a cloud computer
-(`HUSH_COMPUTER_CLOUD`) plus a private model (`NEAR_AI_API_KEY`) and never runs on the
-gateway. Bots stay apart by personality and workspace, not by machine. Homes from before machines were shared stay
-untouched under `DATA_DIR/homes/<botId>`; copy across anything you still need. The image
-builds automatically from `infra/computer` on first use, or ahead of time:
-
-```bash
-docker build -t hush/computer:local infra/computer
-```
+With `HUSH_COMPUTER_CLOUD` set to `e2b` or `daytona` (see `infra/e2b` and
+`infra/daytona`), subscribed accounts get a cloud computer: a sandboxed Linux desktop
+(Debian, Openbox, a three-app dock with Chromium, a terminal and a file manager) built
+from `infra/computer`. It is one machine per account, not per bot: every bot of the
+account shares it — files, shell and browser sign-ins included, so signing in once
+serves them all — and each bot drives its own screen on it, so several can work at once.
+Bots stay apart by personality and workspace, not by machine.
 
 Each bot reaches it through shell, file, screenshot, and desktop-action tools; the app
 streams the bot's live screen and shows where it is pointing while it works. You can
 **take over** a bot's screen at any time — that bot pauses and sees nothing until you
 **return control**, while the others keep working — and the bot can ask you to step in
-for sign-ins and codes instead of typing them itself. The container runs unprivileged
-(CapDrop ALL, no-new-privileges, resource limits), and its in-container control server
-accepts only token-bearing requests from the API on loopback. Set
-`HUSH_COMPUTER_RUNTIME=runsc` to run computers under gVisor when it is installed, or
-`HUSH_COMPUTER=none` to run without computers.
+for sign-ins and codes instead of typing them itself. The machine's control server
+accepts only token-bearing requests derived from the API's secret. Leave
+`HUSH_COMPUTER_CLOUD` empty to run without computers.
 
 ## Desktop
 
@@ -156,7 +143,7 @@ Regenerate the Prisma client after updating the schema.
 | `apps/worker`        | graphile-worker jobs                        |
 | `packages/core`      | identity, domain, repositories, services, agent + computer interfaces, run executor |
 | `packages/contracts` | oRPC contract + zod schemas                 |
-| `packages/adapters`  | Vercel AI Gateway runtime, Docker computers, offline fakes |
+| `packages/adapters`  | NEAR AI runtime, E2B and Daytona computers, offline fakes |
 | `packages/db`        | Prisma schema + Postgres repositories       |
 | `infra/api`          | Production API image (web UI, API, migrations) |
 | `infra/compose`      | Postgres for `HUSH_REPOS=prisma`            |

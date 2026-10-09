@@ -49,106 +49,6 @@
   font-size: 11px;
   line-height: 1.6;
 }
-.quick-setup-device {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  display: grid;
-  gap: 12px;
-  min-inline-size: 0;
-}
-.quick-setup-device > legend {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-.quick-setup-computers legend {
-  margin-block-end: 8px;
-  padding: 0;
-  font-size: 12px;
-  font-weight: 500;
-}
-.quick-setup-name {
-  display: grid;
-  gap: 8px;
-  min-inline-size: 0;
-  font-size: 12px;
-}
-.quick-setup-computers {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  min-inline-size: 0;
-  display: grid;
-  gap: 6px;
-}
-.quick-setup-computer-option {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  cursor: pointer;
-}
-.quick-setup-computer-option[data-selected] {
-  border-color: var(--primary);
-  background: var(--primary-soft);
-}
-.quick-setup-computer-option[data-disabled] {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-.quick-setup-computer-option:has(input:focus-visible) {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
-}
-.quick-setup-computer-option input {
-  flex-shrink: 0;
-  margin: 0;
-  inline-size: 16px;
-  block-size: 16px;
-  accent-color: var(--primary);
-}
-.quick-setup-computer-copy {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 3px 10px;
-}
-.quick-setup-computer-option strong {
-  font-family: var(--font);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 20px;
-}
-.quick-setup-computer-hint {
-  color: var(--ink-muted);
-  font-size: 11px;
-  line-height: 18px;
-}
-.quick-setup-device .input {
-  inline-size: 100%;
-  min-inline-size: 0;
-  block-size: 40px;
-  border-radius: 100px;
-  font-family: var(--font);
-  font-size: 12px;
-}
-.quick-setup-computer-note,
-.quick-setup-unavailable {
-  grid-column: 1 / -1;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.6;
-}
-.quick-setup-unavailable {
-  color: var(--warning);
-}
 .quick-setup-error {
   font-size: 12px;
   margin-block-start: 12px;
@@ -231,9 +131,6 @@
   .quick-setup-intro img {
     inline-size: 44px;
     block-size: 44px;
-  }
-  .quick-setup-device {
-    grid-template-columns: 1fr;
   }
   .quick-setup-actions {
     flex-wrap: wrap;

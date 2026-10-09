@@ -92,7 +92,6 @@ model Bot {
   name           String
   description    String              @default("")
   character      BotCharacter        @default(hush)
-  computerType   BotComputerType     @default(confidential)
   /// Task sessions retain the parent bot's identity, with separate runs and history.
   parentBotId    String?
   task           String?
@@ -319,12 +318,6 @@ enum BotCharacter {
   lens
   scout
   patch
-}
-
-enum BotComputerType {
-  confidential
-  cloud
-  container
 }
 
 enum Inference {

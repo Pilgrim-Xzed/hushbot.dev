@@ -15,7 +15,6 @@ import type {
   ChatImageStore,
   Computer,
   ComputerProvider,
-  ComputerProviders,
   Repos,
 } from "@hush/core";
 import {
@@ -72,13 +71,12 @@ export interface AppOptions {
   now?: () => Date;
   /** Defaults to NODE_ENV=production so local development stays on plain http. */
   secureCookies?: boolean;
-  /** Null when no model is configured; chat runs then fail fast and visibly. */
+  /** The private model every bot runs on; null fails chat runs fast and visibly. */
   runtime?: AgentRuntime | null;
-  /** The model Confidential bots run on; null leaves them without one, never on `runtime`. */
-  privateRuntime?: AgentRuntime | null;
-  computers?: ComputerProviders | null;
+  /** The cloud backend serving each owner's shared Confidential machine; null when off. */
+  computers?: ComputerProvider | null;
   /**
-   * The owner's own machine, additive to and independent of computerType.
+   * The owner's own machine, additive to the Confidential one.
    * Null when the host backend is off.
    */
   localComputers?: ComputerProvider | null;
@@ -121,29 +119,10 @@ const disconnectedRuntime: AgentRuntime = {
   },
 };
 
-/** Stands in when no private model is configured: Confidential runs fail fast. */
-const disconnectedPrivateRuntime: AgentRuntime = {
-  inference: "standard",
-  async *run() {
-    yield { type: "error" as const, message: "No private model connected." };
-  },
-};
-
-/**
- * Which cloud backend serves a slot (cloud, or confidential, which reuses it);
- * every non-Daytona provider reports as E2B.
- */
+/** Which cloud backend serves the Confidential machines; every non-Daytona provider reports as E2B. */
 function cloudBackend(provider: ComputerProvider | null): SystemStatus["computers"]["cloud"] {
   if (!provider) return "none";
   return provider.kind === "daytona" ? "daytona" : "e2b";
-}
-
-/** Which backend serves the container slot; every non-microsandbox provider reports as Docker. */
-function containerBackend(
-  provider: ComputerProvider | null,
-): SystemStatus["computers"]["container"] {
-  if (!provider) return "none";
-  return provider.kind === "microsandbox" ? "microsandbox" : "docker";
 }
 
 /** Whether the owner's own machine ("your computer") is available at all. */
@@ -286,7 +265,6 @@ export function createApp(options: AppOptions): Hono {
     events,
     liveRuns,
     runtime: runtime ?? disconnectedRuntime,
-    privateRuntime: options.privateRuntime ?? disconnectedPrivateRuntime,
     computers,
     localComputers,
     boots,
@@ -329,14 +307,8 @@ export function createApp(options: AppOptions): Hono {
       accessCode: options.accessCode ?? null,
       system: {
         modelConnected: runtime !== null,
-        privateModelConnected: (options.privateRuntime ?? null) !== null,
         model: runtime ? (options.model ?? null) : null,
-        computers: {
-          confidential: cloudBackend(computers?.confidential ?? null),
-          cloud: cloudBackend(computers?.cloud ?? null),
-          container: containerBackend(computers?.container ?? null),
-          host: hostBackend(localComputers),
-        },
+        computers: { cloud: cloudBackend(computers), host: hostBackend(localComputers) },
       },
     }),
   );
@@ -369,7 +341,7 @@ export function createApp(options: AppOptions): Hono {
   /**
    * The owner's authorized screen for the requested surface, or a refusal. The own surface is the bot's own screen on
    * its machine, never another bot's; `own` names that machine for the boot
-   * registry. The local surface is resolved independently of computerType and
+   * registry. The local surface is additive to the own one and
    * gated by an active grant. View-only: a screen request must never boot.
    */
   const ownedScreen = async (

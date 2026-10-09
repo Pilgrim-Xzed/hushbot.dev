@@ -209,11 +209,6 @@
   font-weight: 500;
   line-height: 20px;
 }
-.dashboard-bot-kind {
-  color: var(--ink-muted);
-  font-size: 11px;
-  line-height: 18px;
-}
 .dashboard-bot-preview {
   overflow: hidden;
   color: var(--ink-muted);
@@ -307,10 +302,6 @@
   .dashboard-bot-icon img {
     inline-size: 26px;
     block-size: 30px;
-  }
-  .dashboard-bot-kind {
-    display: block;
-    flex-basis: 100%;
   }
   .dashboard-bot-action {
     display: none;

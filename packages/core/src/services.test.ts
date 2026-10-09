@@ -15,6 +15,7 @@ import {
   logout,
   normalizeAccountNumber,
   onboard,
+  renameBot,
   SESSION_RENEW_AFTER_MS,
   SESSION_TTL_MS,
   SubscriptionRequiredError,
@@ -392,7 +393,7 @@ describe("bots", () => {
     const user = await entitledUser(deps);
     const bot = await createBot(deps, { userId: user.id, name: "  spaced  " });
     expect(bot.name).toBe("spaced");
-    expect(bot).toMatchObject({ description: "", character: "hush", computerType: "confidential" });
+    expect(bot).toMatchObject({ description: "", character: "hush" });
     expect(bot.createdAt.getTime()).toBe(T0);
     await expect(createBot(deps, { userId: user.id, name: "   " })).rejects.toThrow();
     await expect(createBot(deps, { userId: user.id, name: "a".repeat(65) })).rejects.toThrow();
@@ -400,7 +401,7 @@ describe("bots", () => {
     expect(longest.name).toHaveLength(64);
   });
 
-  it("stores selected character, description, and computer type with the owner's bot", async () => {
+  it("stores the selected character and description with the owner's bot", async () => {
     const deps = makeDeps();
     const user = await entitledUser(deps);
     const bot = await createBot(deps, {
@@ -408,12 +409,10 @@ describe("bots", () => {
       name: "Research",
       description: "  Find useful references.  ",
       character: "lens",
-      computerType: "container",
     });
     expect(bot).toMatchObject({
       description: "Find useful references.",
       character: "lens",
-      computerType: "container",
     });
     expect(await listBots(deps, user.id)).toEqual([bot]);
     expect(await listBots(deps, "another-user")).toEqual([]);
@@ -426,6 +425,26 @@ describe("bots", () => {
       createBot(deps, { userId: user.id, name: "Research", description: "x".repeat(281) }),
     ).rejects.toThrow("Invalid bot settings");
     expect(await listBots(deps, user.id)).toEqual([]);
+  });
+
+  it("renames only the owner's bot, trimmed, without a plan", async () => {
+    const deps = makeDeps();
+    const user = await entitledUser(deps);
+    const { user: other } = await onboard(deps);
+    const bot = await createBot(deps, { userId: user.id, name: "My bot" });
+    // Long after the plan ran out: naming is never gated.
+    deps.advance(400 * 24 * 60 * 60 * 1000);
+
+    const renamed = await renameBot(deps, { userId: user.id, botId: bot.id, name: "  Scout  " });
+    expect(renamed).toEqual({ ...bot, name: "Scout" });
+    expect(await listBots(deps, user.id)).toEqual([renamed]);
+    await expect(
+      renameBot(deps, { userId: other.id, botId: bot.id, name: "Mine" }),
+    ).rejects.toThrow("Bot not found");
+    await expect(renameBot(deps, { userId: user.id, botId: bot.id, name: "   " })).rejects.toThrow(
+      "Invalid bot name",
+    );
+    expect((await listBots(deps, user.id))[0]?.name).toBe("Scout");
   });
 });
 
@@ -473,10 +492,8 @@ describe("createBot gate", () => {
     const deps = makeDeps();
     const { user } = await onboard(deps);
     await seedEntitlement(deps.repos, user.id, { planId: "restricted" });
-    await createBot(deps, { userId: user.id, name: "only", computerType: "cloud" });
-    expect(
-      await reasonFor(createBot(deps, { userId: user.id, name: "second", computerType: "cloud" })),
-    ).toBe("bot_limit");
+    await createBot(deps, { userId: user.id, name: "only" });
+    expect(await reasonFor(createBot(deps, { userId: user.id, name: "second" }))).toBe("bot_limit");
     expect(await listBots(deps, user.id)).toHaveLength(1);
   });
 
@@ -486,7 +503,7 @@ describe("createBot gate", () => {
     await seedEntitlement(deps.repos, user.id, { planId: "restricted" });
     const results = await Promise.allSettled(
       Array.from({ length: 5 }, (_, index) =>
-        createBot(deps, { userId: user.id, name: `bot ${index}`, computerType: "cloud" }),
+        createBot(deps, { userId: user.id, name: `bot ${index}` }),
       ),
     );
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
@@ -504,27 +521,13 @@ describe("createBot gate", () => {
     const { user: bob } = await onboard(deps);
     await seedEntitlement(deps.repos, alice.id, { planId: "restricted" });
     await seedEntitlement(deps.repos, bob.id, { planId: "restricted" });
-    await createBot(deps, { userId: alice.id, name: "a", computerType: "cloud" });
-    await expect(
-      createBot(deps, { userId: bob.id, name: "b", computerType: "cloud" }),
-    ).resolves.toMatchObject({ userId: bob.id });
+    await createBot(deps, { userId: alice.id, name: "a" });
+    await expect(createBot(deps, { userId: bob.id, name: "b" })).resolves.toMatchObject({
+      userId: bob.id,
+    });
   });
 
-  it("refuses computer types outside the plan, including the default", async () => {
-    const deps = makeDeps();
-    const { user } = await onboard(deps);
-    await seedEntitlement(deps.repos, user.id, { planId: "restricted" });
-    // The default computer type is confidential, which Restricted does not include.
-    expect(await reasonFor(createBot(deps, { userId: user.id, name: "a" }))).toBe("computer_type");
-    expect(
-      await reasonFor(
-        createBot(deps, { userId: user.id, name: "a", computerType: "confidential" }),
-      ),
-    ).toBe("computer_type");
-    expect(await listBots(deps, user.id)).toEqual([]);
-  });
-
-  it("requires a plan for Local container creation and counts it against the regular bot limit", async () => {
+  it("requires a plan for creation and counts every bot against the limit", async () => {
     const deps = makeDeps();
     const { user } = await onboard(deps);
     await deps.repos.teams.create({
@@ -533,14 +536,10 @@ describe("createBot gate", () => {
       name: "Low Signal",
       createdAt: new Date(T0),
     });
-    expect(
-      await reasonFor(createBot(deps, { userId: user.id, name: "one", computerType: "container" })),
-    ).toBe("no_subscription");
+    expect(await reasonFor(createBot(deps, { userId: user.id, name: "one" }))).toBe(
+      "no_subscription",
+    );
     expect(await listBots(deps, user.id)).toEqual([]);
-    expect(
-      await reasonFor(createBot(deps, { userId: user.id, name: "c", computerType: "cloud" })),
-    ).toBe("no_subscription");
-    // An active Restricted plan includes one regular bot of either allowed type.
     await deps.repos.subscriptions.save({
       teamId: "t1",
       planId: "restricted",
@@ -550,22 +549,8 @@ describe("createBot gate", () => {
       createdAt: new Date(T0),
       updatedAt: new Date(T0),
     });
-    await createBot(deps, { userId: user.id, name: "one", computerType: "container" });
-    for (const computerType of ["cloud", "container"] as const) {
-      expect(
-        await reasonFor(createBot(deps, { userId: user.id, name: "second", computerType })),
-      ).toBe("bot_limit");
-    }
+    await createBot(deps, { userId: user.id, name: "one" });
+    expect(await reasonFor(createBot(deps, { userId: user.id, name: "second" }))).toBe("bot_limit");
     expect(await listBots(deps, user.id)).toHaveLength(1);
-  });
-
-  it("allows every computer type on the higher plans", async () => {
-    const deps = makeDeps();
-    const { user } = await onboard(deps);
-    await seedEntitlement(deps.repos, user.id, { planId: "classified" });
-    for (const computerType of ["cloud", "container", "confidential"] as const) {
-      await createBot(deps, { userId: user.id, name: computerType, computerType });
-    }
-    expect(await listBots(deps, user.id)).toHaveLength(3);
   });
 });

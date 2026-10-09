@@ -25,8 +25,6 @@ type MessageComposerProps = {
   disabled?: boolean;
   /** The team's plan does not cover sending; drafting stays possible. */
   locked?: boolean;
-  /** There is an active plan, but it excludes this bot's computer type. */
-  planMismatch?: boolean;
   onPlans?: () => void;
   onSend: () => Promise<void>;
   onStop: () => void;
@@ -37,7 +35,7 @@ type MessageComposerProps = {
 };
 
 export function MessageComposer(rawProps: MessageComposerProps) {
-  const props = mergeProps({ disabled: false, locked: false, planMismatch: false }, rawProps);
+  const props = mergeProps({ disabled: false, locked: false }, rawProps);
   let input!: HTMLTextAreaElement;
   let sending = false;
   let composing = false;
@@ -339,9 +337,7 @@ export function MessageComposer(rawProps: MessageComposerProps) {
           }
         >
           {props.locked
-            ? props.planMismatch
-              ? "Your plan doesn’t include this computer."
-              : "Subscribe to send messages."
+            ? "Subscribe to send messages."
             : failed()
               ? "Something went wrong."
               : props.modelConnected

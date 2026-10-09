@@ -17,7 +17,6 @@ async function fixture() {
     name: "Helper",
     description: "",
     character: "hush",
-    computerType: "cloud",
     createdAt: new Date("2026-01-01"),
   } as const;
   await repos.bots.create(root);

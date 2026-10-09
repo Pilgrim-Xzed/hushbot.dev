@@ -20,7 +20,6 @@ const BOT: Bot = {
   name: "Archive",
   description: "Keeps useful notes.",
   character: "lens",
-  computerType: "confidential",
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 

@@ -1,5 +1,3 @@
-import type { BotComputerType } from "./domain.js";
-
 /**
  * The plan catalog: pure data with no runtime dependencies, so static pages
  * can import it (`@hush/contracts/plans`) without pulling in zod.
@@ -23,7 +21,6 @@ export type Plan = {
   name: string;
   tagline: string;
   maxBots: number;
-  computers: readonly BotComputerType[];
   /** Monthly launch price in PLAN_CURRENCY; null only for unpublished plans. */
   monthlyPrice: number | null;
   recommended: boolean;
@@ -35,7 +32,6 @@ export const PLANS: readonly Plan[] = [
     name: "Restricted",
     tagline: "One quiet helper.",
     maxBots: 1,
-    computers: ["cloud", "container"],
     monthlyPrice: 19,
     recommended: false,
   },
@@ -44,7 +40,6 @@ export const PLANS: readonly Plan[] = [
     name: "Classified",
     tagline: "A small crew, sealed.",
     maxBots: 5,
-    computers: ["cloud", "container", "confidential"],
     monthlyPrice: 49,
     recommended: true,
   },
@@ -53,7 +48,6 @@ export const PLANS: readonly Plan[] = [
     name: "Top Secret",
     tagline: "Everything, under seal.",
     maxBots: 20,
-    computers: ["cloud", "container", "confidential"],
     monthlyPrice: 149,
     recommended: false,
   },
@@ -70,16 +64,4 @@ export function findPlan(id: PlanId): Plan {
 export function termPrice(plan: Plan, term: PlanTerm): number | null {
   if (plan.monthlyPrice === null) return null;
   return term === "month" ? plan.monthlyPrice : plan.monthlyPrice * YEAR_PRICE_MONTHS;
-}
-
-/** The cheapest plan that includes a computer type (for "Included with Classified"). */
-export function lowestPlanWith(computer: BotComputerType): Plan {
-  const plan = PLANS.find((candidate) => candidate.computers.includes(computer));
-  if (!plan) throw new Error("No plan includes this computer");
-  return plan;
-}
-
-/** Whether the active plan includes a computer type. Every computer requires a plan. */
-export function computerAllowed(plan: Plan | null, computer: BotComputerType): boolean {
-  return plan?.computers.includes(computer) ?? false;
 }

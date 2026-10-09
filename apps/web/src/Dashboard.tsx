@@ -1,6 +1,6 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
 import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
-import { botArt, botIdentityLabel } from "./lib/bot-identity";
+import { botArt } from "./lib/bot-identity";
 
 type DashboardProps = {
   bots: readonly Bot[];
@@ -221,7 +221,6 @@ export function Dashboard(props: DashboardProps) {
                         <span class="dashboard-bot-main">
                           <span class="dashboard-bot-identity">
                             <span class="dashboard-bot-name">{bot.name}</span>
-                            <span class="dashboard-bot-kind">{botIdentityLabel(bot)}</span>
                           </span>
                           <span class="dashboard-bot-preview">
                             {previewText(bot, props.previews[bot.id])}

@@ -1,22 +1,16 @@
-import { accessSync, constants, statSync } from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   createDaytonaComputerProvider,
-  createDockerComputerProvider,
   createE2bComputerProvider,
   createFakeHostComputerProvider,
   createFileChatImageStore,
-  createGatewayRuntime,
-  createMicrosandboxComputerProvider,
   createNearRuntime,
   createScriptedRuntime,
 } from "@hush/adapters";
-import type { AgentRuntime, ChatImageStore, ComputerProvider, ComputerProviders } from "@hush/core";
+import type { AgentRuntime, ChatImageStore, ComputerProvider } from "@hush/core";
 import { COMPUTER_IDLE_MS } from "@hush/core";
 
-const DEFAULT_MODEL = "anthropic/claude-sonnet-4.5";
 const DEFAULT_NEAR_MODEL = "z-ai/glm-5.3-flash";
 const DEFAULT_E2B_TEMPLATE = "hush-computer";
 const DEFAULT_DAYTONA_SNAPSHOT = "hush-computer";
@@ -36,45 +30,20 @@ export interface ResolvedRuntime {
   secrets: string[];
 }
 
-/** Null when no model is configured; the app then reports modelConnected=false. */
+/**
+ * The private model every bot runs on: NEAR AI whenever NEAR_AI_API_KEY is
+ * set, refusing any run its metadata doesn't confirm private. Scripted mode
+ * keeps everything offline: nothing leaves this server, and its messages
+ * record standard inference. Null when neither is configured; the app then
+ * reports modelConnected=false and runs fail fast.
+ */
 export function resolveAgentRuntime(env: NodeJS.ProcessEnv): ResolvedRuntime | null {
   const mode = env.HUSH_AGENT_RUNTIME ?? "";
   if (mode === "scripted") {
     return { runtime: createScriptedRuntime(), model: "scripted", secrets: [] };
   }
-  if (mode !== "" && mode !== "gateway" && mode !== "near") {
-    throw new Error(
-      `Unknown HUSH_AGENT_RUNTIME value "${mode}" (expected "gateway", "near", "scripted" or empty)`,
-    );
-  }
-  const gatewayKey = env.AI_GATEWAY_API_KEY;
-  const nearKey = env.NEAR_AI_API_KEY;
-  // Explicit choice wins; otherwise whichever key is present, gateway first.
-  if (mode === "near" || (mode === "" && !gatewayKey && nearKey)) {
-    if (!nearKey) return null;
-    const model = env.NEAR_AI_MODEL || DEFAULT_NEAR_MODEL;
-    return { runtime: createNearRuntime({ apiKey: nearKey, model }), model, secrets: [nearKey] };
-  }
-  if (!gatewayKey) return null;
-  const model = env.HUSH_MODEL ?? DEFAULT_MODEL;
-  return {
-    runtime: createGatewayRuntime({ apiKey: gatewayKey, model }),
-    model,
-    secrets: [gatewayKey],
-  };
-}
-
-/**
- * The model Confidential bots run on: NEAR AI whenever NEAR_AI_API_KEY is
- * set, whichever runtime serves everyone else, and refusing any run its
- * metadata doesn't confirm private. Scripted mode keeps them offline: nothing
- * leaves this server, and their messages still record standard inference.
- * Null leaves Confidential bots without a model; they never fall back to the
- * standard one.
- */
-export function resolvePrivateRuntime(env: NodeJS.ProcessEnv): ResolvedRuntime | null {
-  if (env.HUSH_AGENT_RUNTIME === "scripted") {
-    return { runtime: createScriptedRuntime(), model: "scripted", secrets: [] };
+  if (mode !== "") {
+    throw new Error(`Unknown HUSH_AGENT_RUNTIME value "${mode}" (expected "scripted" or empty)`);
   }
   const nearKey = env.NEAR_AI_API_KEY;
   if (!nearKey) return null;
@@ -87,18 +56,11 @@ export function resolvePrivateRuntime(env: NodeJS.ProcessEnv): ResolvedRuntime |
 }
 
 export interface ResolvedComputers {
-  /** Null when every computer slot is off. */
-  providers: ComputerProviders | null;
+  /** Null when no cloud backend is configured. */
+  provider: ComputerProvider | null;
   /** Values that must never appear in persisted errors. */
   secrets: string[];
 }
-
-interface ResolvedSlot {
-  provider: ComputerProvider | null;
-  secrets: readonly string[];
-}
-
-const EMPTY_SLOT: ResolvedSlot = { provider: null, secrets: [] };
 
 /** Names the missing variable only; never echoes configured values. */
 function requireVar(env: NodeJS.ProcessEnv, setting: string, name: string): string {
@@ -109,80 +71,15 @@ function requireVar(env: NodeJS.ProcessEnv, setting: string, name: string): stri
   return value;
 }
 
-/** True for a regular file this process may execute. */
-function isExecutable(file: string): boolean {
-  try {
-    accessSync(file, constants.X_OK);
-    return statSync(file).isFile();
-  } catch {
-    return false;
-  }
-}
-
 /**
- * The msb binary for HUSH_COMPUTER=microsandbox, checked at startup so a
- * missing install fails here rather than on a bot's first boot: HUSH_MSB_PATH,
- * then the installer's ~/.microsandbox/bin/msb, then PATH. Errors never echo
- * the configured path.
+ * The Confidential machines: one sandbox per owner, shared by their bots with
+ * a screen each, from E2B when HUSH_COMPUTER_CLOUD=e2b or from Daytona when
+ * HUSH_COMPUTER_CLOUD=daytona. `secrets` carries the provider's credentials
+ * for run-error sanitization.
  */
-function resolveMsbPath(env: NodeJS.ProcessEnv): string {
-  const explicit = env.HUSH_MSB_PATH?.trim();
-  if (explicit) {
-    const file = path.resolve(repoRoot, explicit);
-    if (!isExecutable(file)) {
-      throw new Error("HUSH_MSB_PATH must point to the msb binary");
-    }
-    return file;
-  }
-  const home = env.HOME?.trim() || homedir();
-  const searchPath = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  const found = [
-    path.join(home, ".microsandbox", "bin", "msb"),
-    ...searchPath.map((dir) => path.resolve(dir, "msb")),
-  ].find(isExecutable);
-  if (!found) {
-    throw new Error(
-      "HUSH_COMPUTER=microsandbox requires msb, which is not in ~/.microsandbox/bin or on PATH. " +
-        "Install microsandbox or set HUSH_MSB_PATH (see infra/microsandbox/README.md).",
-    );
-  }
-  return found;
-}
-
-/**
- * Container slot: one local machine per owner, shared by their container bots
- * with a screen each. Off unless HUSH_COMPUTER names a backend explicitly.
- */
-function resolveContainerProvider(env: NodeJS.ProcessEnv): ComputerProvider | null {
-  const mode = env.HUSH_COMPUTER ?? "";
-  if (mode === "" || mode === "none") return null;
-  const image = env.HUSH_COMPUTER_IMAGE ?? "hush/computer:local";
-  const dataDir = path.resolve(repoRoot, env.DATA_DIR ?? "./data");
-  if (mode === "docker") {
-    const runtime = env.HUSH_COMPUTER_RUNTIME?.trim();
-    return createDockerComputerProvider({
-      image,
-      dataDir,
-      buildContext: path.join(repoRoot, "infra/computer"),
-      ...(runtime ? { runtime } : {}),
-    });
-  }
-  if (mode === "microsandbox") {
-    return createMicrosandboxComputerProvider({ image, dataDir, msbPath: resolveMsbPath(env) });
-  }
-  throw new Error(
-    `Unknown HUSH_COMPUTER value "${mode}" (expected "docker", "microsandbox" or "none")`,
-  );
-}
-
-/**
- * Cloud slot: one sandbox per owner, shared by their cloud bots with a screen
- * each, from E2B when HUSH_COMPUTER_CLOUD=e2b or from Daytona when
- * HUSH_COMPUTER_CLOUD=daytona.
- */
-function resolveCloudProvider(env: NodeJS.ProcessEnv): ResolvedSlot {
+export function resolveComputerProvider(env: NodeJS.ProcessEnv): ResolvedComputers {
   const mode = env.HUSH_COMPUTER_CLOUD ?? "";
-  if (mode === "" || mode === "none") return EMPTY_SLOT;
+  if (mode === "" || mode === "none") return { provider: null, secrets: [] };
   if (mode === "e2b") return resolveE2bProvider(env);
   if (mode === "daytona") return resolveDaytonaProvider(env);
   throw new Error(
@@ -190,7 +87,7 @@ function resolveCloudProvider(env: NodeJS.ProcessEnv): ResolvedSlot {
   );
 }
 
-function resolveE2bProvider(env: NodeJS.ProcessEnv): ResolvedSlot {
+function resolveE2bProvider(env: NodeJS.ProcessEnv): ResolvedComputers {
   const setting = "HUSH_COMPUTER_CLOUD=e2b";
   const apiKey = requireVar(env, setting, "E2B_API_KEY");
   const controlSecret = requireVar(env, setting, "E2B_CONTROL_SECRET");
@@ -207,7 +104,7 @@ function resolveE2bProvider(env: NodeJS.ProcessEnv): ResolvedSlot {
   };
 }
 
-function resolveDaytonaProvider(env: NodeJS.ProcessEnv): ResolvedSlot {
+function resolveDaytonaProvider(env: NodeJS.ProcessEnv): ResolvedComputers {
   const setting = "HUSH_COMPUTER_CLOUD=daytona";
   // No Daytona SDK is loaded, but refuse its telemetry switches anyway: hush sends none.
   for (const name of DAYTONA_OTEL_VARS) {
@@ -241,32 +138,6 @@ function resolveDaytonaProvider(env: NodeJS.ProcessEnv): ResolvedSlot {
   };
 }
 
-/**
- * One provider per computer-type slot: HUSH_COMPUTER drives the container
- * slot and HUSH_COMPUTER_CLOUD the cloud one. The confidential slot is the
- * cloud provider itself (each Confidential bot gets a machine of its own on
- * it), and is on only when a private model is connected, since Confidential
- * bots run on nothing else. `secrets` carries the E2B and Daytona credentials
- * for run-error sanitization.
- */
-export function resolveComputerProviders(
-  env: NodeJS.ProcessEnv,
-  options: { privateModel: boolean },
-): ResolvedComputers {
-  const container = resolveContainerProvider(env);
-  const cloud = resolveCloudProvider(env);
-  const providers: ComputerProviders = {
-    confidential: options.privateModel ? cloud.provider : null,
-    cloud: cloud.provider,
-    container,
-  };
-  const anyOn = Object.values(providers).some((provider) => provider !== null);
-  return {
-    providers: anyOn ? providers : null,
-    secrets: [...cloud.secrets],
-  };
-}
-
 export interface ResolvedHost {
   /** The owner's own machine, or null when the host backend is off. */
   provider: ComputerProvider | null;
@@ -276,7 +147,7 @@ export interface ResolvedHost {
 
 /**
  * The owner's own machine ("your computer"), resolved independently of the
- * sandbox slots and off unless HUSH_COMPUTER_HOST names a backend: "fake" for
+ * Confidential machines and off unless HUSH_COMPUTER_HOST names a backend: "fake" for
  * offline development and tests, "macos" for the signed local control daemon
  * (Phase 2). It is additive — a bot keeps its sandboxed computer and gains the
  * local one only after an explicit, revocable grant.

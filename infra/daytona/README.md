@@ -1,10 +1,9 @@
-# Cloud computer on Daytona
+# Bot computers on Daytona
 
-Operator runbook for serving `cloud` bots from [Daytona](https://www.daytona.io) sandboxes.
-Cloud computers start fast and keep their files between sessions, but Daytona can read
-everything in them. Confidential bots also run here, one sandbox each, with a private model
-(`NEAR_AI_API_KEY`); only the model is private. The cloud slot is optional: leave
-`HUSH_COMPUTER_CLOUD` unset (or `none`) to run without it, and without Confidential bots.
+Operator runbook for serving bots' computers from [Daytona](https://www.daytona.io)
+sandboxes. They start fast and keep their files between sessions, but Daytona can read
+everything in them; only the model (`NEAR_AI_API_KEY`) is private. Computers are optional:
+leave `HUSH_COMPUTER_CLOUD` unset (or `none`) and no bot has one.
 
 hush calls Daytona's REST API directly. It does not load the Daytona SDK, which opens a
 WebSocket on startup and can trace all of the host's HTTP traffic.
@@ -48,24 +47,24 @@ WebSocket on startup and can trace all of the host's HTTP traffic.
 
 ## What to expect
 
-- One sandbox per owner, shared by all of their cloud bots. The bots share its home, shell
-  credentials, and browser sign-ins; each drives a screen of its own. The sandbox is named
-  `hush-computer-<machine id>` and labeled with that id, which is opaque and does not reveal
-  the owner. Previews are private: every request needs the sandbox's preview token as well
-  as the machine's control token.
-- Each Confidential bot gets a sandbox of its own, named `hush-computer-<bot id>` and shared
-  with no other bot. It stops, starts, and keeps its files like any other.
-- Stopping a cloud computer stops its sandbox, for every bot on it. The files in its home
+- One sandbox per owner, shared by all of their bots (task sessions and the workspace
+  assistant included). They share its home, shell credentials, and browser sign-ins; each
+  drives a screen of its own. The sandbox is named `hush-computer-<machine id>` and labeled
+  with that id (an `m…` id), which is opaque and does not reveal the owner. Previews are
+  private: every request needs the sandbox's preview token as well as the machine's
+  control token.
+- Stopping a computer stops its sandbox, for every bot on it. The files in its home
   survive, but every process ends, including the desktops and the browser sessions; the
   next boot starts fresh ones. A sandbox also stops after 30 idle minutes. Watching any of
   its screens counts as activity; hush's status checks do not.
 - A stopped sandbox's disk is billed until Daytona archives it, 7 days after it stopped. An
   archived sandbox costs nothing but takes longer to start.
 - Deleting a sandbox (for example from the dashboard) destroys its files for good.
-- Sandboxes from before bots shared a machine were made one per cloud bot, under the same
-  `hush-computer-<bot id>` name a Confidential bot's sandbox gets. A bot never changes type,
-  so hush never picks them up again; they are left as they were, files included, and never
-  deleted. Delete them from the dashboard once nothing in them is needed.
+- Sandboxes named `hush-computer-<bot id>`, rather than after an `m…` machine id, are from
+  before every bot shared its owner's machine: one per bot from before bots shared a
+  machine, or a Confidential bot's own. hush no longer uses them and never deletes them;
+  they are left as they were, files included, and their bots now start on the shared
+  machine without them. Delete them from the dashboard once nothing in them is needed.
 - Each sandbox keeps the control token it was created with. After rotating
   `DAYTONA_CONTROL_SECRET`, delete the existing sandboxes so hush creates them again.
 - Tier 1 and Tier 2 organizations can reach only essential services (package registries,
@@ -74,6 +73,6 @@ WebSocket on startup and can trace all of the host's HTTP traffic.
   machine uses 4 CPUs and 8 GiB of memory of that while started, and 10 GiB of disk until it
   is archived.
 - Daytona stores each sandbox's env, including the machine's control token, and can read
-  every sandbox's contents, a Confidential bot's included: files, memory, and the screens. A
-  sandbox's preview token is sandbox-wide: it also opens Daytona's toolbox, which can run
-  commands. hush never logs either token.
+  every sandbox's contents: files, memory, and the screens. A sandbox's preview token is
+  sandbox-wide: it also opens Daytona's toolbox, which can run commands. hush never logs
+  either token.

@@ -429,7 +429,7 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
 
       /**
        * Pauses the sandbox, and with it every screen on the machine. Unlike
-       * the Docker computer (processes end, the home survives), a paused
+       * a Daytona stop (processes end, the home survives), a paused
        * cloud computer keeps its memory and disk frozen, unbilled for
        * compute, and the next ensureRunning resumes it in about a second with
        * every window and process as it was.

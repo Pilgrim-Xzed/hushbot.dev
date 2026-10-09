@@ -5,10 +5,8 @@
 @import "./setup-chrome.css";
 @import "./invite.css";
 @import "./auth.css";
-@import "./bot-setup.css";
 @import "./quick-setup.css";
 @import "./choice.css";
-@import "./computer-picker.css";
 @import "./composer.css";
 @import "./chat.css";
 @import "./chat-activity.css";

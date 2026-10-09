@@ -1,7 +1,7 @@
 import type { PlanId, PlanTerm, Subscription } from "@hush/contracts";
 import { PLAN_CURRENCY, PLANS, termPrice } from "@hush/contracts";
 import { createUniqueId, For, mergeProps, Show } from "solid-js";
-import { botsLine, computersLine } from "./lib/subscription";
+import { botsLine } from "./lib/subscription";
 
 export type PlanPickerProps = {
   value: PlanId;
@@ -106,7 +106,6 @@ export function PlanPicker(rawProps: PlanPickerProps) {
                         </span>
                         <span class="plan-includes" id={`${id}-${plan.id}-includes`}>
                           <span>{botsLine(plan)}</span>
-                          <span>{computersLine(plan)}</span>
                         </span>
                       </span>
                       <span class="plan-price" id={`${id}-${plan.id}-price`}>

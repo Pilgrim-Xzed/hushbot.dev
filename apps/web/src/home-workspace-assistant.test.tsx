@@ -8,7 +8,7 @@ import { createTestStream } from "./test-stream";
 import { ENTITLED_ME, HOME_PROPS } from "./test-support";
 
 const rpc = vi.hoisted(() => ({
-  bots: { list: vi.fn(), workspaceAssistant: vi.fn() },
+  bots: { list: vi.fn(), workspaceAssistant: vi.fn(), create: vi.fn() },
   chat: { get: vi.fn(), previews: vi.fn(), send: vi.fn() },
   events: { subscribe: vi.fn() },
   computer: { status: vi.fn(), start: vi.fn(), allowLocal: vi.fn() },
@@ -23,7 +23,6 @@ const BOT: Bot = {
   name: "Notebook",
   description: "Keeps sample notes.",
   character: "lens",
-  computerType: "container",
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 const OTHER: Bot = { ...BOT, id: "test-scout", name: "Scout", character: "scout" };
@@ -49,9 +48,8 @@ beforeEach(() => {
   rpc.computer.status.mockResolvedValue({ status: { state: "unavailable" }, control: BOT_CONTROL });
   rpc.system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "offline/test-model",
-    computers: { confidential: "none", cloud: "none", container: "none", host: "none" },
+    computers: { cloud: "none", host: "none" },
   });
   rpc.schedules.list.mockResolvedValue({ schedules: [] });
   rpc.skills.list.mockResolvedValue({ skills: [] });
@@ -118,6 +116,20 @@ test("the permanent assistant provisions on demand and sends through its real sa
   fireEvent.click(assistantEntry());
   await screen.findByRole("textbox", { name: "Message Hush" });
   expect(rpc.bots.workspaceAssistant).toHaveBeenCalledOnce();
+});
+
+test("Hush opens on the first click from a new bot's chat, and keeps its name", async () => {
+  await openHome();
+  fireEvent.click(screen.getByRole("button", { name: "New bot" }));
+  expect(screen.getByRole("textbox", { name: "Bot name" })).toBeTruthy();
+  fireEvent.click(assistantEntry());
+
+  await screen.findByRole("textbox", { name: "Message Hush" });
+  expect(screen.queryByRole("textbox", { name: "Bot name" })).toBeNull();
+  expect(rpc.bots.workspaceAssistant).toHaveBeenCalledOnce();
+  expect(rpc.bots.create).not.toHaveBeenCalled();
+  const heading = screen.getByRole("heading", { name: "Hush" });
+  expect(within(heading).queryByRole("button")).toBeNull();
 });
 
 test("a loaded assistant is reused and its draft stays separate from companion drafts", async () => {
@@ -319,9 +331,8 @@ test("skipped setup cannot grant local-machine access from chat options", async 
   rpc.bots.list.mockResolvedValue({ bots: [ASSISTANT] });
   rpc.system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "offline/test-model",
-    computers: { confidential: "none", cloud: "none", container: "none", host: "macos" },
+    computers: { cloud: "none", host: "macos" },
   });
   render(() => (
     <Home

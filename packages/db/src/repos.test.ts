@@ -55,7 +55,6 @@ interface BotRow {
   name: string;
   description: string;
   character: Bot["character"];
-  computerType: "confidential" | "cloud" | "container";
   parentBotId: string | null;
   task: string | null;
   nextMessageSeq: number;
@@ -768,7 +767,6 @@ function createBot(overrides: Partial<Bot> = {}): Bot {
     name: "Scout",
     description: "",
     character: "scout",
-    computerType: "confidential",
     createdAt: CREATED_AT,
     ...overrides,
   };
@@ -995,12 +993,9 @@ describe("createPrismaRepos", () => {
   });
 
   it("round-trips bot settings and scopes listings to the owner", async () => {
-    const { prisma, bots } = createStubPrisma();
+    const { prisma } = createStubPrisma();
     const repos = createPrismaRepos(prisma);
-    const bot = createBot({
-      description: "Find useful references.",
-      computerType: "container",
-    });
+    const bot = createBot({ description: "Find useful references." });
     const other = createBot({
       id: "bot-2",
       userId: "user-2",
@@ -1009,23 +1004,11 @@ describe("createPrismaRepos", () => {
     });
     await repos.bots.create(bot);
     await repos.bots.create(other);
-    expect(bots[0]?.computerType).toBe("container");
-    expect(bots[1]?.computerType).toBe("confidential");
     expect(await repos.bots.listByUserId("user-1")).toEqual([bot]);
     expect(await repos.bots.listByUserId("user-2")).toEqual([other]);
     expect(await repos.bots.listAll()).toEqual([bot, other]);
     expect(await repos.bots.findById("bot-1")).toEqual(bot);
     expect(await repos.bots.findById("bot-3")).toBeNull();
-  });
-
-  it("round-trips a cloud computer type", async () => {
-    const { prisma, bots } = createStubPrisma();
-    const repos = createPrismaRepos(prisma);
-    const bot = createBot({ computerType: "cloud" });
-    await repos.bots.create(bot);
-    expect(bots[0]?.computerType).toBe("cloud");
-    expect(await repos.bots.findById("bot-1")).toEqual(bot);
-    expect(await repos.bots.listByUserId("user-1")).toEqual([bot]);
   });
 
   it("round-trips task sessions without adding session fields to root bots", async () => {

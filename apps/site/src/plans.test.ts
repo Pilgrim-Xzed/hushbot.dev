@@ -3,7 +3,8 @@ import { expect, test } from "vitest";
 import {
   billLines,
   billReceiptHtml,
-  everyPlanComputersLine,
+  COMPUTER_LINE,
+  everyPlanComputersHtml,
   planCardsHtml,
   planPickerHtml,
   plansNoteHtml,
@@ -24,26 +25,25 @@ test("the site renders the catalog's announced monthly prices", () => {
   expect(html).not.toContain("Price not announced yet");
 });
 
-test("each card names its computers and locks the ones a higher plan includes", () => {
-  expect(cardHtml("restricted")).toContain("Cloud and local computers");
-  expect(cardHtml("restricted")).toContain("Confidential included with Classified");
-  for (const id of ["classified", "top_secret"]) {
-    expect(cardHtml(id)).toContain("Cloud, local and confidential computers");
-    expect(cardHtml(id)).not.toContain("i-lock");
+test("every plan includes the same confidential computer and nothing is locked", () => {
+  for (const plan of PLANS) {
+    expect(cardHtml(plan.id)).toContain(COMPUTER_LINE);
+    expect(cardHtml(plan.id)).not.toContain("i-lock");
   }
-  expect(everyPlanComputersLine()).toBe("Cloud and local computers");
+  expect(COMPUTER_LINE).toBe("Confidential AI and cloud computer");
+  expect(everyPlanComputersHtml()).toContain(COMPUTER_LINE);
 });
 
-test("the crew shows up to four bots, blindfolded only on confidential plans", () => {
+test("the crew shows up to four bots, every one blindfolded", () => {
   const restricted = cardHtml("restricted");
-  expect(restricted.match(/-open\.png/g)).toHaveLength(1);
+  expect(restricted.match(/-confidential\.png/g)).toHaveLength(1);
   expect(restricted).not.toContain("crew-more");
   const classified = cardHtml("classified");
   expect(classified.match(/-confidential\.png/g)).toHaveLength(4);
   expect(classified).toContain(">+1</span>");
   expect(cardHtml("top_secret")).toContain(">+16</span>");
   expect(plansNoteHtml()).toBe(
-    '<p class="plans-note">Every plan keeps quiet. Two come blindfolded.</p>',
+    '<p class="plans-note">Every plan keeps quiet. All come blindfolded.</p>',
   );
 });
 
