@@ -5,7 +5,7 @@
 # runs is exactly what was built even though tags can move.
 # Usage: build-push.sh <api|site> [tag]
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-need gcloud docker git
+need gcloud docker git curl
 load_config
 
 name="${1:-}"
@@ -18,6 +18,21 @@ repo="$(config image_repository)"
 region="$(config region)"
 use_project "$(config project_id)"
 
+# The landing page bakes in where the app lives (its Download for Mac link
+# points at the app's /desktop/download/mac, which always serves the newest
+# release) and which version is published right now, read from the public
+# release store's channel file; empty before the first release, which keeps
+# the button "Coming soon". Both reach Vite as build args (infra/site/Dockerfile).
+RELEASES_LATEST="https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest/download"
+site_args=()
+if [ "$name" = site ]; then
+  app_origin="https://$(config render_values.APP_HOSTNAME)"
+  published="$(curl -fsSL --max-time 20 "$RELEASES_LATEST/latest-mac.yml" 2>/dev/null \
+    | sed -n 's/^version:[[:space:]]*["'"'"']\{0,1\}\([0-9][0-9.]*\)["'"'"']\{0,1\}[[:space:]]*$/\1/p' | head -n 1)"
+  site_args=(--build-arg "HUSH_APP_ORIGIN=$app_origin" --build-arg "HUSH_PUBLISHED_VERSION=$published")
+  echo "site: app origin $app_origin, published version ${published:-none}" >&2
+fi
+
 if [ -n "${2:-}" ]; then
   tag="$2"
 else
@@ -26,6 +41,8 @@ else
   if [ -n "$(git -C "$REPO_ROOT" status --porcelain)" ]; then
     tag="${tag}-dirty-$(date -u +%Y%m%d%H%M%S)"
   fi
+  # A new release changes the page without a commit; its version is part of the tag.
+  if [ "$name" = site ] && [ -n "${published:-}" ]; then tag="${tag}-v${published}"; fi
 fi
 
 if [ "$name" = api ] && [ ! -d "$REPO_ROOT/packages/db/prisma/migrations" ]; then
@@ -44,6 +61,7 @@ else
     --platform linux/amd64 \
     --file "$REPO_ROOT/infra/$name/Dockerfile" \
     --tag "$image" \
+    ${site_args[@]+"${site_args[@]}"} \
     --push \
     "$REPO_ROOT" >&2
 fi

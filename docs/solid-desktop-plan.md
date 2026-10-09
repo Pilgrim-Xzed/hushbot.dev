@@ -417,6 +417,12 @@ install on the Offline screen. Copy stays minimal; the version only in a tooltip
   changes and every release is downloadable the moment its channel file is published; `GET
   /desktop/download/latest.json` → `{version, releaseDate, mac}` with `Access-Control-Allow-Origin:
   *` for the page to show the version. The site links to `https://<app host>/desktop/download/mac`.
+  Before the first release the link answers a plain "No release yet." page (503), never an error
+  object. The landing page bakes the link and the version in at build time (`HUSH_APP_ORIGIN`,
+  `HUSH_PUBLISHED_VERSION` build args from `infra/gcp/scripts/build-push.sh`, which reads the
+  release store's channel file; the published version is part of the site image tag), and
+  `release.yml` redeploys the page from `dev` once a release is public, so the page never fetches
+  anything at runtime and still shows "Coming soon" until something is out.
 
 ## 6. Verification
 

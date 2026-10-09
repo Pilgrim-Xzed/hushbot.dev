@@ -50,6 +50,21 @@ function reply(status: number, error: string): Response {
   return Response.json({ error }, { status, headers: { "x-content-type-options": "nosniff" } });
 }
 
+/** One sentence on a plain page, for a browser that followed the download link. */
+function unavailable(status: number, text: string): Response {
+  const html = `<!doctype html><meta charset="utf-8"><title>Hush</title><p>${text}</p>`;
+  return new Response(html, {
+    status,
+    headers: {
+      "cache-control": "no-store",
+      "content-security-policy": "default-src 'none'",
+      "content-type": "text/html; charset=utf-8",
+      "retry-after": "600",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
 /**
  * `/mac` streams the newest release's DMG under its versioned file name;
  * `/latest.json` tells a page which version that is. Both read the same
@@ -64,8 +79,9 @@ export function createDesktopDownloadApp(options: DesktopDownloadOptions): Hono 
   const relay = createUpstreamRelay(options);
   let cached: { release: LatestRelease; at: number } | null = null;
 
-  const latest = async (signal: AbortSignal): Promise<LatestRelease | null> => {
-    if (options.upstream === null) return null;
+  /** The newest release, "none" while nothing is published yet, null when the store cannot say. */
+  const latest = async (signal: AbortSignal): Promise<LatestRelease | "none" | null> => {
+    if (options.upstream === null) return "none";
     if (cached && now() - cached.at < LATEST_TTL_MS) return cached.release;
     const base = options.upstream.endsWith("/") ? options.upstream : `${options.upstream}/`;
     let text: string;
@@ -77,21 +93,23 @@ export function createDesktopDownloadApp(options: DesktopDownloadOptions): Hono 
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
-        return null;
+        return response.status === 404 ? "none" : null;
       }
       text = await response.text();
     } catch {
       return null;
     }
     const release = parseLatestRelease(text);
-    if (release) cached = { release, at: now() };
+    if (!release) return null;
+    cached = { release, at: now() };
     return release;
   };
 
   app.on(["GET", "HEAD"], "/mac", async (c) => {
-    if (options.upstream === null) return reply(404, "not found");
     const release = await latest(c.req.raw.signal);
-    if (!release) return reply(502, "upstream");
+    // A person follows this link, so the answer is a page, not an error object.
+    if (release === "none") return unavailable(503, "No release yet.");
+    if (release === null) return unavailable(503, "Couldn’t reach the download. Try again later.");
     return relay(
       c.req.method as "GET" | "HEAD",
       macInstallerName(release.version),
@@ -101,9 +119,9 @@ export function createDesktopDownloadApp(options: DesktopDownloadOptions): Hono 
     );
   });
   app.get("/latest.json", async (c) => {
-    if (options.upstream === null) return reply(404, "not found");
     const release = await latest(c.req.raw.signal);
-    if (!release) return reply(502, "upstream");
+    if (release === "none") return reply(404, "no release");
+    if (release === null) return reply(502, "upstream");
     return Response.json(
       {
         version: release.version,

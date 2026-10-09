@@ -148,24 +148,34 @@ describe("desktop download", () => {
     expect(upstream.seen.filter((call) => call.url.endsWith("latest-mac.yml"))).toHaveLength(2);
   });
 
-  it("is a 404 without an upstream and a 502 when the store cannot say what is latest", async () => {
-    const off = mounted(createDesktopDownloadApp({ upstream: null }));
-    expect((await off.request(`${DESKTOP_DOWNLOAD_PREFIX}/mac`)).status).toBe(404);
-    expect((await off.request(`${DESKTOP_DOWNLOAD_PREFIX}/latest.json`)).status).toBe(404);
+  it("tells a person there is no release yet, and a page when the store is unreachable", async () => {
+    // Before the first release (no upstream, or no channel file there) the link is a plain page.
     const missing = store({ yml: null });
-    const app = mounted(
-      createDesktopDownloadApp({ upstream: UPSTREAM, fetchImpl: missing.fetchImpl }),
-    );
-    expect((await app.request(`${DESKTOP_DOWNLOAD_PREFIX}/mac`)).status).toBe(502);
-    expect((await app.request(`${DESKTOP_DOWNLOAD_PREFIX}/latest.json`)).status).toBe(502);
+    for (const app of [
+      mounted(createDesktopDownloadApp({ upstream: null })),
+      mounted(createDesktopDownloadApp({ upstream: UPSTREAM, fetchImpl: missing.fetchImpl })),
+    ]) {
+      const page = await app.request(`${DESKTOP_DOWNLOAD_PREFIX}/mac`);
+      expect(page.status).toBe(503);
+      expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(page.headers.get("cache-control")).toBe("no-store");
+      expect(page.headers.get("content-security-policy")).toBe("default-src 'none'");
+      expect(await page.text()).toContain("No release yet.");
+      const json = await app.request(`${DESKTOP_DOWNLOAD_PREFIX}/latest.json`);
+      expect(json.status).toBe(404);
+      expect(await json.json()).toEqual({ error: "no release" });
+    }
     const broken = store({ yml: "not: a channel file\n" });
     const parsed = mounted(
       createDesktopDownloadApp({ upstream: UPSTREAM, fetchImpl: broken.fetchImpl }),
     );
-    expect((await parsed.request(`${DESKTOP_DOWNLOAD_PREFIX}/mac`)).status).toBe(502);
+    const page = await parsed.request(`${DESKTOP_DOWNLOAD_PREFIX}/mac`);
+    expect(page.status).toBe(503);
+    expect(await page.text()).toContain("Try again later.");
+    expect((await parsed.request(`${DESKTOP_DOWNLOAD_PREFIX}/latest.json`)).status).toBe(502);
     // Nothing else lives under the prefix.
-    expect((await app.request(`${DESKTOP_DOWNLOAD_PREFIX}/windows`)).status).toBe(404);
-    expect((await app.request(`${DESKTOP_DOWNLOAD_PREFIX}/../rpc/auth/me`)).status).toBe(404);
+    expect((await parsed.request(`${DESKTOP_DOWNLOAD_PREFIX}/windows`)).status).toBe(404);
+    expect((await parsed.request(`${DESKTOP_DOWNLOAD_PREFIX}/../rpc/auth/me`)).status).toBe(404);
   });
 
   it("never forwards the caller's cookies or identifying headers to the store", async () => {
