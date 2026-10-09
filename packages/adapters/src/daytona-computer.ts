@@ -11,13 +11,15 @@ import type {
   ScreenRef,
 } from "@hush/core";
 import * as z from "zod";
-import type { ComputerControlClient } from "./computer-control-client.js";
+import type { ComputerControlClient, ComputerEgress } from "./computer-control-client.js";
 import {
   ACT_REQUEST_TIMEOUT_MS,
+  configureEgress,
   controlTokenFor,
   createComputerControlClient,
   DEFAULT_EXEC_TIMEOUT_MS,
   EXEC_REQUEST_SLACK_MS,
+  egressPasswordFor,
   ListFilesResponseSchema,
   LooseResponseSchema,
   MAX_FILE_RESPONSE_BYTES,
@@ -51,9 +53,10 @@ import {
  * machine included: only that bot's model is private.
  *
  * This module must never log: the API key, the control secret, the derived
- * control tokens, and the preview tokens are credentials (a preview token is
- * sandbox-wide and also opens Daytona's toolbox, which can exec); sandbox ids
- * appear in every preview URL; and error bodies may describe user activity.
+ * control tokens, the egress secret and passwords, and the preview tokens are
+ * credentials (a preview token is sandbox-wide and also opens Daytona's
+ * toolbox, which can exec); sandbox ids appear in every preview URL; and error
+ * bodies may describe user activity.
  */
 export interface DaytonaComputerProviderOptions {
   /** Daytona API key with write:sandboxes; sent only to apiUrl. */
@@ -66,6 +69,18 @@ export interface DaytonaComputerProviderOptions {
   apiUrl?: string;
   /** Region ("us" or "eu"); the snapshot must live there too. Default: the organization's. */
   target?: string;
+  /**
+   * IANA zone of the region sandboxes egress from, set as the desktop's TZ. Daytona keeps a
+   * sandbox's env from its creation, so only sandboxes created after a change see it. Default: UTC.
+   */
+  timezone?: string;
+  /**
+   * The static egress proxy every browser leaves through, never directly. Each
+   * sandbox gets its own login after every start; the secret never enters one.
+   * Sandboxes created with it keep their browsers offline without it, so
+   * turning it off means creating them again. Default: the sandbox's network.
+   */
+  egress?: ComputerEgress;
   /** Idle minutes before Daytona stops a sandbox; preview traffic counts as activity. Default 30. */
   autoStopMinutes?: number;
   /** Minutes a stopped sandbox waits before it is archived (unbilled, slower to start). Default 7 days. */
@@ -544,16 +559,28 @@ export function createDaytonaComputerProvider(
       ...(options.target ? { target: options.target } : {}),
     });
   const controlFetch = options.controlFetch ?? fetch;
+  const egress = options.egress;
+  // Read once by the control server, which hands it to every screen it starts.
+  // HUSH_EGRESS keeps its browsers offline until the egress login arrives.
+  const desktopEnv: Record<string, string> = {
+    ...(options.timezone ? { TZ: options.timezone } : {}),
+    ...(egress ? { HUSH_EGRESS: "1" } : {}),
+  };
   // Keyed by machine id: every screen handle on a machine shares its sandbox and boot.
   const sandboxes = new Map<string, PreviewHandle>();
   const boots = new Map<string, Promise<void>>();
+  // Keyed by machine id: the preview token (new on every start, so new for
+  // every control server) whose sandbox got, or is getting, this process's
+  // egress login. A boot always sends it; after an API restart or a start
+  // behind this process's back, the first request does.
+  const egressed = new Map<string, { previewToken: string; sent: Promise<void> }>();
   // Every sandbox id and preview token seen, so failures are redacted even
   // after the cache entry that held them was dropped.
   const learned = new Set<string>();
 
-  function redact(text: string, token: string): string {
+  function redact(text: string, machineSecrets: readonly string[]): string {
     let safe = text;
-    for (const secret of [options.apiKey, options.controlSecret, token, ...learned]) {
+    for (const secret of [options.apiKey, options.controlSecret, ...machineSecrets, ...learned]) {
       if (secret) safe = safe.split(secret).join("[redacted]");
     }
     return safe.slice(0, 500);
@@ -563,6 +590,11 @@ export function createDaytonaComputerProvider(
     const name = sandboxNameFor(machineId);
     checkScreenId(screenId);
     const token = controlTokenFor(options.controlSecret, machineId);
+    // Credentials like the token: the egress secret and this machine's password.
+    const egressSecrets = egress
+      ? [egress.secret, egressPasswordFor(egress.secret, machineId)]
+      : [];
+    const machineSecrets = [token, ...egressSecrets];
 
     /** Runs a control-plane call, redacting every credential from its failure. */
     async function vendor<T>(call: () => Promise<T>): Promise<T> {
@@ -570,7 +602,7 @@ export function createDaytonaComputerProvider(
         return await call();
       } catch (error) {
         const message = error instanceof Error ? error.message : "Daytona request failed.";
-        throw new Error(redact(message, token));
+        throw new Error(redact(message, machineSecrets));
       }
     }
 
@@ -605,13 +637,37 @@ export function createDaytonaComputerProvider(
 
     /** Resolves the control endpoint; a computer that is not started is off, never started here. */
     async function resolveSandbox(): Promise<PreviewHandle> {
-      const cached = sandboxes.get(machineId);
-      if (cached) return cached;
+      const handle = sandboxes.get(machineId) ?? (await findStarted());
+      await sendEgress(handle, false);
+      return handle;
+    }
+
+    async function findStarted(): Promise<PreviewHandle> {
       const row = await findSandbox();
       if (row?.state !== "started") {
         throw new Error("The computer is off. Boot it before sending commands.");
       }
       return previewFor(row.sandboxId);
+    }
+
+    /**
+     * Sends the machine's egress login to the sandbox's control server, once
+     * per preview token unless `always` (a boot). Concurrent callers share one
+     * attempt; a failed one is retried by the next caller, so nothing reaches
+     * a browser before its egress is set.
+     */
+    function sendEgress(handle: PreviewHandle, always: boolean): Promise<void> {
+      if (!egress) return Promise.resolve();
+      const memo = egressed.get(machineId);
+      if (!always && memo?.previewToken === handle.previewToken) return memo.sent;
+      const sent: Promise<void> = configureEgress(clientFor(handle), egress, machineId).catch(
+        (error: unknown) => {
+          if (egressed.get(machineId)?.sent === sent) egressed.delete(machineId);
+          throw error;
+        },
+      );
+      egressed.set(machineId, { previewToken: handle.previewToken, sent });
+      return sent;
     }
 
     function clientFor(handle: PreviewHandle): ComputerControlClient {
@@ -647,7 +703,13 @@ export function createDaytonaComputerProvider(
         token,
         fetchImpl: previewFetch,
         screenId,
-        alsoRedact: [options.apiKey, options.controlSecret, handle.sandboxId, handle.previewToken],
+        alsoRedact: [
+          options.apiKey,
+          options.controlSecret,
+          ...egressSecrets,
+          handle.sandboxId,
+          handle.previewToken,
+        ],
         // A dead connection may mean the sandbox stopped or moved: re-derive
         // it from the Daytona API on the next request.
         onConnectionFailure: forget,
@@ -682,7 +744,7 @@ export function createDaytonaComputerProvider(
               snapshot: options.snapshot,
               labels: { hushMachineId: machineId },
               // The control token goes last so nothing can replace it.
-              envVars: { ...EXTRA_SANDBOX_ENV, HUSH_CONTROL_TOKEN: token },
+              envVars: { ...EXTRA_SANDBOX_ENV, ...desktopEnv, HUSH_CONTROL_TOKEN: token },
               autoStopMinutes,
               autoArchiveMinutes,
             }),
@@ -708,7 +770,7 @@ export function createDaytonaComputerProvider(
           // One recovery per boot: failing again after it is not recoverable.
           if (!row.recoverable || recovered) {
             throw new Error(
-              redact(`The cloud computer failed: ${row.errorReason ?? row.state}`, token),
+              redact(`The cloud computer failed: ${row.errorReason ?? row.state}`, machineSecrets),
             );
           }
           await vendor(() => sandboxApi.recover(row.sandboxId));
@@ -724,7 +786,11 @@ export function createDaytonaComputerProvider(
       }
     }
 
-    async function waitForHealthy(first: PreviewHandle, restartable: boolean): Promise<void> {
+    /** Resolves with the handle that answered, which a desktop restart replaces. */
+    async function waitForHealthy(
+      first: PreviewHandle,
+      restartable: boolean,
+    ): Promise<PreviewHandle> {
       const startedAt = Date.now();
       let deadline = startedAt + HEALTH_TIMEOUT_MS;
       let handle = first;
@@ -732,7 +798,7 @@ export function createDaytonaComputerProvider(
       for (;;) {
         if (await clientFor(handle).probeHealth()) {
           sandboxes.set(machineId, handle);
-          return;
+          return handle;
         }
         // A started sandbox whose desktop died gets exactly one fresh one:
         // stop and start re-run the entrypoint, and the start rotates the
@@ -743,6 +809,8 @@ export function createDaytonaComputerProvider(
           await vendor(() => sandboxApi.stop(handle.sandboxId));
           await vendor(() => sandboxApi.start(handle.sandboxId));
           handle = await rememberPreview(handle.sandboxId);
+          // A request racing the grace may have logged in the old server.
+          egressed.delete(machineId);
           deadline = Date.now() + HEALTH_TIMEOUT_MS;
           continue;
         }
@@ -757,12 +825,17 @@ export function createDaytonaComputerProvider(
 
     async function bootOnce(): Promise<void> {
       sandboxes.delete(machineId);
+      // A start need not rotate the preview token: until this boot's login
+      // lands, a racing request must send its own rather than trust the old server's.
+      egressed.delete(machineId);
       const { sandboxId, restartable } = await settleStarted();
       const handle = await rememberPreview(sandboxId);
       // Best effort: in case preview traffic does not count as activity, a
       // boot still resets the auto-stop timer.
       await vendor(() => sandboxApi.touch(sandboxId)).catch(() => {});
-      await waitForHealthy(handle, restartable);
+      // Sent on every boot: a start or a desktop restart replaces the control
+      // server, which holds the login in memory only.
+      await sendEgress(await waitForHealthy(handle, restartable), true);
     }
 
     return {

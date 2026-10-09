@@ -1,0 +1,44 @@
+# Applies to builds that use infra/egress/Dockerfile. The context is the
+# repository root; the proxy needs only its own sources, every workspace
+# manifest (for the frozen lockfile) and the API image's entrypoint.
+**/node_modules
+**/dist
+**/.turbo
+**/coverage
+**/*.tsbuildinfo
+**/*.log
+**/.DS_Store
+**/__pycache__
+**/*.test.ts
+.git
+.claude
+.env
+.env.*
+data
+design
+docs
+infra/compose
+infra/computer
+infra/computer-host
+infra/daytona
+infra/e2b
+infra/gcp
+infra/site
+apps/api/src
+apps/desktop/assets
+apps/desktop/scripts
+apps/desktop/signing
+apps/desktop/src
+apps/site/src
+apps/site/*.html
+apps/web/public
+apps/web/src
+apps/worker/src
+packages/adapters/src
+packages/adapters/scripts
+packages/contracts/src
+packages/core/src
+packages/db/src
+packages/db/prisma
+gha-creds-*.json
+gha-kubeconfig-*

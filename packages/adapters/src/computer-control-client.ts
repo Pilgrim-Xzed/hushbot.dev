@@ -27,6 +27,27 @@ export function controlTokenFor(controlSecret: string, machineId: string): strin
   return createHmac("sha256", controlSecret).update(machineId).digest("hex");
 }
 
+/**
+ * A machine's password at the egress proxy (apps/egress), whose username is
+ * the machine id: hex HMAC-SHA256 under the deployment's egress secret. The
+ * proxy recomputes it, so the secret never enters a sandbox and rotating it
+ * revokes every machine's login.
+ */
+export function egressPasswordFor(egressSecret: string, machineId: string): string {
+  return createHmac("sha256", egressSecret).update(`hush-egress-v1:${machineId}`).digest("hex");
+}
+
+/** The egress proxy every browser on a cloud machine reaches the internet through. */
+export interface ComputerEgress {
+  /** The proxy's IPv4 literal or DNS name. */
+  host: string;
+  port: number;
+  /** SHA-256 of the proxy certificate's DER, 64 lowercase hex characters; the machines pin it. */
+  fingerprint: string;
+  /** Per-deployment secret each machine's password derives from; never sent anywhere. */
+  secret: string;
+}
+
 /** The control server's rule for a screen id (infra/computer/control.py); bot ids are UUIDs. */
 export const SCREEN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
@@ -107,6 +128,46 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** A control server's non-2xx answer; the status lets callers tell a missing route apart. */
+class ComputerControlStatusError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/**
+ * Hands a machine's control server its egress login, so its browsers leave
+ * through the proxy and never directly. A 404 is a control server from before
+ * egress (an image mid-rollout), whose browsers keep the sandbox's network;
+ * any other failure throws, so the caller fails the boot closed.
+ */
+export async function configureEgress(
+  client: ComputerControlClient,
+  egress: ComputerEgress,
+  machineId: string,
+): Promise<void> {
+  try {
+    await client.request(
+      LooseResponseSchema,
+      "/v1/egress",
+      {
+        host: egress.host,
+        port: egress.port,
+        fingerprint: egress.fingerprint,
+        username: machineId,
+        password: egressPasswordFor(egress.secret, machineId),
+      },
+      { timeoutMs: REQUEST_TIMEOUT_MS, maxBytes: MAX_RESPONSE_BYTES },
+    );
+  } catch (error) {
+    if (error instanceof ComputerControlStatusError && error.status === 404) return;
+    throw error;
+  }
+}
+
 /** Reads a response body up to maxBytes, failing instead of buffering more. */
 export async function readBounded(response: Response, maxBytes: number): Promise<string> {
   return Buffer.from(await readBoundedBytes(response, maxBytes)).toString("utf8");
@@ -182,8 +243,9 @@ export function createComputerControlClient(
       }
       const text = await readBounded(response, limits.maxBytes);
       if (!response.ok) {
-        throw new Error(
+        throw new ComputerControlStatusError(
           `Computer control ${pathname} failed (${response.status}): ${redact(text)}`,
+          response.status,
         );
       }
       let payload: unknown;

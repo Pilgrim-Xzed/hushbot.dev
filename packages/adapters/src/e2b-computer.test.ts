@@ -6,6 +6,7 @@ import type { Computer, ComputerAction, ComputerProvider, ScreenRef } from "@hus
 import { botScreen } from "@hush/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { describeComputerConformance } from "./computer-conformance.test.js";
+import type { ComputerEgress } from "./computer-control-client.js";
 import type { E2bSandboxApi, E2bSandboxHandle } from "./e2b-computer.js";
 import { createE2bComputerProvider } from "./e2b-computer.js";
 import type { FakeComputerInspection } from "./fake-computer.js";
@@ -17,9 +18,33 @@ const TEMPLATE = "hush-computer";
 const DOMAIN = "e2b.test";
 const START_COMMAND = "/opt/hush/start.sh";
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
+const EGRESS: ComputerEgress = {
+  host: "203.0.113.10",
+  port: 443,
+  fingerprint: "0123456789abcdef".repeat(4),
+  secret: "test-egress-secret",
+};
+// The egress proxy's test vector: the password of "machine-1" under EGRESS.secret.
+const MACHINE_1_EGRESS_PASSWORD =
+  "bbde7fe8acb9b2f98ced9a745db7c32c8eb2c96ffffa173696e02a74fa75068a";
 
 function expectedToken(machineId: string): string {
   return createHmac("sha256", CONTROL_SECRET).update(machineId).digest("hex");
+}
+
+function expectedEgressPassword(machineId: string, secret = EGRESS.secret): string {
+  return createHmac("sha256", secret).update(`hush-egress-v1:${machineId}`).digest("hex");
+}
+
+/** The login a machine's control server should get from the egress settings. */
+function egressLogin(machineId: string, egress: ComputerEgress = EGRESS) {
+  return {
+    host: egress.host,
+    port: egress.port,
+    fingerprint: egress.fingerprint,
+    username: machineId,
+    password: expectedEgressPassword(machineId, egress.secret),
+  };
 }
 
 /** A bot's screen on a machine; the lifecycle tests do not care which. */
@@ -148,6 +173,8 @@ interface FakeSandbox {
   booted: boolean;
   /** HUSH_CONTROL_TOKEN the running control server checks. */
   controlToken?: string;
+  /** The egress login the running control server holds in memory. */
+  egress?: unknown;
   /** Forces every control request to fail with this response. */
   failure?: { status: number; body: string };
 }
@@ -160,9 +187,16 @@ function createFakeE2b() {
   const connects: Array<{ sandboxId: string; timeoutMs: number }> = [];
   const starts: Array<{ sandboxId: string; cmd: string; envs: Record<string, string> }> = [];
   const pauses: string[] = [];
+  const egressPosts: Array<{ sandboxId: string; body: unknown }> = [];
   const computers = createFakeComputerProvider();
   const counters = { lists: 0 };
-  const control: { failure?: Error } = {};
+  const control: {
+    failure?: Error;
+    /** How every control server answers POST /v1/egress, instead of taking the login. */
+    egressReply?: { status: number; body: string };
+    /** Runs as soon as a desktop's new control server is up, before the start returns. */
+    onStart?: () => void;
+  } = {};
   let nextId = 1;
 
   function seed(input: Partial<FakeSandbox> & { metadata: Record<string, string> }): FakeSandbox {
@@ -194,6 +228,8 @@ function createFakeE2b() {
         if (cmd === START_COMMAND) {
           sandbox.booted = true;
           sandbox.controlToken = envs.HUSH_CONTROL_TOKEN;
+          delete sandbox.egress;
+          control.onStart?.();
         }
       },
       async pause() {
@@ -238,6 +274,7 @@ function createFakeE2b() {
     connects,
     starts,
     pauses,
+    egressPosts,
     computers,
     counters,
     control,
@@ -313,6 +350,18 @@ async function startControlStub(fake: FakeE2b) {
       path?: string;
       content?: string;
     };
+    if (req.method === "POST" && pathname === "/v1/egress") {
+      fake.egressPosts.push({ sandboxId: sandbox.sandboxId, body });
+      const reply = fake.control.egressReply;
+      if (reply) {
+        res.writeHead(reply.status, { "content-type": "application/json" });
+        res.end(reply.body);
+        return;
+      }
+      sandbox.egress = body;
+      respondJson(res, 200, { ok: true });
+      return;
+    }
     // A booted sandbox has its desktop up; files live per sandbox, shared by
     // its screens.
     const computer = fake.computers.computer({
@@ -390,6 +439,7 @@ async function startControlStub(fake: FakeE2b) {
   });
   const port = await listen(server);
   const seen: SeenRequest[] = [];
+  const hooks: { onRequest?: (pathname: string) => void } = {};
   // Rewrites https://7070-<id>.e2b.test to the stub, recording what the
   // adapter sent; a paused or missing sandbox fails like a dead connection.
   const controlFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -406,6 +456,7 @@ async function startControlStub(fake: FakeE2b) {
       traffic: headers.get("e2b-traffic-access-token"),
       screen: screenOf(url, body),
     });
+    hooks.onRequest?.(url.pathname);
     const sandbox = sandboxId ? fake.find(sandboxId) : undefined;
     if (url.protocol !== "https:" || sandbox?.state !== "running") {
       throw new TypeError("fetch failed");
@@ -413,27 +464,42 @@ async function startControlStub(fake: FakeE2b) {
     headers.set("x-fake-sandbox", sandbox.sandboxId);
     return fetch(`http://127.0.0.1:${port}${url.pathname}${url.search}`, { ...init, headers });
   }) as typeof fetch;
-  return { controlFetch, seen, close: () => closeServer(server) };
+  return { controlFetch, seen, hooks, close: () => closeServer(server) };
 }
 
 interface E2bHarness {
   provider: ComputerProvider;
   fake: FakeE2b;
   seen: SeenRequest[];
+  hooks: { onRequest?: (pathname: string) => void };
+  /** A fresh provider over the same sandboxes, as after an API restart. */
+  restart(options?: { egress?: ComputerEgress }): ComputerProvider;
   cleanup(): Promise<void>;
 }
 
-async function startHarness(): Promise<E2bHarness> {
+async function startHarness(
+  options: { timezone?: string; egress?: ComputerEgress } = {},
+): Promise<E2bHarness> {
   const fake = createFakeE2b();
   const stub = await startControlStub(fake);
-  const provider = createE2bComputerProvider({
-    apiKey: API_KEY,
-    template: TEMPLATE,
-    controlSecret: CONTROL_SECRET,
-    sandboxApi: fake.api,
-    controlFetch: stub.controlFetch,
-  });
-  return { provider, fake, seen: stub.seen, cleanup: stub.close };
+  const providerWith = (egress: ComputerEgress | undefined) =>
+    createE2bComputerProvider({
+      apiKey: API_KEY,
+      template: TEMPLATE,
+      controlSecret: CONTROL_SECRET,
+      sandboxApi: fake.api,
+      controlFetch: stub.controlFetch,
+      ...(options.timezone ? { timezone: options.timezone } : {}),
+      ...(egress ? { egress } : {}),
+    });
+  return {
+    provider: providerWith(options.egress),
+    fake,
+    seen: stub.seen,
+    hooks: stub.hooks,
+    restart: (restarted = options) => providerWith(restarted.egress),
+    cleanup: stub.close,
+  };
 }
 
 /** Opens a live view, reads its first chunk, and lets go of it. */
@@ -484,6 +550,19 @@ describeComputerConformance(
   },
   { machines: "own" },
 );
+
+describeComputerConformance("e2b computer (stubbed, egress)", async () => {
+  const harness = await startHarness({ egress: EGRESS });
+  return {
+    provider: harness.provider,
+    machineId: "m-e2b-egress",
+    screenId: "bot-one",
+    otherScreenId: "bot-two",
+    otherMachineId: "m-e2b-egress-elsewhere",
+    screens: (machineId) => screensOf(harness.fake, machineId),
+    cleanup: harness.cleanup,
+  };
+});
 
 describe("e2b computer provider", () => {
   it("forwards incremental frame requests through the authenticated control channel", async () => {
@@ -558,6 +637,23 @@ describe("e2b computer provider", () => {
       expect(await computer.status()).toBe("starting");
       harness.fake.control.failure = new Error("E2B list failed: 500");
       expect(await computer.status()).toBe("error");
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("starts the desktop on its region's clock", async () => {
+    const harness = await startHarness({ timezone: "America/Los_Angeles" });
+    try {
+      const machineId = "m-clock";
+      await harness.provider.computer(screenOn(machineId)).ensureRunning();
+      expect(harness.fake.starts).toEqual([
+        {
+          sandboxId: "sbx-1",
+          cmd: START_COMMAND,
+          envs: { TZ: "America/Los_Angeles", HUSH_CONTROL_TOKEN: expectedToken(machineId) },
+        },
+      ]);
     } finally {
       await harness.cleanup();
     }
@@ -850,6 +946,270 @@ describe("e2b computer provider", () => {
       for (const pending of [computer.ensureRunning(), computer.stop()]) {
         const error = await rejection(pending);
         expect(error?.message).toContain("denied [redacted]");
+        for (const secret of secrets) expect(error?.message).not.toContain(secret);
+      }
+    } finally {
+      await harness.cleanup();
+    }
+  });
+});
+
+describe("e2b computer egress", () => {
+  /** The control routes the sandbox saw, in order. */
+  function routes(harness: E2bHarness): string[] {
+    return harness.seen.map((request) => request.pathname);
+  }
+
+  it("boots with egress on and hands the healthy control server the machine's login", async () => {
+    const harness = await startHarness({ egress: EGRESS });
+    try {
+      const machineId = "machine-1";
+      const computer = harness.provider.computer(screenOn(machineId));
+      await computer.ensureRunning();
+      expect(harness.fake.starts).toEqual([
+        {
+          sandboxId: "sbx-1",
+          cmd: START_COMMAND,
+          envs: { HUSH_EGRESS: "1", HUSH_CONTROL_TOKEN: expectedToken(machineId) },
+        },
+      ]);
+      expect(harness.fake.egressPosts).toEqual([
+        {
+          sandboxId: "sbx-1",
+          body: {
+            host: EGRESS.host,
+            port: EGRESS.port,
+            fingerprint: EGRESS.fingerprint,
+            username: machineId,
+            password: MACHINE_1_EGRESS_PASSWORD,
+          },
+        },
+      ]);
+      expect(routes(harness)).toEqual(["/healthz", "/v1/egress"]);
+      const post = harness.seen.at(-1);
+      expect(post?.authorization).toBe(`Bearer ${expectedToken(machineId)}`);
+      expect(post?.traffic).toBe("traffic-sbx-1");
+      expect(post?.screen).toBeUndefined();
+      // The secret itself never enters the sandbox.
+      const sent = JSON.stringify([harness.fake.starts, harness.fake.egressPosts]);
+      expect(sent).not.toContain(EGRESS.secret);
+
+      // The boot already sent it; requests do not send it again.
+      await computer.exec("echo hi");
+      await computer.observe();
+      expect(harness.fake.egressPosts).toHaveLength(1);
+      expect(routes(harness).slice(2)).toEqual(["/v1/shell", "/v1/observe"]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("sends it again when a paused sandbox resumes, without a second desktop", async () => {
+    const harness = await startHarness({ egress: EGRESS });
+    try {
+      const machineId = "m-egress-resume";
+      const computer = harness.provider.computer(screenOn(machineId));
+      await computer.ensureRunning();
+      await computer.stop();
+      await computer.ensureRunning();
+      expect(harness.fake.starts).toHaveLength(1);
+      expect(harness.fake.connects).toEqual([
+        { sandboxId: "sbx-1", timeoutMs: DEFAULT_TIMEOUT_MS },
+      ]);
+      expect(harness.fake.egressPosts).toEqual([
+        { sandboxId: "sbx-1", body: egressLogin(machineId) },
+        { sandboxId: "sbx-1", body: egressLogin(machineId) },
+      ]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("sends it to a found sandbox's restarted desktop", async () => {
+    const harness = await startHarness({ egress: EGRESS });
+    const machineId = "m-egress-dead-desktop";
+    const sandbox = harness.fake.seed({
+      metadata: { hushMachineId: machineId },
+      state: "running",
+      booted: false,
+    });
+    // Each health probe takes three seconds of fake time, so the third one is
+    // past the restart grace period.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    harness.hooks.onRequest = (pathname) => {
+      if (pathname === "/healthz") vi.setSystemTime(Date.now() + 3_000);
+    };
+    try {
+      await harness.provider.computer(screenOn(machineId)).ensureRunning();
+    } finally {
+      vi.useRealTimers();
+      harness.hooks.onRequest = undefined;
+    }
+    try {
+      expect(harness.fake.starts).toEqual([
+        {
+          sandboxId: sandbox.sandboxId,
+          cmd: START_COMMAND,
+          envs: { HUSH_EGRESS: "1", HUSH_CONTROL_TOKEN: expectedToken(machineId) },
+        },
+      ]);
+      expect(routes(harness).at(-1)).toBe("/v1/egress");
+      expect(sandbox.egress).toEqual(egressLogin(machineId));
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("never lets a request racing a desktop restart reach it before its login", async () => {
+    const harness = await startHarness({ egress: EGRESS });
+    try {
+      const machineId = "m-egress-race";
+      const booter = harness.provider.computer(screenOn(machineId, "bot-a"));
+      const racer = harness.provider.computer(screenOn(machineId, "bot-b"));
+      await booter.ensureRunning();
+      // The desktop dies with its login; the sandbox and its id stay.
+      const sandbox = harness.fake.find("sbx-1");
+      if (!sandbox) throw new Error("missing sandbox");
+      sandbox.booted = false;
+      delete sandbox.egress;
+      // Whether the control server held the login when each act reached it.
+      const landed: boolean[] = [];
+      let racing: Promise<void> | undefined;
+      // Another screen acts the moment the new control server is up, before
+      // the boot's own login reaches it.
+      harness.fake.control.onStart = () => {
+        racing = racer.act([{ type: "move", x: 1, y: 2 }]);
+      };
+      // Each health probe takes three seconds of fake time, so the second one
+      // is past the restart grace period.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      harness.hooks.onRequest = (pathname) => {
+        if (pathname === "/healthz") vi.setSystemTime(Date.now() + 3_000);
+        if (pathname === "/v1/act") landed.push(sandbox.egress !== undefined);
+      };
+      try {
+        await booter.ensureRunning();
+        await racing;
+      } finally {
+        vi.useRealTimers();
+        harness.hooks.onRequest = undefined;
+      }
+      expect(harness.fake.starts).toHaveLength(2);
+      expect(landed).toEqual([true]);
+      expect(sandbox.egress).toEqual(egressLogin(machineId));
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("keeps booting a sandbox from before egress (404)", async () => {
+    const harness = await startHarness({ egress: EGRESS });
+    try {
+      harness.fake.control.egressReply = { status: 404, body: '{"error": "not found"}' };
+      const computer = harness.provider.computer(screenOn("m-egress-legacy"));
+      await computer.ensureRunning();
+      expect((await computer.exec("echo legacy")).stdout).toContain("echo legacy");
+      await computer.exec("echo again");
+      // Asked once per boot, not on every request.
+      expect(harness.fake.egressPosts).toHaveLength(1);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("fails the boot closed on any other failure, and every request until it is sent", async () => {
+    const harness = await startHarness({ egress: EGRESS });
+    try {
+      const machineId = "m-egress-fails";
+      const computer = harness.provider.computer(screenOn(machineId));
+      const secrets = [EGRESS.secret, expectedEgressPassword(machineId), expectedToken(machineId)];
+      harness.fake.control.egressReply = {
+        status: 500,
+        body: JSON.stringify({ error: `boom ${secrets.join(" ")}` }),
+      };
+      const error = await rejection(computer.ensureRunning());
+      expect(error?.message).toContain("Computer control /v1/egress failed (500)");
+      for (const secret of secrets) expect(error?.message).not.toContain(secret);
+
+      // Nothing reaches a screen while the login is missing.
+      await expect(computer.exec("echo leaked")).rejects.toThrow(
+        "Computer control /v1/egress failed (500)",
+      );
+      expect(screensOf(harness.fake, machineId).get("bot-1")?.execs ?? []).toEqual([]);
+
+      delete harness.fake.control.egressReply;
+      expect((await computer.exec("echo sent")).stdout).toContain("echo sent");
+      expect(routes(harness).slice(-2)).toEqual(["/v1/egress", "/v1/shell"]);
+      expect(harness.fake.find("sbx-1")?.egress).toEqual(egressLogin(machineId));
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("sends it once to a running sandbox after an API restart, with a rotated secret", async () => {
+    const harness = await startHarness({ egress: EGRESS });
+    try {
+      const machineId = "m-egress-restart";
+      await harness.provider.computer(screenOn(machineId)).ensureRunning();
+      const rotated = { ...EGRESS, secret: "rotated-egress-secret-for-tests-0001" };
+      const restarted = harness.restart({ egress: rotated }).computer(screenOn(machineId));
+      const before = harness.seen.length;
+      await restarted.exec("echo after restart");
+      await restarted.exec("echo again");
+      await readFirstChunk(restarted);
+      expect(harness.seen.slice(before).map((request) => request.pathname)).toEqual([
+        "/v1/egress",
+        "/v1/shell",
+        "/v1/shell",
+        "/v1/stream",
+      ]);
+      expect(harness.fake.egressPosts.map((post) => post.body)).toEqual([
+        egressLogin(machineId),
+        egressLogin(machineId, rotated),
+      ]);
+      expect(harness.fake.starts).toHaveLength(1);
+      expect(harness.fake.creates).toHaveLength(1);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("sends nothing and sets no flag without egress", async () => {
+    const harness = await startHarness();
+    try {
+      const computer = harness.provider.computer(screenOn("m-no-egress"));
+      await computer.ensureRunning();
+      await computer.exec("echo direct");
+      await computer.stop();
+      await computer.ensureRunning();
+      expect(routes(harness)).not.toContain("/v1/egress");
+      expect(harness.fake.egressPosts).toEqual([]);
+      for (const start of harness.fake.starts) expect(start.envs).not.toHaveProperty("HUSH_EGRESS");
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("redacts the egress secret and the machine's password from every error", async () => {
+    const harness = await startHarness({ egress: EGRESS });
+    try {
+      const machineId = "m-egress-redact";
+      const computer = harness.provider.computer(screenOn(machineId));
+      await computer.ensureRunning();
+      const secrets = [EGRESS.secret, expectedEgressPassword(machineId)];
+      const sandbox = harness.fake.find("sbx-1");
+      if (sandbox) sandbox.failure = { status: 500, body: `boom ${secrets.join(" ")}` };
+      const controlError = await rejection(computer.exec("ls"));
+      expect(controlError?.message).toContain("Computer control /v1/shell failed (500)");
+      if (sandbox) delete sandbox.failure;
+
+      harness.fake.control.failure = new Error(`denied ${secrets.join(" and ")}`);
+      const apiErrors = [
+        await rejection(computer.ensureRunning()),
+        await rejection(computer.stop()),
+      ];
+      for (const error of [controlError, ...apiErrors]) {
+        expect(error?.message).toContain("[redacted]");
         for (const secret of secrets) expect(error?.message).not.toContain(secret);
       }
     } finally {

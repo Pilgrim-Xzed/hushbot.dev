@@ -17,6 +17,7 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY apps/api/package.json apps/api/
 COPY apps/desktop/package.json apps/desktop/
+COPY apps/egress/package.json apps/egress/
 COPY apps/site/package.json apps/site/
 COPY apps/web/package.json apps/web/
 COPY apps/worker/package.json apps/worker/

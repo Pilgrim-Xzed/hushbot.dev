@@ -28,7 +28,22 @@ unset (or `none`) and no bot has one.
 3. **Point hush at it.** In the API environment set `HUSH_COMPUTER_CLOUD=e2b` plus
    `E2B_API_KEY` and `E2B_CONTROL_SECRET` (generate it with `openssl rand -hex 32`; each
    machine's control token is derived from it). `E2B_TEMPLATE` defaults to `hush-computer`.
-   `E2B_DOMAIN` is optional and only needed for a non-default E2B domain.
+   `E2B_DOMAIN` is optional and only needed for a non-default E2B domain. Set
+   `HUSH_COMPUTER_TIMEZONE` to the region's zone (`America/Los_Angeles` for the default
+   `us-west1`) so the browser's clock matches the address sites see; empty keeps UTC.
+
+## Static browser egress
+
+Optional. With `HUSH_EGRESS_ADDRESS`, `HUSH_EGRESS_FINGERPRINT`, and `HUSH_EGRESS_SECRET` set
+(see "Egress" in `infra/gcp/README.md`), every bot's browser reaches the internet through
+hush's egress proxy from one static address instead of E2B's shared, rotating ones; shell
+tools keep the sandbox's network. hush hands each sandbox its own proxy login after every
+boot, never the secret. A browser never falls back to a direct connection: while the proxy
+is unreachable, its pages do not load. Rebuild the template from an image with the egress
+client before turning it on; sandboxes from an older template keep browsing directly. Turning
+it off later reaches a sandbox only when its desktop restarts; a paused one resumes still
+going through the proxy, so keep the proxy up until then ("Turning it off" in
+`infra/gcp/README.md`).
 
 ## What to expect
 

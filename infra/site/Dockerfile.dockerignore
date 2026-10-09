@@ -30,6 +30,7 @@ apps/desktop/scripts
 !apps/desktop/scripts/changelog.d.mts
 apps/desktop/src
 !apps/desktop/src/whats-new.ts
+apps/egress/src
 apps/web/src
 !apps/web/src/tokens.css
 !apps/web/src/fonts.css

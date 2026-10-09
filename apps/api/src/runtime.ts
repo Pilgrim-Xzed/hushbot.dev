@@ -1,5 +1,7 @@
+import { isIPv4 } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { E2bComputerProviderOptions } from "@hush/adapters";
 import {
   createDaytonaComputerProvider,
   createE2bComputerProvider,
@@ -16,6 +18,17 @@ const DEFAULT_E2B_TEMPLATE = "hush-computer";
 const DEFAULT_DAYTONA_SNAPSHOT = "hush-computer";
 /** Daytona's own switches for OpenTelemetry tracing of all host HTTP traffic. */
 const DAYTONA_OTEL_VARS = ["DAYTONA_OTEL_ENABLED", "DAYTONA_EXPERIMENTAL_OTEL_ENABLED"] as const;
+/** "UTC", "Europe/London", "America/Argentina/Buenos_Aires", "Etc/GMT+5". */
+const IANA_ZONE = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+){0,2}$/;
+const EGRESS_VARS = [
+  "HUSH_EGRESS_ADDRESS",
+  "HUSH_EGRESS_FINGERPRINT",
+  "HUSH_EGRESS_SECRET",
+] as const;
+/** A DNS name: dot-separated labels of letters, digits and inner hyphens, 253 characters at most. */
+const DNS_NAME =
+  /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+const MIN_EGRESS_SECRET_LENGTH = 32;
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -87,20 +100,98 @@ export function resolveComputerProvider(env: NodeJS.ProcessEnv): ResolvedCompute
   );
 }
 
+/**
+ * The machines' clock, from HUSH_COMPUTER_TIMEZONE: the IANA zone of the region
+ * they reach the internet from (E2B's default us-west1 is America/Los_Angeles),
+ * so a page sees a clock that agrees with the address it is served to. Unset
+ * keeps the image's UTC.
+ */
+function resolveComputerTimezone(env: NodeJS.ProcessEnv): string | undefined {
+  const value = env.HUSH_COMPUTER_TIMEZONE?.trim();
+  if (!value) return undefined;
+  if (!isTimeZone(value)) {
+    throw new Error("HUSH_COMPUTER_TIMEZONE must be an IANA time zone, e.g. America/Los_Angeles");
+  }
+  return value;
+}
+
+/** A zone name Intl knows; never an offset or a POSIX rule, which glibc would read from TZ. */
+function isTimeZone(value: string): boolean {
+  if (!IANA_ZONE.test(value)) return false;
+  try {
+    return Boolean(
+      new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone,
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The machines' browser egress, from HUSH_EGRESS_ADDRESS ("host:port" of the
+ * egress proxy, apps/egress), HUSH_EGRESS_FINGERPRINT (SHA-256 of its
+ * certificate) and HUSH_EGRESS_SECRET: every bot browser then reaches the
+ * internet from the proxy's static address and never directly. All three or
+ * none; errors name a variable, never a value.
+ */
+export function resolveComputerEgress(
+  env: NodeJS.ProcessEnv,
+  controlSecret: string,
+): E2bComputerProviderOptions["egress"] {
+  const setting = EGRESS_VARS.find((name) => env[name]?.trim());
+  if (!setting) return undefined;
+  const address = requireVar(env, setting, "HUSH_EGRESS_ADDRESS").trim();
+  const fingerprint = requireVar(env, setting, "HUSH_EGRESS_FINGERPRINT")
+    .trim()
+    .replaceAll(":", "")
+    .toLowerCase();
+  // Trimmed like the proxy does, or the two would derive different passwords.
+  const secret = requireVar(env, setting, "HUSH_EGRESS_SECRET").trim();
+  const separator = address.lastIndexOf(":");
+  const host = address.slice(0, separator);
+  const portText = address.slice(separator + 1);
+  const port = Number(portText);
+  // As the sandbox reads it: no top-level domain is numeric, so a name ending
+  // in digits is an IPv4 address or nothing.
+  const validHost = isIPv4(host) || (DNS_NAME.test(host) && !/(?:^|\.)\d+$/.test(host));
+  if (separator < 0 || !validHost || !/^\d{1,5}$/.test(portText) || port < 1 || port > 65535) {
+    throw new Error(
+      "HUSH_EGRESS_ADDRESS must be host:port, an IPv4 address or DNS name and a port from 1 to 65535",
+    );
+  }
+  if (!/^[0-9a-f]{64}$/.test(fingerprint)) {
+    throw new Error(
+      "HUSH_EGRESS_FINGERPRINT must be the SHA-256 of the egress proxy's certificate, 64 hex characters",
+    );
+  }
+  if (secret.length < MIN_EGRESS_SECRET_LENGTH) {
+    throw new Error(`HUSH_EGRESS_SECRET must be at least ${MIN_EGRESS_SECRET_LENGTH} characters`);
+  }
+  // The proxy holds this secret; the control secret would hand it every machine's control token.
+  if (secret === controlSecret.trim()) {
+    throw new Error("HUSH_EGRESS_SECRET must differ from the computers' control secret");
+  }
+  return { host, port, fingerprint, secret };
+}
+
 function resolveE2bProvider(env: NodeJS.ProcessEnv): ResolvedComputers {
   const setting = "HUSH_COMPUTER_CLOUD=e2b";
   const apiKey = requireVar(env, setting, "E2B_API_KEY");
   const controlSecret = requireVar(env, setting, "E2B_CONTROL_SECRET");
   const template = env.E2B_TEMPLATE?.trim() || DEFAULT_E2B_TEMPLATE;
   const domain = env.E2B_DOMAIN?.trim();
+  const timezone = resolveComputerTimezone(env);
+  const egress = resolveComputerEgress(env, controlSecret);
   return {
     provider: createE2bComputerProvider({
       apiKey,
       template,
       controlSecret,
       ...(domain ? { domain } : {}),
+      ...(timezone ? { timezone } : {}),
+      ...(egress ? { egress } : {}),
     }),
-    secrets: [apiKey, controlSecret],
+    secrets: [apiKey, controlSecret, ...(egress ? [egress.secret] : [])],
   };
 }
 
@@ -118,6 +209,8 @@ function resolveDaytonaProvider(env: NodeJS.ProcessEnv): ResolvedComputers {
   const apiUrl = env.DAYTONA_API_URL?.trim();
   const target = env.DAYTONA_TARGET?.trim();
   const autoStop = env.DAYTONA_AUTO_STOP_MINUTES?.trim();
+  const timezone = resolveComputerTimezone(env);
+  const egress = resolveComputerEgress(env, controlSecret);
   let autoStopMinutes: number | undefined;
   if (autoStop) {
     autoStopMinutes = Number(autoStop);
@@ -133,8 +226,10 @@ function resolveDaytonaProvider(env: NodeJS.ProcessEnv): ResolvedComputers {
       ...(apiUrl ? { apiUrl } : {}),
       ...(target ? { target } : {}),
       ...(autoStopMinutes !== undefined ? { autoStopMinutes } : {}),
+      ...(timezone ? { timezone } : {}),
+      ...(egress ? { egress } : {}),
     }),
-    secrets: [apiKey, controlSecret],
+    secrets: [apiKey, controlSecret, ...(egress ? [egress.secret] : [])],
   };
 }
 

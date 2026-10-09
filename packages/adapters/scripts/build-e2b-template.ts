@@ -35,16 +35,19 @@ if (!apiKey) {
 
 // Copy only these public runtime files, never the repository or environment.
 // Otherwise rebuilding the template silently keeps the published image's old
-// control protocol even after the app and adapters have been upgraded.
+// control protocol even after the app and adapters have been upgraded. 90-hush
+// passes each screen's egress port to Chromium, so it travels with egress.py.
 const template = Template({
   fileContextPath: fileURLToPath(new URL("../../../infra/computer/", import.meta.url)),
 })
   .fromImage(image)
   .setUser("root")
-  .copy(["start.sh", "control.py", "browser.py", "cookies.py", "cookie-host.py"], "/opt/hush/", {
-    mode: 0o755,
-    user: "root",
-  })
+  .copy(
+    ["start.sh", "control.py", "browser.py", "cookies.py", "cookie-host.py", "egress.py"],
+    "/opt/hush/",
+    { mode: 0o755, user: "root" },
+  )
+  .copy("desktop/etc/chromium.d/90-hush", "/etc/chromium.d/", { mode: 0o644, user: "root" })
   .setUser("hush")
   .setWorkdir("/home/hush");
 

@@ -41,9 +41,22 @@ WebSocket on startup and can trace all of the host's HTTP traffic.
 4. **Point hush at it.** In the API environment set `HUSH_COMPUTER_CLOUD=daytona`, plus
    `DAYTONA_API_KEY` (the runtime key) and `DAYTONA_CONTROL_SECRET` (generate it with
    `openssl rand -hex 32`; each machine's control token is derived from it). Optional:
-   `DAYTONA_SNAPSHOT` (default `hush-computer`), `DAYTONA_TARGET`, `DAYTONA_API_URL`, and
-   `DAYTONA_AUTO_STOP_MINUTES` (default 30). The API refuses to start when
+   `DAYTONA_SNAPSHOT` (default `hush-computer`), `DAYTONA_TARGET`, `DAYTONA_API_URL`,
+   `DAYTONA_AUTO_STOP_MINUTES` (default 30), and `HUSH_COMPUTER_TIMEZONE`, the IANA zone of
+   the target region, so the browser's clock matches its address (sandboxes take it when
+   created; empty keeps UTC). The API refuses to start when
    `DAYTONA_OTEL_ENABLED` or `DAYTONA_EXPERIMENTAL_OTEL_ENABLED` is `true`.
+
+## Static browser egress
+
+Optional. With `HUSH_EGRESS_ADDRESS`, `HUSH_EGRESS_FINGERPRINT`, and `HUSH_EGRESS_SECRET` set
+(see "Egress" in `infra/gcp/README.md`), every bot's browser reaches the internet through
+hush's egress proxy from one static address; shell tools keep the sandbox's network. hush
+hands each sandbox its own proxy login after every start, never the secret, and a browser
+never falls back to a direct connection. Build the snapshot from an image with the egress
+client first; sandboxes from an older snapshot keep browsing directly. Sandboxes created
+while egress is on keep it on in their stored env: turning it off later leaves their
+browsers offline until they are deleted and created again.
 
 ## What to expect
 

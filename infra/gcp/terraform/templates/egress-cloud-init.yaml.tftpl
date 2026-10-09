@@ -1,0 +1,90 @@
+#cloud-config
+# Rendered by Terraform (egress.tf). Container-Optimized OS applies it on every
+# boot (/etc does not persist), so the unit and its helper are rewritten each
+# time. The unit fetches the proxy's three secrets into a private tmpfs and
+# runs the image read-only, without capabilities or a log driver. Nothing it
+# prints carries a value or a destination.
+
+write_files:
+  - path: /etc/hush-egress/fetch-secrets.sh
+    permissions: "0700"
+    owner: root
+    content: |
+      #!/bin/bash
+      # Secret Manager -> /run/hush-egress (tmpfs, gone at shutdown), readable
+      # only by the image's user (node, uid 1000). The access token reaches curl
+      # through a pipe, never its arguments; values only ever reach files.
+      set -euo pipefail
+      umask 077
+      dir=/run/hush-egress
+      fail() { echo "hush-egress: $1" >&2; exit 1; }
+
+      token="$(curl -fs --max-time 10 -H 'Metadata-Flavor: Google' \
+        http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token \
+        | sed -n 's/.*"access_token" *: *"\([^"]*\)".*/\1/p')" || fail "no access token"
+      [ -n "$token" ] || fail "no access token"
+
+      install -d -m 0700 -o 1000 -g 1000 "$dir"
+
+      # Secret id, file name. payload.data is base64; COS has no jq or python.
+      # A blank value keeps the copy this boot already read: the API shares
+      # HUSH_EGRESS_SECRET, and `secrets.sh unset` turning egress off there
+      # must not cut off the computers that still browse through this proxy.
+      fetch() {
+        local tmp="$dir/.$2"
+        printf 'Authorization: Bearer %s\n' "$token" \
+          | curl -fs --max-time 10 -H @- \
+            "https://secretmanager.googleapis.com/v1/projects/${project_id}/secrets/$1/versions/latest:access" \
+          | sed -n 's/.*"data" *: *"\([^"]*\)".*/\1/p' \
+          | base64 -d > "$tmp" && [ -s "$tmp" ] \
+          || { rm -f "$tmp"; fail "could not read $2"; }
+        if ! grep -q '[^[:space:]]' "$tmp"; then
+          rm -f "$tmp"
+          [ -s "$dir/$2" ] || fail "$2 is empty"
+          return 0
+        fi
+        chown 1000:1000 "$tmp"
+        chmod 0600 "$tmp"
+        mv -f "$tmp" "$dir/$2"
+      }
+
+      fetch ${secret_id} HUSH_EGRESS_SECRET
+      fetch ${tls_key_secret_id} egress-tls-key.pem
+      fetch ${tls_cert_secret_id} egress-tls-cert.pem
+
+  - path: /etc/systemd/system/hush-egress.service
+    permissions: "0644"
+    owner: root
+    content: |
+      [Unit]
+      Description=hush egress proxy
+      Wants=network-online.target
+      After=network-online.target docker.service
+      Requires=docker.service
+      # Never give up, and never wait long: while the proxy is down, every
+      # computer with egress is off the web.
+      StartLimitIntervalSec=0
+
+      [Service]
+      Environment=HOME=/home/hush-egress
+      ExecStartPre=/bin/mkdir -p /home/hush-egress
+      ExecStartPre=/bin/bash /etc/hush-egress/fetch-secrets.sh
+      ExecStartPre=/usr/bin/docker-credential-gcr configure-docker --registries ${registry}
+      ExecStartPre=-/usr/bin/docker rm --force hush-egress
+      # The memory cap leaves the e2-small's last half GiB to the VM: a flood
+      # ends the container, which comes back in seconds, never the host.
+      ExecStart=/usr/bin/docker run --rm --name hush-egress \
+        -p 443:8443 --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
+        --memory 1536m \
+        -v /run/hush-egress:/var/run/secrets/hush:ro \
+        -e HUSH_SECRETS_DIR=/var/run/secrets/hush -e HUSH_EGRESS_PUBLIC_IP=${public_ip} \
+        --log-driver none \
+        ${image}
+      ExecStop=/usr/bin/docker stop --time 15 hush-egress
+      Restart=always
+      RestartSec=5
+      TimeoutStartSec=600
+
+runcmd:
+  - systemctl daemon-reload
+  - systemctl start hush-egress.service
