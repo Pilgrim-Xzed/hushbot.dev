@@ -7,10 +7,12 @@ import { fileURLToPath } from "node:url";
 //   node scripts/changelog.mjs                  CHANGELOG.md → dist/changelog.json
 //   node scripts/changelog.mjs --notes 0.1.0    the section's lines, as Markdown, on stdout
 //                                               (exit 1 when the section is missing or empty)
+//   node scripts/changelog.mjs --versions       the versions that have lines, one per line
 //   --in <file> and --out <file> override the paths.
 //
 // The shell reads dist/changelog.json for "What's new" (src/whats-new.ts);
-// release.yml uses --notes for the release body and the feed's releaseNotes.
+// desktop-mac.yml uses --notes for the release body and the feed's releaseNotes,
+// and --versions to find the sections added since the latest release.
 
 const VERSION = /^\d+\.\d+\.\d+$/;
 
@@ -48,7 +50,11 @@ const notesFor = option("--notes");
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const changelog = parseChangelog(readFileSync(input, "utf8"));
-  if (notesFor !== undefined) {
+  if (process.argv.includes("--versions")) {
+    for (const release of changelog.releases) {
+      if (release.items.length > 0) process.stdout.write(`${release.version}\n`);
+    }
+  } else if (notesFor !== undefined) {
     const release = changelog.releases.find((entry) => entry.version === notesFor);
     if (!release || release.items.length === 0) {
       process.stderr.write(`changelog: CHANGELOG.md has no "## ${notesFor}" section with lines.\n`);

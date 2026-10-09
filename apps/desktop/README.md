@@ -36,25 +36,31 @@ packaged builds carry the web app and serve it themselves under the real app ori
 
 ## Releases
 
-Every merge to `main` runs `.github/workflows/release.yml`, which publishes a release to the public
-[Pilgrim-Xzed/Hushbot-releases](https://github.com/Pilgrim-Xzed/Hushbot-releases) repository:
+Every push to `dev` that changes the app (`apps/desktop`, `apps/web`, `packages/contracts`, the
+root `package.json`, lockfile, workspace or `tsconfig.base.json`) runs
+`.github/workflows/desktop-mac.yml`, which publishes a release to the public
+[Pilgrim-Xzed/Hushbot-releases](https://github.com/Pilgrim-Xzed/Hushbot-releases) repository.
+Merging a pull request is a push; a change to the landing page, the API or the infrastructure alone
+releases nothing, but a dependency change anywhere updates the shared lockfile and does.
 
-- **Version:** the newest release there plus a patch (`0.1.4` → `0.1.5`). Run the workflow by hand
-  (Actions → release → Run workflow, on `main`) to bump minor or major instead, or to name a
-  version; it must be newer than the latest. The first release takes this package's `version`.
-- **Changelog:** `CHANGELOG.md` must have a `## <version>` section with at least one `- ` line, or
-  the run fails before building. The section becomes the release body ("What's new") and the
-  `releaseNotes` in `latest-mac.yml`.
+- **Version and changelog:** a `## <version>` section added to `CHANGELOG.md` since the latest
+  release names the version (several: the newest) and becomes the release body ("What's new") and
+  the `releaseNotes` in `latest-mac.yml`. It must be newer than the latest release, or the run fails
+  before building. Without one, the version is the latest plus a patch (`0.1.4` → `0.1.5`) and the
+  release says only "Fixes and improvements.". Run the workflow by hand (Actions → desktop-mac → Run
+  workflow, on `dev`) to bump minor or major instead, or to name a version. The first release takes
+  this package's `version`.
 - **Build:** the universal DMG and the universal update zip are built, signed, notarized and
   stapled with that version, which the workflow checks in the app's Info.plist, in the packaged
   `package.json` (`hushUpdateUrl`) and inside `app.asar` (`electron-updater`, the renderer, the
   changelog). The zip is unpacked and checked with `codesign`, `stapler` and `spctl` as the
   installer will see it.
-- **Publish:** the DMG and its `.sha256`, then the zip and its `.blockmap`, then `latest-mac.yml`
-  go into a draft release `vX.Y.Z`, which becomes public and *latest* only once complete. The
-  channel file goes up last, so an updater never reads a version whose zip is still uploading.
-  This repository is tagged `vX.Y.Z` at the released commit, and a commit is released once
-  (merging something already released does nothing).
+- **Publish:** straight from the macOS runner (no workflow artifacts), the DMG and its `.sha256`,
+  then the zip and its `.blockmap`, then `latest-mac.yml` go into a draft release `vX.Y.Z`, which
+  becomes public and *latest* only once complete. The channel file goes up last, so an updater
+  never reads a version whose zip is still uploading. This repository is tagged `vX.Y.Z` at the
+  released commit, and a commit is released once and never one older than the latest release
+  (rerunning an old run does nothing).
 - **Feed:** the API serves `/desktop/updates/latest-mac.yml` and the zip from the releases
   repository's latest release (`apps/api/src/desktop-updates.ts`), cookie-free and unlogged. The
   app never talks to GitHub itself.
@@ -65,28 +71,18 @@ page's button never changes and serves each release the moment it is published
 (`apps/api/src/desktop-download.ts`; `/desktop/download/latest.json` says which version that is).
 The release page itself is `https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest`.
 
-## Development builds
-
-Every push to `dev` runs `.github/workflows/desktop-mac.yml`: the same signed, notarized and stapled
-DMG, versioned `<version>.<run number>`, without the zip and without an update feed (so a
-development build never updates itself to a release), kept as a workflow artifact for two days
-(each is about 230 MB). Both workflows build through `.github/workflows/desktop-build.yml`.
-
 ## What every build does
 
 One universal (Apple silicon and Intel) DMG for macOS 13 or later. The app and the disk image are
 each signed with the Developer ID certificate, notarized by Apple and stapled, so they open offline
 without a Gatekeeper warning. The app's origin is the deployed web app (`APP_HOSTNAME` from the
 `HUSH_DEPLOY_CONFIG` variable), written into its `package.json` as `hushWebUrl` at packaging;
-`HUSH_WEB_URL` still overrides it. Releases also get `hushUpdateUrl`
+`HUSH_WEB_URL` still overrides it. It also gets `hushUpdateUrl`
 (`https://<APP_HOSTNAME>/desktop/updates`). Both are baked with `-c.extraMetadata`; the
 `publish.url` in `electron-builder.yml` is a placeholder the workflow replaces the same way.
 
 The hardened runtime grants only `com.apple.security.cs.allow-jit` (`signing/entitlements.mac.plist`).
 On-device dictation would also need `com.apple.security.device.audio-input`.
-
-Workflow artifacts are uploaded one file each with `archive: false`, so each artifact is named after
-its file; `release.yml` downloads them by those names.
 
 ### Repository secrets
 
@@ -98,7 +94,7 @@ its file; `release.yml` downloads them by those names.
 | `APPLE_API_KEY_ID` | That key's ID |
 | `APPLE_API_ISSUER` | The team's issuer ID (Users and Access → Integrations) |
 
-Releases also need `RELEASES_REPO_TOKEN`: a fine-grained personal access token with access to
+Publishing also needs `RELEASES_REPO_TOKEN`: a fine-grained personal access token with access to
 **Pilgrim-Xzed/Hushbot-releases only** and the **Contents: Read and write** permission (this
 repository's own token cannot write to another one). Each build fails at once if a secret it needs
 is missing. No Apple ID password is involved.
@@ -114,6 +110,9 @@ installed copy.
   then `gh secret set MAC_CERT_P12_BASE64` and `MAC_CERT_P12_PASSWORD`. Revoke the old one in
   Certificates, Identifiers & Profiles; notarized builds already shipped keep working.
 - **API key:** generate a new Team key, set the three `APPLE_API_*` secrets, revoke the old key.
+- **Releases token:** generate a new fine-grained token (Hushbot-releases only, Contents: Read and
+  write, a short expiry), `gh secret set RELEASES_REPO_TOKEN`, revoke the old one. It sits on the
+  signing runner, so rotate it with the certificate and the API key after any suspected compromise.
 
 ### Building locally
 

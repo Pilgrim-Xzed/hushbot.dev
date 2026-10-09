@@ -1,11 +1,11 @@
 # Packaging for the desktop shell (electron-builder 26.17.0; pinned because
 # 26.15.3, npm's "latest", breaks signing from a .p12). Builds a universal
-# macOS DMG (the human download) and, for releases, a universal zip (what the
-# updater installs) with its blockmap and latest-mac.yml. Signing, notarizing
-# and stapling run in .github/workflows/desktop-build.yml, which also bakes in
-# the web app's address (-c.extraMetadata.hushWebUrl) and, for releases only,
-# the update feed (-c.extraMetadata.hushUpdateUrl, -c.publish.url); without
-# them the app opens the local development server and never checks for updates.
+# macOS DMG (the human download) and a universal zip (what the updater
+# installs) with its blockmap and latest-mac.yml. Signing, notarizing and
+# stapling run in .github/workflows/desktop-mac.yml, which also bakes in the
+# web app's address (-c.extraMetadata.hushWebUrl) and the update feed
+# (-c.extraMetadata.hushUpdateUrl, -c.publish.url); without them the app opens
+# the local development server and never checks for updates.
 appId: io.oaksignal.hush
 productName: Hush bot
 directories:

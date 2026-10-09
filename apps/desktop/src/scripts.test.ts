@@ -73,6 +73,14 @@ describe("changelog.mjs", () => {
     expect(missing.stderr).toContain('no "## 0.3.0" section');
   });
 
+  it("lists the versions that have lines", () => {
+    const input = join(directory, "CHANGELOG.md");
+    writeFileSync(input, `${SAMPLE}\n## 0.0.1\n`);
+    const result = run(changelogScript, ["--in", input, "--versions"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("0.2.0\n0.1.0\n");
+  });
+
   it("has a section with lines for the version in package.json", () => {
     const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     const changelog = parseChangelog(

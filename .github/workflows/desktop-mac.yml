@@ -1,25 +1,466 @@
-# A development build of the desktop app for macOS on every push to dev
-# (merging a pull request is one): signed, notarized and stapled like a
-# release, versioned <package.json version>.<run number>, kept as an artifact
-# for two days. Releases come from merges to main (release.yml).
+# Releases the desktop app for macOS from dev: every push that changes what
+# goes into the app (merging a pull request is a push) builds it, signs,
+# notarizes and staples it, and publishes it to the public releases
+# repository. A section added to apps/desktop/CHANGELOG.md since the newest
+# release there names the next version, and becomes the release body and the
+# feed's release notes; without one, the next version is a patch bump (on a
+# manual run a minor or major bump or a named version) and the release says
+# only "Fixes and improvements.". The very first release takes
+# apps/desktop/package.json's version. One macOS job builds the universal DMG
+# and the update zip with its blockmap and latest-mac.yml (what the updater
+# installs); the app and the disk image are signed with the Developer ID
+# certificate, notarized, stapled and checked with Gatekeeper. They go into a
+# draft release there, the channel file last, and only then is it made public
+# as the latest release, so the public page never shows a half-uploaded one
+# and an updater never sees a version whose zip is not there yet. This
+# repository is tagged vX.Y.Z at the released commit; a commit is released
+# once, and never one older than the latest release. Secrets and rotation:
+# apps/desktop/README.md. macOS minutes cost about ten times Linux.
 name: desktop-mac
 
 on:
   push:
     branches: [dev]
+    # What goes into the app. A change to anything else (the landing page,
+    # the API, infrastructure, docs, tests) is not a new version of it.
+    paths:
+      - apps/desktop/**
+      - apps/web/**
+      - packages/contracts/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - tsconfig.base.json
+      - .github/workflows/desktop-mac.yml
+      - "!apps/desktop/README.md"
+      - "!**/*.test.ts"
+      - "!**/*.test.tsx"
   workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: "Exact version, e.g. 1.2.0 (takes precedence over bump)"
+        type: string
+        required: false
 
 permissions:
   contents: read
 
-# One build at a time per branch, never cancelled half-way through a
-# notarization.
+# Every dev run shares one version sequence; never cancel one half-way through
+# a notarization or an upload. A run on another branch releases nothing and
+# must not take a waiting dev run's place.
 concurrency:
   group: desktop-mac-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  RELEASES_REPO: Pilgrim-Xzed/Hushbot-releases
+
 jobs:
-  build:
+  version:
     if: github.ref == 'refs/heads/dev'
-    uses: ./.github/workflows/desktop-build.yml
-    secrets: inherit
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      skip: ${{ steps.next.outputs.skip }}
+    steps:
+      - name: Require the release token
+        env:
+          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          if [ -z "$RELEASES_REPO_TOKEN" ]; then
+            echo "::error::Repository secret RELEASES_REPO_TOKEN is not set (see apps/desktop/README.md)"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Work out the version
+        id: next
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          SOURCE_TOKEN: ${{ github.token }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          semver='^[0-9]+\.[0-9]+\.[0-9]+$'
+          explicit="${INPUT_VERSION#v}"
+          bump="${INPUT_BUMP:-patch}"
+          # newer A B: A comes after B.
+          newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+
+          # Read with the token itself, so a missing or expired token fails here
+          # instead of looking like a repository with no releases yet.
+          latest="$(gh api "repos/$RELEASES_REPO/releases?per_page=100" \
+            --jq '[.[] | select(.draft | not) | select(.prerelease | not)][0].tag_name // ""')"
+          latest="${latest#v}"
+          if [ -n "$latest" ] && ! [[ "$latest" =~ $semver ]]; then
+            echo "::error::The latest release in $RELEASES_REPO is '$latest', not major.minor.patch"
+            exit 1
+          fi
+          skip() {
+            echo "::notice::$1"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "version=$latest" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          # The commit the latest release was built from is this repository's
+          # tag for it. A commit is released once (by hand with a minor or major
+          # bump or a named version, again), and never one older than that: a
+          # rerun of an old run must not publish older code as the latest.
+          base=""
+          if [ -n "$latest" ]; then
+            base="$(GH_TOKEN="$SOURCE_TOKEN" gh api "repos/$GITHUB_REPOSITORY/commits/v$latest" --jq .sha 2>/dev/null || true)"
+            [ -n "$base" ] || echo "::warning::No tag v$latest here, so this commit and the changelog are not checked against that release"
+          fi
+          if [ -n "$base" ]; then
+            status="$(GH_TOKEN="$SOURCE_TOKEN" gh api "repos/$GITHUB_REPOSITORY/compare/$base...$GITHUB_SHA" --jq .status)"
+            case "$status" in
+              ahead) ;;
+              identical)
+                if [ -z "$explicit" ] && { [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$bump" = patch ]; }; then
+                  skip "$GITHUB_SHA was already released as v$latest; nothing to do."
+                fi
+                ;;
+              behind) skip "$GITHUB_SHA is older than the latest release v$latest; nothing to do." ;;
+              *) echo "::error::$GITHUB_SHA has $status from v$latest ($base)"; exit 1 ;;
+            esac
+          fi
+
+          # A changelog section added since that release names the version, so
+          # an author picks it; one already taken fails here, before a macOS
+          # runner is spent. Several: the newest.
+          section=""
+          if [ -n "$base" ]; then
+            released="$RUNNER_TEMP/CHANGELOG.released.md"
+            GH_TOKEN="$SOURCE_TOKEN" gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/$GITHUB_REPOSITORY/contents/apps/desktop/CHANGELOG.md?ref=$base" > "$released"
+            for added in $(comm -13 <(node apps/desktop/scripts/changelog.mjs --versions --in "$released" | sort) \
+              <(node apps/desktop/scripts/changelog.mjs --versions | sort)); do
+              if ! newer "$added" "$latest"; then
+                echo "::error::apps/desktop/CHANGELOG.md adds '## $added', but the latest release is already $latest; renumber the section after it and merge again"
+                exit 1
+              fi
+              if [ -z "$section" ] || newer "$added" "$section"; then section="$added"; fi
+            done
+          fi
+
+          if [ -n "$explicit" ]; then
+            version="$explicit"
+            if [ -n "$section" ] && [ "$section" != "$version" ]; then
+              echo "::error::apps/desktop/CHANGELOG.md's new section is '## $section', but this run asks for $version"
+              exit 1
+            fi
+          elif [ -n "$section" ]; then
+            version="$section"
+            [ "$bump" = patch ] || echo "::notice::Releasing $section, the new section in apps/desktop/CHANGELOG.md, rather than a $bump bump"
+          elif [ -z "$latest" ]; then
+            version="$(jq -r .version apps/desktop/package.json)"
+          else
+            IFS=. read -r major minor patch <<< "$latest"
+            case "$bump" in
+              major) version="$((major + 1)).0.0" ;;
+              minor) version="$major.$((minor + 1)).0" ;;
+              *) version="$major.$minor.$((patch + 1))" ;;
+            esac
+          fi
+
+          [[ "$version" =~ $semver ]] || { echo "::error::Version must be major.minor.patch, got '$version'"; exit 1; }
+          # Never move the latest release backwards.
+          if [ -n "$latest" ] && ! newer "$version" "$latest"; then
+            echo "::error::$version is not newer than the latest release $latest"
+            exit 1
+          fi
+          echo "Releasing $version (latest was ${latest:-none})"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    if: needs.version.outputs.skip == 'false'
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: v${{ needs.version.outputs.version }}
+      # electron-builder fetches the Electron builds for both architectures itself.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      HUSH_DEPLOY_CONFIG: ${{ vars.HUSH_DEPLOY_CONFIG }}
+    steps:
+      - name: Require the signing secrets
+        env:
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_CERT_P12_PASSWORD: ${{ secrets.MAC_CERT_P12_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          missing=""
+          for name in MAC_CERT_P12_BASE64 MAC_CERT_P12_PASSWORD APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            [ -n "$(printenv "$name")" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing (see apps/desktop/README.md)"
+            exit 1
+          fi
+          if [ -z "$HUSH_DEPLOY_CONFIG" ]; then
+            echo "::error::Repository variable HUSH_DEPLOY_CONFIG is not set; run infra/gcp/scripts/ci-config.sh"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@9.15.0
+      # The shell bundles the web app, so the web package and its dependencies
+      # are installed and built here too. No install scripts: this runner later
+      # holds the signing identity and the releases token, and nothing in the
+      # tree needs one (esbuild finds its binary without its own).
+      - run: pnpm install --frozen-lockfile --ignore-scripts --filter "@hush/desktop..." --filter "@hush/web..."
+      - run: pnpm --filter @hush/desktop check
+      - run: pnpm --filter @hush/desktop test
+      - run: pnpm --filter "@hush/web..." build
+      - run: pnpm --filter @hush/desktop build
+      - name: Write the release notes from the changelog
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/release-notes.md"
+          if ! node apps/desktop/scripts/changelog.mjs --notes "$VERSION" > "$notes"; then
+            echo "::warning::apps/desktop/CHANGELOG.md has no '## $VERSION' section, so the release says only \"Fixes and improvements.\""
+            echo "- Fixes and improvements." > "$notes"
+          fi
+          echo "RELEASE_NOTES_FILE=$notes" >> "$GITHUB_ENV"
+
+      # One throwaway keychain signs both the app (through electron-builder,
+      # which would otherwise delete its own keychain before the DMG exists)
+      # and the DMG.
+      - name: Import the Developer ID certificate
+        env:
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_CERT_P12_PASSWORD: ${{ secrets.MAC_CERT_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 32)"
+          echo "::add-mask::$keychain_password"
+          printf '%s' "$MAC_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -P "$MAC_CERT_P12_PASSWORD" \
+            -f pkcs12 -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          # Put it first in the search list, keeping the others (paths may contain spaces).
+          searchlist=("$keychain")
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line#\"}"
+            searchlist+=("${line%\"}")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "${searchlist[@]}"
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk -F'"' '/Developer ID Application/ { print $2; exit }')"
+          [ -n "$identity" ] || { echo "::error::No Developer ID Application identity in the certificate"; exit 1; }
+          echo "CSC_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          echo "MAC_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "Signing as: $identity"
+      - name: Write the App Store Connect API key
+        env:
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: |
+          umask 077
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+          # notarytool takes a path to the key, not its contents.
+          echo "APPLE_API_KEY=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+
+      - name: Build, sign, notarize and staple the app; build the DMG and the update zip
+        working-directory: apps/desktop
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          host="$(printf '%s' "$HUSH_DEPLOY_CONFIG" | python3 -c 'import json, sys; print(json.load(sys.stdin)["render_values"]["APP_HOSTNAME"])')"
+          # The version, the update feed (first-party, on the app host), the
+          # channel file's release notes, and the targets from
+          # electron-builder.yml (DMG and zip). forceCodeSigning: a missing
+          # identity fails the build instead of shipping unsigned.
+          pnpm exec electron-builder --mac --universal --publish never \
+            -c.forceCodeSigning=true \
+            -c.extraMetadata.version="$VERSION" \
+            -c.extraMetadata.hushWebUrl="https://$host" \
+            -c.extraMetadata.hushUpdateUrl="https://$host/desktop/updates" \
+            -c.publish.url="https://$host/desktop/updates" \
+            -c.releaseInfo.releaseNotesFile="$RELEASE_NOTES_FILE"
+      # electron-builder reads BUILD_NUMBER (not GITHUB_RUN_NUMBER) for
+      # CFBundleVersion, so a release's is its version alone.
+      - name: Check the stamped version
+        working-directory: apps/desktop/release
+        run: |
+          set -euo pipefail
+          plist="mac-universal/Hush bot.app/Contents/Info.plist"
+          short="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
+          echo "App version $short ($build)"
+          [ "$short" = "$VERSION" ] && [ "$build" = "$VERSION" ] \
+            || { echo "::error::The app says $short ($build), expected $VERSION"; exit 1; }
+      - name: Check what the app bundle carries
+        working-directory: apps/desktop
+        run: |
+          set -euo pipefail
+          # electron-updater is a runtime dependency pnpm symlinks; packaging
+          # must have followed the link into app.asar, with the rest the shell
+          # reads at runtime.
+          node scripts/check-asar.mjs "release/mac-universal/Hush bot.app/Contents/Resources/app.asar" \
+            node_modules/electron-updater/package.json \
+            dist/main.js dist/main-preload.cjs dist/pet-preload.cjs dist/tokens.css \
+            dist/changelog.json dist/renderer/index.html dist/renderer/hush-appearance.js
+          # The feed is baked into the packaged package.json; a release without it would never update.
+          feed="$(node scripts/check-asar.mjs "release/mac-universal/Hush bot.app/Contents/Resources/app.asar" \
+            --print package.json | jq -r '.hushUpdateUrl // ""')"
+          case "$feed" in
+            https://*/desktop/updates) echo "Update feed: $feed" ;;
+            *) echo "::error::The packaged package.json has no https hushUpdateUrl (got '$feed')"; exit 1 ;;
+          esac
+      - name: Sign, notarize and staple the DMG
+        working-directory: apps/desktop/release
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          set -- ./*.dmg
+          [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "::error::Expected exactly one DMG, found: $*"; exit 1; }
+          dmg="${1#./}"
+          codesign --force --timestamp --sign "$MAC_SIGN_IDENTITY" --keychain "$CSC_KEYCHAIN" "$dmg"
+          xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER" --wait --timeout 40m --output-format json > "$RUNNER_TEMP/notary.json"
+          status="$(jq -r .status "$RUNNER_TEMP/notary.json")"
+          echo "Notarization: $status ($(jq -r .id "$RUNNER_TEMP/notary.json"))"
+          if [ "$status" != "Accepted" ]; then
+            xcrun notarytool log "$(jq -r .id "$RUNNER_TEMP/notary.json")" --key "$APPLE_API_KEY" \
+              --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" || true
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+          echo "DMG=$dmg" >> "$GITHUB_ENV"
+      - name: Verify with Gatekeeper
+        working-directory: apps/desktop/release
+        run: |
+          set -euo pipefail
+          app="mac-universal/Hush bot.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+          codesign --verify --strict --verbose=2 "$DMG"
+          xcrun stapler validate "$DMG"
+          spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG"
+          lipo -archs "$app/Contents/MacOS/Hush bot"
+      - name: Verify the update zip, its blockmap and latest-mac.yml
+        working-directory: apps/desktop/release
+        run: |
+          set -euo pipefail
+          zip="Hush-$VERSION-universal.zip"
+          blockmap="$zip.blockmap"
+          yml="latest-mac.yml"
+          for file in "$zip" "$blockmap" "$yml"; do
+            [ -f "$file" ] || { echo "::error::Missing $file (files: $(ls))"; exit 1; }
+          done
+          # The channel file must name this version and this zip, and carry the notes.
+          grep -q "^version: $VERSION$" "$yml" || { echo "::error::$yml does not say version $VERSION"; cat "$yml"; exit 1; }
+          grep -q "url: $zip$" "$yml" || { echo "::error::$yml does not name $zip"; cat "$yml"; exit 1; }
+          grep -q "^releaseNotes:" "$yml" || { echo "::error::$yml has no releaseNotes"; cat "$yml"; exit 1; }
+          # The zip holds the app as notarized and stapled: unpack it and check as the installer will.
+          rm -rf "$RUNNER_TEMP/zip" && mkdir -p "$RUNNER_TEMP/zip"
+          ditto -x -k "$zip" "$RUNNER_TEMP/zip"
+          app="$RUNNER_TEMP/zip/Hush bot.app"
+          [ -d "$app" ] || { echo "::error::The zip does not unpack to 'Hush bot.app' (got: $(ls "$RUNNER_TEMP/zip"))"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+          printf 'ZIP=%s\nBLOCKMAP=%s\nYML=%s\n' "$zip" "$blockmap" "$yml" >> "$GITHUB_ENV"
+
+      # Straight from this runner: the DMG and the zip are about 230 MB each,
+      # more than the plan's 500 MB of artifact storage holds for a second job.
+      - name: Publish to the releases repository
+        working-directory: apps/desktop/release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          shasum -a 256 "$DMG" > "$DMG.sha256"
+          sha256="$(cut -d ' ' -f 1 "$DMG.sha256")"
+          # The backticks are Markdown code spans in the release notes, not shell.
+          # shellcheck disable=SC2016
+          printf "## What's new\n\n%s\n\nHush bot %s for macOS 13 or later, Apple silicon and Intel. Signed with a Developer ID and notarized by Apple; installed copies update themselves.\n\nSHA-256 of \`%s\`: \`%s\`\n\n<!-- source-commit: %s -->\n" \
+            "$(cat "$RELEASE_NOTES_FILE")" "$VERSION" "$DMG" "$sha256" "$GITHUB_SHA" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+          state="$(gh release view "$TAG" --repo "$RELEASES_REPO" --json isDraft \
+            --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo none)"
+          if [ "$state" = "published" ]; then
+            echo "::notice::$TAG is already public in $RELEASES_REPO; leaving it as it is."
+            exit 0
+          fi
+          if [ "$state" = "none" ]; then
+            gh release create "$TAG" --repo "$RELEASES_REPO" --draft --title "Hush bot $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          # A draft left by an earlier attempt is completed, not duplicated. The
+          # channel file goes up last: an updater that reads it must find the zip.
+          gh release upload "$TAG" "$DMG" "$DMG.sha256" --repo "$RELEASES_REPO" --clobber
+          gh release upload "$TAG" "$ZIP" "$BLOCKMAP" --repo "$RELEASES_REPO" --clobber
+          gh release upload "$TAG" "$YML" --repo "$RELEASES_REPO" --clobber
+          gh release edit "$TAG" --repo "$RELEASES_REPO" --notes-file "$RUNNER_TEMP/notes.md" --draft=false --latest
+          echo "Published https://github.com/$RELEASES_REPO/releases/tag/$TAG"
+
+      - name: Remove the keychain and keys
+        if: always()
+        run: |
+          # By its fixed path, so a run that failed half-way through the import still removes it.
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary.json" \
+            "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP/notes.md"
+
+  # Apart from the build, so the macOS runner's token never gets write access here.
+  tag:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      # To tag this repository at the released commit, and to redeploy the
+      # landing page once the release is public.
+      contents: write
+      actions: write
+    env:
+      TAG: v${{ needs.version.outputs.version }}
+    steps:
+      - name: Tag this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "$TAG already exists here."
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null
+            echo "Tagged $GITHUB_SHA as $TAG."
+          fi
+      # The landing page bakes in the newest published version at build time
+      # (infra/gcp/scripts/build-push.sh reads the channel file just published),
+      # and the push that triggered this run deployed it before the release
+      # was public, so every release redeploys it: its Download for Mac link
+      # and version catch up without a commit.
+      - name: Redeploy the landing page with this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run dev.yml --repo "$GITHUB_REPOSITORY" --ref dev
