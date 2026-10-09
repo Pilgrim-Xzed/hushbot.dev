@@ -10,16 +10,12 @@ export const BOT_TASK_MAX_LENGTH = 4000;
 export const BOT_SESSION_LIMIT = 20;
 export const DEFAULT_TASK_SESSION_NAME = "Sub task";
 export const BOT_CHARACTERS = ["hush", "lens", "scout", "patch"] as const;
-export const BOT_COMPUTER_TYPES = ["confidential", "cloud", "container"] as const;
 
 export const BotCharacterSchema = z.enum(BOT_CHARACTERS);
 export type BotCharacter = z.infer<typeof BotCharacterSchema>;
-export const BotComputerTypeSchema = z.enum(BOT_COMPUTER_TYPES);
-export type BotComputerType = z.infer<typeof BotComputerTypeSchema>;
 export const BotDescriptionSchema = z.string().trim().max(BOT_DESCRIPTION_MAX_LENGTH);
 
 export const DEFAULT_BOT_CHARACTER: BotCharacter = "hush";
-export const DEFAULT_BOT_COMPUTER_TYPE: BotComputerType = "confidential";
 
 /**
  * Canonical display form of an account number: six dash-joined groups of four
@@ -39,7 +35,12 @@ export const BotSchema = z.object({
   name: z.string().min(1).max(BOT_NAME_MAX_LENGTH),
   description: BotDescriptionSchema,
   character: BotCharacterSchema,
-  computerType: BotComputerTypeSchema,
+  /**
+   * Deprecated and always "cloud", the one type every plan in their bundled
+   * catalog lists: desktop renderers from before every bot was Confidential lock
+   * any bot without it. Nothing current reads it; remove once they have updated.
+   */
+  computerType: z.literal("cloud").optional(),
   /** Task sessions retain separate conversations and runs beneath their parent bot. */
   parentBotId: Id.optional(),
   task: z.string().trim().min(1).max(BOT_TASK_MAX_LENGTH).optional(),
@@ -82,7 +83,6 @@ export const SUBSCRIPTION_REQUIRED_REASONS = [
   "no_subscription",
   "expired",
   "bot_limit",
-  "computer_type",
 ] as const;
 export const SubscriptionRequiredReasonSchema = z.enum(SUBSCRIPTION_REQUIRED_REASONS);
 export type SubscriptionRequiredReason = z.infer<typeof SubscriptionRequiredReasonSchema>;
@@ -101,9 +101,14 @@ export const CreateBotInput = z.object({
   name: z.string().trim().min(1).max(BOT_NAME_MAX_LENGTH),
   description: BotDescriptionSchema.default(""),
   character: BotCharacterSchema.default(DEFAULT_BOT_CHARACTER),
-  computerType: BotComputerTypeSchema.default(DEFAULT_BOT_COMPUTER_TYPE),
 });
 export type CreateBotInput = z.input<typeof CreateBotInput>;
+
+export const RenameBotInput = z.object({
+  botId: Id,
+  name: z.string().trim().min(1).max(BOT_NAME_MAX_LENGTH),
+});
+export type RenameBotInput = z.input<typeof RenameBotInput>;
 
 export const CreateBotSessionInput = z
   .object({

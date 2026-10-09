@@ -1,6 +1,5 @@
 import type { Plan, PlanTerm } from "@hush/contracts/plans";
 import {
-  lowestPlanWith,
   PLAN_CURRENCY,
   PLANS,
   TERM_DAYS,
@@ -21,14 +20,8 @@ export const SIGNUP_URL: string | null = null;
 /** A year's free months, from the catalog's yearly price ("2 months free"). */
 export const FREE_MONTHS = 12 - YEAR_PRICE_MONTHS;
 
-type Computer = Plan["computers"][number];
-
-const COMPUTER_NAMES: Record<Computer, string> = {
-  cloud: "cloud",
-  container: "local",
-  confidential: "confidential",
-};
-const COMPUTERS = Object.keys(COMPUTER_NAMES) as Computer[];
+/** What every plan's bots run on; plans differ only in room for bots and price. */
+export const COMPUTER_LINE = "Confidential AI and cloud computer";
 
 /** The bots a plan's crew row shows, in the app's character order, with their art sizes. */
 const CREW = [
@@ -61,26 +54,9 @@ export const escapeHtml = (text: string) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c,
   );
 
-/** "Cloud computers", "Cloud, local and confidential computers". */
-export function computersLine(computers: readonly Computer[]): string {
-  const names = COMPUTERS.filter((computer) => computers.includes(computer)).map(
-    (computer) => COMPUTER_NAMES[computer],
-  );
-  const last = names.pop() ?? "";
-  const list = names.length ? `${names.join(", ")} and ${last}` : last;
-  return `${list.charAt(0).toUpperCase()}${list.slice(1)} computers`;
-}
-
-/** The computers every plan includes. */
-export function everyPlanComputersLine(): string {
-  return computersLine(
-    COMPUTERS.filter((computer) => PLANS.every((plan) => plan.computers.includes(computer))),
-  );
-}
-
-/** The "on every plan" strip's computers link, worded from the catalog. */
+/** The "on every plan" strip's computers link. */
 export function everyPlanComputersHtml(): string {
-  return `<a href="/#computer-answer"><svg class="icon" aria-hidden="true"><use href="#i-computer"/></svg> ${escapeHtml(everyPlanComputersLine())}</a>`;
+  return `<a href="/#computer-answer"><svg class="icon" aria-hidden="true"><use href="#i-computer"/></svg> ${escapeHtml(COMPUTER_LINE)}</a>`;
 }
 
 /** The plan the page starts on. */
@@ -118,14 +94,13 @@ export function termToggleHtml(): string {
 </fieldset>`;
 }
 
-/** Up to four of the plan's bots, blindfolded where the plan has confidential computers. */
+/** Up to four of the plan's bots, blindfolded: every bot is confidential. */
 function crewHtml(plan: Plan): string {
-  const variant = plan.computers.includes("confidential") ? "confidential" : "open";
   const shown = CREW.slice(0, Math.min(plan.maxBots, CREW.length));
   const faces = shown
     .map(
       (bot) =>
-        `<img src="/assets/bots/${bot.name}-${variant}.png" width="${bot.width}" height="${CREW_HEIGHT}" alt="" />`,
+        `<img src="/assets/bots/${bot.name}-confidential.png" width="${bot.width}" height="${CREW_HEIGHT}" alt="" />`,
     )
     .join("");
   const more =
@@ -133,17 +108,6 @@ function crewHtml(plan: Plan): string {
       ? `<span class="crew-more">+${plan.maxBots - shown.length}</span>`
       : "";
   return `<span class="crew" aria-hidden="true">${faces}${more}</span>`;
-}
-
-/** "Confidential included with Classified", for each computer type the plan lacks. */
-function lockedLines(plan: Plan): string {
-  return COMPUTERS.filter((computer) => !plan.computers.includes(computer))
-    .map((computer) => {
-      const name = COMPUTER_NAMES[computer];
-      const label = `${name.charAt(0).toUpperCase()}${name.slice(1)} included with ${lowestPlanWith(computer).name}`;
-      return `<li class="plan-locked"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>${escapeHtml(label)}</li>`;
-    })
-    .join("");
 }
 
 /** The plan cards, as static HTML for the page build, priced by the month. */
@@ -160,8 +124,7 @@ export function planCardsHtml(): string {
   <p class="plan-price"><span class="plan-amount" data-plan-amount>${parts.amount}</span><span class="plan-unit" data-plan-unit>${parts.unit}</span></p>
   <ul class="plan-features">
     <li class="plan-crew">${crewHtml(plan)}${bots}</li>
-    <li><svg class="icon" aria-hidden="true"><use href="#i-computer"/></svg>${escapeHtml(computersLine(plan.computers))}</li>
-    ${lockedLines(plan)}
+    <li><svg class="icon" aria-hidden="true"><use href="#i-computer"/></svg>${escapeHtml(COMPUTER_LINE)}</li>
   </ul>
   <p class="plan-term" data-plan-term>${escapeHtml(parts.note)}</p>
   ${action}
@@ -169,17 +132,9 @@ export function planCardsHtml(): string {
   }).join("\n");
 }
 
-const COUNT_WORDS = ["", "One", "Two", "Three"];
-
-/** The line under the cards. True by construction: only confidential plans show blindfolded art. */
+/** The line under the cards. */
 export function plansNoteHtml(): string {
-  const sealed = PLANS.filter((plan) => plan.computers.includes("confidential")).length;
-  const sentences = ["Every plan keeps quiet."];
-  if (sealed > 0) {
-    sentences.push(
-      `${COUNT_WORDS[sealed] ?? sealed} ${sealed === 1 ? "comes" : "come"} blindfolded.`,
-    );
-  }
+  const sentences = ["Every plan keeps quiet. All come blindfolded."];
   if (PLANS.some((plan) => plan.monthlyPrice === null)) {
     sentences.push("Some plan prices are not available yet.");
   }

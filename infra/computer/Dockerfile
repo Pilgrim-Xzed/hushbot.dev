@@ -84,7 +84,6 @@ ENV DISPLAY=:1 \
 WORKDIR /home/hush
 EXPOSE 7070
 USER 1000:1000
-# tini reaps zombies where no outer init exists. Daytona and microsandbox run
-# /usr/bin/tini themselves; under Docker's `Init: true` the double init is
-# harmless.
+# tini reaps zombies where no outer init exists. Daytona runs /usr/bin/tini
+# itself; under Docker's `Init: true` the double init is harmless.
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/hush/start.sh"]

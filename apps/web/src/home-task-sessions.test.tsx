@@ -28,7 +28,6 @@ const ROOT: Bot = {
   name: "Scout",
   description: "A helpful bot.",
   character: "scout",
-  computerType: "container",
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 const INSTAGRAM: Bot = {
@@ -85,9 +84,8 @@ beforeEach(() => {
   rpc.computer.status.mockResolvedValue({ status: { state: "unavailable" }, control: BOT_CONTROL });
   rpc.system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "local-test",
-    computers: { confidential: "none", cloud: "none", container: "none", host: "none" },
+    computers: { cloud: "none", host: "none" },
   });
   rpc.skills.list.mockResolvedValue({ skills: [] });
   rpc.schedules.list.mockResolvedValue({ schedules: [] });

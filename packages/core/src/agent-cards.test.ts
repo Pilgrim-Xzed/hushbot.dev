@@ -44,7 +44,6 @@ async function fixture() {
       name: "Sample bot",
       description: "",
       character: "hush",
-      computerType: "container",
       createdAt: now(),
       ...(parentBotId ? { parentBotId } : {}),
     });

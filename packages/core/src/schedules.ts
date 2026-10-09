@@ -163,7 +163,7 @@ export async function createSchedule(
   if (!parsed.success) throw new Error("Invalid schedule");
   // Counted and inserted in one step, so concurrent creates cannot pass the cap.
   return deps.locks.withLock(scheduleLock(bot.id), async () => {
-    await requireEntitlement(deps, input.userId, { kind: "send", computerType: bot.computerType });
+    await requireEntitlement(deps, input.userId, { kind: "send" });
     const existing = await deps.repos.schedules.listByBot(bot.id);
     if (existing.length >= SCHEDULES_PER_BOT_MAX) throw new LimitReachedError("schedules");
     // Absent run options already hold their defaults (SCHEDULE_OPTION_DEFAULTS).
@@ -232,10 +232,7 @@ export async function updateSchedule(
       updatedAt: now,
     };
     if (next.enabled) {
-      await requireEntitlement(deps, input.userId, {
-        kind: "send",
-        computerType: bot.computerType,
-      });
+      await requireEntitlement(deps, input.userId, { kind: "send" });
     }
     const rescheduled =
       next.days.join() !== current.days.join() ||

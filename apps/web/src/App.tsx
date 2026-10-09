@@ -1,4 +1,4 @@
-import type { Me, PlanId, PlanTerm } from "@hush/contracts";
+import type { Bot, Me, PlanId, PlanTerm } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
 import { batch, createMemo, createSignal, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { AuthEntrance } from "./AuthEntrance";
@@ -74,6 +74,17 @@ function routeFor(me: Me): View {
   if (!me.backupConfirmed) return { name: "resume" };
   if (!me.team) return { name: "preparing" };
   return { name: "home" };
+}
+
+/**
+ * Where a set-up account lands: its workspace once it has a bot, the first
+ * bot's chat once it has a plan, and the plan choice before either.
+ */
+function firstRoute(me: Me, bots: readonly Bot[]): View {
+  if (bots.some((bot) => !bot.parentBotId)) return { name: "home" };
+  return me.subscription?.status === "active"
+    ? { name: "home", createBot: true }
+    : { name: "quick-setup" };
 }
 
 function isUnauthorized(error: unknown): boolean {
@@ -182,10 +193,11 @@ export function App() {
       else if (next.backupConfirmed && (!next.team || continueSetup))
         await prepareWorkspace(next, request);
       else if (next.backupConfirmed) {
-        // A hosted checkout/reload resumes setup until a real bot exists.
+        // A hosted checkout/reload resumes setup until a real bot exists; a
+        // plan alone is past setup, and lands in the first bot's chat.
         const { bots } = await rpc.bots.list();
         if (!mounted || routeRequest !== request) return;
-        setView(bots.some((bot) => !bot.parentBotId) ? { name: "home" } : { name: "quick-setup" });
+        setView(firstRoute(next, bots));
       } else setView(routeFor(next));
     } catch (error) {
       if (!mounted || routeRequest !== request) return;
@@ -304,11 +316,8 @@ export function App() {
         if (!mounted || routeRequest !== request) return;
         batch(() => {
           setInviteToken(null);
-          setView(
-            !bots.some((bot) => !bot.parentBotId)
-              ? { name: "quick-setup" }
-              : { name: "home", area: joined ? "team" : undefined },
-          );
+          const route = firstRoute(account, bots);
+          setView(route.name === "home" && joined ? { name: "home", area: "team" } : route);
         });
       } catch (error) {
         if (!mounted || routeRequest !== request) return;
@@ -496,11 +505,9 @@ export function App() {
                   me={account()}
                   onComplete={(bot) => {
                     if (current())
-                      setView({
-                        name: "home",
-                        botId: bot.id,
-                        computerOpen: !bot.isWorkspaceAssistant,
-                      });
+                      setView(
+                        bot ? { name: "home", botId: bot.id } : { name: "home", createBot: true },
+                      );
                   }}
                   onSubscriptionChange={(subscription) => {
                     if (current())

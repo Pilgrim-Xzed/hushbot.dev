@@ -1,6 +1,5 @@
 import type {
   BotCharacter,
-  BotComputerType,
   Inference,
   MessageBlock,
   MessageRole,
@@ -35,7 +34,6 @@ export interface Bot {
   name: string;
   description: string;
   character: BotCharacter;
-  computerType: BotComputerType;
   parentBotId?: string;
   task?: string;
   createdAt: Date;

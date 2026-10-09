@@ -32,7 +32,6 @@ async function harness() {
     name: "Scout",
     description: "",
     character: "lens",
-    computerType: "container",
     createdAt: now(),
   });
   const images = createMemoryChatImageStore({ id: () => IMAGE_ID });

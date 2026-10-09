@@ -1,7 +1,7 @@
 import { findPlan } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
 import { expect, test } from "vitest";
-import { activePlan, botsLine, computersLine, subscriptionRefusal } from "./subscription";
+import { activePlan, botsLine, subscriptionRefusal } from "./subscription";
 
 const END = "2099-01-01T00:00:00.000Z";
 
@@ -39,6 +39,4 @@ test("plan lines read naturally", () => {
   expect(botsLine(findPlan("restricted"))).toBe("1 bot");
   expect(botsLine(findPlan("classified"))).toBe("5 bots");
   expect(botsLine(findPlan("top_secret"))).toBe("20 bots");
-  expect(computersLine(findPlan("restricted"))).toBe("Cloud and local computers");
-  expect(computersLine(findPlan("classified"))).toBe("Cloud, local and confidential computers");
 });

@@ -139,7 +139,6 @@ type ComputerSidePanelProps = {
   onClose: () => void;
   /** No active subscription covers this computer; viewing remains available. */
   locked?: boolean;
-  planMismatch?: boolean;
   onPlans?: () => void;
   /** Rejects with the server's refusal; a plan refusal (402) shows its line. */
   onStart: () => Promise<void> | void;
@@ -165,7 +164,6 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
       screenHint: false,
       progress: null,
       locked: false,
-      planMismatch: false,
     },
     rawProps,
   );
@@ -411,9 +409,7 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
             }
           >
             <p class="computer-side-notice" role="alert">
-              {props.planMismatch
-                ? "Your plan doesn’t include this computer."
-                : "Subscribe to start the computer."}
+              Subscribe to start the computer.
               <Show when={props.onPlans}>
                 <button type="button" class="text-btn" onClick={() => props.onPlans?.()}>
                   See plans

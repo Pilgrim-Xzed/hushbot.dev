@@ -12,8 +12,5 @@ export type ViewCounts = {
   skills: number | null;
 };
 
-/** One pip-metered trade-off on a choice row (computer types, plans). */
-export type ChoiceTrait = { label: string; level: number };
-
 /** The brief a chosen row opens onto. */
 export type ChoiceBriefContent = { bestFor: string; pros: string[]; cons: string[] };

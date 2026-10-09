@@ -26,7 +26,7 @@ import { flush, renderWithProps } from "./test-solid";
 import { createTestStream, delivered } from "./test-stream";
 import { ENTITLED_ME, HOME_PROPS } from "./test-support";
 
-const bots = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn() }));
+const bots = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), rename: vi.fn() }));
 const chat = vi.hoisted(() => ({
   get: vi.fn(),
   send: vi.fn(),
@@ -79,19 +79,16 @@ const TEAM: TeamSummary = { ...ENTITLED_ME.team!, role: "owner", memberCount: 1 
 
 const OWNER_CONTROL: ComputerControl = { holder: "owner", request: null };
 const NO_COMPUTERS: SystemStatus["computers"] = {
-  confidential: "none",
   cloud: "none",
-  container: "none",
   host: "none",
 };
-const CONTAINER_COMPUTER: SystemStatus["computers"] = { ...NO_COMPUTERS, container: "docker" };
+const CLOUD_COMPUTER: SystemStatus["computers"] = { ...NO_COMPUTERS, cloud: "e2b" };
 
 const EXISTING_BOT: Bot = {
   id: "test-existing-bot",
   name: "Archive",
   description: "Keeps useful notes.",
   character: "lens",
-  computerType: "confidential",
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 const SAVED_BOT: Bot = {
@@ -99,7 +96,6 @@ const SAVED_BOT: Bot = {
   name: "Field notes",
   description: "Keeps research together.",
   character: "patch",
-  computerType: "container",
   createdAt: "2026-01-02T00:00:00.000Z",
 };
 
@@ -182,7 +178,6 @@ beforeEach(() => {
   computer.returnControl.mockResolvedValue({ control: BOT_CONTROL });
   system.status.mockResolvedValue({
     modelConnected: false,
-    privateModelConnected: false,
     model: null,
     computers: NO_COMPUTERS,
   });
@@ -216,13 +211,18 @@ async function flushAsyncWork(rounds = 6) {
   await flush(rounds * 2);
 }
 
-/** Advanced choices stay available without a second creation step. */
-function nameAndOpenOptions(name: string) {
-  fireEvent.input(screen.getByLabelText("Name"), { target: { value: name } });
-  fireEvent.click(screen.getByRole("button", { name: "More options" }));
+/** Types a first message into the new bot's chat and sends it. */
+async function sendFirstMessage(text: string) {
+  const composer = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: /^Message /,
+  });
+  fireEvent.input(composer, { target: { value: text } });
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await settle();
 }
 
-test("the first bot is saved and selected even if an older list response arrives afterward", async () => {
+test("the first message saves the new bot and opens its chat, even if an older list response arrives afterward", async () => {
   let finishList: ((result: { bots: Bot[] }) => void) | undefined;
   bots.list.mockImplementationOnce(
     () =>
@@ -230,32 +230,35 @@ test("the first bot is saved and selected even if an older list response arrives
         finishList = resolve;
       }),
   );
-  const { unmount } = render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
-  fireEvent.click(screen.getByRole("button", { name: "More options" }));
-  fireEvent.input(screen.getByLabelText(/^Description/), {
-    target: { value: SAVED_BOT.description },
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
   });
-  fireEvent.click(screen.getByRole("radio", { name: "Patch" }));
-  fireEvent.input(screen.getByLabelText("Name"), { target: { value: SAVED_BOT.name } });
-  fireEvent.click(screen.getByRole("radio", { name: "Local container" }));
-  fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
+  const { unmount } = render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  const name = screen.getByRole<HTMLInputElement>("textbox", { name: "Bot name" });
+  expect(document.activeElement).toBe(name);
+  fireEvent.input(name, { target: { value: SAVED_BOT.name } });
+  const patch = screen.getByRole<HTMLInputElement>("radio", { name: "Patch" });
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Hush" }).checked).toBe(true);
+  fireEvent.click(patch);
+  expect(patch.checked).toBe(true);
+  expect(screen.getByRole("heading", { name: SAVED_BOT.name })).toBeTruthy();
+  expect(bots.create).not.toHaveBeenCalled();
 
-  expect(await screen.findByRole("heading", { name: SAVED_BOT.name })).toBeTruthy();
+  await sendFirstMessage("Collect the field notes.");
+
   expect(bots.create).toHaveBeenCalledExactlyOnceWith({
     name: SAVED_BOT.name,
-    description: SAVED_BOT.description,
     character: SAVED_BOT.character,
-    computerType: SAVED_BOT.computerType,
   });
-  expect(screen.queryByLabelText("Name")).toBeNull();
-  expect(
-    screen.getByRole<HTMLTextAreaElement>("textbox", { name: `Message ${SAVED_BOT.name}` })
-      .disabled,
-  ).toBe(false);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Start voice chat" }).disabled).toBe(
-    true,
-  );
-  expect(screen.getByText("No model connected")).toBeTruthy();
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
+    botId: SAVED_BOT.id,
+    text: "Collect the field notes.",
+    clientNonce: expect.any(String),
+  });
+  expect(await screen.findByRole("heading", { name: SAVED_BOT.name })).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "Bot name" })).toBeNull();
 
   finishList?.({ bots: [EXISTING_BOT] });
   await settle();
@@ -265,38 +268,198 @@ test("the first bot is saved and selected even if an older list response arrives
   const selected = navigation.getByRole("button", { name: SAVED_BOT.name });
   expect(selected.getAttribute("aria-current")).toBe("true");
   expect(chatIdentity().querySelector("img")?.getAttribute("src")).toBe(
-    "/assets/bots/patch-open.png",
+    "/assets/bots/patch-confidential.png",
   );
-  fireEvent.click(screen.getByRole("button", { name: "Chat options" }));
-  expect(
-    within(screen.getByRole("complementary", { name: "Chat options" })).getByText(
-      SAVED_BOT.description,
-    ),
-  ).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Close chat options" }));
 
   fireEvent.click(navigation.getByRole("button", { name: EXISTING_BOT.name }));
   expect(screen.getByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
   expect(chatIdentity().querySelector("img")?.getAttribute("src")).toBe(
     "/assets/bots/lens-confidential.png",
   );
-  fireEvent.click(selected);
-  expect(screen.getByRole("heading", { name: SAVED_BOT.name })).toBeTruthy();
 
   unmount();
   bots.list.mockResolvedValueOnce({ bots: [SAVED_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
-
   expect(await screen.findByRole("heading", { name: SAVED_BOT.name })).toBeTruthy();
-  expect(screen.queryByLabelText("Name")).toBeNull();
-  expect(chatIdentity().querySelector("img")?.getAttribute("src")).toBe(
-    "/assets/bots/patch-open.png",
-  );
-  expect(await findComputerToggle("Not connected")).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "Bot name" })).toBeNull();
   expect(bots.create).toHaveBeenCalledOnce();
 });
 
-test("New bot opens the same creation form and Back restores the selected workspace", async () => {
+test("an unnamed new bot takes its name from its first message", async () => {
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  await sendFirstMessage("Plan my week around the conference.");
+  expect(bots.create).toHaveBeenCalledExactlyOnceWith({
+    name: "Plan my week around the",
+    character: "hush",
+  });
+});
+
+test("a bot is renamed in place from its chat heading", async () => {
+  // A copy: the store merges the rename into the record it was given.
+  bots.list.mockResolvedValue({ bots: [{ ...EXISTING_BOT }] });
+  bots.rename.mockResolvedValueOnce({ bot: { ...EXISTING_BOT, name: "Library" } });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("heading", { name: EXISTING_BOT.name });
+  fireEvent.click(within(chatIdentity()).getByRole("button", { name: EXISTING_BOT.name }));
+  const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Bot name" });
+  expect(field.value).toBe(EXISTING_BOT.name);
+  fireEvent.input(field, { target: { value: "  Library " } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await settle();
+
+  expect(bots.rename).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id, name: "Library" });
+  expect(screen.getByRole("heading", { name: "Library" })).toBeTruthy();
+  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+  expect(navigation.getByRole("button", { name: "Library" })).toBeTruthy();
+
+  // Escape keeps the name; a failed save keeps the field open to try again.
+  fireEvent.click(within(chatIdentity()).getByRole("button", { name: "Library" }));
+  fireEvent.input(screen.getByRole("textbox", { name: "Bot name" }), { target: { value: "Gone" } });
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Bot name" }), { key: "Escape" });
+  expect(screen.getByRole("heading", { name: "Library" })).toBeTruthy();
+  bots.rename.mockRejectedValueOnce(new Error("offline"));
+  fireEvent.click(within(chatIdentity()).getByRole("button", { name: "Library" }));
+  fireEvent.input(screen.getByRole("textbox", { name: "Bot name" }), {
+    target: { value: "Stacks" },
+  });
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Bot name" }), { key: "Enter" });
+  await settle();
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Bot name" }).value).toBe("Stacks");
+  expect(screen.getByRole("alert").textContent).toBe("Couldn’t rename. Try again.");
+  expect(screen.getByRole("textbox", { name: "Bot name" }).getAttribute("aria-invalid")).toBe(
+    "true",
+  );
+  expect(bots.rename).toHaveBeenCalledTimes(2);
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Bot name" }), { key: "Escape" });
+});
+
+test("the new bot's chat keeps keyboard focus in its composer after the first message", async () => {
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  fireEvent.input(screen.getByRole("textbox", { name: "Bot name" }), {
+    target: { value: SAVED_BOT.name },
+  });
+  await sendFirstMessage("Collect the field notes.");
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("textbox", { name: `Message ${SAVED_BOT.name}` }),
+    ),
+  );
+});
+
+test("a slow first save never pulls the owner away from where they went meanwhile", async () => {
+  let finishCreate: ((result: { bot: Bot }) => void) | undefined;
+  bots.create.mockImplementationOnce(
+    () =>
+      new Promise<{ bot: Bot }>((resolve) => {
+        finishCreate = resolve;
+      }),
+  );
+  bots.list.mockResolvedValue({ bots: [{ ...EXISTING_BOT }] });
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  expect(await screen.findByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "New bot" }));
+  // Nothing is current while a new bot is drafted.
+  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+  expect(
+    navigation.getByRole("button", { name: EXISTING_BOT.name }).getAttribute("aria-current"),
+  ).not.toBe("true");
+  await sendFirstMessage("Collect the field notes.");
+  fireEvent.click(navigation.getByRole("button", { name: EXISTING_BOT.name }));
+  expect(screen.getByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
+
+  finishCreate?.({ bot: SAVED_BOT });
+  await settle();
+  expect(screen.getByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
+  expect(navigation.getByRole("button", { name: SAVED_BOT.name })).toBeTruthy();
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
+    botId: SAVED_BOT.id,
+    text: "Collect the field notes.",
+    clientNonce: expect.any(String),
+  });
+});
+
+test("New bot during a slow first save opens a fresh draft and never saves twice", async () => {
+  let finishCreate: ((result: { bot: Bot }) => void) | undefined;
+  bots.create.mockImplementationOnce(
+    () =>
+      new Promise<{ bot: Bot }>((resolve) => {
+        finishCreate = resolve;
+      }),
+  );
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  fireEvent.input(screen.getByRole("textbox", { name: "Bot name" }), {
+    target: { value: SAVED_BOT.name },
+  });
+  await sendFirstMessage("Collect the field notes.");
+  fireEvent.click(screen.getAllByRole("button", { name: "New bot" })[0] as HTMLElement);
+
+  const fresh = screen.getByRole<HTMLInputElement>("textbox", { name: "Bot name" });
+  expect(fresh.value).toBe("");
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message your new bot" }).value,
+  ).toBe("");
+  fireEvent.input(fresh, { target: { value: "Sec" } });
+
+  finishCreate?.({ bot: SAVED_BOT });
+  await settle();
+  // The saved bot joins the list; the fresh draft keeps the owner and their focus.
+  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+  expect(navigation.getByRole("button", { name: SAVED_BOT.name })).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Bot name" }).value).toBe("Sec");
+  expect(document.activeElement).not.toBe(screen.getByRole("textbox", { name: "Message Sec" }));
+  expect(bots.create).toHaveBeenCalledOnce();
+  expect(chat.send).toHaveBeenCalledOnce();
+});
+
+test("an open rename stays with its bot when the owner switches bots", async () => {
+  const second: Bot = { ...SAVED_BOT, id: "test-second-bot", name: "Second" };
+  bots.list.mockResolvedValue({ bots: [{ ...EXISTING_BOT }, { ...second }] });
+  let failRename: ((error: Error) => void) | undefined;
+  bots.rename.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        failRename = reject;
+      }),
+  );
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("heading", { name: EXISTING_BOT.name });
+  fireEvent.click(within(chatIdentity()).getByRole("button", { name: EXISTING_BOT.name }));
+  fireEvent.input(screen.getByRole("textbox", { name: "Bot name" }), {
+    target: { value: "Research" },
+  });
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Bot name" }), { key: "Enter" });
+  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+  fireEvent.click(navigation.getByRole("button", { name: second.name }));
+  failRename?.(new Error("offline"));
+  await settle();
+
+  expect(bots.rename).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id, name: "Research" });
+  expect(screen.getByRole("heading", { name: second.name })).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "Bot name" })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("New bot opens an empty chat, and leaving it unsent saves nothing", async () => {
   bots.list.mockResolvedValueOnce({ bots: [EXISTING_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   expect(await screen.findByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
@@ -306,73 +469,20 @@ test("New bot opens the same creation form and Back restores the selected worksp
 
   fireEvent.click(screen.getByRole("button", { name: "New bot" }));
   expect(screen.queryByRole("textbox", { name: `Message ${EXISTING_BOT.name}` })).toBeNull();
-  expect(screen.getByRole("group", { name: "Character" })).toBeTruthy();
-  nameAndOpenOptions("Unfinished bot");
-  expect(screen.getByRole("group", { name: "Character" })).toBeTruthy();
-  expect(screen.getByRole("group", { name: "Computer type" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  fireEvent.input(screen.getByRole("textbox", { name: "Bot name" }), {
+    target: { value: "Unfinished bot" },
+  });
+  expect(screen.getByRole("textbox", { name: "Message Unfinished bot" })).toBeTruthy();
+  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+  fireEvent.click(navigation.getByRole("button", { name: EXISTING_BOT.name }));
 
   expect(screen.getByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
-  expect(screen.queryByLabelText("Name")).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Bot name" })).toBeNull();
   expect(
     screen.getByRole<HTMLTextAreaElement>("textbox", { name: `Message ${EXISTING_BOT.name}` })
       .value,
   ).toBe("Keep this draft while choosing another bot.");
   expect(bots.create).not.toHaveBeenCalled();
-});
-
-test("the creation form's Cloud brief follows the backend in the system status", async () => {
-  let finishStatus: ((status: SystemStatus) => void) | undefined;
-  system.status.mockImplementationOnce(
-    () =>
-      new Promise<SystemStatus>((resolve) => {
-        finishStatus = resolve;
-      }),
-  );
-  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
-  nameAndOpenOptions("Researcher");
-  const computers = screen.getByRole("group", { name: "Computer type" });
-  fireEvent.click(within(computers).getByRole("radio", { name: "Cloud" }));
-  const brief = () => document.getElementById(computers.getAttribute("aria-describedby") ?? "");
-
-  expect(brief()?.textContent).not.toContain("Keeps its files between sessions.");
-
-  finishStatus?.({
-    modelConnected: false,
-    privateModelConnected: false,
-    model: null,
-    computers: { ...NO_COMPUTERS, cloud: "daytona" },
-  });
-  await settle();
-
-  expect(brief()?.textContent).toContain("Keeps its files between sessions.");
-});
-
-test("the creation form's Local container brief follows the runtime in the system status", async () => {
-  let finishStatus: ((status: SystemStatus) => void) | undefined;
-  system.status.mockImplementationOnce(
-    () =>
-      new Promise<SystemStatus>((resolve) => {
-        finishStatus = resolve;
-      }),
-  );
-  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
-  nameAndOpenOptions("Researcher");
-  const computers = screen.getByRole("group", { name: "Computer type" });
-  fireEvent.click(within(computers).getByRole("radio", { name: "Local container" }));
-  const brief = () => document.getElementById(computers.getAttribute("aria-describedby") ?? "");
-
-  expect(brief()?.textContent).toContain("Isolated from everything else on this machine.");
-
-  finishStatus?.({
-    modelConnected: false,
-    privateModelConnected: false,
-    model: null,
-    computers: { ...NO_COMPUTERS, container: "microsandbox" },
-  });
-  await settle();
-
-  expect(brief()?.textContent).toContain("Hardware-isolated in a VM.");
 });
 
 test("composer drafts stay with their bot in memory and cannot send without a model", async () => {
@@ -436,9 +546,8 @@ test("composer drafts stay with their bot in memory and cannot send without a mo
 test("a connected model enables sending only after a message is entered", async () => {
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "anthropic/claude-sonnet-4.5",
-    computers: CONTAINER_COMPUTER,
+    computers: CLOUD_COMPUTER,
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
@@ -457,9 +566,8 @@ test("a connected model enables sending only after a message is entered", async 
 test("a failed chat snapshot permits drafting but blocks sending until Try again restores the chat", async () => {
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "anthropic/claude-sonnet-4.5",
-    computers: CONTAINER_COMPUTER,
+    computers: CLOUD_COMPUTER,
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   chat.get.mockRejectedValueOnce(new Error("Offline test failure"));
@@ -494,7 +602,6 @@ test("a failed chat snapshot permits drafting but blocks sending until Try again
 test("a terminal subscription error disables sending and preserves the draft without retrying forever", async () => {
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "anthropic/claude-sonnet-4.5",
     computers: NO_COMPUTERS,
   });
@@ -533,9 +640,8 @@ test("a terminal subscription error disables sending and preserves the draft wit
 test("a draft typed during an in-flight send survives and a failed send restores the sent text", async () => {
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "anthropic/claude-sonnet-4.5",
-    computers: CONTAINER_COMPUTER,
+    computers: CLOUD_COMPUTER,
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   let finishSend: (() => void) | undefined;
@@ -945,7 +1051,6 @@ test("the chat renders and streams before the computer's status answers", async 
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "test/model",
     computers: NO_COMPUTERS,
   });
@@ -1345,7 +1450,7 @@ test("Chat options opens from a separate control, restores focus on Escape and d
   const identity = chatIdentity();
   expect(identity.tagName).not.toBe("BUTTON");
   expect(identity.hasAttribute("aria-expanded")).toBe(false);
-  expect(identity.querySelector("button")).toBeNull();
+  expect(within(identity).queryByRole("button", { name: "Chat options" })).toBeNull();
   expect(within(identity).getByText(EXISTING_BOT.name)).toBeTruthy();
   const trigger = screen.getByRole("button", { name: "Chat options" });
   trigger.focus();
@@ -1520,7 +1625,6 @@ test("switching bots keeps an old snapshot out of the open chat and shows Connec
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "test/model",
     computers: NO_COMPUTERS,
   });
@@ -2454,9 +2558,8 @@ test("without a plan, all bot composers preserve drafts but cannot send", async 
   const onPlans = vi.fn();
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "test/model",
-    computers: CONTAINER_COMPUTER,
+    computers: CLOUD_COMPUTER,
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   chat.send.mockResolvedValue({ runId: "test-run", replayed: false });
@@ -2465,7 +2568,7 @@ test("without a plan, all bot composers preserve drafts but cannot send", async 
   expect(await screen.findByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Connect apps" })).toBeTruthy();
 
-  // A Confidential bot needs a plan: drafting works, sending does not.
+  // A bot needs a plan: drafting works, sending does not.
   const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
@@ -2480,7 +2583,7 @@ test("without a plan, all bot composers preserve drafts but cannot send", async 
   fireEvent.click(screen.getByRole("button", { name: "See plans" }));
   expect(onPlans).toHaveBeenCalledOnce();
 
-  // Local container bots require the same subscription.
+  // Every bot requires the same subscription.
   const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
   const boxed = screen.getByRole<HTMLTextAreaElement>("textbox", {
@@ -2498,33 +2601,28 @@ test("without a plan, all bot composers preserve drafts but cannot send", async 
   expect(boxed.value).toBe("A draft for later");
 });
 
-test("without a plan, New bot can be explored but all computer choices and creation are locked", async () => {
+test("without a plan, New bot can be explored but sending is locked", async () => {
   const onPlans = vi.fn();
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "test/model",
-    computers: CONTAINER_COMPUTER,
+    computers: CLOUD_COMPUTER,
   });
   render(() => <Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
   await flushAsyncWork();
   fireEvent.click(screen.getAllByRole("button", { name: "New bot" })[0] as HTMLElement);
   expect(onPlans).not.toHaveBeenCalled();
 
-  fireEvent.input(screen.getByLabelText("Name"), { target: { value: "Field notes" } });
-  fireEvent.click(screen.getByRole("button", { name: "More options" }));
-  const computers = within(screen.getByRole("group", { name: "Computer type" }));
-  expect(
-    computers
-      .getAllByRole<HTMLInputElement>("radio")
-      .filter((radio) => !radio.disabled)
-      .map((radio) => radio.value),
-  ).toEqual([]);
-  expect(computers.getByRole<HTMLInputElement>("radio", { name: /^Local container/ }).checked).toBe(
+  fireEvent.input(screen.getByRole("textbox", { name: "Bot name" }), {
+    target: { value: "Field notes" },
+  });
+  fireEvent.input(screen.getByRole("textbox", { name: "Message Field notes" }), {
+    target: { value: "Hello." },
+  });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
     true,
   );
-
-  fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
+  expect(screen.getByText("Subscribe to send messages.")).toBeTruthy();
   await settle();
   expect(bots.create).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "See plans" }));
@@ -2536,9 +2634,8 @@ test("a send refused for the plan locks every bot before the account is re-read"
   const onRefreshMe = vi.fn();
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "test/model",
-    computers: CONTAINER_COMPUTER,
+    computers: CLOUD_COMPUTER,
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   chat.send.mockRejectedValueOnce(planRefusal("expired"));
@@ -2555,7 +2652,7 @@ test("a send refused for the plan locks every bot before the account is re-read"
   expect(onRefreshMe).toHaveBeenCalledOnce();
   expect(screen.getByText("Subscribe to send messages.")).toBeTruthy();
 
-  // The refusal also locks local containers.
+  // The refusal locks every bot.
   const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
   const boxed = screen.getByRole<HTMLTextAreaElement>("textbox", {
@@ -2584,9 +2681,8 @@ test("a send refused for the plan locks the composer, keeps the draft, and re-re
   const onRefreshMe = vi.fn();
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "test/model",
-    computers: CONTAINER_COMPUTER,
+    computers: CLOUD_COMPUTER,
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   chat.send.mockRejectedValueOnce(planRefusal("expired"));
@@ -2631,19 +2727,31 @@ test("a send refused for the plan locks the composer, keeps the draft, and re-re
   expect(sendNow().disabled).toBe(false);
 });
 
-test("a bot creation refused for the plan re-reads the account and shows the limit", async () => {
+test("a new bot refused for the plan re-reads the account and shows the limit", async () => {
   const onRefreshMe = vi.fn();
   bots.create.mockRejectedValueOnce(planRefusal("bot_limit"));
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
   render(() => (
     <Home {...HOME_PROPS} onRefreshMe={onRefreshMe} initialCreating onSignOut={() => {}} />
   ));
-  nameAndOpenOptions("One too many");
-  fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
-  await settle();
+  fireEvent.input(screen.getByRole("textbox", { name: "Bot name" }), {
+    target: { value: "One too many" },
+  });
+  await sendFirstMessage("Hello.");
 
   expect(onRefreshMe).toHaveBeenCalledOnce();
   expect(screen.getByText("Your plan holds 5 bots.")).toBeTruthy();
-  expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("One too many");
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Bot name" }).value).toBe(
+    "One too many",
+  );
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message One too many" }).value,
+  ).toBe("Hello.");
+  expect(chat.send).not.toHaveBeenCalled();
 });
 
 test("a computer start refused for the plan says so in the panel", async () => {
@@ -2681,36 +2789,6 @@ test("a computer startup failure reaches the panel and can be retried", async ()
   expect(computer.start).toHaveBeenCalledTimes(3);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(computerToggle("Running").getAttribute("data-state")).toBe("running");
-});
-
-test("an active plan that excludes Confidential explains the type mismatch before send or start", async () => {
-  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
-  computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
-  render(() => (
-    <Home
-      {...HOME_PROPS}
-      me={{
-        ...ENTITLED_ME,
-        subscription: {
-          planId: "restricted",
-          term: "month",
-          status: "active",
-          currentPeriodEnd: "2099-01-01T00:00:00.000Z",
-        },
-      }}
-      onSignOut={() => {}}
-    />
-  ));
-  const input = await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
-  fireEvent.input(input, { target: { value: "A draft for a covered computer." } });
-  expect(screen.getByText("Your plan doesn’t include this computer.")).toBeTruthy();
-  fireEvent.keyDown(input, { key: "Enter" });
-  expect(chat.send).not.toHaveBeenCalled();
-  fireEvent.click(await findComputerToggle("Off"));
-  const panel = within(screen.getByRole("complementary", { name: "Computer" }));
-  expect(panel.getByText("Your plan doesn’t include this computer.")).toBeTruthy();
-  expect(panel.getByRole<HTMLButtonElement>("button", { name: "Start" }).disabled).toBe(true);
-  expect(computer.start).not.toHaveBeenCalled();
 });
 
 // Schedule and Spaces live in the sidebar; Skills opens from the composer.
@@ -3065,7 +3143,7 @@ test("without a plan, every bot's Schedule requires a subscription", async () =>
   fireEvent.click(screen.getByRole("button", { name: "See plans" }));
   expect(onPlans).toHaveBeenCalledOnce();
 
-  // Local containers have the same schedule gate.
+  // Every bot has the same schedule gate.
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
   fireEvent.click(await views.findByRole("button", { name: "Schedule 0" }));
   expect(await screen.findByText("No tasks yet.")).toBeTruthy();
@@ -3250,7 +3328,7 @@ test("without a plan, every bot's starter tasks ask for a subscription", async (
   fireEvent.click(dialog.getByRole("button", { name: "See plans" }));
   expect(onPlans).toHaveBeenCalledOnce();
 
-  // Local containers cannot enable starter tasks without coverage either.
+  // No bot can enable starter tasks without coverage.
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
   await openSkills();
   fireEvent.click(await screen.findByRole("button", { name: "Add Chief of staff" }));
@@ -3337,7 +3415,6 @@ test("workspace search filters local results and switching bots preserves the cu
 test("starters sit above the composer, preserve drafts and disappear once the chat has a message", async () => {
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "local/test-model",
     computers: NO_COMPUTERS,
   });
@@ -3805,7 +3882,6 @@ async function openLocalComputerForPolling() {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "test/model",
     computers: { ...NO_COMPUTERS, host: "macos" },
   });
@@ -3895,7 +3971,6 @@ test("a fast local grant is read after the delayed chat snapshot so its tab is a
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "test/model",
     computers: { ...NO_COMPUTERS, host: "macos" },
   });
@@ -3924,7 +3999,6 @@ test("a local grant from a previous bot cannot appear after switching chats", as
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   system.status.mockResolvedValue({
     modelConnected: true,
-    privateModelConnected: true,
     model: "test/model",
     computers: { ...NO_COMPUTERS, host: "macos" },
   });

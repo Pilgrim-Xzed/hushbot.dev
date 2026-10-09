@@ -3,7 +3,12 @@ import type {
   CreateBotInput as BotCreationInput,
   CreateBotSessionInput as BotSessionCreationInput,
 } from "@hush/contracts";
-import { BOT_SESSION_LIMIT, CreateBotInput, CreateBotSessionInput } from "@hush/contracts";
+import {
+  BOT_SESSION_LIMIT,
+  CreateBotInput,
+  CreateBotSessionInput,
+  RenameBotInput,
+} from "@hush/contracts";
 import { BotNotFoundError, requireBot } from "./chat.js";
 import type { Bot, Session, User } from "./domain.js";
 import { requireEntitlement } from "./entitlements.js";
@@ -163,11 +168,8 @@ export async function createBot(
   // One create per user at a time, so the bot limit's count and the insert
   // it guards cannot interleave with another create.
   return deps.locks.withLock(`user:${input.userId}`, async () => {
-    // Gate before anything is written: plan, bot limit and computer type.
-    await requireEntitlement(deps, input.userId, {
-      kind: "create_bot",
-      computerType: parsed.data.computerType,
-    });
+    // Gate before anything is written: plan and bot limit.
+    await requireEntitlement(deps, input.userId, { kind: "create_bot" });
     const bot: Bot = {
       id: randomUUID(),
       userId: input.userId,
@@ -183,6 +185,18 @@ export async function listBots(deps: ServiceDeps, userId: string): Promise<Bot[]
   return deps.repos.bots.listByUserId(userId);
 }
 
+/** Bot names are user content: owned bots only, never logged, never plan-gated. */
+export async function renameBot(
+  deps: ServiceDeps,
+  input: { userId: string } & RenameBotInput,
+): Promise<Bot> {
+  const parsed = RenameBotInput.safeParse(input);
+  if (!parsed.success) throw new Error("Invalid bot name");
+  const bot = await requireBot(deps, input.userId, parsed.data.botId);
+  await deps.repos.bots.rename(bot.id, parsed.data.name);
+  return { ...bot, name: parsed.data.name };
+}
+
 /** A task session is independently runnable, while inheriting its parent bot's settings. */
 export async function createBotSession(
   deps: ServiceDeps & { locks: BotLocks },
@@ -193,10 +207,7 @@ export async function createBotSession(
   return deps.locks.withLock(`user:${input.userId}`, async () => {
     const parent = await requireBot(deps, input.userId, parsed.data.botId);
     if (parent.parentBotId) throw new BotNotFoundError();
-    await requireEntitlement(deps, input.userId, {
-      kind: "send",
-      computerType: parent.computerType,
-    });
+    await requireEntitlement(deps, input.userId, { kind: "send" });
     const id = parsed.data.clientNonce
       ? createHash("sha256")
           .update(
@@ -222,7 +233,6 @@ export async function createBotSession(
       task: parsed.data.task,
       description: parent.description,
       character: parent.character,
-      computerType: parent.computerType,
       createdAt: deps.now(),
     };
     const saved = await deps.repos.bots.createTaskSession(session);

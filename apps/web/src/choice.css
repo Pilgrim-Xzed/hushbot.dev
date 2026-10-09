@@ -1,52 +1,6 @@
-/* Shared by the choice rows (computer types, plans): trait pips, and the brief the
-   chosen row opens onto. Colors resolve only through tokens. */
-
-.choice-traits {
-  display: grid;
-  gap: 7px;
-  min-inline-size: 126px;
-  padding-inline-start: 16px;
-  border-inline-start: 1px solid var(--line);
-}
-
-.choice-trait {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-/* Pips: cut from the same pixel grid as the brand mark. */
-.choice-pips {
-  display: inline-flex;
-  gap: 3px;
-}
-
-.choice-pips i {
-  inline-size: 6px;
-  block-size: 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: 2px;
-}
-
-.choice-pips i[data-on] {
-  border-color: currentColor;
-  background: currentColor;
-}
-
-.choice-spoken {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-/* The brief: what the chosen option is good for, and what it costs you. Filled pixels
-   mark an advantage and hollow ones a trade-off, as on the pips above. */
+/* The brief a chosen plan row opens onto: what it is good for, and what it costs you.
+   Filled pixels mark an advantage and hollow ones a trade-off. Colors resolve only
+   through tokens. */
 .choice-brief {
   display: grid;
   gap: 14px;
@@ -126,14 +80,8 @@
   }
 }
 
-/* Narrow: trait rows sit under the name, without their divider. */
+/* Narrow: one column. */
 @media (max-width: 560px) {
-  .choice-traits {
-    min-inline-size: 0;
-    padding-inline-start: 0;
-    border-inline-start: 0;
-  }
-
   .choice-brief-columns {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;

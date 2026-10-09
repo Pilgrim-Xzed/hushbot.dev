@@ -3,16 +3,10 @@ import type {
   ChatPreview,
   ComputerAppId,
   ComputerState,
-  CreateBotInput,
   Me,
   SystemStatus,
 } from "@hush/contracts";
-import {
-  BOT_CONTROL,
-  COMPUTER_APPS,
-  computerAllowed,
-  DEFAULT_BOT_COMPUTER_TYPE,
-} from "@hush/contracts";
+import { BOT_CHARACTERS, BOT_CONTROL, COMPUTER_APPS } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
 import {
   batch,
@@ -35,7 +29,7 @@ import { CommandPalette } from "../CommandPalette";
 import { ComputerAccount } from "../ComputerAccount";
 import { ComputerResizeHandle, ComputerSidePanel } from "../ComputerPanel";
 import { ConnectApps } from "../ConnectApps";
-import { botArt, botModelConnected } from "../lib/bot-identity";
+import { botArt } from "../lib/bot-identity";
 import { BOT_PINS_STORAGE_KEY, loadPinnedBots, storePinnedBots } from "../lib/bot-pins";
 import { createBotStatuses } from "../lib/bot-status";
 import type { StoryItem } from "../lib/bot-status-story";
@@ -76,6 +70,8 @@ import { derivePreviews, seedPreviews } from "../lib/workspace/previews";
 import { createSeenMarks } from "../lib/workspace/seen";
 import { createWorkspaceCards } from "../lib/workspace-cards";
 import { createWorkspaceStore } from "../lib/workspace-store";
+import type { NewBotStart } from "../NewBotChat";
+import { NewBotChat } from "../NewBotChat";
 import { SettingsView } from "../SettingsView";
 import { SpacesView } from "../SpacesView";
 import { TeamView } from "../TeamView";
@@ -87,7 +83,6 @@ import type { WorkspaceArea } from "../WorkspaceRail";
 import { WorkspaceSidebar } from "../WorkspaceSidebar";
 import type { SelectionCounts } from "../WorkspaceStage";
 import { WorkspaceStage } from "../WorkspaceStage";
-import { CreateBot } from "./CreateBot";
 
 /** Wait before each system.status attempt: once immediately, then three short retries. */
 const SYSTEM_STATUS_DELAYS_MS = [0, 500, 1_000, 2_000] as const;
@@ -189,6 +184,11 @@ export function Home(rawProps: HomeProps) {
   let sessionRequest = false;
   const sessionNonces = new Map<string, string>();
   let focusNewSession: string | null = null;
+  /**
+   * Counts new-bot chats opened: each New bot is a fresh, empty one, and a slow
+   * save only lands in the chat it came from.
+   */
+  const [draftGeneration, setDraftGeneration] = createSignal(0);
   const [assistantOpening, setAssistantOpening] = createSignal(false);
   const [assistantFailed, setAssistantFailed] = createSignal(false);
   let assistantRequest = false;
@@ -411,16 +411,9 @@ export function Home(rawProps: HomeProps) {
       ? (bots().find((bot) => bot.id === current.parentBotId) ?? current)
       : current;
   });
-  // Every bot needs active coverage, including the workspace assistant and local containers.
+  // Every bot needs active coverage, including the workspace assistant.
   // A server refusal holds until a fresh account response confirms coverage again.
-  const planMismatch = () => {
-    const current = selected();
-    const active = plan();
-    return (
-      active !== null && current !== undefined && !computerAllowed(active, current.computerType)
-    );
-  };
-  const locked = () => sendRefused() || plan() === null || planMismatch();
+  const locked = () => sendRefused() || plan() === null;
 
   // Switching bots resets the pane to the bot's own computer and its chat with
   // the views listed, and closes what the previous chat had open. A link's
@@ -447,7 +440,7 @@ export function Home(rawProps: HomeProps) {
 
   const allowLocal = (botId: string) => {
     const bot = store.state.bots[botId];
-    if (!bot || sendRefused() || !computerAllowed(plan(), bot.computerType)) {
+    if (!bot || locked()) {
       props.onPlans();
       return;
     }
@@ -652,7 +645,7 @@ export function Home(rawProps: HomeProps) {
 
   // Cmd/Ctrl+K opens the workspace search while the screen is in front.
   createEffect(() => {
-    if (!props.active || creating()) {
+    if (!props.active) {
       setCommandOpen(false);
       setAppsOpen(false);
       return;
@@ -676,16 +669,28 @@ export function Home(rawProps: HomeProps) {
     onCleanup(() => window.removeEventListener("keydown", onKeyDown));
   });
 
-  /** Creation can be explored without a plan; submitting requires a subscription. */
+  /**
+   * A new bot starts as an empty chat, saved by its first message: an
+   * explored but unsent one costs no room on the plan.
+   */
   const newBot = () => {
+    setDraftGeneration((generation) => generation + 1);
+    // A focus still waiting for an earlier chat would land in this one's composer.
+    focusNewSession = null;
     batch(() => {
       setArea("bots");
       setNavigationOpen(false);
+      setAgentPanelOpen(false);
+      closeComputer();
       setCreating(true);
     });
   };
+  /** Looks rotate through the crew, so a new bot rarely matches the last one. */
+  const newBotCharacter = () =>
+    BOT_CHARACTERS[companionBots().length % BOT_CHARACTERS.length] ?? "hush";
   const showView = (view: StageView) => {
     batch(() => {
+      setCreating(false);
       setArea("bots");
       setComputerExpanded(false);
       const botId = selectedId();
@@ -700,6 +705,7 @@ export function Home(rawProps: HomeProps) {
   };
   const showComputer = () => {
     batch(() => {
+      setCreating(false);
       setArea("bots");
       setPanelOpen(true);
       setAgentPanelOpen(false);
@@ -711,6 +717,7 @@ export function Home(rawProps: HomeProps) {
   };
   const openConversation = (botId: string) => {
     batch(() => {
+      setCreating(false);
       setArea("bots");
       retryIfFailed(botId);
       setSelectedId(botId);
@@ -722,6 +729,7 @@ export function Home(rawProps: HomeProps) {
   };
   const selectBot = (botId: string) => {
     batch(() => {
+      setCreating(false);
       setArea("bots");
       retryIfFailed(botId);
       setSelectedId(botId);
@@ -733,6 +741,7 @@ export function Home(rawProps: HomeProps) {
   };
   const openArea = (next: WorkspaceArea) => {
     batch(() => {
+      setCreating(false);
       setArea(next);
       setAgentPanelOpen(false);
       setNavigationOpen(false);
@@ -740,6 +749,7 @@ export function Home(rawProps: HomeProps) {
   };
   const openOverview = () => {
     batch(() => {
+      setCreating(false);
       setArea("bots");
       setPanelOpen(false);
       focusOverview = compact();
@@ -795,7 +805,7 @@ export function Home(rawProps: HomeProps) {
     }
   };
   createEffect(() => {
-    if (!chat() || focusNewSession !== selectedId() || area() !== "bots") return;
+    if (!chat() || creating() || focusNewSession !== selectedId() || area() !== "bots") return;
     focusNewSession = null;
     document.querySelector<HTMLTextAreaElement>(".message-composer-input")?.focus();
   });
@@ -805,7 +815,7 @@ export function Home(rawProps: HomeProps) {
     const bot = store.state.bots[botId];
     if (!bot) return;
     setAppsOpen(false);
-    if (sendRefused() || !computerAllowed(plan(), bot.computerType)) {
+    if (locked()) {
       props.onPlans();
       return;
     }
@@ -839,25 +849,49 @@ export function Home(rawProps: HomeProps) {
     }
   };
 
-  const createBot = async (input: CreateBotInput) => {
-    if (!computerAllowed(plan(), input.computerType ?? DEFAULT_BOT_COMPUTER_TYPE)) {
+  /** Saves a new bot, opens its chat and sends its first message there. */
+  const startBot = async (start: NewBotStart) => {
+    if (plan() === null) {
       throw new ORPCError("SUBSCRIPTION_REQUIRED", {
         status: 402,
-        data: { reason: plan() ? "computer_type" : "no_subscription" },
+        data: { reason: "no_subscription" },
       });
     }
     setFailed(false);
-    const { bot } = await rpc.bots.create(input).catch((error: unknown) => {
-      // The plan may have changed underneath this screen; ask again.
-      if (subscriptionRefusal(error)) props.onRefreshMe();
-      throw error;
-    });
+    const generation = draftGeneration();
+    const { bot } = await rpc.bots
+      .create({ name: start.name, character: start.character })
+      .catch((error: unknown) => {
+        // The plan may have changed underneath this screen; ask again.
+        if (subscriptionRefusal(error)) props.onRefreshMe();
+        throw error;
+      });
     batch(() => {
       store.apply([{ kind: "bot", bot }]);
-      closeComputer();
-      setSelectedId(bot.id);
-      setCreating(false);
+      // A slow save must not pull the owner away from wherever they went meanwhile.
+      if (props.active && creating() && draftGeneration() === generation) {
+        focusNewSession = bot.id;
+        closeComputer();
+        setSelectedId(bot.id);
+        setViews({ botId: bot.id, stageView: "chat" });
+        setCreating(false);
+      }
     });
+    try {
+      await rpc.chat.send({ botId: bot.id, text: start.text, clientNonce: crypto.randomUUID() });
+    } catch (error) {
+      // The bot is saved: its first message waits in its composer rather than vanishing.
+      if (!drafts[bot.id]?.trim()) setDrafts(bot.id, start.text);
+      if (subscriptionRefusal(error)) {
+        setSendRefused(true);
+        props.onRefreshMe();
+      }
+    }
+  };
+
+  const renameBot = async (botId: string, name: string) => {
+    const { bot } = await rpc.bots.rename({ botId, name });
+    store.apply([{ kind: "bot", bot }]);
   };
 
   const openAssistant = async () => {
@@ -865,6 +899,7 @@ export function Home(rawProps: HomeProps) {
     setAssistantFailed(false);
     const open = (bot: Bot) => {
       batch(() => {
+        setCreating(false);
         setArea("bots");
         retryIfFailed(bot.id);
         setSelectedId(bot.id);
@@ -883,11 +918,17 @@ export function Home(rawProps: HomeProps) {
     setAssistantOpening(true);
     const selectedBefore = selectedId();
     const areaBefore = area();
+    const creatingBefore = creating();
     try {
       const { bot } = await rpc.bots.workspaceAssistant();
       store.apply([{ kind: "bot", bot }]);
       // A slow first open must not pull the owner away from a newer destination.
-      if (props.active && !creating() && area() === areaBefore && selectedId() === selectedBefore) {
+      if (
+        props.active &&
+        creating() === creatingBefore &&
+        area() === areaBefore &&
+        selectedId() === selectedBefore
+      ) {
         open(store.state.bots[bot.id] ?? bot);
       }
     } catch (error) {
@@ -909,7 +950,7 @@ export function Home(rawProps: HomeProps) {
         !current ||
         chatFailed() ||
         isRunActive(current) ||
-        !botModelConnected(system(), bot))
+        !system()?.modelConnected)
     ) {
       throw new Error("Chat is not ready.");
     }
@@ -956,7 +997,7 @@ export function Home(rawProps: HomeProps) {
     [...companionBots()].sort((a, b) => Number(pins().has(b.id)) - Number(pins().has(a.id))),
   );
   const commands = createMemo(() =>
-    workspaceCommands(bots(), selected(), {
+    workspaceCommands(bots(), creating() ? undefined : selected(), {
       openOverview,
       openAssistant: () => void openAssistant(),
       openBot: selectBot,
@@ -1004,242 +1045,252 @@ export function Home(rawProps: HomeProps) {
   let workspaceRoot: HTMLDivElement | undefined;
 
   return (
-    <Show
-      when={!creating()}
-      fallback={
-        <CreateBot
-          onboarding={companionBots().length === 0}
-          cloud={system()?.computers.cloud ?? "none"}
-          container={system()?.computers.container ?? "none"}
-          plan={plan()}
-          onCreate={createBot}
-          onCancel={() => setCreating(false)}
-          onPlans={() => props.onPlans()}
-        />
-      }
+    <div
+      ref={workspaceRoot}
+      class="hush-workspace"
+      data-sidebar-collapsed={sidebarCollapsed() || undefined}
+      style={{ "--sidebar": `${sidebarWidth()}px` }}
     >
-      <div
-        ref={workspaceRoot}
-        class="hush-workspace"
-        data-sidebar-collapsed={sidebarCollapsed() || undefined}
-        style={{ "--sidebar": `${sidebarWidth()}px` }}
-      >
-        <WorkspaceBar
-          botName={
-            selected()?.parentBotId
+      <WorkspaceBar
+        botName={
+          creating()
+            ? undefined
+            : selected()?.parentBotId
               ? `${selectedParent()?.name} · ${selected()?.name}`
               : selected()?.name
-          }
-          contextLabel={
-            area() === "settings"
-              ? "Settings"
-              : area() === "team"
-                ? "Teams"
-                : area() === "spaces"
-                  ? "Spaces"
-                  : area() === "mailbox"
-                    ? "Mailbox"
-                    : undefined
-          }
-          computerState={computerState()}
-          computerButtonRef={(element) => {
-            computerChip = element;
-          }}
-          computerOpen={area() === "bots" && panelOpen()}
-          computerExpanded={computerExpanded()}
-          onToggleExpanded={() => setComputerExpanded((expanded) => !expanded)}
-          sidebarCollapsed={compact() ? !navigationOpen() : sidebarCollapsed()}
-          onToggleSidebar={() =>
-            compact()
-              ? setNavigationOpen((open) => !open)
-              : setSidebarCollapsed((collapsed) => !collapsed)
-          }
-          onShowComputer={showComputer}
-          onCloseComputer={closeComputer}
-          onPreviousBot={
-            selectedIndex() > 0
-              ? () => {
+        }
+        contextLabel={
+          area() === "settings"
+            ? "Settings"
+            : area() === "team"
+              ? "Teams"
+              : area() === "spaces"
+                ? "Spaces"
+                : area() === "mailbox"
+                  ? "Mailbox"
+                  : undefined
+        }
+        computerState={creating() ? null : computerState()}
+        computerButtonRef={(element) => {
+          computerChip = element;
+        }}
+        computerOpen={area() === "bots" && panelOpen()}
+        computerExpanded={computerExpanded()}
+        onToggleExpanded={() => setComputerExpanded((expanded) => !expanded)}
+        sidebarCollapsed={compact() ? !navigationOpen() : sidebarCollapsed()}
+        onToggleSidebar={() =>
+          compact()
+            ? setNavigationOpen((open) => !open)
+            : setSidebarCollapsed((collapsed) => !collapsed)
+        }
+        onShowComputer={showComputer}
+        onCloseComputer={closeComputer}
+        onPreviousBot={
+          selectedIndex() > 0
+            ? () => {
+                batch(() => {
+                  setCreating(false);
                   setArea("bots");
                   setSelectedId(bots()[selectedIndex() - 1]?.id);
-                }
-              : undefined
-          }
-          onNextBot={
-            selectedIndex() >= 0 && selectedIndex() < bots().length - 1
-              ? () => {
+                });
+              }
+            : undefined
+        }
+        onNextBot={
+          selectedIndex() >= 0 && selectedIndex() < bots().length - 1
+            ? () => {
+                batch(() => {
+                  setCreating(false);
                   setArea("bots");
                   setSelectedId(bots()[selectedIndex() + 1]?.id);
-                }
-              : undefined
-          }
-          update={updater.state()}
-          onInstallUpdate={() => void updater.install()}
-        />
-        <UpdatePopover
-          update={updater.state()}
-          anchor={() => workspaceRoot?.querySelector<HTMLElement>(".workspace-bar-update")}
-          onInstall={() => void updater.install()}
-        />
-        <WorkspaceSidebar
-          area={area()}
-          selectedId={selectedId()}
-          selected={selected()}
-          assistantSelected={area() === "bots" && selectedParent()?.isWorkspaceAssistant === true}
-          assistant={assistant()}
-          orderedBots={orderedBots()}
-          pins={pins()}
-          sessionsByParent={sessionsByParent()}
-          previews={previews()}
-          liveOf={(botId) => store.state.chats[botId]?.live ?? null}
-          draftOf={(botId) => drafts[botId]}
-          stories={stories()}
-          statusSeen={statusSeen()}
-          seen={seen()}
-          stageView={stageView()}
-          counts={counts()}
-          assistantOpening={assistantOpening()}
-          assistantFailed={assistantFailed()}
-          navigationOpen={navigationOpen()}
-          listFailed={failed()}
-          appBusy={appRequest()}
-          resizable={!compact() && !sidebarCollapsed()}
-          sidebarWidth={sidebarWidth()}
-          onAssistant={() => void openAssistant()}
-          onHome={openOverview}
-          onArea={openArea}
-          onNewBot={newBot}
-          onOpenConversation={openConversation}
-          onSelectBot={selectBot}
-          onOpenComputer={(botId) => {
-            batch(() => {
-              setSelectedId(botId);
-              setViews({ botId, stageView: "chat" });
-              setComputerSurface("own");
-              setNavigationOpen(false);
-              showComputer();
-            });
-          }}
-          onTogglePin={togglePinnedBot}
-          onOpenStatus={(botId) => setStatusViewer(botId)}
-          dpRef={(botId, element) => {
-            statusDp[botId] = element;
-          }}
-          onView={(view) => {
-            showView(view);
-            setAgentPanelOpen(false);
+                });
+              }
+            : undefined
+        }
+        update={updater.state()}
+        onInstallUpdate={() => void updater.install()}
+      />
+      <UpdatePopover
+        update={updater.state()}
+        anchor={() => workspaceRoot?.querySelector<HTMLElement>(".workspace-bar-update")}
+        onInstall={() => void updater.install()}
+      />
+      <WorkspaceSidebar
+        area={area()}
+        selectedId={creating() ? undefined : selectedId()}
+        selected={creating() ? undefined : selected()}
+        assistantSelected={
+          area() === "bots" && !creating() && selectedParent()?.isWorkspaceAssistant === true
+        }
+        assistant={assistant()}
+        orderedBots={orderedBots()}
+        pins={pins()}
+        sessionsByParent={sessionsByParent()}
+        previews={previews()}
+        liveOf={(botId) => store.state.chats[botId]?.live ?? null}
+        draftOf={(botId) => drafts[botId]}
+        stories={stories()}
+        statusSeen={statusSeen()}
+        seen={seen()}
+        stageView={stageView()}
+        counts={counts()}
+        assistantOpening={assistantOpening()}
+        assistantFailed={assistantFailed()}
+        navigationOpen={navigationOpen()}
+        listFailed={failed()}
+        appBusy={appRequest()}
+        resizable={!compact() && !sidebarCollapsed()}
+        sidebarWidth={sidebarWidth()}
+        onAssistant={() => void openAssistant()}
+        onHome={openOverview}
+        onArea={openArea}
+        onNewBot={newBot}
+        onOpenConversation={openConversation}
+        onSelectBot={selectBot}
+        onOpenComputer={(botId) => {
+          batch(() => {
+            setCreating(false);
+            setSelectedId(botId);
+            setViews({ botId, stageView: "chat" });
+            setComputerSurface("own");
             setNavigationOpen(false);
-            if (overlay() && panelOpen()) closeComputer();
+            showComputer();
+          });
+        }}
+        onTogglePin={togglePinnedBot}
+        onOpenStatus={(botId) => setStatusViewer(botId)}
+        dpRef={(botId, element) => {
+          statusDp[botId] = element;
+        }}
+        onView={(view) => {
+          showView(view);
+          setAgentPanelOpen(false);
+          setNavigationOpen(false);
+          if (overlay() && panelOpen()) closeComputer();
+        }}
+        onSearch={() => setCommandOpen(true)}
+        onConnectApps={connectAppsOrPlans}
+        onWidth={setSidebarWidth}
+        onWidthCommit={storeSidebarWidth}
+      />
+      <Show when={appsOpen()}>
+        <ConnectApps
+          bots={bots()}
+          selectedBotId={selectedId()}
+          onClose={() => setAppsOpen(false)}
+          onCreateBot={() => {
+            setAppsOpen(false);
+            newBot();
           }}
-          onSearch={() => setCommandOpen(true)}
-          onConnectApps={connectAppsOrPlans}
-          onWidth={setSidebarWidth}
-          onWidthCommit={storeSidebarWidth}
+          onConnect={(botId, appId) => void connectApp(botId, appId)}
+          onResources={(_botId, tab) => {
+            setAppsOpen(false);
+            if (tab === "mailbox") setArea("mailbox");
+            else setResources(true);
+          }}
         />
-        <Show when={appsOpen()}>
-          <ConnectApps
-            bots={bots()}
-            selectedBotId={selectedId()}
-            onClose={() => setAppsOpen(false)}
-            onCreateBot={() => {
-              setAppsOpen(false);
-              newBot();
-            }}
-            onConnect={(botId, appId) => void connectApp(botId, appId)}
-            onResources={(_botId, tab) => {
-              setAppsOpen(false);
-              if (tab === "mailbox") setArea("mailbox");
-              else setResources(true);
-            }}
-          />
-        </Show>
-        <Show when={resources()}>
-          <AgentResources
-            bots={bots()}
-            cards={workspaceCards}
-            onClose={() => setResources(false)}
-          />
-        </Show>
-        <Show when={props.active ? appConnection() : null}>
-          {(connection) => (
-            <aside class="connect-app-notice" aria-label="App connection">
-              <div
-                class="connect-app-notice-copy"
-                role={connection().phase === "failed" ? "alert" : "status"}
-              >
-                <strong>{COMPUTER_APPS.find((app) => app.id === connection().appId)?.name}</strong>
-                <span>
-                  {connection().phase === "opening"
-                    ? "Opening on your computer…"
-                    : connection().phase === "ready"
-                      ? "Sign in, then return control to your bot."
-                      : "Couldn’t open the app. Your computer may still be starting."}
-                </span>
-                <Show when={connection().phase === "failed"}>
-                  <button
-                    type="button"
-                    class="text-btn"
-                    onClick={() => void connectApp(connection().botId, connection().appId)}
-                  >
-                    Try again
-                  </button>
-                </Show>
-                <Show
-                  when={
-                    connection().phase !== "opening" &&
-                    (selectedId() !== connection().botId || !panelOpen() || area() !== "bots")
-                  }
+      </Show>
+      <Show when={resources()}>
+        <AgentResources bots={bots()} cards={workspaceCards} onClose={() => setResources(false)} />
+      </Show>
+      <Show when={props.active ? appConnection() : null}>
+        {(connection) => (
+          <aside class="connect-app-notice" aria-label="App connection">
+            <div
+              class="connect-app-notice-copy"
+              role={connection().phase === "failed" ? "alert" : "status"}
+            >
+              <strong>{COMPUTER_APPS.find((app) => app.id === connection().appId)?.name}</strong>
+              <span>
+                {connection().phase === "opening"
+                  ? "Opening on your computer…"
+                  : connection().phase === "ready"
+                    ? "Sign in, then return control to your bot."
+                    : "Couldn’t open the app. Your computer may still be starting."}
+              </span>
+              <Show when={connection().phase === "failed"}>
+                <button
+                  type="button"
+                  class="text-btn"
+                  onClick={() => void connectApp(connection().botId, connection().appId)}
                 >
-                  <button
-                    type="button"
-                    class="text-btn"
-                    onClick={() => {
-                      batch(() => {
-                        setSelectedId(connection().botId);
-                        setComputerSurface("own");
-                        showComputer();
-                      });
-                    }}
-                  >
-                    Open computer
-                  </button>
-                </Show>
-              </div>
-              <button
-                type="button"
-                class="icon-btn"
-                aria-label="Dismiss app connection"
-                onClick={() => setAppConnection(null)}
+                  Try again
+                </button>
+              </Show>
+              <Show
+                when={
+                  connection().phase !== "opening" &&
+                  (selectedId() !== connection().botId || !panelOpen() || area() !== "bots")
+                }
               >
-                <svg viewBox="0 0 20 20" aria-hidden="true">
-                  <path d="m5 5 10 10M15 5 5 15" />
-                </svg>
-              </button>
-            </aside>
-          )}
-        </Show>
-        <Show when={navigationOpen()}>
-          <button
-            type="button"
-            class="workspace-nav-backdrop"
-            aria-label="Close bot list"
-            onClick={() => setNavigationOpen(false)}
-          />
-        </Show>
-        <div class="shell">
-          <div
-            class="workspace"
-            data-computer-open={(area() === "bots" && panelOpen()) || undefined}
-            data-computer-expanded={
-              (area() === "bots" && panelOpen() && computerExpanded()) || undefined
-            }
-            data-resizing={computerResizing() || undefined}
-            style={{ "--computer-share": `${computerShare()}%` }}
+                <button
+                  type="button"
+                  class="text-btn"
+                  onClick={() => {
+                    batch(() => {
+                      setCreating(false);
+                      setSelectedId(connection().botId);
+                      setComputerSurface("own");
+                      showComputer();
+                    });
+                  }}
+                >
+                  Open computer
+                </button>
+              </Show>
+            </div>
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label="Dismiss app connection"
+              onClick={() => setAppConnection(null)}
+            >
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <path d="m5 5 10 10M15 5 5 15" />
+              </svg>
+            </button>
+          </aside>
+        )}
+      </Show>
+      <Show when={navigationOpen()}>
+        <button
+          type="button"
+          class="workspace-nav-backdrop"
+          aria-label="Close bot list"
+          onClick={() => setNavigationOpen(false)}
+        />
+      </Show>
+      <div class="shell">
+        <div
+          class="workspace"
+          data-computer-open={(area() === "bots" && panelOpen()) || undefined}
+          data-computer-expanded={
+            (area() === "bots" && panelOpen() && computerExpanded()) || undefined
+          }
+          data-resizing={computerResizing() || undefined}
+          style={{ "--computer-share": `${computerShare()}%` }}
+        >
+          <section
+            class="workspace-chat"
+            aria-label="Agent chat"
+            hidden={chatHidden()}
+            inert={chatHidden() || undefined}
           >
-            <section
-              class="workspace-chat"
-              aria-label="Agent chat"
-              hidden={chatHidden()}
-              inert={chatHidden() || undefined}
+            <Show
+              when={!creating()}
+              fallback={
+                <Keyed by={draftGeneration}>
+                  {() => (
+                    <NewBotChat
+                      plan={plan()}
+                      modelConnected={system()?.modelConnected ?? false}
+                      character={newBotCharacter()}
+                      onStart={startBot}
+                      onPlans={() => props.onPlans()}
+                    />
+                  )}
+                </Keyed>
+              }
             >
               <Show when={selected()}>
                 {(bot) => (
@@ -1257,6 +1308,7 @@ export function Home(rawProps: HomeProps) {
                     localLabel={localDeviceLabel()}
                     locked={locked()}
                     onParent={openConversation}
+                    onRename={renameBot}
                     onCreateTask={() => void createTask()}
                     onToggleOptions={() => setAgentPanelOpen((open) => !open)}
                     onCloseOptions={() => setAgentPanelOpen(false)}
@@ -1315,7 +1367,6 @@ export function Home(rawProps: HomeProps) {
                 chatFailed={chatFailed()}
                 system={system()}
                 locked={locked()}
-                planMismatch={planMismatch()}
                 counts={counts()}
                 draftOf={(botId) => drafts[botId]}
                 onDraft={(botId, value) => setDrafts(botId, value)}
@@ -1344,182 +1395,182 @@ export function Home(rawProps: HomeProps) {
                 onConnectApps={connectAppsOrPlans}
                 onOpenBot={(id) => {
                   batch(() => {
+                    setCreating(false);
                     setSelectedId(id);
                     setNavigationOpen(false);
                   });
                 }}
                 onCreateBot={newBot}
               />
+            </Show>
+          </section>
+          <Show when={spacesVisited()}>
+            <section
+              class="workspace-spaces"
+              aria-label="Workspace spaces"
+              hidden={area() !== "spaces"}
+              inert={area() !== "spaces" || undefined}
+            >
+              <SpacesView changes={spaceChanges()} />
             </section>
-            <Show when={spacesVisited()}>
-              <section
-                class="workspace-spaces"
-                aria-label="Workspace spaces"
-                hidden={area() !== "spaces"}
-                inert={area() !== "spaces" || undefined}
-              >
-                <SpacesView changes={spaceChanges()} />
-              </section>
-            </Show>
-            <Show when={area() === "mailbox"}>
-              <WorkspaceMailbox />
-            </Show>
-            <Show when={area() === "settings"}>
-              <SettingsView
-                me={props.me}
-                onPlans={() => props.onPlans()}
-                onSignOut={() => props.onSignOut()}
-                update={updater.state()}
-                onCheckForUpdates={() => void updater.check()}
-                onInstallUpdate={() => void updater.install()}
-                whatsNew={notes()}
-                releaseNotesEnabled={releaseNotes()}
-                onToggleReleaseNotes={(enabled) => {
-                  storeReleaseNotes(enabled);
-                  setReleaseNotes(enabled);
-                }}
-              />
-            </Show>
-            <Show when={area() === "team"}>
-              <TeamView me={props.me} onChanged={() => props.onRefreshMe()} />
-            </Show>
-            <Show when={area() === "bots" && selected() && panelOpen() && !computerExpanded()}>
-              <ComputerResizeHandle
-                share={computerShare()}
-                onShare={setComputerShare}
-                onShareCommit={storeShare}
-                onResizing={setComputerResizing}
-              />
-            </Show>
-            <Show when={selected()}>
-              {(bot) => (
-                <Keyed by={() => bot().id}>
-                  {(botId) => (
-                    <ComputerSidePanel
-                      botId={botId}
-                      botName={bot().name}
-                      botAvatar={<img src={botArt(bot())} alt="" />}
-                      account={
-                        <ComputerAccount
-                          bot={selectedParent() ?? bot()}
-                          bots={bots()}
-                          model={workspaceCards}
-                          onCards={() => setResources(true)}
-                          onMailbox={() => setArea("mailbox")}
-                        />
-                      }
-                      surface={localActive() ? "local" : "own"}
-                      localAvailable={hostAvailable() && localConnected()}
-                      localLabel={localDeviceLabel()}
-                      onSurfaceChange={setComputerSurface}
-                      state={localActive() ? (chat()?.local.computer ?? null) : computerState()}
-                      screenHint={localActive() ? false : screenHint()}
-                      progress={localActive() ? null : (chat()?.progress ?? null)}
-                      control={
-                        localActive()
-                          ? (chat()?.local.control ?? OWNER_CONTROL)
-                          : (chat()?.control ?? BOT_CONTROL)
-                      }
-                      pointer={
-                        localActive() ? (chat()?.local.pointer ?? null) : (chat()?.pointer ?? null)
-                      }
-                      open={panelShown()}
-                      expanded={computerExpanded()}
-                      onExpandedChange={setComputerExpanded}
-                      runActive={(() => {
-                        const current = chat();
-                        return current ? isRunActive(current) : false;
-                      })()}
-                      onClose={closeComputer}
-                      onStop={stop}
-                      locked={locked()}
-                      planMismatch={planMismatch()}
-                      onPlans={() => props.onPlans()}
-                      onStart={() => (locked() ? Promise.resolve() : session.startComputer(botId))}
-                      onTakeOver={() => {
-                        if (locked()) return Promise.resolve();
-                        const generation = session.generation();
-                        const surface: ComputerSurface = localActive() ? "local" : "own";
-                        // Own stays surface-free on the wire (the server defaults to it).
-                        const target = handoffTarget(botId, surface);
-                        return rpc.computer.takeOver(target).then((result) => {
-                          // A takeover landing after the panel closed or the chat
-                          // moved on has no UI to return it: hand it straight back.
-                          if (generation !== session.generation() || !panelShown()) {
-                            void rpc.computer
-                              .returnControl(target)
-                              .then(session.applyHandoff(botId, generation, surface))
-                              .catch(() => {});
-                            return;
-                          }
-                          session.applyHandoff(botId, generation, surface)(result);
-                        });
-                      }}
-                      onReturnControl={() => {
-                        const surface: ComputerSurface = localActive() ? "local" : "own";
-                        return rpc.computer
-                          .returnControl(handoffTarget(botId, surface))
-                          .then(session.applyHandoff(botId, session.generation(), surface));
-                      }}
-                      onInput={(actions) =>
-                        locked()
-                          ? Promise.resolve()
-                          : rpc.computer
-                              .input(
-                                localActive()
-                                  ? { botId, surface: "local", actions }
-                                  : { botId, actions },
-                              )
-                              .then(() => undefined)
-                      }
-                      onScreenError={() => session.refreshComputer()}
-                    />
-                  )}
-                </Keyed>
-              )}
-            </Show>
-          </div>
-        </div>
-        <Show when={selected()}>
-          {(bot) => (
-            <WorkspaceConnectionDialog
-              kind={connectionDialog()}
-              bot={bot()}
-              onClose={() => setConnectionDialog(null)}
-            />
-          )}
-        </Show>
-        <Show when={selected()}>
-          {(bot) => (
-            <LocalComputerDialog
-              open={localDialogOpen()}
-              bot={bot()}
-              label={localDeviceLabel()}
-              onAllow={() => {
-                allowLocal(bot().id);
-                setLocalDialogOpen(false);
+          </Show>
+          <Show when={area() === "mailbox"}>
+            <WorkspaceMailbox />
+          </Show>
+          <Show when={area() === "settings"}>
+            <SettingsView
+              me={props.me}
+              onPlans={() => props.onPlans()}
+              onSignOut={() => props.onSignOut()}
+              update={updater.state()}
+              onCheckForUpdates={() => void updater.check()}
+              onInstallUpdate={() => void updater.install()}
+              whatsNew={notes()}
+              releaseNotesEnabled={releaseNotes()}
+              onToggleReleaseNotes={(enabled) => {
+                storeReleaseNotes(enabled);
+                setReleaseNotes(enabled);
               }}
-              onClose={() => setLocalDialogOpen(false)}
             />
-          )}
-        </Show>
-        {/* Keyed: the viewer reads its bot while being disposed (to return focus), when a Show accessor is already stale. */}
-        <Show when={statusBot()} keyed>
-          {(bot) => (
-            <BotStatusViewer
-              bot={bot}
-              items={stories()[bot.id] ?? []}
-              onStatus={() => refreshStatus(bot.id)}
-              onClose={() => setStatusViewer(null)}
-              returnFocus={() => statusDp[bot.id]?.focus()}
+          </Show>
+          <Show when={area() === "team"}>
+            <TeamView me={props.me} onChanged={() => props.onRefreshMe()} />
+          </Show>
+          <Show when={area() === "bots" && selected() && panelOpen() && !computerExpanded()}>
+            <ComputerResizeHandle
+              share={computerShare()}
+              onShare={setComputerShare}
+              onShareCommit={storeShare}
+              onResizing={setComputerResizing}
             />
-          )}
-        </Show>
-        <Show when={commandOpen() && props.active}>
-          <CommandPalette commands={commands()} onClose={() => setCommandOpen(false)} />
-        </Show>
-        <WhatsNewDialog notes={notesOpen() ? notes() : null} onClose={() => setNotesOpen(false)} />
+          </Show>
+          <Show when={selected()}>
+            {(bot) => (
+              <Keyed by={() => bot().id}>
+                {(botId) => (
+                  <ComputerSidePanel
+                    botId={botId}
+                    botName={bot().name}
+                    botAvatar={<img src={botArt(bot())} alt="" />}
+                    account={
+                      <ComputerAccount
+                        bot={selectedParent() ?? bot()}
+                        bots={bots()}
+                        model={workspaceCards}
+                        onCards={() => setResources(true)}
+                        onMailbox={() => setArea("mailbox")}
+                      />
+                    }
+                    surface={localActive() ? "local" : "own"}
+                    localAvailable={hostAvailable() && localConnected()}
+                    localLabel={localDeviceLabel()}
+                    onSurfaceChange={setComputerSurface}
+                    state={localActive() ? (chat()?.local.computer ?? null) : computerState()}
+                    screenHint={localActive() ? false : screenHint()}
+                    progress={localActive() ? null : (chat()?.progress ?? null)}
+                    control={
+                      localActive()
+                        ? (chat()?.local.control ?? OWNER_CONTROL)
+                        : (chat()?.control ?? BOT_CONTROL)
+                    }
+                    pointer={
+                      localActive() ? (chat()?.local.pointer ?? null) : (chat()?.pointer ?? null)
+                    }
+                    open={panelShown()}
+                    expanded={computerExpanded()}
+                    onExpandedChange={setComputerExpanded}
+                    runActive={(() => {
+                      const current = chat();
+                      return current ? isRunActive(current) : false;
+                    })()}
+                    onClose={closeComputer}
+                    onStop={stop}
+                    locked={locked()}
+                    onPlans={() => props.onPlans()}
+                    onStart={() => (locked() ? Promise.resolve() : session.startComputer(botId))}
+                    onTakeOver={() => {
+                      if (locked()) return Promise.resolve();
+                      const generation = session.generation();
+                      const surface: ComputerSurface = localActive() ? "local" : "own";
+                      // Own stays surface-free on the wire (the server defaults to it).
+                      const target = handoffTarget(botId, surface);
+                      return rpc.computer.takeOver(target).then((result) => {
+                        // A takeover landing after the panel closed or the chat
+                        // moved on has no UI to return it: hand it straight back.
+                        if (generation !== session.generation() || !panelShown()) {
+                          void rpc.computer
+                            .returnControl(target)
+                            .then(session.applyHandoff(botId, generation, surface))
+                            .catch(() => {});
+                          return;
+                        }
+                        session.applyHandoff(botId, generation, surface)(result);
+                      });
+                    }}
+                    onReturnControl={() => {
+                      const surface: ComputerSurface = localActive() ? "local" : "own";
+                      return rpc.computer
+                        .returnControl(handoffTarget(botId, surface))
+                        .then(session.applyHandoff(botId, session.generation(), surface));
+                    }}
+                    onInput={(actions) =>
+                      locked()
+                        ? Promise.resolve()
+                        : rpc.computer
+                            .input(
+                              localActive()
+                                ? { botId, surface: "local", actions }
+                                : { botId, actions },
+                            )
+                            .then(() => undefined)
+                    }
+                    onScreenError={() => session.refreshComputer()}
+                  />
+                )}
+              </Keyed>
+            )}
+          </Show>
+        </div>
       </div>
-    </Show>
+      <Show when={selected()}>
+        {(bot) => (
+          <WorkspaceConnectionDialog
+            kind={connectionDialog()}
+            bot={bot()}
+            onClose={() => setConnectionDialog(null)}
+          />
+        )}
+      </Show>
+      <Show when={selected()}>
+        {(bot) => (
+          <LocalComputerDialog
+            open={localDialogOpen()}
+            bot={bot()}
+            label={localDeviceLabel()}
+            onAllow={() => {
+              allowLocal(bot().id);
+              setLocalDialogOpen(false);
+            }}
+            onClose={() => setLocalDialogOpen(false)}
+          />
+        )}
+      </Show>
+      {/* Keyed: the viewer reads its bot while being disposed (to return focus), when a Show accessor is already stale. */}
+      <Show when={statusBot()} keyed>
+        {(bot) => (
+          <BotStatusViewer
+            bot={bot}
+            items={stories()[bot.id] ?? []}
+            onStatus={() => refreshStatus(bot.id)}
+            onClose={() => setStatusViewer(null)}
+            returnFocus={() => statusDp[bot.id]?.focus()}
+          />
+        )}
+      </Show>
+      <Show when={commandOpen() && props.active}>
+        <CommandPalette commands={commands()} onClose={() => setCommandOpen(false)} />
+      </Show>
+      <WhatsNewDialog notes={notesOpen() ? notes() : null} onClose={() => setNotesOpen(false)} />
+    </div>
   );
 }

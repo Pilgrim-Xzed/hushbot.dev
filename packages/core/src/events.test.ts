@@ -15,7 +15,6 @@ function bot(id: string, userId: string, extra: Partial<Bot> = {}): Bot {
     name: "Testbot",
     description: "",
     character: "hush",
-    computerType: "confidential",
     createdAt: now(),
     ...extra,
   };
@@ -263,7 +262,7 @@ describe("followAccountEvents", () => {
         name: "Testbot",
         description: "",
         character: "hush",
-        computerType: "confidential",
+        computerType: "cloud",
         parentBotId: "bot-1",
         task: "Draft it.",
         createdAt: now().toISOString(),

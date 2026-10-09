@@ -27,7 +27,7 @@ export function WorkspaceRail(props: WorkspaceRailProps) {
           onClick={() => props.onAssistant?.()}
         >
           <span class="side-rail-icon">
-            <img src={botArt({ character: "hush", computerType: "container" })} alt="" />
+            <img src={botArt({ character: "hush" })} alt="" />
           </span>
         </button>
       </Show>

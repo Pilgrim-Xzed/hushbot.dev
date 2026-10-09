@@ -31,7 +31,6 @@ async function setup() {
       name: "Example bot",
       description: "",
       character: "hush",
-      computerType: "container",
       createdAt: now(),
     });
   }
@@ -41,7 +40,6 @@ async function setup() {
     name: "Sibling bot",
     description: "",
     character: "hush",
-    computerType: "container",
     createdAt: now(),
   });
   const events = createBotEvents(repos.events);

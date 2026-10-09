@@ -20,9 +20,8 @@ import {
   resolveAgentRuntime,
   resolveChatImageStore,
   resolveComputerIdleMs,
-  resolveComputerProviders,
+  resolveComputerProvider,
   resolveHostProvider,
-  resolvePrivateRuntime,
 } from "./runtime.js";
 import { startSessionSweeper } from "./sweeper.js";
 
@@ -35,8 +34,7 @@ const listenHost = resolveListenHost(process.env);
 const trustedProxy = resolveTrustedProxy(process.env);
 const repos = await resolveRepos(process.env);
 const resolved = resolveAgentRuntime(process.env);
-const privateRuntime = resolvePrivateRuntime(process.env);
-const computers = resolveComputerProviders(process.env, { privateModel: privateRuntime !== null });
+const computers = resolveComputerProvider(process.env);
 const host = resolveHostProvider(process.env);
 const computerIdleMs = resolveComputerIdleMs(process.env);
 const billing = resolveBillingProvider(process.env);
@@ -51,15 +49,13 @@ const app = createApp({
   cardReturnUrl: agentResources.cardReturnUrl,
   runtime: resolved?.runtime ?? null,
   model: resolved?.model ?? null,
-  privateRuntime: privateRuntime?.runtime ?? null,
   secrets: [
     ...(resolved?.secrets ?? []),
-    ...(privateRuntime?.secrets ?? []),
     ...computers.secrets,
     ...host.secrets,
     ...agentResources.secrets,
   ],
-  computers: computers.providers,
+  computers: computers.provider,
   localComputers: host.provider,
   computerIdleMs,
   images: resolveChatImageStore(process.env),

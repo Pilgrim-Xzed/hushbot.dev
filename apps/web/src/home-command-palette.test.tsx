@@ -26,7 +26,6 @@ const BOT: Bot = {
   name: "Notebook",
   description: "Quiet notes",
   character: "hush",
-  computerType: "container",
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 const OTHER: Bot = {
@@ -48,9 +47,8 @@ beforeEach(() => {
   rpc.computer.status.mockResolvedValue({ status: { state: "unavailable" }, control: BOT_CONTROL });
   rpc.system.status.mockResolvedValue({
     modelConnected: false,
-    privateModelConnected: false,
     model: null,
-    computers: { confidential: "none", cloud: "none", container: "none", host: "none" },
+    computers: { cloud: "none", host: "none" },
   });
   rpc.schedules.list.mockResolvedValue({ schedules: [] });
   rpc.skills.list.mockResolvedValue({ skills: [] });
@@ -100,7 +98,7 @@ test("Cmd/Ctrl+K searches bots and opens workspace tools without a duplicate sid
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-test("search opens Home and bot creation, with no keyboard interception inside another modal", async () => {
+test("search opens Home and a new bot's chat, with no keyboard interception inside another modal", async () => {
   await openHome();
   fireEvent.click(screen.getByRole("button", { name: "Search workspace" }));
   choose("Workspace overview");
@@ -113,7 +111,7 @@ test("search opens Home and bot creation, with no keyboard interception inside a
   otherDialog.remove();
   fireEvent.keyDown(window, { key: "k", metaKey: true });
   choose("New bot");
-  await waitFor(() => expect(screen.getByLabelText("Name")).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Bot name" })).toBeTruthy());
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import type {
   BootProgress,
-  BotComputerType,
   ComputerAction,
   ComputerFrameMeta,
   ComputerFrameRequest,
@@ -13,14 +12,13 @@ export type { BootProgress, ComputerAction } from "@hush/contracts";
 export { ComputerActionSchema } from "@hush/contracts";
 
 /**
- * Provider-neutral computer boundary. A machine is one computer (container
- * or sandbox) with one home; each bot on it drives a screen of its own. The
- * Docker, microsandbox, E2B, and Daytona adapters live outside core; tests
- * use an in-memory fake. All paths are relative to the machine's home
+ * Provider-neutral computer boundary. A machine is one computer (a cloud
+ * sandbox) with one home; each bot on it drives a screen of its own. The E2B
+ * and Daytona adapters live outside core; tests use an in-memory fake. All paths are relative to the machine's home
  * directory and must stay inside it.
  */
 export interface ComputerProvider {
-  readonly kind: "docker" | "microsandbox" | "e2b" | "daytona" | "host" | "fake";
+  readonly kind: "e2b" | "daytona" | "host" | "fake";
   /**
    * One screen on a machine. Handles that name the same machine share its
    * state, boot and stop, home, shell and browser sessions; observe, act and
@@ -31,7 +29,7 @@ export interface ComputerProvider {
 
 /** Which machine, and which screen on it. */
 export interface ScreenRef {
-  /** Names the machine: its container or sandbox, and its home. */
+  /** Names the machine: its sandbox, and its home. */
   machineId: string;
   /**
    * The bot's own screen on a shared machine; null is the machine's default
@@ -40,46 +38,23 @@ export interface ScreenRef {
   screenId: string | null;
 }
 
-/** One provider slot per computer type; a null slot means that type is unavailable. */
-export type ComputerProviders = {
-  readonly [T in BotComputerType]: ComputerProvider | null;
-};
-
-/** The provider serving a bot's computer type, or null when that slot is empty. */
-export function computerProviderFor(
-  providers: ComputerProviders | null,
-  computerType: BotComputerType,
-): ComputerProvider | null {
-  return providers?.[computerType] ?? null;
-}
-
 /**
- * The machine every bot an owner has of one shared computer type lives on.
- * Opaque and stable: providers name containers, sandboxes and homes after it,
- * and it never reveals the owner's id.
+ * The Confidential machine every bot an owner has lives on. Opaque and
+ * stable: providers name sandboxes and homes after it, and it never reveals
+ * the owner's id. The "cloud" salt keeps the machines owners already had.
  */
-export function sharedMachineId(userId: string, computerType: BotComputerType): string {
-  const digest = createHash("sha256")
-    .update(`hush.machine.v1\0${userId}\0${computerType}`)
-    .digest("hex");
+export function sharedMachineId(userId: string): string {
+  const digest = createHash("sha256").update(`hush.machine.v1\0${userId}\0cloud`).digest("hex");
   return `m${digest.slice(0, 32)}`;
 }
 
 /**
- * Where a bot's computer lives. A confidential bot gets a cloud machine of
- * its own, on its default screen. Its task sessions use separate screens on
- * that same machine, keeping their files and sign-ins within the same
- * confidential bot. Every other type is one machine per owner, shared by
- * all their bots of that type, with a screen per bot: files, shell
- * credentials and browser sign-ins are common to them; screens are not.
+ * Where a bot's computer lives: one machine per owner, shared by all their
+ * bots and task sessions, with a screen per bot. Files, shell credentials
+ * and browser sign-ins are common to them; screens are not.
  */
-export function botScreen(
-  bot: Pick<Bot, "id" | "userId" | "computerType" | "parentBotId">,
-): ScreenRef {
-  if (bot.computerType === "confidential") {
-    return { machineId: bot.parentBotId ?? bot.id, screenId: bot.parentBotId ? bot.id : null };
-  }
-  return { machineId: sharedMachineId(bot.userId, bot.computerType), screenId: bot.id };
+export function botScreen(bot: Pick<Bot, "id" | "userId">): ScreenRef {
+  return { machineId: sharedMachineId(bot.userId), screenId: bot.id };
 }
 
 /** A bot's screen together with the machine it is on, as the boot registry tracks it. */
@@ -88,12 +63,11 @@ export interface BotComputer {
   computer: Computer;
 }
 
-/** The bot's computer on its type's provider, or null when that type is unavailable. */
+/** The bot's computer, or null when no cloud backend is configured. */
 export function botComputerFor(
-  providers: ComputerProviders | null,
-  bot: Pick<Bot, "id" | "userId" | "computerType" | "parentBotId">,
+  provider: ComputerProvider | null,
+  bot: Pick<Bot, "id" | "userId">,
 ): BotComputer | null {
-  const provider = computerProviderFor(providers, bot.computerType);
   if (!provider) return null;
   const screen = botScreen(bot);
   return { machineId: screen.machineId, computer: provider.computer(screen) };
@@ -103,8 +77,8 @@ export function botComputerFor(
 const HOST_SCREEN: ScreenRef = { machineId: "host", screenId: null };
 
 /**
- * The owner's own machine for a bot, additive to and independent of its
- * computerType. Resolved only when the host backend is present AND the owner
+ * The owner's own machine for a bot, additive to its Confidential one.
+ * Resolved only when the host backend is present AND the owner
  * has an active grant — the single place consent gates any access to the Mac,
  * so a missing host or a revoked grant returns null and no boot or action is
  * possible. The same machine and screen back every bot.

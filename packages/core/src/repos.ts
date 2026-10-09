@@ -83,6 +83,7 @@ export interface BotRepo {
   createTaskSession(bot: Bot): Promise<Bot>;
   /** Compare-and-set: only an untouched default sub task may adopt its first message. */
   initializeTaskSession(id: string, name: string, task: string): Promise<void>;
+  rename(id: string, name: string): Promise<void>;
   findById(id: string): Promise<Bot | null>;
   listByUserId(userId: string): Promise<Bot[]>;
   /** Every bot, for process-wide bookkeeping such as adopting running computers. */

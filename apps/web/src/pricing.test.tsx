@@ -62,9 +62,10 @@ test("every plan compares its actual limits and announced monthly prices", () =>
   expect(descriptionOf("Top Secret")).toContain("$149 USD/ month");
   expect(plans().getAllByText("/ month")).toHaveLength(PLANS.length);
 
-  expect(descriptionOf("Restricted")).toContain("1 botCloud and local computers");
-  expect(descriptionOf("Classified")).toContain("5 botsCloud, local and confidential computers");
-  expect(descriptionOf("Top Secret")).toContain("20 botsCloud, local and confidential computers");
+  expect(descriptionOf("Restricted")).toContain("1 bot");
+  expect(descriptionOf("Classified")).toContain("5 bots");
+  expect(descriptionOf("Top Secret")).toContain("20 bots");
+  expect(descriptionOf("Restricted")).not.toContain("computers");
 
   // Only the recommended plan carries the marker, and it starts chosen.
   expect(
@@ -85,11 +86,7 @@ test("the brief follows the chosen plan, and the one action names it", async () 
     within(brief().getByRole("list", { name: "Why pick it" }))
       .getAllByRole("listitem")
       .map((item) => item.textContent),
-  ).toEqual([
-    "Up to 5 bots.",
-    "Every computer type, including Confidential.",
-    "Each bot gets the computer that suits its work.",
-  ]);
+  ).toEqual(["Up to 5 bots.", "Every bot on the private model."]);
 
   fireEvent.click(plans().getByRole("radio", { name: "Restricted" }));
 
@@ -98,7 +95,7 @@ test("the brief follows the chosen plan, and the one action names it", async () 
     within(brief().getByRole("list", { name: "Trade-offs" }))
       .getAllByRole("listitem")
       .map((item) => item.textContent),
-  ).toEqual(["No Confidential computers: no private model.", "Room for 1 bot."]);
+  ).toEqual(["Room for 1 bot."]);
   expect(brief().queryByText("Up to 5 bots.")).toBeNull();
   // One brief at a time, separate from the compact plan rows.
   expect(document.querySelectorAll(".choice-brief")).toHaveLength(1);

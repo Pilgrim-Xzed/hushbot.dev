@@ -34,7 +34,6 @@ async function setup(): Promise<{ repos: Repos; deps: Parameters<typeof getChat>
     name: "Testbot",
     description: "",
     character: "hush",
-    computerType: "confidential",
     createdAt: now(),
   });
   return {
@@ -274,7 +273,6 @@ describe("plan gate", () => {
       name: "Testbot",
       description: "",
       character: "hush",
-      computerType: "confidential",
       createdAt: now(),
     });
     if (options.plan) await seedEntitlement(repos, "user-1", { currentPeriodEnd: END });
@@ -386,7 +384,6 @@ describe("plan gate", () => {
       name: "Boxed",
       description: "",
       character: "lens",
-      computerType: "container",
       createdAt: now(),
     });
     expect(await reasonFor(sendMessage(deps, { ...send, botId: "bot-2" }))).toBe("no_team");

@@ -23,8 +23,8 @@ to) for the endpoints the local surface uses — and nothing more:
 
 **No `/v1/shell`, no `/v1/fs`** — GUI only. A personal machine's files and shell
 are out of scope; the agent's shell/file tools stay bound to the bot's own
-computer — its owner's shared machine, or a confidential bot's own cloud
-machine (`packages/core/src/computer-tools.ts` keeps `target` to observe/act).
+screen on its owner's shared cloud machine
+(`packages/core/src/computer-tools.ts` keeps `target` to observe/act).
 
 **One machine, one screen.** The Mac is a single machine for the whole account
 with a single display, so every bot drives the same screen. Unlike

@@ -414,30 +414,6 @@
   text-underline-offset: 3px;
 }
 
-/* Bot creation: computer types outside the plan. */
-.bot-computer-option[data-excluded] {
-  cursor: not-allowed;
-}
-
-.bot-computer-option[data-excluded] .bot-computer-tile {
-  border-style: dashed;
-}
-
-.bot-computer-option[data-excluded]:hover .bot-computer-tile {
-  border-color: var(--line);
-}
-
-.bot-computer-option[data-excluded] .bot-computer-tile > svg:first-child,
-.bot-computer-option[data-excluded] .bot-computer-tile > span:not(.bot-computer-included) {
-  opacity: 0.5;
-}
-
-.bot-computer-included {
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.4;
-}
-
 /* Computer panel: a start the plan does not cover. */
 .computer-side-notice {
   padding: 10px 20px;

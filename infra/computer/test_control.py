@@ -7,6 +7,7 @@ Uses synthetic pixels and intercepts every desktop action. Requires Pillow:
 
 import importlib.util
 import io
+import itertools
 import json
 import os
 import queue
@@ -486,6 +487,211 @@ class ScreenFrameTests(unittest.TestCase):
             handler.do_GET()
         handler.send_response.assert_called_once_with(500)
         self.assertEqual(json.loads(handler.wfile.getvalue()), {"error": "internal error"})
+
+
+class ScreenCapacityTests(unittest.TestCase):
+    """At the cap a new screen takes the display of the least recently used
+    idle one; desktop programs are intercepted, so no display is needed."""
+
+    def setUp(self):
+        self.now = 1_000.0
+        self.screens = control.Screens(clock=lambda: self.now)
+        self.addCleanup(self.screens.release)
+        self.events = []
+        self.browsers = {}
+        pids = itertools.count(50_000)
+
+        def spawn(screen, program, argv):
+            if program == "xvfb":
+                self.events.append(("start", screen.id, argv[1]))
+            proc = SimpleNamespace(pid=next(pids), returncode=None)
+            screen._procs.append(proc)
+            return proc
+
+        for name, value in (
+            ("_spawn", spawn),
+            ("_wait_ready", lambda _screen: True),
+            ("_run", lambda _screen, _argv: None),
+            ("retire", lambda screen: self.events.append(("retire", screen.id, screen.display))),
+        ):
+            patcher = patch.object(control.Screen, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name, value in (
+            ("COMPOSITOR_SETTLE_SEC", 0),
+            ("_signal_group", Mock()),
+            ("_screen_browser_pids", lambda screen_id: self.browsers.get(screen_id, [])),
+            ("_stop_browsers", lambda pids: self.events.append(("stop browsers", pids))),
+        ):
+            patcher = patch.object(control, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def use(self, screen_id):
+        """One whole request on a screen."""
+        screen = self.screens.get(screen_id)
+        self.screens.release()
+        return screen
+
+    def fill(self):
+        """Every display taken: bot-0 (least recently used) to bot-19, a second apart."""
+        for index in range(control.MAX_SCREENS):
+            self.use(f"bot-{index}")
+            self.now += 1
+
+    def test_new_screen_at_the_cap_takes_the_least_recently_used_idle_display(self):
+        self.fill()
+        self.assertEqual(
+            [screen.display for screen in self.screens.all()[1:]],
+            [f":{number}" for number in range(2, 2 + control.MAX_SCREENS)],
+        )
+        self.now += control.SCREEN_IDLE_SEC
+        self.events.clear()
+        screen = self.use("bot-new")
+        # The old desktop is down before the new X server takes its display.
+        self.assertEqual(
+            self.events, [("retire", "bot-0", ":2"), ("stop browsers", []), ("start", "bot-new", ":2")]
+        )
+        self.assertEqual(screen.display, ":2")
+        self.assertIsNone(self.screens.find("bot-0"))
+        self.assertEqual(len(self.screens.all()), 1 + control.MAX_SCREENS)
+        self.events.clear()
+        self.assertEqual(self.use("bot-newer").display, ":3")
+        self.assertEqual(self.events[0], ("retire", "bot-1", ":3"))
+
+    def test_a_screen_used_within_the_idle_window_is_never_taken(self):
+        self.fill()
+        self.now = 1_000 + control.SCREEN_IDLE_SEC - 0.5
+        with self.assertRaises(control.NoFreeScreen):
+            self.screens.get("bot-new")
+        # A frame viewer keeps polling bot-0, the least recently used screen.
+        for _ in range(2 * control.SCREEN_IDLE_SEC):
+            self.now += 1
+            self.use("bot-0")
+        self.assertEqual(self.use("bot-new").display, ":3")
+        self.assertEqual(self.screens.find("bot-0").display, ":2")
+        self.assertNotIn(("retire", "bot-0", ":2"), self.events)
+
+    def test_a_screen_in_use_is_never_taken_and_all_in_use_still_refuses(self):
+        # An open stream on bot-0 from its own request thread, for the whole test.
+        watching, done = threading.Event(), threading.Event()
+
+        def stream():
+            self.screens.get("bot-0")
+            watching.set()
+            done.wait(5)
+            self.screens.release()
+
+        viewer = threading.Thread(target=stream)
+        viewer.start()
+        self.addCleanup(viewer.join)
+        self.addCleanup(done.set)
+        self.assertTrue(watching.wait(5))
+        self.fill()
+        self.now += 10 * control.SCREEN_IDLE_SEC
+        # bot-0 is the least recently used, yet bot-1's display is the one taken.
+        self.assertEqual(self.use("bot-new").display, ":3")
+        self.assertEqual(self.screens.find("bot-0").display, ":2")
+        # Every screen in use by a request (this thread holds the rest): refused.
+        for screen in self.screens.all()[1:]:
+            self.screens.get(screen.id)
+        self.now += 10 * control.SCREEN_IDLE_SEC
+        self.events.clear()
+        with self.assertRaises(control.NoFreeScreen):
+            self.screens.get("bot-late")
+        self.assertEqual(self.events, [])
+        self.screens.release()
+        self.now += control.SCREEN_IDLE_SEC
+        self.assertNotEqual(self.use("bot-late").display, ":2")
+        done.set()
+        viewer.join()
+        self.assertEqual(self.screens.find("bot-0").leases, 0)
+
+    def test_a_retired_screen_comes_back_with_its_profile(self):
+        self.fill()
+        self.now += control.SCREEN_IDLE_SEC
+        self.use("bot-new")
+        self.assertIsNone(self.screens.find("bot-0"))
+        # bot-0's browser is still closing when its bot returns.
+        self.browsers["bot-0"] = [4242]
+        self.events.clear()
+        screen = self.use("bot-0")
+        self.assertEqual(
+            self.events, [("retire", "bot-1", ":3"), ("stop browsers", [4242]), ("start", "bot-0", ":3")]
+        )
+        self.assertIs(self.screens.find("bot-0"), screen)
+        # HUSH_SCREEN picks the same on-disk Chromium profile (90-hush).
+        self.assertEqual(screen.env["HUSH_SCREEN"], "bot-0")
+
+    def post_act(self, body):
+        """POST /v1/act through the request handler, as the server runs it."""
+        raw = json.dumps(body).encode()
+        handler = object.__new__(control.Handler)
+        handler.rfile = io.BytesIO(
+            b"POST /v1/act HTTP/1.0\r\nAuthorization: Bearer synthetic-control-test-token\r\n"
+            b"Content-Length: %d\r\n\r\n%s" % (len(raw), raw)
+        )
+        handler.wfile = io.BytesIO()
+        handler.client_address = ("127.0.0.1", 0)
+        with patch.object(control, "SCREENS", self.screens):
+            handler.handle_one_request()
+        return handler.wfile.getvalue().split(b" ", 2)[1]
+
+    def test_a_request_holds_its_screen_until_it_ends_however_it_ends(self):
+        self.fill()
+        self.assertEqual(self.post_act({"screen": "bot-0", "actions": []}), b"200")
+        self.assertEqual(self.screens.find("bot-0").leases, 0)
+        self.assertEqual(self.post_act({"screen": "bot-0", "actions": [{"type": "unknown"}]}), b"400")
+        self.assertEqual(self.screens.find("bot-0").leases, 0)
+        self.assertEqual(self.post_act({"screen": "bot-late", "actions": []}), b"503")
+
+
+class ScreenRetireTests(unittest.TestCase):
+    def setUp(self):
+        self.screen = control.Screen("bot-one", 7)
+        self.xvfb = SimpleNamespace(pid=61_001, returncode=None)
+        self.openbox = SimpleNamespace(pid=61_002, returncode=None)
+        self.screen._procs = [self.xvfb, self.openbox]
+        self.screen._xvfb = self.xvfb
+        self.calls = []
+        children = patch.dict(control.CHILDREN, {self.xvfb.pid: True, self.openbox.pid: True})
+        children.start()
+        self.addCleanup(children.stop)
+
+    def retire(self, exits_on):
+        def signal_group(pid, sig):
+            self.calls.append(("signal", pid, sig))
+            if sig in exits_on:
+                control.CHILDREN.pop(pid, None)
+
+        with patch.object(control, "_screen_browser_pids", return_value=[4242]) as find, \
+             patch.object(control, "_stop_browsers", side_effect=lambda pids: self.calls.append(("browsers", pids))), \
+             patch.object(control, "_signal_group", side_effect=signal_group), \
+             patch.object(control, "_clear_display", side_effect=lambda number: self.calls.append(("clear", number))), \
+             patch.object(control, "DESKTOP_STOP_GRACE_SEC", 0):
+            self.screen.retire()
+        find.assert_called_once_with("bot-one")
+        self.assertIsNone(self.screen._xvfb)
+
+    def test_browsers_close_before_the_desktop_then_the_display_is_freed(self):
+        self.retire(exits_on={control.signal.SIGTERM})
+        self.assertEqual(self.calls, [
+            ("browsers", [4242]),
+            ("signal", self.openbox.pid, control.signal.SIGTERM),
+            ("signal", self.xvfb.pid, control.signal.SIGTERM),
+            ("clear", 7),
+        ])
+
+    def test_a_stuck_desktop_is_killed_and_a_live_server_keeps_its_lock(self):
+        self.retire(exits_on={control.signal.SIGKILL})
+        self.assertEqual(self.calls[-1], ("clear", 7))
+        self.assertIn(("signal", self.xvfb.pid, control.signal.SIGKILL), self.calls)
+        self.calls.clear()
+        self.screen._procs = [self.xvfb]
+        control.CHILDREN[self.xvfb.pid] = True
+        self.retire(exits_on=set())
+        self.assertIn(("signal", self.xvfb.pid, control.signal.SIGKILL), self.calls)
+        self.assertNotIn(("clear", 7), self.calls)
 
 
 if __name__ == "__main__":

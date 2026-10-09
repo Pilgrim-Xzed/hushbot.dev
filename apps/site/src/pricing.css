@@ -113,9 +113,6 @@ html:not(.js) .term-toggle {
   inline-size: 16px;
   block-size: 16px;
 }
-.plan-locked {
-  color: var(--muted);
-}
 .crew {
   display: flex;
 }
@@ -157,7 +154,7 @@ html:not(.js) .term-toggle {
   background: var(--site-button);
   color: var(--site-paper);
 }
-.plan[data-recommended] :is(.plan-tagline, .plan-unit, .plan-term, .plan-locked) {
+.plan[data-recommended] :is(.plan-tagline, .plan-unit, .plan-term) {
   color: var(--site-banner-muted);
 }
 .plan[data-recommended] .plan-features {

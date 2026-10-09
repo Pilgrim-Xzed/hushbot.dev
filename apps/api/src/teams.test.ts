@@ -182,7 +182,6 @@ describe("team API", () => {
       name: "Private bot",
       description: "",
       character: "hush",
-      computerType: "container",
       createdAt: new Date("2026-02-01T00:00:00Z"),
     });
     const { token } = await owner.teams.createInvite({ teamId: team.id });

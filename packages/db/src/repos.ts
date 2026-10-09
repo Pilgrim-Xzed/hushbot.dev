@@ -39,12 +39,7 @@ import type {
   User,
 } from "@hush/core";
 import { TeamExistsError } from "@hush/core";
-import type {
-  BotComputerType as DbBotComputerType,
-  Inference as DbInference,
-  Prisma,
-  PrismaClient,
-} from "./generated/client.js";
+import type { Inference as DbInference, Prisma, PrismaClient } from "./generated/client.js";
 
 type AgentCardRecordRow = Omit<AgentCardRecord, "assignedBotIds" | "cardType"> & {
   cardType: string | null;
@@ -89,7 +84,6 @@ interface BotRow {
   name: string;
   description: string;
   character: Bot["character"];
-  computerType: DbBotComputerType;
   parentBotId: string | null;
   task: string | null;
   createdAt: Date;
@@ -121,18 +115,6 @@ function toMessage(row: MessageRow): Message {
 
 // Wire and db values coincide; exhaustive tables in both directions keep the generated
 // enums and the @hush/contracts unions from silently drifting apart.
-const DB_COMPUTER_TYPES: Record<Bot["computerType"], DbBotComputerType> = {
-  confidential: "confidential",
-  cloud: "cloud",
-  container: "container",
-};
-
-const COMPUTER_TYPES: Record<DbBotComputerType, Bot["computerType"]> = {
-  confidential: "confidential",
-  cloud: "cloud",
-  container: "container",
-};
-
 const DB_INFERENCES: Record<Inference, DbInference> = {
   confidential: "confidential",
   standard: "standard",
@@ -150,7 +132,6 @@ function toBot(row: BotRow): Bot {
     name: row.name,
     description: row.description,
     character: row.character,
-    computerType: COMPUTER_TYPES[row.computerType],
     ...(row.parentBotId ? { parentBotId: row.parentBotId } : {}),
     ...(row.task !== null ? { task: row.task } : {}),
     createdAt: row.createdAt,
@@ -682,14 +663,12 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
     },
     bots: {
       async create(bot: Bot): Promise<void> {
-        await prisma.bot.create({
-          data: { ...bot, computerType: DB_COMPUTER_TYPES[bot.computerType] },
-        });
+        await prisma.bot.create({ data: bot });
       },
       async createTaskSession(bot) {
         const saved = await prisma.bot.upsert({
           where: { id: bot.id },
-          create: { ...bot, computerType: DB_COMPUTER_TYPES[bot.computerType] },
+          create: bot,
           update: {},
         });
         return toBot(saved);
@@ -704,6 +683,9 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
           },
           data: { name, task },
         });
+      },
+      async rename(id, name) {
+        await prisma.bot.updateMany({ where: { id }, data: { name } });
       },
       async findById(id: string): Promise<Bot | null> {
         const bot = await prisma.bot.findUnique({ where: { id } });

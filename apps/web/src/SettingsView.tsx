@@ -3,7 +3,6 @@ import { findPlan, PLAN_CURRENCY, PLANS, TERM_DAYS, termPrice } from "@hush/cont
 import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
 import type { Accent } from "./lib/accent";
 import { ACCENTS, accentPreference, setAccentPreference, subscribeAccent } from "./lib/accent";
-import { COMPUTER_LABELS } from "./lib/bot-identity";
 import type { UpdateState, WhatsNew } from "./lib/desktop";
 import { createExternalStore } from "./lib/solid";
 import type { ThemePreference } from "./lib/theme";
@@ -333,7 +332,7 @@ export function SettingsView(props: SettingsViewProps) {
                   <h3>{plan()?.name ?? "No plan yet"}</h3>
                   <p>
                     {active()
-                      ? "Messages and included computers are available."
+                      ? "Messages and computers are available."
                       : subscription()
                         ? "Renew to send messages and start computers."
                         : "Choose a plan to send messages and start a computer."}
@@ -411,14 +410,10 @@ export function SettingsView(props: SettingsViewProps) {
                     </span>
                   </div>
                   <ul>
-                    <For each={plan().computers}>
-                      {(computer) => (
-                        <li>
-                          <CheckGlyph />
-                          <span>{COMPUTER_LABELS[computer]}</span>
-                        </li>
-                      )}
-                    </For>
+                    <li>
+                      <CheckGlyph />
+                      <span>Confidential</span>
+                    </li>
                   </ul>
                 </section>
               )}

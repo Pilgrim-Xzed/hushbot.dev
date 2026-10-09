@@ -57,9 +57,7 @@ vi.mock("./lib/rpc", () => ({
 }));
 
 const NO_COMPUTERS: SystemStatus["computers"] = {
-  confidential: "none",
   cloud: "none",
-  container: "none",
   host: "none",
 };
 
@@ -68,7 +66,6 @@ const ARCHIVE: Bot = {
   name: "Archive",
   description: "Keeps useful notes.",
   character: "lens",
-  computerType: "confidential",
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 const FIELD: Bot = {
@@ -76,7 +73,6 @@ const FIELD: Bot = {
   name: "Field notes",
   description: "Keeps research together.",
   character: "patch",
-  computerType: "container",
   createdAt: "2026-01-02T00:00:00.000Z",
 };
 
@@ -115,7 +111,6 @@ beforeEach(() => {
   computer.returnControl.mockResolvedValue({ control: BOT_CONTROL });
   system.status.mockResolvedValue({
     modelConnected: false,
-    privateModelConnected: false,
     model: null,
     computers: NO_COMPUTERS,
   });
@@ -184,14 +179,14 @@ test("a call link for another bot lands after the switch has reset the workspace
   expect(await screen.findByRole("dialog", { name: `Call ${FIELD.name}` })).toBeTruthy();
 });
 
-test("a link closes the bot form and the status viewer on its way to the chat", async () => {
+test("a link closes the new bot's chat and the status viewer on its way to the chat", async () => {
   render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
-  expect(screen.getByLabelText("Name")).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "Bot name" })).toBeTruthy();
 
   await sendHash(`#view=chat&bot=${FIELD.id}`);
 
   expect(await screen.findByRole("heading", { name: FIELD.name })).toBeTruthy();
-  expect(screen.queryByLabelText("Name")).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Bot name" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: `${ARCHIVE.name}’s status` }));
   expect(screen.getByRole("dialog", { name: `${ARCHIVE.name}’s status` })).toBeTruthy();
 

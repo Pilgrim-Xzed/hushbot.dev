@@ -1,9 +1,11 @@
 import type { Bot, SystemStatus } from "@hush/contracts";
-import { Show } from "solid-js";
+import { BOT_NAME_MAX_LENGTH } from "@hush/contracts";
+import { createEffect, createSignal, on, Show } from "solid-js";
 import { AgentPanel } from "./AgentPanel";
 import { BotSessionBreadcrumb, SubTaskButton } from "./BotSessions";
-import { botArt, botModelConnected } from "./lib/bot-identity";
+import { botArt } from "./lib/bot-identity";
 import { isRunActive } from "./lib/chat-state";
+import { Keyed } from "./lib/solid";
 import type { StageView } from "./lib/types";
 import type { BotChat } from "./lib/workspace-store";
 
@@ -22,6 +24,8 @@ type ChatTopbarProps = {
   localLabel: string;
   locked: boolean;
   onParent: (parentId: string) => void;
+  /** Saves a new name for that bot; rejects when it could not be saved. */
+  onRename: (botId: string, name: string) => Promise<void>;
   onCreateTask: () => void;
   onToggleOptions: () => void;
   onCloseOptions: () => void;
@@ -37,6 +41,15 @@ type ChatTopbarProps = {
 
 /** The open chat's heading: who, how it is doing, and the bot's actions. */
 export function ChatTopbar(props: ChatTopbarProps) {
+  const [renameFailed, setRenameFailed] = createSignal(false);
+  // A failed rename belongs to the bot it was for.
+  createEffect(
+    on(
+      () => props.bot.id,
+      () => setRenameFailed(false),
+      { defer: true },
+    ),
+  );
   const status = () =>
     props.chatFailed
       ? "Connection lost"
@@ -44,7 +57,7 @@ export function ChatTopbar(props: ChatTopbarProps) {
         ? "Connecting…"
         : isRunActive(props.chat)
           ? "Working…"
-          : botModelConnected(props.system, props.bot)
+          : props.system?.modelConnected
             ? "Ready"
             : "Not connected";
   return (
@@ -57,7 +70,32 @@ export function ChatTopbar(props: ChatTopbarProps) {
               props.bot.parentBotId ? `${props.parent?.name} / ${props.bot.name}` : undefined
             }
           >
-            <Show when={props.parent} fallback={props.bot.name}>
+            <Show
+              when={props.bot.parentBotId ? props.parent : undefined}
+              fallback={
+                // The workspace assistant is Hush everywhere, so its name stays put.
+                <Show when={!props.bot.isWorkspaceAssistant} fallback={props.bot.name}>
+                  <Keyed by={() => props.bot.id}>
+                    {(botId) => (
+                      <BotTitle
+                        name={props.bot.name}
+                        failed={renameFailed()}
+                        onRename={async (name) => {
+                          setRenameFailed(false);
+                          try {
+                            await props.onRename(botId, name);
+                          } catch (error) {
+                            if (props.bot.id === botId) setRenameFailed(true);
+                            throw error;
+                          }
+                        }}
+                        onCancel={() => setRenameFailed(false)}
+                      />
+                    )}
+                  </Keyed>
+                </Show>
+              }
+            >
               {(parent) => (
                 <BotSessionBreadcrumb
                   parent={parent()}
@@ -67,7 +105,9 @@ export function ChatTopbar(props: ChatTopbarProps) {
               )}
             </Show>
           </h2>
-          <span>{status()}</span>
+          <Show when={renameFailed()} fallback={<span>{status()}</span>}>
+            <span role="alert">Couldn’t rename. Try again.</span>
+          </Show>
         </span>
       </div>
       <div class="bot-session-header-actions">
@@ -95,7 +135,7 @@ export function ChatTopbar(props: ChatTopbarProps) {
               id={props.optionsId}
               bot={props.bot}
               chat={props.chat}
-              modelConnected={botModelConnected(props.system, props.bot)}
+              modelConnected={props.system?.modelConnected ?? false}
               hostAvailable={props.hostAvailable}
               localLabel={props.localLabel}
               onCall={() => props.onCall()}
@@ -112,5 +152,89 @@ export function ChatTopbar(props: ChatTopbarProps) {
         </fieldset>
       </div>
     </header>
+  );
+}
+
+/** The bot's name, renamed in place: Enter or leaving the field saves, Escape keeps the old one. */
+function BotTitle(props: {
+  name: string;
+  /** The last save failed; the field stays open for another try. */
+  failed: boolean;
+  onRename: (name: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [editing, setEditing] = createSignal(false);
+  const [value, setValue] = createSignal("");
+  let saving = false;
+  let input: HTMLInputElement | undefined;
+
+  const start = () => {
+    setValue(props.name);
+    setEditing(true);
+    input?.focus();
+    input?.select();
+  };
+  const cancel = () => {
+    setEditing(false);
+    props.onCancel();
+  };
+  const commit = async () => {
+    if (!editing() || saving) return;
+    const next = value().trim();
+    if (!next || next === props.name) {
+      cancel();
+      return;
+    }
+    saving = true;
+    try {
+      await props.onRename(next);
+      setEditing(false);
+    } catch {
+      // The field stays open with the typed name, so a retry is one Enter away;
+      // focus returns to it only if the owner hasn't moved on.
+      const focused = document.activeElement;
+      if (focused === input || focused === document.body || focused === null) input?.focus();
+    } finally {
+      saving = false;
+    }
+  };
+
+  return (
+    <Show
+      when={editing()}
+      fallback={
+        <button type="button" class="bot-title" title="Rename" onClick={start}>
+          {props.name}
+        </button>
+      }
+    >
+      <input
+        ref={(element) => {
+          input = element;
+          queueMicrotask(() => {
+            element.focus();
+            element.select();
+          });
+        }}
+        class="bot-title-input"
+        aria-label="Bot name"
+        aria-invalid={props.failed || undefined}
+        maxlength={BOT_NAME_MAX_LENGTH}
+        autocomplete="off"
+        value={value()}
+        onInput={(event) => setValue(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.isComposing) return;
+          if (event.key === "Enter") {
+            event.preventDefault();
+            void commit();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            cancel();
+          }
+        }}
+        onBlur={() => void commit()}
+      />
+    </Show>
   );
 }

@@ -29,6 +29,7 @@ import {
   MeSchema,
   PlanIdSchema,
   PlanTermSchema,
+  RenameBotInput,
   SubscriptionRequiredReasonSchema,
   SubscriptionSchema,
   TeamNameInput,
@@ -179,6 +180,10 @@ export const appContract = {
         NOT_FOUND: { status: 404, message: "Bot not found" },
       })
       .input(CreateBotSessionInput)
+      .output(z.object({ bot: BotSchema })),
+    rename: oc
+      .errors({ NOT_FOUND: { status: 404, message: "Bot not found" } })
+      .input(RenameBotInput)
       .output(z.object({ bot: BotSchema })),
   },
   chat: {

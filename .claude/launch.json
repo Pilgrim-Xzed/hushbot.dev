@@ -45,15 +45,6 @@
       "runtimeExecutable": "sh",
       "runtimeArgs": ["-c", "API_PORT=3302 API_URL=http://127.0.0.1:3302 WEB_PORT=5385 pnpm dev"],
       "port": 5385
-    },
-    {
-      "name": "hush-dev-attest",
-      "runtimeExecutable": "sh",
-      "runtimeArgs": [
-        "-c",
-        "API_PORT=3402 API_URL=http://127.0.0.1:3402 WEB_PORT=5485 HUSH_COMPUTER=microsandbox pnpm dev"
-      ],
-      "port": 5485
     }
   ]
 }

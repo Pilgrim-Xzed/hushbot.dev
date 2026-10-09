@@ -1,5 +1,5 @@
 import { createFakeComputerProvider, createFakeHostComputerProvider } from "@hush/adapters";
-import type { appContract, BotComputerType, ComputerAppId } from "@hush/contracts";
+import type { appContract, ComputerAppId } from "@hush/contracts";
 import { BOT_CONTROL, COMPUTER_APPS } from "@hush/contracts";
 import type { Computer, ComputerProvider, Repos, ScreenRef } from "@hush/core";
 import { botScreen, createMemoryRepos } from "@hush/core";
@@ -79,16 +79,13 @@ function harness(
     repos,
     now: () => NOW,
     secureCookies: false,
-    computers:
-      options.available === false
-        ? null
-        : { confidential: provider, cloud: provider, container: provider },
+    computers: options.available === false ? null : provider,
     localComputers: host,
     computerIdleMs: 0,
     scheduleTickMs: 0,
   });
   const client = connect(app);
-  async function setup(plan = true, computerType: BotComputerType = "container") {
+  async function setup(plan = true) {
     await client.auth.onboard();
     const { team } = await client.teams.create({ name: "Example workspace" });
     if (plan) await client.billing.subscribe({ planId: "top_secret", term: "month" });
@@ -98,7 +95,6 @@ function harness(
       userId,
       name: "Example bot",
       description: "",
-      computerType,
       character: "hush" as const,
       createdAt: NOW,
     };
@@ -171,15 +167,12 @@ describe("computer.openApp", () => {
     expect(h.trace).toEqual([]);
   });
 
-  it.each(["no_subscription", "expired", "computer_type"] as const)(
+  it.each(["no_subscription", "expired"] as const)(
     "requires current computer access: %s",
     async (reason) => {
       const h = harness();
-      const { team } = await h.setup(reason !== "no_subscription", "confidential");
+      const { team } = await h.setup(reason !== "no_subscription");
       if (reason === "expired") await expire(h.repos, team.id);
-      if (reason === "computer_type") {
-        await h.client.billing.subscribe({ planId: "restricted", term: "month" });
-      }
       await expect(
         h.client.computer.openApp({ botId: "test-bot", appId: "gmail" }),
       ).rejects.toMatchObject({ code: "SUBSCRIPTION_REQUIRED", data: { reason } });

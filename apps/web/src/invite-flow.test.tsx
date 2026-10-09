@@ -117,7 +117,6 @@ beforeEach(() => {
       name: "Hush",
       description: "Your workspace assistant",
       character: "hush",
-      computerType: "container",
       createdAt: CREATED_AT,
       isWorkspaceAssistant: true,
     },

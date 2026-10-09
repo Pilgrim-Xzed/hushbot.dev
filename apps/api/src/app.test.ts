@@ -2,7 +2,6 @@ import { createFakeComputerProvider, createFakeHostComputerProvider } from "@hus
 import type {
   appContract,
   BootProgress,
-  BotComputerType,
   BotEvent,
   ComputerState,
   ComputerStatus,
@@ -11,7 +10,6 @@ import type {
   StreamFrame,
 } from "@hush/contracts";
 import {
-  BOT_COMPUTER_TYPES,
   BOT_CONTROL,
   BOT_SESSION_LIMIT,
   findSkill,
@@ -30,7 +28,6 @@ import type {
   Computer,
   ComputerFrame,
   ComputerProvider,
-  ComputerProviders,
   EnsureRunningOptions,
   Repos,
 } from "@hush/core";
@@ -58,19 +55,14 @@ const UNKNOWN_ACCOUNT_NUMBER = "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** The owner's one shared machine, which every bot of theirs runs on. */
+async function machineOf(client: { auth: { me(): Promise<{ userId: string }> } }): Promise<string> {
+  return sharedMachineId((await client.auth.me()).userId);
+}
+
 interface CookieJar {
   cookie: string | null;
   lastSetCookie: string | null;
-}
-
-/** New bots default to confidential, so most tests serve that slot alone. */
-function confidentialOnly(provider: ComputerProvider): ComputerProviders {
-  return { confidential: provider, cloud: null, container: null };
-}
-
-/** Serves one computer type's slot alone. */
-function servedAs(type: BotComputerType, provider: ComputerProvider): ComputerProviders {
-  return { confidential: null, cloud: null, container: null, [type]: provider };
 }
 
 function createHarness(
@@ -82,9 +74,7 @@ function createHarness(
     sessionRecheckMs?: number;
     accessCode?: string;
     runtime?: AgentRuntime | null;
-    /** Confidential bots' model; the same runtime as everyone else's unless given. */
-    privateRuntime?: AgentRuntime | null;
-    computers?: ComputerProviders | null;
+    computers?: ComputerProvider | null;
     localComputers?: ComputerProvider | null;
     model?: string | null;
     repos?: Repos;
@@ -100,8 +90,6 @@ function createHarness(
     secureCookies: options.secureCookies ?? false,
     scheduleTickMs: options.scheduleTickMs ?? 0,
     runtime: options.runtime ?? null,
-    privateRuntime:
-      options.privateRuntime === undefined ? (options.runtime ?? null) : options.privateRuntime,
     computers: options.computers ?? null,
     localComputers: options.localComputers ?? null,
     model: options.model ?? null,
@@ -385,7 +373,6 @@ describe("rpc", () => {
       name: "Scout",
       description: "",
       character: "hush",
-      computerType: "confidential",
     });
     expect(Number.isNaN(Date.parse(bot.createdAt))).toBe(false);
 
@@ -401,16 +388,32 @@ describe("rpc", () => {
       name: "  Navigator  ",
       description: "  Organize a collection of fictional maps.  ",
       character: "lens",
-      computerType: "container",
     });
 
     expect(bot).toMatchObject({
       name: "Navigator",
       description: "Organize a collection of fictional maps.",
       character: "lens",
-      computerType: "container",
     });
     expect(await client.bots.list()).toEqual({ bots: [bot] });
+  });
+
+  it("renames only the owner's bot", async () => {
+    const { app, client } = createHarness();
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "My bot" });
+    const { bot: renamed } = await client.bots.rename({ botId: bot.id, name: "  Scout  " });
+    expect(renamed).toEqual({ ...bot, name: "Scout" });
+    expect((await client.bots.list()).bots).toEqual([renamed]);
+    await expect(client.bots.rename({ botId: bot.id, name: "   " })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    const other = connect(app).client;
+    await signIn(other);
+    await expect(other.bots.rename({ botId: bot.id, name: "Mine" })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    expect((await client.bots.list()).bots[0]?.name).toBe("Scout");
   });
 
   it("rejects invalid bot configuration without creating bots", async () => {
@@ -420,10 +423,6 @@ describe("rpc", () => {
     await expect(
       // @ts-expect-error Exercise runtime validation of an unsupported character.
       client.bots.create({ name: "Scout", character: "unknown" }),
-    ).rejects.toMatchObject({ code: "BAD_REQUEST", status: 400 });
-    await expect(
-      // @ts-expect-error Exercise runtime validation of an unsupported computer type.
-      client.bots.create({ name: "Scout", computerType: "unknown" }),
     ).rejects.toMatchObject({ code: "BAD_REQUEST", status: 400 });
     await expect(
       client.bots.create({ name: "Scout", description: "a".repeat(281) }),
@@ -440,7 +439,6 @@ describe("rpc", () => {
       name: "Sample assistant",
       description: "Keep fictional campaign plans organized.",
       character: "lens",
-      computerType: "container",
     });
     const { bot: session } = await client.bots.createSession({
       botId: parent.id,
@@ -453,7 +451,6 @@ describe("rpc", () => {
       task: "Draft a fictional campaign without publishing.",
       description: parent.description,
       character: parent.character,
-      computerType: parent.computerType,
     });
     expect(parent).not.toHaveProperty("parentBotId");
     expect(session).not.toHaveProperty("userId");
@@ -539,7 +536,7 @@ describe("rpc", () => {
   it("caps sessions per parent atomically without spending another bot allowance", async () => {
     const { client } = createHarness();
     await signIn(client, "restricted");
-    const { bot: parent } = await client.bots.create({ name: "Sample bot", computerType: "cloud" });
+    const { bot: parent } = await client.bots.create({ name: "Sample bot" });
     const results = await Promise.allSettled(
       Array.from({ length: BOT_SESSION_LIMIT + 1 }, (_, index) =>
         client.bots.createSession({
@@ -582,7 +579,7 @@ describe("rpc", () => {
     };
     const { client } = createHarness({
       runtime,
-      computers: confidentialOnly(computers),
+      computers,
       computerIdleMs: 0,
     });
     await signIn(client);
@@ -609,8 +606,12 @@ describe("rpc", () => {
       expect(requests.find((request) => request.prompt === "second")?.system).toContain(
         second.task,
       );
-      expect(computers.inspect(parent.id).screens.get(first.id)?.execs).toEqual(["echo first"]);
-      expect(computers.inspect(parent.id).screens.get(second.id)?.execs).toEqual(["echo second"]);
+      expect(computers.inspect(await machineOf(client)).screens.get(first.id)?.execs).toEqual([
+        "echo first",
+      ]);
+      expect(computers.inspect(await machineOf(client)).screens.get(second.id)?.execs).toEqual([
+        "echo second",
+      ]);
       expect((await client.chat.get({ botId: parent.id })).messages).toEqual([]);
       expect(
         (await client.chat.previews()).previews.filter(
@@ -654,17 +655,17 @@ describe("rpc", () => {
       name: "Hush",
       description: "Your workspace assistant.",
       character: "hush",
-      computerType: "container",
       isWorkspaceAssistant: true,
     });
     expect(bot).not.toHaveProperty("userId");
     expect(await client.bots.workspaceAssistant()).toEqual({ bot });
     expect(await client.bots.list()).toEqual({ bots: [bot] });
-    await expect(
-      client.bots.create({ name: "Hush", computerType: "container" }),
-    ).rejects.toMatchObject({ code: "SUBSCRIPTION_REQUIRED", data: { reason: "no_subscription" } });
+    await expect(client.bots.create({ name: "Hush" })).rejects.toMatchObject({
+      code: "SUBSCRIPTION_REQUIRED",
+      data: { reason: "no_subscription" },
+    });
     await client.billing.subscribe({ planId: "restricted", term: "month" });
-    const { bot: ordinary } = await client.bots.create({ name: "Hush", computerType: "container" });
+    const { bot: ordinary } = await client.bots.create({ name: "Hush" });
     expect(ordinary.id).not.toBe(bot.id);
     expect(ordinary).not.toHaveProperty("isWorkspaceAssistant");
     const { bots } = await client.bots.list();
@@ -708,7 +709,7 @@ describe("rpc", () => {
   it("does not start a computer or a run when provisioning the workspace assistant", async () => {
     const { provider, calls } = createGatedProvider(async () => {});
     const { client, repos } = createHarness({
-      computers: servedAs("container", provider),
+      computers: provider,
       runtime: createTestRuntime(),
     });
     await client.auth.onboard();
@@ -723,7 +724,7 @@ describe("rpc", () => {
   it("blocks all compute after skipping setup, including the canonical assistant, without queue writes", async () => {
     const { provider, calls } = createGatedProvider(async () => {});
     const { client, repos } = createHarness({
-      computers: servedAs("container", provider),
+      computers: provider,
       runtime: createTestRuntime(),
     });
     await client.auth.onboard();
@@ -742,7 +743,7 @@ describe("rpc", () => {
           time: "09:00",
           timeZone: "UTC",
         }),
-      () => client.bots.create({ name: "Regular", computerType: "container" }),
+      () => client.bots.create({ name: "Regular" }),
     ]) {
       await expect(request()).rejects.toMatchObject(subscriptionRequired("no_subscription"));
     }
@@ -774,7 +775,6 @@ describe("rpc", () => {
         name: "Scout",
         description: "Organize fictional maps.",
         character: "scout",
-        computerType: "confidential",
       }),
     ).rejects.toMatchObject({ code: "UNAUTHORIZED", status: 401 });
     await expect(client.bots.list()).rejects.toMatchObject({
@@ -972,7 +972,7 @@ describe("rpc", () => {
   it("runs chat with a computer end to end", async () => {
     const { app, client, jar } = createHarness({
       runtime: createTestRuntime(),
-      computers: confidentialOnly(createFakeComputerProvider()),
+      computers: createFakeComputerProvider(),
       model: "scripted",
     });
     await signIn(client);
@@ -1029,9 +1029,8 @@ describe("rpc", () => {
 
     expect(await client.system.status()).toEqual({
       modelConnected: true,
-      privateModelConnected: true,
       model: "scripted",
-      computers: { confidential: "e2b", cloud: "none", container: "none", host: "none" },
+      computers: { cloud: "e2b", host: "none" },
     });
   });
 
@@ -1068,135 +1067,53 @@ describe("rpc", () => {
     ]);
   });
 
-  it("runs Confidential bots on the private model and every other bot on the standard one", async () => {
-    const standard = createTestRuntime("standard");
+  it("runs every bot on the private model and records its inference", async () => {
     const privateModel = createTestRuntime("confidential");
-    const standardRuns = vi.spyOn(standard, "run");
     const privateRuns = vi.spyOn(privateModel, "run");
-    const { client } = createHarness({
-      runtime: standard,
-      privateRuntime: privateModel,
-      model: "scripted",
-    });
+    const { client } = createHarness({ runtime: privateModel, model: "scripted" });
     await signIn(client);
-    expect(await client.system.status()).toMatchObject({
-      modelConnected: true,
-      privateModelConnected: true,
-    });
-    const { bot: confidential } = await client.bots.create({ name: "Scout" });
-    expect(confidential.computerType).toBe("confidential");
-    await client.chat.send({ botId: confidential.id, text: "Go.", clientNonce: "nonce-private" });
-    expect((await consumeRun(client, confidential.id)).at(-1)?.type).toBe("run.completed");
+    expect(await client.system.status()).toMatchObject({ modelConnected: true });
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await client.chat.send({ botId: bot.id, text: "Go.", clientNonce: "nonce-private" });
+    expect((await consumeRun(client, bot.id)).at(-1)?.type).toBe("run.completed");
     expect(privateRuns).toHaveBeenCalledOnce();
-    expect(standardRuns).not.toHaveBeenCalled();
-
-    const { bot: cloud } = await client.bots.create({ name: "Lens", computerType: "cloud" });
-    await client.chat.send({ botId: cloud.id, text: "Go.", clientNonce: "nonce-standard" });
-    expect((await consumeRun(client, cloud.id)).at(-1)?.type).toBe("run.completed");
-    expect(standardRuns).toHaveBeenCalledOnce();
-    expect(privateRuns).toHaveBeenCalledOnce();
-
-    // Each reply records the inference of the model that wrote it.
-    expect((await client.chat.get({ botId: confidential.id })).messages.at(-1)).toMatchObject({
+    expect((await client.chat.get({ botId: bot.id })).messages.at(-1)).toMatchObject({
       role: "bot",
       inference: "confidential",
     });
-    expect((await client.chat.get({ botId: cloud.id })).messages.at(-1)).toMatchObject({
-      role: "bot",
-      inference: "standard",
-    });
   });
 
-  it("fails a Confidential bot's run without a private model, never falling back", async () => {
-    const standard = createTestRuntime();
-    const standardRuns = vi.spyOn(standard, "run");
-    const { client } = createHarness({
-      runtime: standard,
-      privateRuntime: null,
-      model: "scripted",
-    });
-    await signIn(client);
-    expect(await client.system.status()).toMatchObject({
-      modelConnected: true,
-      privateModelConnected: false,
-    });
-    const { bot: confidential } = await client.bots.create({ name: "Scout" });
-    await client.chat.send({ botId: confidential.id, text: "Go.", clientNonce: "nonce-private" });
-    expect((await consumeRun(client, confidential.id)).at(-1)).toMatchObject({
-      type: "run.failed",
-      error: "No private model connected.",
-    });
-    expect(standardRuns).not.toHaveBeenCalled();
-
-    const { bot: cloud } = await client.bots.create({ name: "Lens", computerType: "cloud" });
-    await client.chat.send({ botId: cloud.id, text: "Go.", clientNonce: "nonce-standard" });
-    expect((await consumeRun(client, cloud.id)).at(-1)?.type).toBe("run.completed");
-    expect(standardRuns).toHaveBeenCalledOnce();
-  });
-
-  it("routes each bot to the provider serving its computer type", async () => {
-    const providers = {
-      confidential: createFakeComputerProvider(),
-      cloud: createFakeComputerProvider(),
-      container: createFakeComputerProvider(),
-    } satisfies ComputerProviders;
+  it("puts an owner's bots on one shared machine, a screen each", async () => {
+    const provider = createFakeComputerProvider();
     const { client } = createHarness({
       runtime: createTestRuntime(),
-      computers: providers,
+      computers: provider,
       model: "scripted",
     });
     await signIn(client);
     const { userId } = await client.auth.me();
-    const { bot: defaulted } = await client.bots.create({ name: "Scout" });
-    expect(defaulted.computerType).toBe("confidential");
-    const bots = {
-      confidential: defaulted,
-      cloud: (await client.bots.create({ name: "Lens", computerType: "cloud" })).bot,
-      container: (await client.bots.create({ name: "Patch", computerType: "container" })).bot,
-    };
-    // A confidential bot's machine is its own; the others live on the owner's shared one.
-    const machines = {
-      confidential: defaulted.id,
-      cloud: sharedMachineId(userId, "cloud"),
-      container: sharedMachineId(userId, "container"),
-    };
+    const bots = [
+      (await client.bots.create({ name: "Scout" })).bot,
+      (await client.bots.create({ name: "Lens" })).bot,
+    ];
+    const machineId = sharedMachineId(userId);
 
-    for (const type of BOT_COMPUTER_TYPES) await client.computer.start({ botId: bots[type].id });
-    for (const served of BOT_COMPUTER_TYPES) {
-      for (const type of BOT_COMPUTER_TYPES) {
-        expect(providers[served].inspect(machines[type]).state).toBe(
-          served === type ? "running" : "off",
-        );
-      }
+    for (const bot of bots) await client.computer.start({ botId: bot.id });
+    expect(provider.inspect(machineId).state).toBe("running");
+    for (const [index, bot] of bots.entries()) {
+      await client.chat.send({ botId: bot.id, text: "Go.", clientNonce: `nonce-${index}` });
+      await consumeRun(client, bot.id);
     }
-
-    for (const type of BOT_COMPUTER_TYPES) {
-      await client.chat.send({ botId: bots[type].id, text: "Go.", clientNonce: `nonce-${type}` });
-      await consumeRun(client, bots[type].id);
+    for (const bot of bots) {
+      expect(provider.inspect(machineId).screens.get(bot.id)?.execs).toEqual(["echo ready"]);
     }
-    for (const served of BOT_COMPUTER_TYPES) {
-      for (const type of BOT_COMPUTER_TYPES) {
-        expect(providers[served].inspect(machines[type]).execs).toEqual(
-          served === type ? ["echo ready"] : [],
-        );
-      }
-    }
-    // Each ran on its bot's own screen: the default one only on a machine of its own.
-    expect([...providers.confidential.inspect(machines.confidential).screens.keys()]).toEqual([
-      null,
-    ]);
-    expect(providers.cloud.inspect(machines.cloud).screens.get(bots.cloud.id)?.execs).toEqual([
-      "echo ready",
-    ]);
-    expect(
-      providers.container.inspect(machines.container).screens.get(bots.container.id)?.execs,
-    ).toEqual(["echo ready"]);
+    // Never a machine of a bot's own.
+    for (const bot of bots) expect(provider.inspect(bot.id).boots).toEqual([]);
 
     expect(await client.system.status()).toEqual({
       modelConnected: true,
-      privateModelConnected: true,
       model: "scripted",
-      computers: { confidential: "e2b", cloud: "e2b", container: "docker", host: "none" },
+      computers: { cloud: "e2b", host: "none" },
     });
   });
 
@@ -1223,14 +1140,14 @@ describe("rpc", () => {
     const computers = createFakeComputerProvider();
     const { client } = createHarness({
       runtime: observingRuntime,
-      computers: confidentialOnly(computers),
+      computers,
       model: "scripted",
     });
     await signIn(client);
     const { bot } = await client.bots.create({ name: "Scout" });
     const escapeKey = { botId: bot.id, actions: [{ type: "key" as const, keys: "Escape" }] };
     await untilComputer(client, bot.id, "running");
-    computers.inspect(bot.id).state = "off";
+    computers.inspect(await machineOf(client)).state = "off";
 
     // Nothing to take over or drive while the computer is off.
     await expect(client.computer.takeOver({ botId: bot.id })).rejects.toMatchObject({
@@ -1263,7 +1180,7 @@ describe("rpc", () => {
         { type: "key", keys: "Return" },
       ],
     });
-    expect(computers.inspect(bot.id).actions).toEqual([
+    expect(computers.inspect(await machineOf(client)).actions).toEqual([
       [
         { type: "click", x: 120, y: 80, button: "left", double: false },
         { type: "type", text: "ls" },
@@ -1276,7 +1193,7 @@ describe("rpc", () => {
     await client.chat.send({ botId: bot.id, text: "Carry on.", clientNonce: "nonce-1" });
     await started;
     await client.computer.input(escapeKey);
-    expect(computers.inspect(bot.id).actions).toHaveLength(2);
+    expect(computers.inspect(await machineOf(client)).actions).toHaveLength(2);
     expect((await client.chat.get({ botId: bot.id })).run?.status).toBe("running");
 
     expect(await client.computer.returnControl({ botId: bot.id })).toEqual({
@@ -1302,25 +1219,25 @@ describe("rpc", () => {
 
     // Back with the bot: the owner's input is refused again.
     await expect(client.computer.input(escapeKey)).rejects.toMatchObject({ code: "CONFLICT" });
-    expect(computers.inspect(bot.id).actions).toHaveLength(2);
+    expect(computers.inspect(await machineOf(client)).actions).toHaveLength(2);
   });
 
   it("keeps the owner's hold across transient status probes", async () => {
     const computers = createFakeComputerProvider();
-    const { client } = createHarness({ computers: confidentialOnly(computers) });
+    const { client } = createHarness({ computers: computers });
     await signIn(client);
     const { bot } = await client.bots.create({ name: "Scout" });
     await client.computer.start({ botId: bot.id });
     await client.computer.takeOver({ botId: bot.id });
 
     // Transient probe results never revoke the owner's hold.
-    computers.inspect(bot.id).state = "error";
+    computers.inspect(await machineOf(client)).state = "error";
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "error" },
       control: { holder: "owner", request: null },
     });
     // A provider still booting is carried on to its end, hold intact.
-    computers.inspect(bot.id).state = "starting";
+    computers.inspect(await machineOf(client)).state = "starting";
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "starting" },
       control: { holder: "owner", request: null },
@@ -1332,7 +1249,7 @@ describe("rpc", () => {
     });
 
     // Authoritatively stopped: the desktop is gone and the bot takes it back.
-    computers.inspect(bot.id).state = "off";
+    computers.inspect(await machineOf(client)).state = "off";
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "off" },
       control: BOT_CONTROL,
@@ -1358,7 +1275,7 @@ describe("rpc", () => {
     const { provider, inner, calls } = createGatedProvider(async () => {});
     const { client } = createHarness({
       runtime: askingRuntime,
-      computers: confidentialOnly(provider),
+      computers: provider,
       model: "scripted",
     });
     await signIn(client);
@@ -1389,12 +1306,12 @@ describe("rpc", () => {
     // Taking over answers the request. A preview never resets the hold, even
     // with the provider reporting the desktop stopped.
     await client.computer.takeOver({ botId: bot.id });
-    inner.inspect(bot.id).state = "off";
+    inner.inspect(await machineOf(client)).state = "off";
     expect(await controls()).toEqual({
       [bot.id]: { holder: "owner", request: null },
       [other.id]: BOT_CONTROL,
     });
-    inner.inspect(bot.id).state = "running";
+    inner.inspect(await machineOf(client)).state = "running";
 
     await client.computer.returnControl({ botId: bot.id });
     expect((await consumeRun(client, bot.id)).at(-1)?.type).toBe("run.completed");
@@ -1422,7 +1339,7 @@ describe("rpc", () => {
         };
       },
     };
-    const { client } = createHarness({ computers: confidentialOnly(computers) });
+    const { client } = createHarness({ computers: computers });
     await signIn(client);
     const { bot } = await client.bots.create({ name: "Scout" });
 
@@ -1449,13 +1366,13 @@ describe("rpc", () => {
 
   it("streams the live screen to its owner while the computer runs", async () => {
     const computers = createFakeComputerProvider();
-    const { app, client, jar } = createHarness({ computers: confidentialOnly(computers) });
+    const { app, client, jar } = createHarness({ computers: computers });
     await signIn(client);
     const { bot } = await client.bots.create({ name: "Scout" });
     const url = `/computers/${bot.id}/stream`;
     const cookie = jar.cookie ?? "";
     await untilComputer(client, bot.id, "running");
-    computers.inspect(bot.id).state = "off";
+    computers.inspect(await machineOf(client)).state = "off";
 
     expect((await app.request(url)).status).toBe(401);
     expect(
@@ -1467,16 +1384,19 @@ describe("rpc", () => {
     expect(off.headers.get("cache-control")).toBe("no-store");
 
     // A booting computer is worth retrying; looking at it never boots anything.
-    computers.inspect(bot.id).state = "starting";
-    const boots = computers.inspect(bot.id).boots.length;
+    computers.inspect(await machineOf(client)).state = "starting";
+    const boots = computers.inspect(await machineOf(client)).boots.length;
     for (const path of [url, `/computers/${bot.id}/screen.png`]) {
       const starting = await app.request(path, { headers: { cookie } });
       expect(starting.status).toBe(409);
       expect(await starting.json()).toEqual({ error: "starting" });
       expect(starting.headers.get("cache-control")).toBe("no-store");
     }
-    expect(computers.inspect(bot.id)).toMatchObject({ state: "starting", streams: 0 });
-    expect(computers.inspect(bot.id).boots).toHaveLength(boots);
+    expect(computers.inspect(await machineOf(client))).toMatchObject({
+      state: "starting",
+      streams: 0,
+    });
+    expect(computers.inspect(await machineOf(client)).boots).toHaveLength(boots);
 
     await client.computer.start({ botId: bot.id });
     const live = await app.request(url, { headers: { cookie } });
@@ -1500,7 +1420,7 @@ describe("rpc", () => {
       computer: (screen) => ({ ...fake.computer(screen), status, frame }),
     };
     const { app, client, jar } = createHarness({
-      computers: confidentialOnly(provider),
+      computers: provider,
       computerIdleMs: 0,
     });
     await signIn(client);
@@ -1555,7 +1475,7 @@ describe("rpc", () => {
       computer: (screen) => ({ ...fake.computer(screen), frame }),
     };
     const { app, client, jar } = createHarness({
-      computers: confidentialOnly(provider),
+      computers: provider,
       computerIdleMs: 0,
     });
     await signIn(client);
@@ -1578,7 +1498,7 @@ describe("rpc", () => {
       computer: (screen) => ({ ...fake.computer(screen), frame }),
     };
     const { app, client, jar } = createHarness({
-      computers: confidentialOnly(provider),
+      computers: provider,
       computerIdleMs: 0,
     });
     await signIn(client);
@@ -1620,7 +1540,7 @@ describe("rpc", () => {
     try {
       const computers = createFakeComputerProvider();
       const { app, client, jar } = createHarness({
-        computers: confidentialOnly(computers),
+        computers,
         computerIdleMs: 0,
       });
       await signIn(client);
@@ -1659,7 +1579,7 @@ describe("rpc", () => {
   it("replays a retried send and rejects chat on unknown bots", async () => {
     const { client } = createHarness({
       runtime: createTestRuntime(),
-      computers: confidentialOnly(createFakeComputerProvider()),
+      computers: createFakeComputerProvider(),
     });
     await signIn(client);
     const { bot } = await client.bots.create({ name: "Scout" });
@@ -1682,55 +1602,16 @@ describe("rpc", () => {
   });
 
   it.each(["e2b", "daytona"] as const)(
-    "reports %s as the cloud backend from the cloud provider's kind, and no confidential one without that slot",
+    "reports %s as the cloud backend from the provider's kind",
     async (kind) => {
-      const cloud: ComputerProvider = { ...createFakeComputerProvider(), kind };
-      const { client } = createHarness({
-        computers: { confidential: null, cloud, container: null },
-      });
+      const computers: ComputerProvider = { ...createFakeComputerProvider(), kind };
+      const { client } = createHarness({ computers });
       await signIn(client);
 
       expect(await client.system.status()).toEqual({
         modelConnected: false,
-        privateModelConnected: false,
         model: null,
-        computers: { confidential: "none", cloud: kind, container: "none", host: "none" },
-      });
-    },
-  );
-
-  it.each(["e2b", "daytona"] as const)(
-    "reports %s as the confidential backend when the cloud provider serves that slot too",
-    async (kind) => {
-      const cloud: ComputerProvider = { ...createFakeComputerProvider(), kind };
-      const { client } = createHarness({
-        computers: { confidential: cloud, cloud, container: null },
-      });
-      await signIn(client);
-
-      expect((await client.system.status()).computers).toEqual({
-        confidential: kind,
-        cloud: kind,
-        container: "none",
-        host: "none",
-      });
-    },
-  );
-
-  it.each(["docker", "microsandbox"] as const)(
-    "reports %s as the container backend from the container provider's kind",
-    async (kind) => {
-      const container: ComputerProvider = { ...createFakeComputerProvider(), kind };
-      const { client } = createHarness({
-        computers: { confidential: null, cloud: null, container },
-      });
-      await signIn(client);
-
-      expect(await client.system.status()).toEqual({
-        modelConnected: false,
-        privateModelConnected: false,
-        model: null,
-        computers: { confidential: "none", cloud: "none", container: kind, host: "none" },
+        computers: { cloud: kind, host: "none" },
       });
     },
   );
@@ -1738,13 +1619,12 @@ describe("rpc", () => {
   it("reports a disconnected model and unavailable computers", async () => {
     const { client } = createHarness();
     await signIn(client);
-    const { bot } = await client.bots.create({ name: "Scout", computerType: "cloud" });
+    const { bot } = await client.bots.create({ name: "Scout" });
 
     expect(await client.system.status()).toEqual({
       modelConnected: false,
-      privateModelConnected: false,
       model: null,
-      computers: { confidential: "none", cloud: "none", container: "none", host: "none" },
+      computers: { cloud: "none", host: "none" },
     });
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "unavailable" },
@@ -1760,9 +1640,9 @@ describe("rpc", () => {
     expect(events.at(-1)).toMatchObject({ type: "run.failed", error: "No model connected." });
   });
 
-  it("grants, serves and revokes the owner's own machine, independently of computerType", async () => {
+  it("grants, serves and revokes the owner's own machine, additive to the Confidential one", async () => {
     const { client, repos } = createHarness({
-      computers: confidentialOnly(createFakeComputerProvider()),
+      computers: createFakeComputerProvider(),
       localComputers: createFakeHostComputerProvider(),
     });
     await signIn(client);
@@ -1847,7 +1727,7 @@ describe("rpc", () => {
     try {
       const { app, client, jar } = createHarness({
         runtime: createTestRuntime(),
-        computers: confidentialOnly(createFakeComputerProvider()),
+        computers: createFakeComputerProvider(),
       });
       const { accountNumber } = await signIn(client);
       await client.auth.login({ accountNumber });
@@ -1948,7 +1828,7 @@ describe("computer lifecycle", () => {
     const { provider, calls } = createGatedProvider(() => held.opened);
     const { client, repos } = createHarness({
       runtime: createTestRuntime(),
-      computers: confidentialOnly(provider),
+      computers: provider,
     });
     await signIn(client);
     const { bot } = await client.bots.create({ name: "Scout" });
@@ -1969,32 +1849,11 @@ describe("computer lifecycle", () => {
     ]);
   });
 
-  it("boots nothing for a bot whose computer slot is empty", async () => {
-    const cloud = createFakeComputerProvider();
-    const { client, repos } = createHarness({
-      computers: { confidential: null, cloud, container: null },
-    });
-    await signIn(client);
-    const { userId } = await client.auth.me();
-    const { bot } = await client.bots.create({ name: "Scout" });
-    const { bot: lens } = await client.bots.create({ name: "Lens", computerType: "cloud" });
-    await untilComputer(client, lens.id, "running");
-
-    expect(await client.computer.status({ botId: bot.id })).toEqual({
-      status: { state: "unavailable" },
-      control: BOT_CONTROL,
-    });
-    expect((await client.chat.get({ botId: bot.id })).cursor).toBe(0);
-    expect(await computerStatuses(repos, bot.id)).toEqual([]);
-    expect(cloud.inspect(bot.id).boots).toEqual([]);
-    expect(cloud.inspect(sharedMachineId(userId, "cloud")).boots).toHaveLength(1);
-  });
-
   it("creates the bot even when its computer fails to boot", async () => {
     const { provider } = createGatedProvider(async () => {
       throw new Error("No capacity at fictional-region.example.test.");
     });
-    const { client, repos } = createHarness({ computers: confidentialOnly(provider) });
+    const { client, repos } = createHarness({ computers: provider });
     await signIn(client);
     const { bot } = await client.bots.create({ name: "Scout" });
     expect(await client.bots.list()).toEqual({ bots: [bot] });
@@ -2015,7 +1874,7 @@ describe("computer lifecycle", () => {
       reported = true;
       await held.opened;
     });
-    const { client, repos } = createHarness({ computers: confidentialOnly(provider) });
+    const { client, repos } = createHarness({ computers: provider });
     await signIn(client);
     const { bot } = await client.bots.create({ name: "Scout" });
     while (!reported) await sleep(1);
@@ -2043,15 +1902,15 @@ describe("computer lifecycle", () => {
       call === 1 ? new Promise<void>(() => {}) : resumed.opened,
     );
     const repos = createMemoryRepos();
-    const before = createHarness({ repos, computers: confidentialOnly(provider) });
+    const before = createHarness({ repos, computers: provider });
     await signIn(before.client);
     const { bot } = await before.client.bots.create({ name: "Scout" });
     while (calls.ensureRunning === 0) await sleep(1);
     // Meanwhile the provider kept booting the computer on its own.
-    inner.inspect(bot.id).state = "starting";
+    inner.inspect(await machineOf(before.client)).state = "starting";
 
     // The new process carries the boot on as it starts, before anyone asks.
-    const after = connect(createApp({ repos, computers: confidentialOnly(provider) }));
+    const after = connect(createApp({ repos, computers: provider }));
     after.jar.cookie = before.jar.cookie;
     while (calls.ensureRunning < 2) await sleep(1);
     expect((await after.client.computer.status({ botId: bot.id })).status).toEqual({
@@ -2070,15 +1929,13 @@ describe("computer lifecycle", () => {
 
   it("does not resume a previous starting computer during startup or status reads without a plan", async () => {
     const { provider, inner, calls } = createGatedProvider(async () => {});
-    const before = createHarness({ computers: servedAs("container", provider) });
+    const before = createHarness({ computers: provider });
     await before.client.auth.onboard();
     await before.client.teams.create({ name: "Sample workspace" });
     const { bot } = await before.client.bots.workspaceAssistant();
     const userId = (await before.client.auth.me()).userId;
-    inner.inspect(sharedMachineId(userId, "container")).state = "starting";
-    const after = connect(
-      createApp({ repos: before.repos, computers: servedAs("container", provider) }),
-    );
+    inner.inspect(sharedMachineId(userId)).state = "starting";
+    const after = connect(createApp({ repos: before.repos, computers: provider }));
     after.jar.cookie = before.jar.cookie;
     expect((await after.client.computer.status({ botId: bot.id })).status.state).toBe("starting");
     await sleep(5);
@@ -2087,37 +1944,17 @@ describe("computer lifecycle", () => {
     expect(await before.repos.runs.findLatestByBot(bot.id)).toBeNull();
   });
 
-  it("blocks sending and starting an existing confidential bot after downgrading", async () => {
-    const { provider, inner, calls } = createGatedProvider(async () => {});
-    const { client, repos } = createHarness({ computers: confidentialOnly(provider) });
-    await signIn(client);
-    const { bot } = await client.bots.create({ name: "Scout" });
-    await untilComputer(client, bot.id, "running");
-    inner.inspect(bot.id).state = "off";
-    await client.billing.subscribe({ planId: "restricted", term: "month" });
-    await expect(
-      client.chat.send({ botId: bot.id, text: "Sample", clientNonce: "downgraded" }),
-    ).rejects.toMatchObject(subscriptionRequired("computer_type"));
-    await expect(client.computer.start({ botId: bot.id })).rejects.toMatchObject(
-      subscriptionRequired("computer_type"),
-    );
-    // Only the boot on create, before the downgrade.
-    expect(calls.ensureRunning).toBe(1);
-    expect(await repos.messages.listByBot(bot.id)).toEqual([]);
-    expect(await repos.runs.findLatestByBot(bot.id)).toBeNull();
-  });
-
   it("joins a new bot to its owner's running machine without booting it again", async () => {
     const { provider, inner, calls } = createGatedProvider(async () => {});
-    const { client, repos } = createHarness({ computers: servedAs("cloud", provider) });
+    const { client, repos } = createHarness({ computers: provider });
     await signIn(client);
-    const machineId = sharedMachineId((await client.auth.me()).userId, "cloud");
-    const { bot: scout } = await client.bots.create({ name: "Scout", computerType: "cloud" });
+    const machineId = sharedMachineId((await client.auth.me()).userId);
+    const { bot: scout } = await client.bots.create({ name: "Scout" });
     await untilComputer(client, scout.id, "running");
     expect(calls.ensureRunning).toBe(1);
 
     // The next bot joins the machine already up without a boot.
-    const { bot: lens } = await client.bots.create({ name: "Lens", computerType: "cloud" });
+    const { bot: lens } = await client.bots.create({ name: "Lens" });
     await sleep(5);
     expect(calls.ensureRunning).toBe(1);
     // Known on the machine from its creation, it hears the next boot Scout begins.
@@ -2134,16 +1971,14 @@ describe("computer lifecycle", () => {
       call === 1 ? new Promise<void>(() => {}) : Promise.resolve(),
     );
     const repos = createMemoryRepos();
-    const before = createHarness({ repos, computers: confidentialOnly(provider) });
+    const before = createHarness({ repos, computers: provider });
     await signIn(before.client);
     const { bot } = await before.client.bots.create({ name: "Scout" });
     while (calls.ensureRunning === 0) await sleep(1);
-    inner.inspect(bot.id).state = "starting";
+    inner.inspect(await machineOf(before.client)).state = "starting";
 
     // Nothing is adopted at startup; the first status read carries the boot on.
-    const after = connect(
-      createApp({ repos, computers: confidentialOnly(provider), computerIdleMs: 0 }),
-    );
+    const after = connect(createApp({ repos, computers: provider, computerIdleMs: 0 }));
     after.jar.cookie = before.jar.cookie;
     await sleep(5);
     expect(calls.ensureRunning).toBe(1);
@@ -2156,7 +1991,7 @@ describe("computer lifecycle", () => {
 
   it("drives the desktop without asking the provider, and resyncs a computer gone off", async () => {
     const { provider, inner, calls } = createGatedProvider(async () => {});
-    const { client } = createHarness({ computers: confidentialOnly(provider) });
+    const { client } = createHarness({ computers: provider });
     await signIn(client);
     const { bot } = await client.bots.create({ name: "Scout" });
     await untilComputer(client, bot.id, "running");
@@ -2167,9 +2002,9 @@ describe("computer lifecycle", () => {
     await client.computer.input(escapeKey);
     await client.computer.input(escapeKey);
     expect(calls.status).toBe(asked);
-    expect(inner.inspect(bot.id).actions).toHaveLength(2);
+    expect(inner.inspect(await machineOf(client)).actions).toHaveLength(2);
 
-    inner.inspect(bot.id).state = "off";
+    inner.inspect(await machineOf(client)).state = "off";
     await expect(client.computer.input(escapeKey)).rejects.toMatchObject({ code: "CONFLICT" });
   });
 });
@@ -2201,113 +2036,87 @@ async function reply(client: AppClient, botId: string, text: string): Promise<st
 }
 
 describe("shared machines", () => {
-  it.each(["cloud", "container"] as const)(
-    "puts an owner's %s bots on one machine, with a screen each",
-    async (type) => {
-      const held = gate();
-      const { provider, inner, calls } = createGatedProvider(() => held.opened);
-      const { app, client, jar, repos } = createHarness({
-        runtime: notesRuntime,
-        computers: servedAs(type, provider),
-      });
-      await signIn(client);
-      const { userId } = await client.auth.me();
-      const machineId = sharedMachineId(userId, type);
-      // Opaque: the machine's name never carries its owner's id.
-      expect(machineId).not.toContain(userId);
-      const { bot: scout } = await client.bots.create({ name: "Scout", computerType: type });
-      while (calls.ensureRunning === 0) await sleep(1);
-
-      // A second bot joins the boot in flight rather than booting a machine of its own.
-      const { bot: lens } = await client.bots.create({ name: "Lens", computerType: type });
-      expect((await client.computer.status({ botId: lens.id })).status).toEqual({
-        state: "starting",
-      });
-      held.open();
-      await untilComputer(client, scout.id, "running");
-      await untilComputer(client, lens.id, "running");
-      expect(calls.ensureRunning).toBe(1);
-      const machine = inner.inspect(machineId);
-      expect(machine.boots).toHaveLength(1);
-      expect(inner.inspect(scout.id).boots).toEqual([]);
-      expect(inner.inspect(lens.id).boots).toEqual([]);
-
-      // One home: what one bot writes, the other reads.
-      expect(await reply(client, scout.id, "Write.")).toBe("Wrote.");
-      expect(await reply(client, lens.id, "Read.")).toBe(NOTE);
-      expect(machine.files.get(NOTE_PATH)).toBe(NOTE);
-
-      // Screens are not shared: the owner drives Scout's while Lens keeps its own.
-      const escapeKey = [{ type: "key" as const, keys: "Escape" }];
-      await client.computer.takeOver({ botId: scout.id });
-      await client.computer.input({ botId: scout.id, actions: escapeKey });
-      expect((await client.computer.status({ botId: lens.id })).control).toEqual(BOT_CONTROL);
-      await expect(
-        client.computer.input({ botId: lens.id, actions: escapeKey }),
-      ).rejects.toMatchObject({ code: "CONFLICT" });
-      const live = await app.request(`/computers/${lens.id}/stream`, {
-        headers: { cookie: jar.cookie ?? "" },
-      });
-      expect(await firstChunk(live)).toContain("--hushframe");
-      expect(machine.screens.get(scout.id)).toMatchObject({ actions: [escapeKey], streams: 0 });
-      expect(machine.screens.get(lens.id)).toMatchObject({ actions: [], streams: 1 });
-      // A shared machine's default screen belongs to no bot.
-      expect(machine.screens.has(null)).toBe(false);
-
-      // Stopped from outside (say, the vendor's own auto-stop): a boot either
-      // bot begins is heard on both bots' streams.
-      machine.state = "off";
-      await client.computer.start({ botId: lens.id });
-      expect(calls.ensureRunning).toBe(2);
-      expect(await computerStatuses(repos, scout.id)).toEqual([
-        { state: "starting" },
-        { state: "running" },
-        { state: "starting" },
-        { state: "running" },
-      ]);
-      expect(await computerStatuses(repos, lens.id)).toEqual([
-        { state: "running" },
-        { state: "starting" },
-        { state: "running" },
-      ]);
-    },
-  );
-
-  it("gives each confidential bot a machine of its own", async () => {
-    const computers = createFakeComputerProvider();
-    const { client } = createHarness({
+  it("puts an owner's bots on one machine, with a screen each", async () => {
+    const held = gate();
+    const { provider, inner, calls } = createGatedProvider(() => held.opened);
+    const { app, client, jar, repos } = createHarness({
       runtime: notesRuntime,
-      computers: confidentialOnly(computers),
+      computers: provider,
     });
     await signIn(client);
+    const { userId } = await client.auth.me();
+    const machineId = sharedMachineId(userId);
+    // Opaque: the machine's name never carries its owner's id.
+    expect(machineId).not.toContain(userId);
     const { bot: scout } = await client.bots.create({ name: "Scout" });
+    while (calls.ensureRunning === 0) await sleep(1);
+
+    // A second bot joins the boot in flight rather than booting a machine of its own.
     const { bot: lens } = await client.bots.create({ name: "Lens" });
+    expect((await client.computer.status({ botId: lens.id })).status).toEqual({
+      state: "starting",
+    });
+    held.open();
     await untilComputer(client, scout.id, "running");
     await untilComputer(client, lens.id, "running");
+    expect(calls.ensureRunning).toBe(1);
+    const machine = inner.inspect(machineId);
+    expect(machine.boots).toHaveLength(1);
+    expect(inner.inspect(scout.id).boots).toEqual([]);
+    expect(inner.inspect(lens.id).boots).toEqual([]);
 
-    for (const bot of [scout, lens]) {
-      expect(computers.inspect(bot.id).boots).toHaveLength(1);
-      // On its machine's default screen.
-      expect([...computers.inspect(bot.id).screens.keys()]).toEqual([null]);
-    }
+    // One home: what one bot writes, the other reads.
     expect(await reply(client, scout.id, "Write.")).toBe("Wrote.");
-    expect(await reply(client, lens.id, "Read.")).toBe("Missing.");
-    expect(computers.inspect(scout.id).files.get(NOTE_PATH)).toBe(NOTE);
-    expect(computers.inspect(lens.id).files.size).toBe(0);
+    expect(await reply(client, lens.id, "Read.")).toBe(NOTE);
+    expect(machine.files.get(NOTE_PATH)).toBe(NOTE);
+
+    // Screens are not shared: the owner drives Scout's while Lens keeps its own.
+    const escapeKey = [{ type: "key" as const, keys: "Escape" }];
+    await client.computer.takeOver({ botId: scout.id });
+    await client.computer.input({ botId: scout.id, actions: escapeKey });
+    expect((await client.computer.status({ botId: lens.id })).control).toEqual(BOT_CONTROL);
+    await expect(
+      client.computer.input({ botId: lens.id, actions: escapeKey }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    const live = await app.request(`/computers/${lens.id}/stream`, {
+      headers: { cookie: jar.cookie ?? "" },
+    });
+    expect(await firstChunk(live)).toContain("--hushframe");
+    expect(machine.screens.get(scout.id)).toMatchObject({ actions: [escapeKey], streams: 0 });
+    expect(machine.screens.get(lens.id)).toMatchObject({ actions: [], streams: 1 });
+    // A shared machine's default screen belongs to no bot.
+    expect(machine.screens.has(null)).toBe(false);
+
+    // Stopped from outside (say, the vendor's own auto-stop): a boot either
+    // bot begins is heard on both bots' streams.
+    machine.state = "off";
+    await client.computer.start({ botId: lens.id });
+    expect(calls.ensureRunning).toBe(2);
+    expect(await computerStatuses(repos, scout.id)).toEqual([
+      { state: "starting" },
+      { state: "running" },
+      { state: "starting" },
+      { state: "running" },
+    ]);
+    expect(await computerStatuses(repos, lens.id)).toEqual([
+      { state: "running" },
+      { state: "starting" },
+      { state: "running" },
+    ]);
   });
 
   it("never shares a machine between owners", async () => {
     const computers = createFakeComputerProvider();
     const { app, client } = createHarness({
       runtime: notesRuntime,
-      computers: servedAs("cloud", computers),
+      computers,
     });
     /** An owner with a cloud bot whose computer runs, and the machine it is on. */
     const owner = async (owned: AppClient) => {
       await signIn(owned);
-      const { bot } = await owned.bots.create({ name: "Scout", computerType: "cloud" });
+      const { bot } = await owned.bots.create({ name: "Scout" });
       await untilComputer(owned, bot.id, "running");
-      const machineId = sharedMachineId((await owned.auth.me()).userId, "cloud");
+      const machineId = sharedMachineId((await owned.auth.me()).userId);
       return { client: owned, bot, machineId, machine: computers.inspect(machineId) };
     };
     const mine = await owner(client);
@@ -2331,17 +2140,13 @@ describe("computer idle stop", () => {
     vi.useRealTimers();
   });
 
-  /** A harness whose sweep timer and clock the test drives; serves one type's slot. */
-  function idleHarness(options: {
-    computerIdleMs: number;
-    runtime?: AgentRuntime;
-    type?: BotComputerType;
-  }) {
+  /** A harness whose sweep timer and clock the test drives. */
+  function idleHarness(options: { computerIdleMs: number; runtime?: AgentRuntime }) {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const clock = { ms: Date.parse("2026-01-01T00:00:00.000Z") };
     const computers = createFakeComputerProvider();
     const harness = createHarness({
-      computers: servedAs(options.type ?? "confidential", computers),
+      computers,
       now: () => new Date(clock.ms),
       computerIdleMs: options.computerIdleMs,
       ...(options.runtime ? { runtime: options.runtime } : {}),
@@ -2368,21 +2173,21 @@ describe("computer idle stop", () => {
     });
     clock.ms += IDLE_MS - 1;
     await sweep();
-    expect(computers.inspect(bot.id).state).toBe("running");
+    expect(computers.inspect(await machineOf(client)).state).toBe("running");
     await stream.body?.cancel();
     clock.ms += IDLE_MS - 1;
     await sweep();
-    expect(computers.inspect(bot.id).state).toBe("running");
+    expect(computers.inspect(await machineOf(client)).state).toBe("running");
 
     // So is an owner holding the desktop.
     await client.computer.takeOver({ botId: bot.id });
     clock.ms += IDLE_MS;
     await sweep();
-    expect(computers.inspect(bot.id).state).toBe("running");
+    expect(computers.inspect(await machineOf(client)).state).toBe("running");
 
     await client.computer.returnControl({ botId: bot.id });
     await sweep();
-    expect(computers.inspect(bot.id).state).toBe("off");
+    expect(computers.inspect(await machineOf(client)).state).toBe("off");
     expect((await computerStatuses(repos, bot.id)).at(-1)).toEqual({ state: "off" });
     expect((await client.computer.status({ botId: bot.id })).status).toEqual({ state: "off" });
   });
@@ -2399,7 +2204,7 @@ describe("computer idle stop", () => {
     });
     clock.ms += IDLE_MS;
     await sweep();
-    expect(computers.inspect(bot.id).state).toBe("off");
+    expect(computers.inspect(await machineOf(client)).state).toBe("off");
     await stream.body?.cancel();
   });
 
@@ -2408,19 +2213,20 @@ describe("computer idle stop", () => {
     const computers = createFakeComputerProvider();
     const before = createHarness({
       repos,
-      computers: confidentialOnly(computers),
+      computers,
       computerIdleMs: 0,
     });
     await signIn(before.client);
     const { bot } = await before.client.bots.create({ name: "Scout" });
     await untilComputer(before.client, bot.id, "running");
+    const machineId = await machineOf(before.client);
 
     // A restarted process adopts the running computer with a fresh window.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const clock = { ms: Date.parse("2026-01-01T00:00:00.000Z") };
     createHarness({
       repos,
-      computers: confidentialOnly(computers),
+      computers,
       now: () => new Date(clock.ms),
       computerIdleMs: IDLE_MS,
     });
@@ -2428,11 +2234,11 @@ describe("computer idle stop", () => {
     clock.ms += IDLE_MS - 1;
     vi.advanceTimersByTime(IDLE_SWEEP_MS);
     await sleep(5);
-    expect(computers.inspect(bot.id).state).toBe("running");
+    expect(computers.inspect(machineId).state).toBe("running");
     clock.ms += 1;
     vi.advanceTimersByTime(IDLE_SWEEP_MS);
     await sleep(5);
-    expect(computers.inspect(bot.id).state).toBe("off");
+    expect(computers.inspect(machineId).state).toBe("off");
   });
 
   it("never stops a computer while its bot works", async () => {
@@ -2455,24 +2261,23 @@ describe("computer idle stop", () => {
 
     clock.ms += IDLE_MS * 2;
     await sweep();
-    expect(computers.inspect(bot.id).state).toBe("running");
+    expect(computers.inspect(await machineOf(client)).state).toBe("running");
 
     done.open();
     await consumeRun(client, bot.id);
     clock.ms += IDLE_MS;
     await sweep();
-    expect(computers.inspect(bot.id).state).toBe("off");
+    expect(computers.inspect(await machineOf(client)).state).toBe("off");
   });
 
   it("keeps a shared machine up while its owner holds any bot's screen", async () => {
     const { client, repos, computers, clock, sweep } = idleHarness({
       computerIdleMs: IDLE_MS,
-      type: "cloud",
     });
     await signIn(client);
-    const machineId = sharedMachineId((await client.auth.me()).userId, "cloud");
-    const { bot: scout } = await client.bots.create({ name: "Scout", computerType: "cloud" });
-    const { bot: lens } = await client.bots.create({ name: "Lens", computerType: "cloud" });
+    const machineId = sharedMachineId((await client.auth.me()).userId);
+    const { bot: scout } = await client.bots.create({ name: "Scout" });
+    const { bot: lens } = await client.bots.create({ name: "Lens" });
     await untilComputer(client, scout.id, "running");
     await untilComputer(client, lens.id, "running");
 
@@ -2496,14 +2301,14 @@ describe("computer idle stop", () => {
     const computers = createFakeComputerProvider();
     const before = createHarness({
       repos,
-      computers: servedAs("container", computers),
+      computers,
       computerIdleMs: 0,
     });
     await signIn(before.client);
-    const machineId = sharedMachineId((await before.client.auth.me()).userId, "container");
+    const machineId = sharedMachineId((await before.client.auth.me()).userId);
     const bots = [];
     for (const name of ["Scout", "Lens"]) {
-      const { bot } = await before.client.bots.create({ name, computerType: "container" });
+      const { bot } = await before.client.bots.create({ name });
       await untilComputer(before.client, bot.id, "running");
       bots.push(bot);
     }
@@ -2513,7 +2318,7 @@ describe("computer idle stop", () => {
     const clock = { ms: Date.parse("2026-01-01T00:00:00.000Z") };
     createHarness({
       repos,
-      computers: servedAs("container", computers),
+      computers,
       now: () => new Date(clock.ms),
       computerIdleMs: IDLE_MS,
     });
@@ -2536,7 +2341,7 @@ describe("computer idle stop", () => {
 
     clock.ms += IDLE_MS * 100;
     await sweep();
-    expect(computers.inspect(bot.id).state).toBe("running");
+    expect(computers.inspect(await machineOf(client)).state).toBe("running");
   });
 });
 
@@ -2627,7 +2432,7 @@ describe("sessions", () => {
   it("leaves renewal to calls that can re-set the cookie while a stream stays open", async () => {
     const { client, jar, clock, repos } = clockedHarness({ sessionRecheckMs: 5 });
     await signIn(client);
-    const { bot } = await client.bots.create({ name: "Scout", computerType: "cloud" });
+    const { bot } = await client.bots.create({ name: "Scout" });
     const stored = async () =>
       (await repos.sessions.findByTokenHash(hashSessionToken(sessionTokenFrom(jar))))?.expiresAt;
     const issued = await stored();
@@ -2694,7 +2499,7 @@ describe("sessions", () => {
   it("closes an open screen once its session is gone", async () => {
     const computers = createFakeComputerProvider();
     const { app, client, jar } = createHarness({
-      computers: confidentialOnly(computers),
+      computers,
       sessionRecheckMs: 5,
     });
     await signIn(client);
@@ -2808,7 +2613,7 @@ describe("accounts, teams and plans", () => {
 
   it("answers gated actions with typed 402s and reads stay open", async () => {
     const computers = createFakeComputerProvider();
-    const { client, clock } = clockedHarness({ computers: confidentialOnly(computers) });
+    const { client, clock } = clockedHarness({ computers: computers });
     const { accountNumber } = await client.auth.onboard();
     expect(await failure(client.bots.create({ name: "Scout" }))).toMatchObject(
       subscriptionRequired("no_team"),
@@ -2859,17 +2664,13 @@ describe("accounts, teams and plans", () => {
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
-  it("enforces the plan's bot limit and computer types", async () => {
+  it("enforces the plan's bot limit", async () => {
     const { client } = createHarness();
     await signIn(client, "restricted");
-    expect(await failure(client.bots.create({ name: "Scout" }))).toMatchObject(
-      subscriptionRequired("computer_type"),
+    await client.bots.create({ name: "Scout" });
+    expect(await failure(client.bots.create({ name: "Lens" }))).toMatchObject(
+      subscriptionRequired("bot_limit"),
     );
-    const { bot } = await client.bots.create({ name: "Scout", computerType: "cloud" });
-    expect(bot.computerType).toBe("cloud");
-    expect(
-      await failure(client.bots.create({ name: "Lens", computerType: "cloud" })),
-    ).toMatchObject(subscriptionRequired("bot_limit"));
     expect((await client.bots.list()).bots).toHaveLength(1);
   });
 });
@@ -2879,9 +2680,7 @@ describe("bot limit under concurrency", () => {
     const { client } = createHarness();
     await signIn(client, "restricted");
     const results = await Promise.allSettled(
-      Array.from({ length: 5 }, (_, index) =>
-        client.bots.create({ name: `Scout ${index}`, computerType: "cloud" }),
-      ),
+      Array.from({ length: 5 }, (_, index) => client.bots.create({ name: `Scout ${index}` })),
     );
     const refused = results.filter((result) => result.status === "rejected");
     expect(refused).toHaveLength(4);
@@ -3068,7 +2867,7 @@ describe("schedules", () => {
     const { client, clock } = clockedHarness();
     const { accountNumber } = await signIn(client);
     const { bot } = await client.bots.create({ name: "Scout" });
-    const { bot: free } = await client.bots.create({ name: "Lens", computerType: "container" });
+    const { bot: free } = await client.bots.create({ name: "Lens" });
     const { schedule } = await client.schedules.create({
       botId: bot.id,
       instruction: "Water the fictional garden.",
@@ -3318,7 +3117,7 @@ describe("spaces and pages", () => {
     };
     const { client, repos } = createHarness({ runtime });
     await signIn(client);
-    const { bot } = await client.bots.create({ name: "Scout", computerType: "container" });
+    const { bot } = await client.bots.create({ name: "Scout" });
     const { space } = await client.spaces.create({ name: "Notes" });
     const target = { spaceId: space.id };
     const { page } = await client.pages.create({
@@ -3862,7 +3661,7 @@ describe("schedule firing", () => {
     };
     const { client, clock } = clockedHarness({ runtime, scheduleTickMs: SCHEDULE_TICK_MS });
     await signIn(client);
-    const { bot } = await client.bots.create({ name: "Scout", computerType: "container" });
+    const { bot } = await client.bots.create({ name: "Scout" });
     const instruction = "Water the fictional garden.";
     const { schedule } = await client.schedules.create({ botId: bot.id, instruction, ...DAILY });
     expect(schedule.nextRunAt).toBe("2026-03-01T09:00:00.000Z");
@@ -3927,7 +3726,7 @@ describe("schedule firing", () => {
     const now = () => new Date(clock.ms);
     const before = createHarness({ repos, now });
     const { accountNumber } = await signIn(before.client);
-    const { bot } = await before.client.bots.create({ name: "Scout", computerType: "container" });
+    const { bot } = await before.client.bots.create({ name: "Scout" });
     await before.client.schedules.create({
       botId: bot.id,
       instruction: "Water the fictional garden.",

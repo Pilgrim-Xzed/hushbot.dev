@@ -6,14 +6,14 @@ import type {
   StreamFrame,
   ToolStatus,
 } from "@hush/contracts";
-import { BOT_COMPUTER_TYPES, findSkill, SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
+import { findSkill, SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
 import { enqueueUserMessage, getChat, sendMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { validateChatImage } from "./chat-images.js";
-import type { Computer, ComputerAction, ComputerProvider, ComputerProviders } from "./computer.js";
+import type { Computer, ComputerAction, ComputerProvider } from "./computer.js";
 import { sharedMachineId } from "./computer.js";
 import type { ComputerBoots } from "./computer-boot.js";
 import { createComputerBoots } from "./computer-boot.js";
@@ -39,17 +39,13 @@ import { seedEntitlement } from "./test-support.js";
 
 const now = () => new Date("2026-01-02T03:04:05.000Z");
 
-async function seedBot(
-  repos: Repos,
-  computerType: Bot["computerType"] = "confidential",
-): Promise<Bot> {
+async function seedBot(repos: Repos): Promise<Bot> {
   const bot: Bot = {
     id: "bot-1",
     userId: "user-1",
     name: "Testbot",
     description: "",
     character: "hush",
-    computerType,
     createdAt: now(),
   };
   await repos.users.create({
@@ -151,15 +147,12 @@ interface ControlRef {
 
 async function setup(
   runtime: AgentRuntime,
-  computers: ComputerProviders | null,
+  computers: ComputerProvider | null,
   options: {
     handoffTimeoutMs?: number;
     ref?: ControlRef;
-    computerType?: Bot["computerType"];
     boots?: (deps: { events: BotEvents; control: ComputerControl }) => ComputerBoots;
     localComputers?: ComputerProvider | null;
-    /** Confidential bots' model; the same runtime as everyone else's unless given. */
-    privateRuntime?: AgentRuntime;
     deltaFlushMs?: number;
     retryBaseMs?: number;
     images?: ChatImageStore;
@@ -167,7 +160,7 @@ async function setup(
   } = {},
 ) {
   const repos = createMemoryRepos();
-  const bot = await seedBot(repos, options.computerType);
+  const bot = await seedBot(repos);
   const events = createBotEvents(repos.events, repos.bots);
   const liveRuns = createLiveRuns();
   const locks = createBotLocks();
@@ -184,7 +177,6 @@ async function setup(
     events,
     liveRuns,
     runtime,
-    privateRuntime: options.privateRuntime ?? runtime,
     computers,
     localComputers: options.localComputers ?? null,
     boots,
@@ -289,7 +281,7 @@ describe("streaming blocks and explicit screenshots", () => {
         yield { type: "step.finished" };
         yield { type: "done", text: "Looking first.\n\nHere it is." };
       }),
-      fakeSlots(sharedComputer()),
+      fakeProvider(sharedComputer()),
       { images },
     );
     const runId = await startTestRun(fixture);
@@ -721,7 +713,7 @@ describe("streaming blocks and explicit screenshots", () => {
         });
         yield { type: "done", text: "Verified the result." };
       }),
-      fakeSlots(computer),
+      fakeProvider(computer),
       { images },
     );
     const runId = await startTestRun(fixture);
@@ -766,7 +758,7 @@ describe("streaming blocks and explicit screenshots", () => {
           });
           yield { type: "done", text: "Stopped." };
         }),
-        fakeSlots(computer),
+        fakeProvider(computer),
         { images },
       );
       const runId = await startTestRun(fixture);
@@ -850,7 +842,7 @@ describe("streaming blocks and explicit screenshots", () => {
         yield* callTool(execute, results, "shell", { command: "echo private-tool-output-fixture" });
         yield { type: "done", text: "Here are the captures." };
       }),
-      fakeSlots(sharedComputer()),
+      fakeProvider(sharedComputer()),
       { images },
     );
     const runId = await startTestRun(fixture);
@@ -909,7 +901,7 @@ describe("streaming blocks and explicit screenshots", () => {
           yield* callTool(execute, results, "computer_observe", { share: true });
           yield { type: "done", text: "Unable to attach." };
         }),
-        fakeSlots(computer),
+        fakeProvider(computer),
         { images },
       );
       const runId = await startTestRun(fixture);
@@ -956,7 +948,7 @@ describe("streaming blocks and explicit screenshots", () => {
           yield* callTool(execute, results, "computer_observe", { share: true });
           yield { type: "done", text: "Capture cancelled." };
         }),
-        fakeSlots(computer),
+        fakeProvider(computer),
         { images },
       );
       const runId = await startTestRun(fixture);
@@ -1031,7 +1023,7 @@ describe("streaming blocks and explicit screenshots", () => {
         yield* callTool(execute, results, "computer_observe", { share: true });
         yield { type: "done", text: "Capture cancelled." };
       }),
-      fakeSlots(sharedComputer()),
+      fakeProvider(sharedComputer()),
       { images },
     );
     const runId = await startTestRun(fixture);
@@ -1055,12 +1047,6 @@ describe("streaming blocks and explicit screenshots", () => {
 
 function fakeProvider(computer: Computer): ComputerProvider {
   return { kind: "fake", computer: () => computer };
-}
-
-/** The same fake provider in every slot, for tests indifferent to the bot's type. */
-function fakeSlots(computer: Computer): ComputerProviders {
-  const provider = fakeProvider(computer);
-  return { confidential: provider, cloud: provider, container: provider };
 }
 
 /**
@@ -1096,11 +1082,10 @@ function machineProvider(boot: () => Promise<void> = async () => {}) {
       };
     },
   };
-  const slots: ComputerProviders = { confidential: provider, cloud: provider, container: provider };
-  return { slots, machines, execs };
+  return { provider, machines, execs };
 }
 
-/** A second bot of bot-1's owner, of the same computer type. */
+/** A second bot of bot-1's owner. */
 async function seedOtherBot(repos: Repos, bot: Bot): Promise<Bot> {
   const other: Bot = { ...bot, id: "bot-2", name: "Otherbot" };
   await repos.bots.create(other);
@@ -1126,9 +1111,7 @@ describe("run executor", () => {
       modelCalls += 1;
       yield { type: "done", text: "Should not run" };
     });
-    const { repos, deps, executor } = await setup(runtime, fakeSlots(computer), {
-      computerType: "container",
-    });
+    const { repos, deps, executor } = await setup(runtime, fakeProvider(computer), {});
     const { runId } = await sendMessage(deps, {
       userId: "user-1",
       botId: "bot-1",
@@ -1166,9 +1149,7 @@ describe("run executor", () => {
       });
       yield { type: "done", text: "The computer could not start." };
     });
-    const { repos, deps, executor } = await setup(runtime, fakeSlots(computer), {
-      computerType: "container",
-    });
+    const { repos, deps, executor } = await setup(runtime, fakeProvider(computer), {});
     expire = async () => {
       const subscription = (await repos.subscriptions.findByTeamId("team-user-1"))!;
       await repos.subscriptions.save({ ...subscription, currentPeriodEnd: now() });
@@ -1189,7 +1170,7 @@ describe("run executor", () => {
   it("streams a tool-using run and persists audit-only events", async () => {
     const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
     const computer = fakeComputer(log);
-    const computers = fakeSlots(computer);
+    const computers = fakeProvider(computer);
     const runtime = scriptedRuntime(async function* (executeTool) {
       yield { type: "text", delta: "Working" };
       yield { type: "tool.called", name: "shell" };
@@ -1246,7 +1227,7 @@ describe("run executor", () => {
   it("boots the computer once and emits status transitions in order", async () => {
     const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
     const computer = fakeComputer(log);
-    const computers = fakeSlots(computer);
+    const computers = fakeProvider(computer);
     const runtime = scriptedRuntime(async function* (executeTool) {
       yield { type: "tool.called", name: "shell" };
       await executeTool("shell", { command: "a" });
@@ -1306,7 +1287,7 @@ describe("run executor", () => {
       results.push(await executeTool("shell", { command: "three" }));
       yield { type: "done", text: "ok" };
     });
-    const { executor, deps } = await setup(runtime, fakeSlots(computer));
+    const { executor, deps } = await setup(runtime, fakeProvider(computer));
     const { runId } = await sendMessage(deps, {
       userId: "user-1",
       botId: "bot-1",
@@ -1339,7 +1320,7 @@ describe("run executor", () => {
       }
       yield { type: "done", text: "ok" };
     });
-    const { repos, executor, deps } = await setup(runtime, fakeSlots(computer));
+    const { repos, executor, deps } = await setup(runtime, fakeProvider(computer));
     const { runId } = await sendMessage(deps, {
       userId: "user-1",
       botId: "bot-1",
@@ -1381,7 +1362,7 @@ describe("run executor", () => {
       await gate;
       yield { type: "done", text: "ok" };
     });
-    const { repos, executor, deps, boots } = await setup(runtime, fakeSlots(computer), {
+    const { repos, executor, deps, boots } = await setup(runtime, fakeProvider(computer), {
       boots: ({ events, control }) =>
         createComputerBoots({
           events,
@@ -1532,114 +1513,53 @@ describe("run executor", () => {
     expect(results[1]?.isError).toBe(true);
   });
 
-  it("routes each bot to its computer type's slot; an empty slot means no computer", async () => {
-    // Each bot reaches the provider in its own type's slot, never another slot's.
-    for (const computerType of BOT_COMPUTER_TYPES) {
-      const logs = {
-        confidential: { execs: [] as string[], actions: [] as ComputerAction[][] },
-        cloud: { execs: [] as string[], actions: [] as ComputerAction[][] },
-        container: { execs: [] as string[], actions: [] as ComputerAction[][] },
-      };
-      const routed = scriptedRuntime(async function* (executeTool) {
-        await executeTool("shell", { command: `echo ${computerType}` });
-        yield { type: "done", text: "ok" };
-      });
-      const a = await setup(
-        routed,
-        {
-          confidential: fakeProvider(fakeComputer(logs.confidential)),
-          cloud: fakeProvider(fakeComputer(logs.cloud)),
-          container: fakeProvider(fakeComputer(logs.container)),
-        },
-        { computerType },
-      );
-      const first = await sendMessage(a.deps, {
-        userId: "user-1",
-        botId: "bot-1",
-        text: "go",
-        clientNonce: "n1",
-      });
-      a.executor.start(first.runId);
-      await a.executor.wait(first.runId);
-      for (const slot of BOT_COMPUTER_TYPES) {
-        expect(logs[slot].execs).toEqual(slot === computerType ? [`echo ${computerType}`] : []);
-      }
-      expect((await a.repos.runs.findById(first.runId))?.status).toBe("done");
-    }
-
-    // A "container" bot with a null container slot runs with no computer at all.
+  it("runs with no computer at all when no cloud backend is configured", async () => {
     const results: AgentToolResult[] = [];
-    const slotless = scriptedRuntime(async function* (executeTool) {
+    const runtime = scriptedRuntime(async function* (executeTool) {
       results.push(await executeTool("shell", { command: "ls" }));
       yield { type: "done", text: "done" };
     });
-    const confidentialComputer = fakeComputer({ execs: [], actions: [] });
-    const cloudComputer = fakeComputer({ execs: [], actions: [] });
-    const b = await setup(
-      slotless,
-      {
-        confidential: fakeProvider(confidentialComputer),
-        cloud: fakeProvider(cloudComputer),
-        container: null,
-      },
-      { computerType: "container" },
-    );
-    const second = await sendMessage(b.deps, {
+    const { repos, executor, deps } = await setup(runtime, null);
+    const { runId } = await sendMessage(deps, {
       userId: "user-1",
       botId: "bot-1",
       text: "go",
       clientNonce: "n1",
     });
-    b.executor.start(second.runId);
-    await b.executor.wait(second.runId);
+    executor.start(runId);
+    await executor.wait(runId);
     expect(results[0]?.isError).toBe(true);
-    // Nothing booted: the other slots' computers stay off and no status was announced.
-    expect(await confidentialComputer.status()).toBe("off");
-    expect(await cloudComputer.status()).toBe("off");
-    const types = (await b.repos.events.listSince("bot-1", 0)).map((event) => event.type);
+    const types = (await repos.events.listSince("bot-1", 0)).map((event) => event.type);
     expect(types).not.toContain("computer.status");
   });
 
-  it("puts an owner's cloud or container bots on one machine, a screen each", async () => {
-    for (const computerType of BOT_COMPUTER_TYPES) {
-      const machines = machineProvider();
-      const runtime = scriptedRuntime(async function* (executeTool) {
-        await executeTool("shell", { command: "ls" });
-        yield { type: "done", text: "ok" };
+  it("puts an owner's bots on one machine, a screen each", async () => {
+    const machines = machineProvider();
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      await executeTool("shell", { command: "ls" });
+      yield { type: "done", text: "ok" };
+    });
+    const { repos, bot, executor, deps } = await setup(runtime, machines.provider);
+    await seedOtherBot(repos, bot);
+    for (const botId of ["bot-1", "bot-2"]) {
+      const { runId } = await sendMessage(deps, {
+        userId: "user-1",
+        botId,
+        text: "go",
+        clientNonce: "n1",
       });
-      const { repos, bot, executor, deps } = await setup(runtime, machines.slots, {
-        computerType,
-      });
-      await seedOtherBot(repos, bot);
-      for (const botId of ["bot-1", "bot-2"]) {
-        const { runId } = await sendMessage(deps, {
-          userId: "user-1",
-          botId,
-          text: "go",
-          clientNonce: "n1",
-        });
-        executor.start(runId);
-        await executor.wait(runId);
-      }
-
-      if (computerType === "confidential") {
-        // A machine per bot, each on its default screen, each booted.
-        expect(machines.execs).toEqual([
-          { machineId: "bot-1", screenId: null, command: "ls" },
-          { machineId: "bot-2", screenId: null, command: "ls" },
-        ]);
-        expect([...machines.machines.values()].map((machine) => machine.boots)).toEqual([1, 1]);
-      } else {
-        // The second bot found its owner's machine running: no second boot.
-        const machineId = sharedMachineId("user-1", computerType);
-        expect(machines.execs).toEqual([
-          { machineId, screenId: "bot-1", command: "ls" },
-          { machineId, screenId: "bot-2", command: "ls" },
-        ]);
-        expect([...machines.machines.keys()]).toEqual([machineId]);
-        expect(machines.machines.get(machineId)?.boots).toBe(1);
-      }
+      executor.start(runId);
+      await executor.wait(runId);
     }
+
+    // The second bot found its owner's machine running: no second boot.
+    const machineId = sharedMachineId("user-1");
+    expect(machines.execs).toEqual([
+      { machineId, screenId: "bot-1", command: "ls" },
+      { machineId, screenId: "bot-2", command: "ls" },
+    ]);
+    expect([...machines.machines.keys()]).toEqual([machineId]);
+    expect(machines.machines.get(machineId)?.boots).toBe(1);
   });
 
   it("lets two bots of one owner share one boot of their machine", async () => {
@@ -1648,14 +1568,13 @@ describe("run executor", () => {
       open = resolve;
     });
     const machines = machineProvider(() => opened);
-    const machineId = sharedMachineId("user-1", "cloud");
+    const machineId = sharedMachineId("user-1");
     const starts: { botId: string; machineId: string }[] = [];
     const runtime = scriptedRuntime(async function* (executeTool) {
       await executeTool("shell", { command: "ls" });
       yield { type: "done", text: "ok" };
     });
-    const { repos, bot, executor, deps } = await setup(runtime, machines.slots, {
-      computerType: "cloud",
+    const { repos, bot, executor, deps } = await setup(runtime, machines.provider, {
       boots: ({ events, control }) => {
         const boots = createComputerBoots({ events, control });
         return {
@@ -1717,7 +1636,7 @@ describe("run executor", () => {
       yield { type: "tool.completed", name: "computer_observe", outcome: "ok", durationMs: 1 };
       yield { type: "done", text: "Looked." };
     });
-    const { repos, executor, deps, control } = await setup(runtime, fakeSlots(computer));
+    const { repos, executor, deps, control } = await setup(runtime, fakeProvider(computer));
     await control.takeOver("bot-1");
 
     const { runId } = await sendMessage(deps, {
@@ -1757,7 +1676,7 @@ describe("run executor", () => {
       results.push(await executeTool("computer_act", act));
       yield { type: "done", text: "ok" };
     });
-    const { executor, deps } = await setup(runtime, fakeSlots(computer), { ref });
+    const { executor, deps } = await setup(runtime, fakeProvider(computer), { ref });
     const { runId } = await sendMessage(deps, {
       userId: "user-1",
       botId: "bot-1",
@@ -1800,7 +1719,7 @@ describe("run executor", () => {
       );
       yield { type: "done", text: "ok" };
     });
-    const { events, executor, deps, control } = await setup(runtime, fakeSlots(computer), {
+    const { events, executor, deps, control } = await setup(runtime, fakeProvider(computer), {
       ref,
     });
     const live: BotEvent[] = [];
@@ -1842,7 +1761,7 @@ describe("run executor", () => {
       yield { type: "tool.completed", name: "ask_owner", outcome: "ok", durationMs: 1 };
       yield { type: "done", text: "Thanks." };
     });
-    const { repos, executor, deps, control } = await setup(runtime, fakeSlots(computer));
+    const { repos, executor, deps, control } = await setup(runtime, fakeProvider(computer));
     const { runId } = await sendMessage(deps, {
       userId: "user-1",
       botId: "bot-1",
@@ -1887,7 +1806,7 @@ describe("run executor", () => {
       results.push(await executeTool("ask_owner", { reason: "Enter the code." }));
       yield { type: "done", text: "ok" };
     });
-    const { executor, deps, control } = await setup(runtime, fakeSlots(fakeComputer(log)), {
+    const { executor, deps, control } = await setup(runtime, fakeProvider(fakeComputer(log)), {
       handoffTimeoutMs: 10,
     });
     const { runId } = await sendMessage(deps, {
@@ -1920,7 +1839,7 @@ describe("run executor", () => {
       });
       yield { type: "done", text: "ok" };
     });
-    const { repos, events, executor, deps } = await setup(runtime, fakeSlots(computer));
+    const { repos, events, executor, deps } = await setup(runtime, fakeProvider(computer));
     const live: BotEvent[] = [];
     const unsubscribe = events.subscribe("bot-1", (event) => live.push(event));
     const { runId } = await sendMessage(deps, {
@@ -2041,13 +1960,9 @@ describe("run executor", () => {
     });
   });
 
-  it("runs a confidential bot on the private model and records its inference", async () => {
-    const standard = trackedRuntime("standard", [{ type: "done", text: "standard" }]);
+  it("runs a bot on the private model and records its inference", async () => {
     const privateModel = trackedRuntime("confidential", [{ type: "done", text: "private" }]);
-    const { repos, executor, deps } = await setup(standard.runtime, null, {
-      computerType: "confidential",
-      privateRuntime: privateModel.runtime,
-    });
+    const { repos, executor, deps } = await setup(privateModel.runtime, null);
     const { runId } = await sendMessage(deps, {
       userId: "user-1",
       botId: "bot-1",
@@ -2064,46 +1979,13 @@ describe("run executor", () => {
       inference: "confidential",
     });
     expect(privateModel.touched).toContain("run");
-    expect(standard.touched).toEqual([]);
   });
 
-  it("runs cloud and container bots on the standard model, never the private one", async () => {
-    for (const computerType of ["cloud", "container"] as const) {
-      const standard = trackedRuntime("standard", [{ type: "done", text: "standard" }]);
-      const privateModel = trackedRuntime("confidential", [{ type: "done", text: "private" }]);
-      const { repos, executor, deps } = await setup(standard.runtime, null, {
-        computerType,
-        privateRuntime: privateModel.runtime,
-      });
-      const { runId } = await sendMessage(deps, {
-        userId: "user-1",
-        botId: "bot-1",
-        text: "go",
-        clientNonce: "n1",
-      });
-      executor.start(runId);
-      await executor.wait(runId);
-
-      expect((await repos.runs.findById(runId))?.status).toBe("done");
-      expect((await repos.messages.listByBot("bot-1"))[1]).toMatchObject({
-        role: "bot",
-        blocks: [{ kind: "text", text: "standard" }],
-        inference: "standard",
-      });
-      expect(standard.touched).toContain("run");
-      expect(privateModel.touched).toEqual([]);
-    }
-  });
-
-  it("fails a confidential run on the private model's error, never falling back", async () => {
-    const standard = trackedRuntime("standard", [{ type: "done", text: "standard" }]);
+  it("fails a run on the private model's error", async () => {
     const privateModel = trackedRuntime("standard", [
       { type: "error", message: "No private model connected." },
     ]);
-    const { repos, executor, deps } = await setup(standard.runtime, null, {
-      computerType: "confidential",
-      privateRuntime: privateModel.runtime,
-    });
+    const { repos, executor, deps } = await setup(privateModel.runtime, null);
     const { runId } = await sendMessage(deps, {
       userId: "user-1",
       botId: "bot-1",
@@ -2127,7 +2009,6 @@ describe("run executor", () => {
       ["bot", []],
     ]);
     expect(privateModel.touched).toContain("run");
-    expect(standard.touched).toEqual([]);
   });
 });
 
@@ -2202,7 +2083,7 @@ describe("run executor — owner's own machine (local surface)", () => {
     });
     const { repos, executor, deps, control } = await setup(
       runtime,
-      fakeSlots(fakeComputer({ execs: [], actions: [] })),
+      fakeProvider(fakeComputer({ execs: [], actions: [] })),
       { localComputers: hostProvider(host) },
     );
     await grantLocal(repos);
@@ -2244,7 +2125,7 @@ describe("run executor — owner's own machine (local surface)", () => {
     });
     const { repos, executor, deps } = await setup(
       runtime,
-      fakeSlots(fakeComputer({ execs: [], actions: [] })),
+      fakeProvider(fakeComputer({ execs: [], actions: [] })),
       { localComputers: hostProvider(fakeHost(hostLog)) },
     );
     await grantLocal(repos);
@@ -2274,7 +2155,7 @@ describe("run executor — owner's own machine (local surface)", () => {
     });
     const { executor, deps } = await setup(
       runtime,
-      fakeSlots(fakeComputer({ execs: [], actions: [] })),
+      fakeProvider(fakeComputer({ execs: [], actions: [] })),
       { localComputers: hostProvider(fakeHost(hostLog)) },
     );
     // No grant upserted.
@@ -2391,7 +2272,7 @@ describe("run executor — spaces", () => {
       results.push(await executeTool("spaces_list", {}));
       yield { type: "done", text: "ok" };
     });
-    const { executor, deps, control } = await setup(runtime, fakeSlots(computer));
+    const { executor, deps, control } = await setup(runtime, fakeProvider(computer));
     await control.takeOver("bot-1");
     const { runId } = await sendMessage(deps, {
       userId: "user-1",
@@ -2430,7 +2311,7 @@ describe("run executor — scheduled runs", () => {
     // The default hand-off timeout (ten minutes): an ask_owner that waited would time out.
     const { repos, bot, executor, deps, control } = await setup(
       runtime,
-      fakeSlots(fakeComputer({ execs: [], actions: [] })),
+      fakeProvider(fakeComputer({ execs: [], actions: [] })),
       { localComputers: hostProvider(fakeHost(hostLog)) },
     );
     await grantLocal(repos);
@@ -2539,7 +2420,7 @@ describe("run executor — scheduled runs", () => {
       if (requests.length === 2) results.push(await executeTool("shell", { command: "ls" }));
       yield { type: "done", text: "ok" };
     });
-    const harness = await setup(runtime, fakeSlots(computer));
+    const harness = await setup(runtime, fakeProvider(computer));
     await seedSchedule(harness.repos, { useComputer: false });
     const runId = await fireAfterChat(harness, "schedule-1");
 
@@ -2615,7 +2496,7 @@ describe("run executor — scheduled runs", () => {
       requests.push(request);
       yield { type: "done", text: "ok" };
     });
-    const harness = await setup(runtime, fakeSlots(fakeComputer({ execs: [], actions: [] })));
+    const harness = await setup(runtime, fakeProvider(fakeComputer({ execs: [], actions: [] })));
     // The same id, but bot-2's: never read for bot-1's run.
     await seedSchedule(harness.repos, {
       botId: "bot-2",
@@ -2644,7 +2525,7 @@ describe("run executor — scheduled runs", () => {
       yield* callTool(executeTool, results, "spaces_list", {});
       yield { type: "done", text: "Skipped the computer." };
     });
-    const { repos, bot, executor, deps, control } = await setup(runtime, fakeSlots(computer));
+    const { repos, bot, executor, deps, control } = await setup(runtime, fakeProvider(computer));
     await seedSchedule(repos);
     await control.takeOver("bot-1");
     const { runId } = await enqueueUserMessage(deps, {
@@ -2767,7 +2648,7 @@ describe("run executor — skills", () => {
       yield* callTool(executeTool, results, "skill_read", { skillId: "bug_triage" });
       yield { type: "done", text: "ok" };
     });
-    const { repos, bot, executor, deps, control } = await setup(runtime, fakeSlots(computer));
+    const { repos, bot, executor, deps, control } = await setup(runtime, fakeProvider(computer));
     await repos.skills.upsert({
       botId: "bot-1",
       skillId: "bug_triage",

@@ -69,7 +69,7 @@ export function wireBot(bot: Bot): WireBot {
     name: bot.name,
     description: bot.description,
     character: bot.character,
-    computerType: bot.computerType,
+    computerType: "cloud",
     ...(bot.parentBotId ? { parentBotId: bot.parentBotId } : {}),
     ...(bot.task !== undefined ? { task: bot.task } : {}),
     createdAt: bot.createdAt.toISOString(),
@@ -107,10 +107,7 @@ export async function requireComputerStart(
   botId: string,
 ): Promise<Bot> {
   const bot = await requireBot(deps, userId, botId);
-  await requireEntitlement(deps, userId, {
-    kind: "start_computer",
-    computerType: bot.computerType,
-  });
+  await requireEntitlement(deps, userId, { kind: "start_computer" });
   return bot;
 }
 
@@ -224,7 +221,7 @@ export async function enqueueUserMessage(
   // The lock makes the nonce/active checks and the creates one atomic step
   // against concurrent sends and the executor's claim.
   return deps.locks.withLock(bot.id, async () => {
-    await requireEntitlement(deps, bot.userId, { kind: "send", computerType: bot.computerType });
+    await requireEntitlement(deps, bot.userId, { kind: "send" });
     const existing = await deps.repos.messages.findByClientNonce(bot.id, input.clientNonce);
     if (existing?.runId) {
       await initializeSessionFromMessage(deps, bot, existing);

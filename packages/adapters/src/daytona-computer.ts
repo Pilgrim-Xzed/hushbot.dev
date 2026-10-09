@@ -798,8 +798,8 @@ export function createDaytonaComputerProvider(
       },
 
       /**
-       * Stops the sandbox, and with it every screen on the machine. Like the
-       * Docker computer and unlike the E2B one, this ends every process and
+       * Stops the sandbox, and with it every screen on the machine. Unlike
+       * the E2B computer, this ends every process and
        * clears memory: the desktops and browser sessions are lost, while the
        * files in the shared home survive and the next ensureRunning boots a
        * fresh desktop. A stopped sandbox's disk is billed until it is

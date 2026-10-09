@@ -44,7 +44,6 @@ describe("workspace assistant", () => {
       userId: OWNER,
       name: "Hush",
       character: "hush",
-      computerType: "container",
     });
     expect(parent).toEqual({
       id: workspaceAssistantId(OWNER),
@@ -52,7 +51,6 @@ describe("workspace assistant", () => {
       name: "Hush",
       description: "Your workspace assistant.",
       character: "hush",
-      computerType: "container",
       createdAt: NOW,
     });
     expect(parent.id).not.toContain(OWNER);

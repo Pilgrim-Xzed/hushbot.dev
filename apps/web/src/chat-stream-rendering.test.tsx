@@ -35,7 +35,6 @@ const BOT: Bot = {
   name: "Scout",
   description: "",
   character: "lens",
-  computerType: "container",
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 const REPLY: Message = {

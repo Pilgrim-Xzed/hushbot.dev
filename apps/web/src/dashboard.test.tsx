@@ -9,7 +9,6 @@ const BOT: Bot = {
   name: "Notebook",
   description: "Keeps the sample notes in order.",
   character: "hush",
-  computerType: "container",
   createdAt: "2026-10-01T08:00:00.000Z",
 };
 const OTHER: Bot = { ...BOT, id: "bot-two", name: "Scout", character: "scout" };
@@ -72,7 +71,6 @@ test("the overview shows real conversation previews and invokes only the chosen 
   const bot = screen.getByRole("button", { name: "Open Notebook" });
   expect(within(bot).getByText("Here are the sample notes.")).toBeTruthy();
   expect(within(bot).getByText("Continue conversation")).toBeTruthy();
-  expect(within(bot).getByText("Hush · Local container")).toBeTruthy();
   const status = document.getElementById(bot.getAttribute("aria-describedby") ?? "");
   expect(status?.textContent).toBe("Idle");
   expect(bot.querySelector("time")?.dateTime).toBe("2026-10-07T08:00:00.000Z");

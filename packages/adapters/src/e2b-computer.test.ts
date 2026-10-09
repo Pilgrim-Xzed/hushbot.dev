@@ -670,7 +670,7 @@ describe("e2b computer provider", () => {
   it("puts every cloud bot of one owner on one sandbox, booted once", async () => {
     const harness = await startHarness();
     try {
-      const owner = { userId: "user-1", computerType: "cloud" } as const;
+      const owner = { userId: "user-1" } as const;
       const screenA = botScreen({ id: "bot-a", ...owner });
       const screenB = botScreen({ id: "bot-b", ...owner });
       const { machineId } = screenA;
@@ -710,9 +710,7 @@ describe("e2b computer provider", () => {
       expect(await b.status()).toBe("running");
 
       // Another owner's bot gets a machine of its own.
-      await harness.provider
-        .computer(botScreen({ id: "bot-c", userId: "user-2", computerType: "cloud" }))
-        .ensureRunning();
+      await harness.provider.computer(botScreen({ id: "bot-c", userId: "user-2" })).ensureRunning();
       expect(harness.fake.creates).toHaveLength(2);
       expect(harness.fake.creates[1]?.metadata.hushMachineId).not.toBe(machineId);
     } finally {

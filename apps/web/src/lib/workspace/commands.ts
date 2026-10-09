@@ -1,7 +1,7 @@
 import type { Bot } from "@hush/contracts";
 import type { WorkspaceCommand } from "../../CommandPalette";
 import type { WorkspaceArea } from "../../WorkspaceRail";
-import { botArt, botIdentityLabel } from "../bot-identity";
+import { botArt, CHARACTER_LABELS } from "../bot-identity";
 import type { StageView } from "../types";
 
 export type CommandActions = {
@@ -46,7 +46,7 @@ export function workspaceCommands(
       label: "Hush",
       detail: "Workspace assistant",
       keywords: "parent assistant workspace chat",
-      image: botArt({ character: "hush", computerType: "container" }),
+      image: botArt({ character: "hush" }),
       onSelect: actions.openAssistant,
     },
     ...bots
@@ -57,7 +57,7 @@ export function workspaceCommands(
         detail: bot.parentBotId
           ? `${bots.find((parent) => parent.id === bot.parentBotId)?.name ?? "Bot"} · Task`
           : bot.description || "Open conversation",
-        keywords: `bot chat ${botIdentityLabel(bot)}`,
+        keywords: `bot chat ${CHARACTER_LABELS[bot.character]}`,
         image: botArt(bot),
         onSelect: () => actions.openBot(bot.id),
       })),

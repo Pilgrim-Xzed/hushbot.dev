@@ -1,4 +1,3 @@
-import type { BotComputerType } from "@hush/contracts";
 import { describe, expect, it } from "vitest";
 import type { GatedAction } from "./entitlements.js";
 import {
@@ -53,20 +52,14 @@ async function withPlan(
   });
 }
 
-async function addBots(
-  repos: Repos,
-  count: number,
-  userId = "u1",
-  computerType: BotComputerType = "cloud",
-): Promise<void> {
+async function addBots(repos: Repos, count: number, userId = "u1"): Promise<void> {
   for (let index = 0; index < count; index += 1) {
     await repos.bots.create({
-      id: `${userId}-${computerType}-b${index}`,
+      id: `${userId}-b${index}`,
       userId,
       name: `bot ${index}`,
       description: "",
       character: "hush",
-      computerType,
       createdAt: T0,
     });
   }
@@ -86,16 +79,9 @@ async function reasonFor(
 }
 
 const ALL_ACTIONS: GatedAction[] = [
-  { kind: "create_bot", computerType: "cloud" },
-  { kind: "send", computerType: "cloud" },
-  { kind: "start_computer", computerType: "confidential" },
-];
-
-/** Container computers have the same active-subscription prerequisite. */
-const CONTAINER_ACTIONS: GatedAction[] = [
-  { kind: "create_bot", computerType: "container" },
-  { kind: "send", computerType: "container" },
-  { kind: "start_computer", computerType: "container" },
+  { kind: "create_bot" },
+  { kind: "send" },
+  { kind: "start_computer" },
 ];
 
 describe("getEntitlement", () => {
@@ -158,13 +144,11 @@ describe("requireEntitlement", () => {
     for (const action of ALL_ACTIONS) expect(await reasonFor(deps, action)).toBe("expired");
   });
 
-  it("reports expiry before the bot limit or computer type", async () => {
+  it("reports expiry before the bot limit", async () => {
     const deps = makeDeps(END);
     await withPlan(deps.repos, "restricted");
     await addBots(deps.repos, 5);
-    expect(await reasonFor(deps, { kind: "create_bot", computerType: "confidential" })).toBe(
-      "expired",
-    );
+    expect(await reasonFor(deps, { kind: "create_bot" })).toBe("expired");
   });
 
   it("holds each plan's bot limit", async () => {
@@ -176,7 +160,7 @@ describe("requireEntitlement", () => {
       const deps = makeDeps();
       await withPlan(deps.repos, planId);
       await addBots(deps.repos, maxBots - 1);
-      const create: GatedAction = { kind: "create_bot", computerType: "cloud" };
+      const create: GatedAction = { kind: "create_bot" };
       expect(await reasonFor(deps, create)).toBeNull();
       await addBots(deps.repos, 1, "u1-extra");
       expect(await reasonFor(deps, create)).toBeNull();
@@ -186,41 +170,12 @@ describe("requireEntitlement", () => {
         name: "last",
         description: "",
         character: "hush",
-        computerType: "cloud",
         createdAt: T0,
       });
       expect(await reasonFor(deps, create)).toBe("bot_limit");
       // The limit gates creation only: sending and starting stay allowed.
-      expect(await reasonFor(deps, { kind: "send", computerType: "cloud" })).toBeNull();
-      expect(await reasonFor(deps, { kind: "start_computer", computerType: "cloud" })).toBeNull();
-    }
-  });
-
-  it("holds the plan's computer types", async () => {
-    const deps = makeDeps();
-    await withPlan(deps.repos, "restricted");
-    expect(await reasonFor(deps, { kind: "create_bot", computerType: "cloud" })).toBeNull();
-    for (const kind of ["create_bot", "send", "start_computer"] as const) {
-      expect(await reasonFor(deps, { kind, computerType: "confidential" })).toBe("computer_type");
-    }
-    // Restricted explicitly includes cloud and Local container computers.
-    expect(await reasonFor(deps, { kind: "create_bot", computerType: "container" })).toBeNull();
-  });
-
-  it("requires a subscription for every Local container action", async () => {
-    const deps = makeDeps();
-    for (const action of CONTAINER_ACTIONS) expect(await reasonFor(deps, action)).toBe("no_team");
-    await withTeam(deps.repos);
-    for (const action of CONTAINER_ACTIONS) {
-      expect(await reasonFor(deps, action)).toBe("no_subscription");
-    }
-  });
-
-  it("blocks every Local container action when the plan expires", async () => {
-    const deps = makeDeps(END);
-    await withPlan(deps.repos, "classified");
-    for (const action of [...CONTAINER_ACTIONS, ...ALL_ACTIONS]) {
-      expect(await reasonFor(deps, action)).toBe("expired");
+      expect(await reasonFor(deps, { kind: "send" })).toBeNull();
+      expect(await reasonFor(deps, { kind: "start_computer" })).toBeNull();
     }
   });
 
@@ -233,33 +188,19 @@ describe("requireEntitlement", () => {
       name: "Hush",
       description: "",
       character: "hush",
-      computerType: "container",
       createdAt: T0,
     });
-    const cloud: GatedAction = { kind: "create_bot", computerType: "cloud" };
-    expect(await reasonFor(deps, cloud)).toBeNull();
+    const create: GatedAction = { kind: "create_bot" };
+    expect(await reasonFor(deps, create)).toBeNull();
     await deps.repos.bots.create({
       id: "regular-hush",
       userId: "u1",
       name: "Hush",
       description: "",
       character: "hush",
-      computerType: "container",
       createdAt: T0,
     });
-    expect(await reasonFor(deps, cloud)).toBe("bot_limit");
-    expect(await reasonFor(deps, { kind: "create_bot", computerType: "container" })).toBe(
-      "bot_limit",
-    );
-  });
-
-  it("checks the bot limit before the computer type", async () => {
-    const deps = makeDeps();
-    await withPlan(deps.repos, "restricted");
-    await addBots(deps.repos, 1);
-    expect(await reasonFor(deps, { kind: "create_bot", computerType: "confidential" })).toBe(
-      "bot_limit",
-    );
+    expect(await reasonFor(deps, create)).toBe("bot_limit");
   });
 
   it("carries a fixed message that never names the user or team", () => {

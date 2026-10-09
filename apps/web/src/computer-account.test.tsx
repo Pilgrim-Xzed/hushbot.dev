@@ -8,7 +8,6 @@ const BOT: Bot = {
   id: "account-parent",
   name: "Scout",
   character: "scout",
-  computerType: "container",
   description: "",
   createdAt: "2026-01-01T00:00:00.000Z",
 };

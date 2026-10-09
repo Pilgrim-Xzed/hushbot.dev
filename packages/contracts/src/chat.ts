@@ -159,8 +159,8 @@ export const ComputerStateSchema = z.enum(["unavailable", "off", "starting", "ru
 export type ComputerState = z.infer<typeof ComputerStateSchema>;
 
 /**
- * Which computer a request or event targets. "own" is the bot's sandboxed
- * computer (selected by its computerType); "local" is the owner's own machine,
+ * Which computer a request or event targets. "own" is the bot's screen on
+ * its owner's Confidential machine; "local" is the owner's own machine,
  * available only after an explicit grant. Absent on the wire means "own", so
  * older clients and stored events stay valid.
  */
@@ -417,19 +417,13 @@ export function toolLabel(name: string): string {
 const CloudBackendSchema = z.enum(["e2b", "daytona", "none"]);
 
 export const SystemStatusSchema = z.object({
+  /** The private model every bot runs on; there is no other. */
   modelConnected: z.boolean(),
-  /** The private model Confidential bots run on; they never fall back to the one above. */
-  privateModelConnected: z.boolean(),
-  /** Catalog id such as "anthropic/claude-sonnet-4.5"; null when no model. */
+  /** Catalog id such as "z-ai/glm-5.3-flash"; null when no model. */
   model: z.string().nullable(),
   computers: z.object({
-    /**
-     * The cloud backend each Confidential bot gets a machine of its own from;
-     * "none" without both a cloud backend and a private model.
-     */
-    confidential: CloudBackendSchema,
+    /** The cloud backend serving each owner's Confidential machine. */
     cloud: CloudBackendSchema,
-    container: z.enum(["docker", "microsandbox", "none"]),
     /** The owner's own machine ("your computer"), additive to the sandbox above. */
     host: z.enum(["macos", "none"]),
   }),
