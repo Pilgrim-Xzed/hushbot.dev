@@ -15,12 +15,15 @@ import type {
 } from "@hush/contracts";
 import { BOT_CONTROL, SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BOT_STATUS_LINES } from "./lib/bot-status";
-import type { ChatSnapshot } from "./lib/chat-store";
+import type { HushDesktop, UpdateState } from "./lib/desktop";
 import { SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_STEP } from "./lib/sidebar-width";
+import type { ChatGetOutput } from "./lib/workspace-store";
 import { Home } from "./screens/Home";
+import { flush, renderWithProps } from "./test-solid";
+import { createTestStream, delivered } from "./test-stream";
 import { ENTITLED_ME, HOME_PROPS } from "./test-support";
 
 const bots = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn() }));
@@ -28,9 +31,9 @@ const chat = vi.hoisted(() => ({
   get: vi.fn(),
   send: vi.fn(),
   stop: vi.fn(),
-  subscribe: vi.fn(),
   previews: vi.fn(),
 }));
+const events = vi.hoisted(() => ({ subscribe: vi.fn() }));
 const computer = vi.hoisted(() => ({
   status: vi.fn(),
   start: vi.fn(),
@@ -69,7 +72,7 @@ const skills = vi.hoisted(() => ({
   remove: vi.fn(),
 }));
 vi.mock("./lib/rpc", () => ({
-  rpc: { bots, chat, computer, system, schedules, spaces, pages, skills, teams },
+  rpc: { bots, chat, events, computer, system, schedules, spaces, pages, skills, teams },
 }));
 
 const TEAM: TeamSummary = { ...ENTITLED_ME.team!, role: "owner", memberCount: 1 };
@@ -99,8 +102,6 @@ const SAVED_BOT: Bot = {
   computerType: "container",
   createdAt: "2026-01-02T00:00:00.000Z",
 };
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function chatIdentity(): HTMLElement {
   const identity = screen
@@ -169,12 +170,11 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(silentScreen));
   bots.list.mockResolvedValue({ bots: [] });
   bots.create.mockResolvedValue({ bot: SAVED_BOT });
-  chat.get.mockResolvedValue({ messages: [], cursor: 0, run: null });
+  chat.get.mockResolvedValue({ messages: [], cursor: 0, run: null, live: null });
+  chat.send.mockResolvedValue({ runId: "test-run" });
   chat.previews.mockResolvedValue({ previews: [] });
   // A stream that stays open without ever yielding; abort simply abandons it.
-  chat.subscribe.mockImplementation(async () => ({
-    [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<never>>(() => {}) }),
-  }));
+  events.subscribe.mockImplementation(async () => createTestStream());
   computer.status.mockResolvedValue({ status: { state: "unavailable" }, control: BOT_CONTROL });
   computer.start.mockResolvedValue({ status: { state: "running" } });
   computer.input.mockResolvedValue({ ok: true });
@@ -205,20 +205,20 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  delete (window as { hushDesktop?: unknown }).hushDesktop;
 });
+
+/** Lets chained async work (list → snapshot → status) settle. */
+const settle = () => flush(10);
 
 /** Settle chained async effects (list → snapshot → status) under fake timers. */
 async function flushAsyncWork(rounds = 6) {
-  for (let round = 0; round < rounds; round += 1) {
-    await act(async () => {
-      await Promise.resolve();
-    });
-  }
+  await flush(rounds * 2);
 }
 
 /** Advanced choices stay available without a second creation step. */
 function nameAndOpenOptions(name: string) {
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: name } });
+  fireEvent.input(screen.getByLabelText("Name"), { target: { value: name } });
   fireEvent.click(screen.getByRole("button", { name: "More options" }));
 }
 
@@ -230,13 +230,13 @@ test("the first bot is saved and selected even if an older list response arrives
         finishList = resolve;
       }),
   );
-  const { unmount } = render(<Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  const { unmount } = render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
   fireEvent.click(screen.getByRole("button", { name: "More options" }));
-  fireEvent.change(screen.getByLabelText(/^Description/), {
+  fireEvent.input(screen.getByLabelText(/^Description/), {
     target: { value: SAVED_BOT.description },
   });
   fireEvent.click(screen.getByRole("radio", { name: "Patch" }));
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: SAVED_BOT.name } });
+  fireEvent.input(screen.getByLabelText("Name"), { target: { value: SAVED_BOT.name } });
   fireEvent.click(screen.getByRole("radio", { name: "Local container" }));
   fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
 
@@ -257,9 +257,8 @@ test("the first bot is saved and selected even if an older list response arrives
   );
   expect(screen.getByText("No model connected")).toBeTruthy();
 
-  await act(async () => {
-    finishList?.({ bots: [EXISTING_BOT] });
-  });
+  finishList?.({ bots: [EXISTING_BOT] });
+  await settle();
 
   expect(screen.getByRole("heading", { name: SAVED_BOT.name })).toBeTruthy();
   const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
@@ -286,7 +285,7 @@ test("the first bot is saved and selected even if an older list response arrives
 
   unmount();
   bots.list.mockResolvedValueOnce({ bots: [SAVED_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   expect(await screen.findByRole("heading", { name: SAVED_BOT.name })).toBeTruthy();
   expect(screen.queryByLabelText("Name")).toBeNull();
@@ -299,9 +298,9 @@ test("the first bot is saved and selected even if an older list response arrives
 
 test("New bot opens the same creation form and Back restores the selected workspace", async () => {
   bots.list.mockResolvedValueOnce({ bots: [EXISTING_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   expect(await screen.findByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${EXISTING_BOT.name}` }), {
+  fireEvent.input(screen.getByRole("textbox", { name: `Message ${EXISTING_BOT.name}` }), {
     target: { value: "Keep this draft while choosing another bot." },
   });
 
@@ -330,7 +329,7 @@ test("the creation form's Cloud brief follows the backend in the system status",
         finishStatus = resolve;
       }),
   );
-  render(<Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
   nameAndOpenOptions("Researcher");
   const computers = screen.getByRole("group", { name: "Computer type" });
   fireEvent.click(within(computers).getByRole("radio", { name: "Cloud" }));
@@ -338,14 +337,13 @@ test("the creation form's Cloud brief follows the backend in the system status",
 
   expect(brief()?.textContent).not.toContain("Keeps its files between sessions.");
 
-  await act(async () => {
-    finishStatus?.({
-      modelConnected: false,
-      privateModelConnected: false,
-      model: null,
-      computers: { ...NO_COMPUTERS, cloud: "daytona" },
-    });
+  finishStatus?.({
+    modelConnected: false,
+    privateModelConnected: false,
+    model: null,
+    computers: { ...NO_COMPUTERS, cloud: "daytona" },
   });
+  await settle();
 
   expect(brief()?.textContent).toContain("Keeps its files between sessions.");
 });
@@ -358,7 +356,7 @@ test("the creation form's Local container brief follows the runtime in the syste
         finishStatus = resolve;
       }),
   );
-  render(<Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
   nameAndOpenOptions("Researcher");
   const computers = screen.getByRole("group", { name: "Computer type" });
   fireEvent.click(within(computers).getByRole("radio", { name: "Local container" }));
@@ -366,14 +364,13 @@ test("the creation form's Local container brief follows the runtime in the syste
 
   expect(brief()?.textContent).toContain("Isolated from everything else on this machine.");
 
-  await act(async () => {
-    finishStatus?.({
-      modelConnected: false,
-      privateModelConnected: false,
-      model: null,
-      computers: { ...NO_COMPUTERS, container: "microsandbox" },
-    });
+  finishStatus?.({
+    modelConnected: false,
+    privateModelConnected: false,
+    model: null,
+    computers: { ...NO_COMPUTERS, container: "microsandbox" },
   });
+  await settle();
 
   expect(brief()?.textContent).toContain("Hardware-isolated in a VM.");
 });
@@ -383,14 +380,14 @@ test("composer drafts stay with their bot in memory and cannot send without a mo
   vi.stubGlobal("fetch", fetch);
   const store = vi.spyOn(Storage.prototype, "setItem");
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  const { unmount } = render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const { unmount } = render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const firstDraft = "Collect the notes.\nKeep the open questions.";
   const secondDraft = "A separate research draft.";
   const firstInput = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
   expect(firstInput.value).toBe("");
-  fireEvent.change(firstInput, { target: { value: firstDraft } });
+  fireEvent.input(firstInput, { target: { value: firstDraft } });
   fireEvent.keyDown(firstInput, { key: "Enter", code: "Enter" });
   fireEvent.keyDown(firstInput, { key: "Enter", code: "Enter", ctrlKey: true });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
@@ -405,7 +402,7 @@ test("composer drafts stay with their bot in memory and cannot send without a mo
   });
   expect(secondInput.value).toBe("");
   expect(screen.queryByDisplayValue(firstDraft)).toBeNull();
-  fireEvent.change(secondInput, { target: { value: secondDraft } });
+  fireEvent.input(secondInput, { target: { value: secondDraft } });
 
   fireEvent.click(navigation.getByRole("button", { name: EXISTING_BOT.name }));
   expect(
@@ -426,7 +423,7 @@ test("composer drafts stay with their bot in memory and cannot send without a mo
   ).toEqual([]);
 
   unmount();
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   expect(
     (
       await screen.findByRole<HTMLTextAreaElement>("textbox", {
@@ -444,14 +441,14 @@ test("a connected model enables sending only after a message is entered", async 
     computers: CONTAINER_COMPUTER,
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
   await waitFor(() => expect(input.disabled).toBe(false));
   expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
-  fireEvent.change(input, { target: { value: "Sample message" } });
+  fireEvent.input(input, { target: { value: "Sample message" } });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   await waitFor(() => expect(send.disabled).toBe(false));
   expect(screen.queryByText("No model connected")).toBeNull();
@@ -466,7 +463,7 @@ test("a failed chat snapshot permits drafting but blocks sending until Try again
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   chat.get.mockRejectedValueOnce(new Error("Offline test failure"));
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   expect(await screen.findByText("Couldn’t load this chat.")).toBeTruthy();
   const heading = chatIdentity();
@@ -479,7 +476,7 @@ test("a failed chat snapshot permits drafting but blocks sending until Try again
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Start voice chat" }).disabled).toBe(
     true,
   );
-  fireEvent.change(input, { target: { value: "Draft while reconnecting" } });
+  fireEvent.input(input, { target: { value: "Draft while reconnecting" } });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   expect(send.disabled).toBe(true);
   fireEvent.keyDown(input, { key: "Enter" });
@@ -503,22 +500,22 @@ test("a terminal subscription error disables sending and preserves the draft wit
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   let failSubscription: ((error: Error) => void) | undefined;
-  chat.subscribe.mockImplementation(
+  events.subscribe.mockImplementation(
     () =>
       new Promise<never>((_resolve, reject) => {
         failSubscription = reject;
       }),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
   await waitFor(() => expect(input.disabled).toBe(false));
-  fireEvent.change(input, { target: { value: "Unsent sample draft" } });
+  fireEvent.input(input, { target: { value: "Unsent sample draft" } });
 
-  await act(async () => {
-    failSubscription?.(new ORPCError("UNAUTHORIZED"));
-  });
+  await waitFor(() => expect(events.subscribe).toHaveBeenCalledOnce());
+  failSubscription?.(new ORPCError("UNAUTHORIZED"));
+  await settle();
 
   expect(await screen.findByText("Couldn’t load this chat.")).toBeTruthy();
   expect(within(chatIdentity()).getByText("Connection lost")).toBeTruthy();
@@ -527,7 +524,9 @@ test("a terminal subscription error disables sending and preserves the draft wit
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
     true,
   );
-  expect(chat.subscribe).toHaveBeenCalledOnce();
+  // Nothing retries until Try again or a reselection.
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  expect(events.subscribe).toHaveBeenCalledOnce();
   expect(chat.send).not.toHaveBeenCalled();
 });
 
@@ -546,21 +545,20 @@ test("a draft typed during an in-flight send survives and a failed send restores
         finishSend = resolve;
       }),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
   await waitFor(() => expect(input.disabled).toBe(false));
 
-  fireEvent.change(input, { target: { value: "First message" } });
+  fireEvent.input(input, { target: { value: "First message" } });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   fireEvent.click(send);
   // The draft clears when the send starts, so finishing cannot wipe later typing.
   await waitFor(() => expect(input.value).toBe(""));
-  fireEvent.change(input, { target: { value: "Typed while sending" } });
-  await act(async () => {
-    finishSend?.();
-  });
+  fireEvent.input(input, { target: { value: "Typed while sending" } });
+  finishSend?.();
+  await settle();
   expect(input.value).toBe("Typed while sending");
   expect(chat.send).toHaveBeenCalledExactlyOnceWith({
     botId: EXISTING_BOT.id,
@@ -568,10 +566,12 @@ test("a draft typed during an in-flight send survives and a failed send restores
     clientNonce: expect.any(String),
   });
 
-  // A failed send restores the sent text when nothing newer was typed.
+  // A failed send restores the sent text when nothing newer was typed. The
+  // button is new: it left with the empty draft and came back with the text.
   chat.send.mockRejectedValueOnce(new Error("Offline test failure"));
-  await waitFor(() => expect(send.disabled).toBe(false));
-  fireEvent.click(send);
+  const sendAgain = () => screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  await waitFor(() => expect(sendAgain().disabled).toBe(false));
+  fireEvent.click(sendAgain());
   expect(await screen.findByText("Something went wrong.")).toBeTruthy();
   expect(input.value).toBe("Typed while sending");
 
@@ -583,12 +583,11 @@ test("a draft typed during an in-flight send survives and a failed send restores
         failSend = reject;
       }),
   );
-  fireEvent.click(send);
+  fireEvent.click(sendAgain());
   await waitFor(() => expect(input.value).toBe(""));
-  fireEvent.change(input, { target: { value: "Newer draft" } });
-  await act(async () => {
-    failSend?.(new Error("Offline test failure"));
-  });
+  fireEvent.input(input, { target: { value: "Newer draft" } });
+  failSend?.(new Error("Offline test failure"));
+  await settle();
   expect(input.value).toBe("Newer draft");
 });
 
@@ -609,7 +608,7 @@ test("a refused screen stream re-checks the computer status and the panel follow
       ? Promise.resolve(new Response(null, { status: 501 }))
       : fetch(input, init),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   // The owner opens the live screen explicitly.
   await openComputer();
@@ -620,9 +619,8 @@ test("a refused screen stream re-checks the computer status and the panel follow
   // The icon-only control exposes the factual state in its accessible description.
   expect(computerToggle("Running")).toBeTruthy();
   // The API refuses the stream of a computer that is no longer running.
-  await act(async () => {
-    answerStream?.(new Response(null, { status: 404 }));
-  });
+  answerStream?.(new Response(null, { status: 404 }));
+  await settle();
 
   await waitFor(() => expect(computer.status).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.queryByRole("img", { name: "Computer screen" })).toBeNull());
@@ -642,7 +640,7 @@ test("a refused screen stream re-checks the computer status and the panel follow
 test("the owner takes over a running computer, operates it, and hands it back", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   await openComputer();
   const frame = await screen.findByRole<HTMLCanvasElement>("img", { name: "Computer screen" });
@@ -710,12 +708,14 @@ test("the owner takes over a running computer, operates it, and hands it back", 
   expect(computer.returnControl).toHaveBeenCalledTimes(3);
   await waitFor(() => expect(screen.queryByRole("button", { name: "Return control" })).toBeNull());
   expect(computer.input.mock.calls.length).toBe(callsBefore);
+  // The shared default survives the handoffs: the store replaces control, never merges into it.
+  expect(BOT_CONTROL).toEqual({ holder: "bot", request: null });
 });
 
 test("leaving the desktop hands it back: closing the panel and switching bots return control", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   await openComputer();
   await screen.findByRole("img", { name: "Computer screen" });
@@ -748,7 +748,7 @@ test("leaving the desktop hands it back: closing the panel and switching bots re
 test("a Confidential bot's computer title carries no shield", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   // Its cloud provider can see the computer; the shield marks private inference alone.
   await openComputer();
@@ -770,7 +770,7 @@ test("a takeover that lands after the panel closed hands the desktop straight ba
         finishTakeOver = resolve;
       }),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   await openComputer();
   await screen.findByRole("img", { name: "Computer screen" });
@@ -779,9 +779,8 @@ test("a takeover that lands after the panel closed hands the desktop straight ba
   fireEvent.click(screen.getByRole("button", { name: "Close computer" }));
   expect(computer.returnControl).not.toHaveBeenCalled();
 
-  await act(async () => {
-    finishTakeOver?.({ control: OWNER_CONTROL });
-  });
+  finishTakeOver?.({ control: OWNER_CONTROL });
+  await settle();
   await waitFor(() =>
     expect(computer.returnControl).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id }),
   );
@@ -797,7 +796,7 @@ test("a takeover that lands after switching bots returns the old bot's desktop",
         finishTakeOver = resolve;
       }),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   await openComputer();
   await screen.findByRole("img", { name: "Computer screen" });
@@ -809,9 +808,8 @@ test("a takeover that lands after switching bots returns the old bot's desktop",
   );
   expect(computer.returnControl).not.toHaveBeenCalled();
 
-  await act(async () => {
-    finishTakeOver?.({ control: OWNER_CONTROL });
-  });
+  finishTakeOver?.({ control: OWNER_CONTROL });
+  await settle();
   await waitFor(() =>
     expect(computer.returnControl).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id }),
   );
@@ -821,23 +819,22 @@ test("a takeover that lands after switching bots returns the old bot's desktop",
 
 test("the control baseline loads after the chat snapshot so no transition is lost", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
-  let finishGet: ((snapshot: ChatSnapshot) => void) | undefined;
+  let finishGet: ((snapshot: ChatGetOutput) => void) | undefined;
   chat.get.mockImplementationOnce(
     () =>
-      new Promise<ChatSnapshot>((resolve) => {
+      new Promise<ChatGetOutput>((resolve) => {
         finishGet = resolve;
       }),
   );
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   await waitFor(() => expect(chat.get).toHaveBeenCalledWith({ botId: EXISTING_BOT.id }));
   // The status snapshot must not predate the cursor it will replay from.
   expect(computer.status).not.toHaveBeenCalled();
 
-  await act(async () => {
-    finishGet?.({ messages: [], cursor: 0, run: null });
-  });
+  finishGet?.({ messages: [], cursor: 0, run: null, live: null });
+  await settle();
   await waitFor(() => expect(computer.status).toHaveBeenCalledWith({ botId: EXISTING_BOT.id }));
   await openComputer();
   expect(await screen.findByRole("img", { name: "Computer screen" })).toBeTruthy();
@@ -845,28 +842,17 @@ test("the control baseline loads after the chat snapshot so no transition is los
 
 type StatusResult = { status: ComputerStatus; control: ComputerControl };
 
-/** A subscription the test feeds by hand; events queue until the stream asks. */
+/**
+ * The account stream the test feeds by hand; frames queue until the stream
+ * asks. `emit` resolves once the store applied the durable event (one
+ * animation frame later); `emit.stream` takes any other frame.
+ */
 function streamEvents() {
-  const queue: BotEvent[] = [];
-  let push: ((result: IteratorResult<BotEvent>) => void) | undefined;
-  chat.subscribe.mockImplementation(async () => ({
-    [Symbol.asyncIterator]: () => ({
-      next: () =>
-        new Promise<IteratorResult<BotEvent>>((resolve) => {
-          const queued = queue.shift();
-          if (queued) resolve({ value: queued, done: false });
-          else push = resolve;
-        }),
-    }),
-  }));
-  return (event: BotEvent) => {
-    if (push) {
-      push({ value: event, done: false });
-      push = undefined;
-    } else {
-      queue.push(event);
-    }
-  };
+  const stream = createTestStream();
+  events.subscribe.mockImplementation(async () => stream);
+  const emit = (event: BotEvent, botId: string = EXISTING_BOT.id) =>
+    delivered(stream.push({ kind: "event", botId, event }));
+  return Object.assign(emit, { stream });
 }
 
 const BOOT_PROGRESS: BootProgress = {
@@ -890,14 +876,12 @@ test("a newly created bot keeps chat visible until its computer is opened manual
         finishStatus = resolve;
       }),
   );
-  const view = render(
-    <Home
-      {...HOME_PROPS}
-      initialBotId={EXISTING_BOT.id}
-      initialComputerOpen
-      onSignOut={() => {}}
-    />,
-  );
+  const view = renderWithProps(Home, {
+    ...HOME_PROPS,
+    initialBotId: EXISTING_BOT.id,
+    initialComputerOpen: true,
+    onSignOut: () => {},
+  });
   const input = await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
   expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
   await openComputer();
@@ -905,47 +889,32 @@ test("a newly created bot keeps chat visible until its computer is opened manual
   expect(input).toBeTruthy();
   await waitFor(() => expect(panel.getByRole("status").textContent).toBe("Connecting…"));
   expect(panel.getByRole("status").querySelector("[data-indeterminate]")).toBeTruthy();
-  await act(async () =>
-    finishStatus?.({
-      status: { state: "starting", progress: BOOT_PROGRESS },
-      control: BOT_CONTROL,
-    }),
-  );
+  finishStatus?.({
+    status: { state: "starting", progress: BOOT_PROGRESS },
+    control: BOT_CONTROL,
+  });
+  await settle();
   fireEvent.click(panel.getByText("Startup details"));
   expect(panel.getByRole("progressbar", { name: "Booting the machine" })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: `Message ${EXISTING_BOT.name}` })).toBe(input);
   expect(computer.start).not.toHaveBeenCalled();
   fireEvent.click(panel.getByRole("button", { name: "Close computer" }));
-  await act(async () =>
-    emit({
-      type: "computer.status",
-      surface: "own",
-      seq: 1,
-      status: { state: "starting", progress: BOOT_PROGRESS },
-    }),
-  );
-  view.rerender(
-    <Home
-      {...HOME_PROPS}
-      initialBotId={EXISTING_BOT.id}
-      initialComputerOpen
-      onSignOut={() => {}}
-    />,
-  );
+  await emit({
+    type: "computer.status",
+    surface: "own",
+    seq: 1,
+    status: { state: "starting", progress: BOOT_PROGRESS },
+  });
+  view.setProps({ initialComputerOpen: true });
   expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
 });
 
 test("a newly created unavailable computer stays closed until explicitly opened", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "unavailable" }, control: BOT_CONTROL });
-  render(
-    <Home
-      {...HOME_PROPS}
-      initialBotId={EXISTING_BOT.id}
-      initialComputerOpen
-      onSignOut={() => {}}
-    />,
-  );
+  render(() => (
+    <Home {...HOME_PROPS} initialBotId={EXISTING_BOT.id} initialComputerOpen onSignOut={() => {}} />
+  ));
   await findComputerToggle("Not connected");
   expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
   await openComputer();
@@ -960,14 +929,9 @@ test("a newly created Off computer starts immediately after status without openi
   vi.useFakeTimers();
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
-  render(
-    <Home
-      {...HOME_PROPS}
-      initialBotId={EXISTING_BOT.id}
-      initialComputerOpen
-      onSignOut={() => {}}
-    />,
-  );
+  render(() => (
+    <Home {...HOME_PROPS} initialBotId={EXISTING_BOT.id} initialComputerOpen onSignOut={() => {}} />
+  ));
   await flushAsyncWork();
   expect(screen.getByRole("textbox", { name: `Message ${EXISTING_BOT.name}` })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
@@ -992,7 +956,7 @@ test("the chat renders and streams before the computer's status answers", async 
         finishStatus = resolve;
       }),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   // A slow provider no longer holds the chat on "Connecting…".
   await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
@@ -1003,8 +967,8 @@ test("the chat renders and streams before the computer's status answers", async 
       .disabled,
   ).toBe(false);
   await waitFor(() =>
-    expect(chat.subscribe).toHaveBeenCalledWith(
-      { botId: EXISTING_BOT.id, cursor: 0 },
+    expect(events.subscribe).toHaveBeenCalledExactlyOnceWith(
+      { cursors: expect.any(Object) },
       { signal: expect.any(AbortSignal) },
     ),
   );
@@ -1012,9 +976,8 @@ test("the chat renders and streams before the computer's status answers", async 
   // Unknown is not "Not connected".
   expect(computerToggle("Connecting…")).toBeTruthy();
 
-  await act(async () => {
-    finishStatus?.({ status: { state: "running" }, control: BOT_CONTROL });
-  });
+  finishStatus?.({ status: { state: "running" }, control: BOT_CONTROL });
+  await settle();
   expect(computerToggle("Running")).toBeTruthy();
   await openComputer();
   expect(await screen.findByRole("img", { name: "Computer screen" })).toBeTruthy();
@@ -1030,42 +993,35 @@ test("stream events that land before the status answer win over it", async () =>
         finishStatus = resolve;
       }),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
-  await waitFor(() => expect(chat.subscribe).toHaveBeenCalled());
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await waitFor(() => expect(events.subscribe).toHaveBeenCalled());
 
   // Boot events update the status without opening the viewer.
-  await act(async () =>
-    emit({
-      type: "computer.status",
-      surface: "own",
-      seq: 1,
-      status: { state: "starting", progress: BOOT_PROGRESS },
-    }),
-  );
+  await emit({
+    type: "computer.status",
+    surface: "own",
+    seq: 1,
+    status: { state: "starting", progress: BOOT_PROGRESS },
+  });
   expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
   await openComputer();
   fireEvent.click(screen.getByText("Startup details"));
   expect(screen.getByRole("progressbar", { name: "Booting the machine" })).toBeTruthy();
-  await act(async () =>
-    emit({
-      type: "computer.control",
-      surface: "own",
-      seq: 2,
-      control: { holder: "bot", request: { reason: "Please sign in to the bank." } },
-    }),
-  );
+  await emit({
+    type: "computer.control",
+    surface: "own",
+    seq: 2,
+    control: { holder: "bot", request: { reason: "Please sign in to the bank." } },
+  });
 
   // A baseline read before those events must not drag the computer back.
-  await act(async () => {
-    finishStatus?.({ status: { state: "off" }, control: BOT_CONTROL });
-  });
+  finishStatus?.({ status: { state: "off" }, control: BOT_CONTROL });
+  await settle();
   expect(computerToggle("Starting…").getAttribute("data-state")).toBe("starting");
   expect(screen.getByRole("progressbar", { name: "Booting the machine" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
 
-  await act(async () =>
-    emit({ type: "computer.status", surface: "own", seq: 3, status: { state: "running" } }),
-  );
+  await emit({ type: "computer.status", surface: "own", seq: 3, status: { state: "running" } });
   expect(await screen.findByText("Please sign in to the bank.")).toBeTruthy();
   expect(screen.queryByRole("progressbar")).toBeNull();
 });
@@ -1081,7 +1037,7 @@ test("a starting computer's status is re-read every 3s, only while the tab is vi
     })
     .mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
   try {
-    render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+    render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
     await flushAsyncWork();
     expect(computer.status).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
@@ -1090,13 +1046,11 @@ test("a starting computer's status is re-read every 3s, only while the tab is vi
     // A provider that reports no steps boots behind a moving bar.
     expect(screen.getByRole("progressbar", { name: "Starting…" })).toBeTruthy();
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_999);
-    });
+    await vi.advanceTimersByTimeAsync(2_999);
+    await settle();
     expect(computer.status).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
     expect(computer.status).toHaveBeenCalledTimes(2);
     await flushAsyncWork();
     // The answer carries the boot's steps, which the panel follows.
@@ -1104,29 +1058,24 @@ test("a starting computer's status is re-read every 3s, only while the tab is vi
 
     // A hidden tab stops asking; showing it again resumes on the same tick.
     Object.defineProperty(document, "hidden", { value: true, configurable: true });
-    await act(async () => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
-    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
     expect(computer.status).toHaveBeenCalledTimes(2);
     Object.defineProperty(document, "hidden", { value: false, configurable: true });
-    await act(async () => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_000);
-    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await settle();
     expect(computer.status).toHaveBeenCalledTimes(3);
     await flushAsyncWork();
 
     // The boot's end is enough even when no event reports it; polling then stops.
     expect(computerToggle("Running")).toBeTruthy();
     expect(screen.queryByRole("progressbar")).toBeNull();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
-    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
     expect(computer.status).toHaveBeenCalledTimes(3);
   } finally {
     delete (document as { hidden?: boolean }).hidden;
@@ -1139,24 +1088,20 @@ test("a starting computer on a hidden tab waits to be shown before its status is
   computer.status.mockResolvedValue({ status: { state: "starting" }, control: BOT_CONTROL });
   Object.defineProperty(document, "hidden", { value: true, configurable: true });
   try {
-    render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+    render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
     await flushAsyncWork();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
-    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
     expect(computer.status).toHaveBeenCalledTimes(1);
 
     Object.defineProperty(document, "hidden", { value: false, configurable: true });
-    await act(async () => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_000);
-    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await settle();
     expect(computer.status).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_000);
-    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await settle();
     expect(computer.status).toHaveBeenCalledTimes(3);
   } finally {
     delete (document as { hidden?: boolean }).hidden;
@@ -1176,24 +1121,21 @@ test("a status answer that lands after an event moved the boot on is dropped", a
           finishPoll = resolve;
         }),
     );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await flushAsyncWork();
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(3_000);
-  });
+  await vi.advanceTimersByTimeAsync(3_000);
+  await settle();
   expect(computer.status).toHaveBeenCalledTimes(2);
 
   // Both land before the next render: the event first, then the older answer.
-  await act(async () => {
-    emit({ type: "computer.status", surface: "own", seq: 1, status: { state: "running" } });
-    for (let hop = 0; hop < 10; hop += 1) await Promise.resolve();
-    finishPoll?.({ status: { state: "starting" }, control: BOT_CONTROL });
-  });
+  await emit({ type: "computer.status", surface: "own", seq: 1, status: { state: "running" } });
+  for (let hop = 0; hop < 10; hop += 1) await Promise.resolve();
+  finishPoll?.({ status: { state: "starting" }, control: BOT_CONTROL });
+  await settle();
   await flushAsyncWork();
   expect(computerToggle("Running")).toBeTruthy();
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(30_000);
-  });
+  await vi.advanceTimersByTimeAsync(30_000);
+  await settle();
   expect(computer.status).toHaveBeenCalledTimes(2);
 });
 
@@ -1206,13 +1148,13 @@ test("the overlay layout never auto-opens the computer over the chat", async () 
   }));
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const chip = await findComputerToggle("Running");
   // The running computer stays put until the owner opens it.
   expect(screen.queryByRole("img", { name: "Computer screen" })).toBeNull();
   const composer = await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
-  fireEvent.change(composer, { target: { value: "Keep this thought" } });
+  fireEvent.input(composer, { target: { value: "Keep this thought" } });
   fireEvent.click(chip);
   expect(await screen.findByRole("img", { name: "Computer screen" })).toBeTruthy();
   // Covered controls cannot receive keyboard focus; returning preserves the draft.
@@ -1227,38 +1169,17 @@ test("the overlay layout never auto-opens the computer over the chat", async () 
 test("the bot's request for help shows its reason and a control event ends owner control", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
-  const queue: BotEvent[] = [];
-  let push: ((result: IteratorResult<BotEvent>) => void) | undefined;
-  const emit = (event: BotEvent) => {
-    if (push) {
-      push({ value: event, done: false });
-      push = undefined;
-    } else {
-      queue.push(event);
-    }
-  };
-  chat.subscribe.mockImplementation(async () => ({
-    [Symbol.asyncIterator]: () => ({
-      next: () =>
-        new Promise<IteratorResult<BotEvent>>((resolve) => {
-          const queued = queue.shift();
-          if (queued) resolve({ value: queued, done: false });
-          else push = resolve;
-        }),
-    }),
-  }));
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openComputer();
   await screen.findByRole("img", { name: "Computer screen" });
 
-  await act(async () =>
-    emit({
-      type: "computer.control",
-      surface: "own",
-      seq: 1,
-      control: { holder: "bot", request: { reason: "Please sign in to the bank." } },
-    }),
-  );
+  await emit({
+    type: "computer.control",
+    surface: "own",
+    seq: 1,
+    control: { holder: "bot", request: { reason: "Please sign in to the bank." } },
+  });
   expect(await screen.findByText("Please sign in to the bank.")).toBeTruthy();
   expect(document.querySelector(".computer-bar-text")?.textContent).toBe(
     `${EXISTING_BOT.name} needs you`,
@@ -1268,9 +1189,7 @@ test("the bot's request for help shows its reason and a control event ends owner
   expect(screen.queryByText("Please sign in to the bank.")).toBeNull();
 
   // The idle hand-back arrives as a control event: the owner's input stops at once.
-  await act(async () =>
-    emit({ type: "computer.control", surface: "own", seq: 2, control: BOT_CONTROL }),
-  );
+  await emit({ type: "computer.control", surface: "own", seq: 2, control: BOT_CONTROL });
   await waitFor(() => expect(screen.queryByRole("application", { name: "Desktop" })).toBeNull());
   expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
   expect(computer.returnControl).not.toHaveBeenCalled();
@@ -1279,12 +1198,12 @@ test("the bot's request for help shows its reason and a control event ends owner
 test("computer expansion keeps one live screen and restores the chat draft and focus", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   await openComputer();
   const canvas = await screen.findByRole("img", { name: "Computer screen" });
   const draft = await screen.findByRole("textbox", { name: "Message Archive" });
-  fireEvent.change(draft, { target: { value: "Keep this thought" } });
+  fireEvent.input(draft, { target: { value: "Keep this thought" } });
   fireEvent.click(screen.getByRole("button", { name: "Expand computer" }));
   const pane = screen.getByRole("complementary", { name: "Computer" });
   expect(pane.getAttribute("data-expanded")).toBe("true");
@@ -1313,7 +1232,7 @@ test("an automatically starting computer stays closed and offers no control befo
   computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
   // A boot in progress: the result resyncs the chip, control waits for "running".
   computer.start.mockResolvedValue({ status: { state: "starting" } });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   await waitFor(() => expect(computer.start).toHaveBeenCalledWith({ botId: EXISTING_BOT.id }));
   expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
@@ -1329,7 +1248,7 @@ test.each(["off", "error"] as const)(
     const answer = heldStatuses();
     const emit = streamEvents();
     computer.start.mockRejectedValue(new Error("Startup unavailable"));
-    const view = render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+    render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
     await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
     expect(computer.start).not.toHaveBeenCalled();
     await answer(EXISTING_BOT.id, { state });
@@ -1340,13 +1259,8 @@ test.each(["off", "error"] as const)(
     expect(screen.queryByRole("img", { name: "Computer screen" })).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
 
-    view.rerender(<Home {...HOME_PROPS} onSignOut={() => {}} />);
-    await act(async () =>
-      emit({ type: "computer.status", surface: "own", seq: 1, status: { state: "error" } }),
-    );
-    await act(async () =>
-      emit({ type: "computer.status", surface: "own", seq: 2, status: { state: "off" } }),
-    );
+    await emit({ type: "computer.status", surface: "own", seq: 1, status: { state: "error" } });
+    await emit({ type: "computer.status", surface: "own", seq: 2, status: { state: "off" } });
     expect(computer.start).toHaveBeenCalledOnce();
     expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
   },
@@ -1355,7 +1269,7 @@ test.each(["off", "error"] as const)(
 test("a locked focused computer never starts in the background", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
-  render(<Home {...HOME_PROPS} me={UNPLANNED_ME} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} me={UNPLANNED_ME} onSignOut={() => {}} />);
   await findComputerToggle("Off");
   await flushAsyncWork();
   expect(computer.start).not.toHaveBeenCalled();
@@ -1366,7 +1280,7 @@ test("a locked focused computer never starts in the background", async () => {
 test("switching focus prepares each paid bot once per visit without opening its computer", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await waitFor(() => expect(computer.start).toHaveBeenCalledTimes(1));
   const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
@@ -1395,7 +1309,7 @@ test("a delayed computer start cannot overwrite the next bot's computer status",
         finishStart = resolve;
       }),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const computerButton = await findComputerToggle("Off");
   await waitFor(() => expect(computerButton.getAttribute("data-state")).toBe("off"));
   fireEvent.click(computerButton);
@@ -1407,19 +1321,13 @@ test("a delayed computer start cannot overwrite the next bot's computer status",
       name: SAVED_BOT.name,
     }),
   );
-  await waitFor(() =>
-    expect(chat.subscribe).toHaveBeenLastCalledWith(
-      { botId: SAVED_BOT.id, cursor: 0 },
-      { signal: expect.any(AbortSignal) },
-    ),
-  );
+  await waitFor(() => expect(chat.get).toHaveBeenLastCalledWith({ botId: SAVED_BOT.id }));
   // A manually opened panel remains open and reports the next computer honestly.
   await findComputerToggle("Not connected");
   expect(screen.getByRole("complementary", { name: "Computer" })).toBeTruthy();
 
-  await act(async () => {
-    finishStart?.({ status: { state: "running" } });
-  });
+  finishStart?.({ status: { state: "running" } });
+  await settle();
 
   expect(computerToggle("Not connected").getAttribute("data-state")).toBe("unavailable");
   const panel = screen.getByRole("complementary", { name: "Computer" });
@@ -1432,7 +1340,7 @@ test("a delayed computer start cannot overwrite the next bot's computer status",
 
 test("Chat options opens from a separate control, restores focus on Escape and dismisses outside", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const input = await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
   const identity = chatIdentity();
   expect(identity.tagName).not.toBe("BUTTON");
@@ -1467,7 +1375,7 @@ test("Chat options opens honest Call and Slack dialogs and keeps an unavailable 
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const detailsButton = await screen.findByRole("button", { name: "Chat options" });
   const computerButton = await findComputerToggle("Not connected");
@@ -1508,7 +1416,7 @@ test("Chat options opens honest Call and Slack dialogs and keeps an unavailable 
 test("the agent dropdown preserves the running computer pane and the message draft", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openComputer();
   const frame = await screen.findByRole("img", { name: "Computer screen" });
   const computerPanel = screen.getByRole("complementary", { name: "Computer" });
@@ -1516,7 +1424,7 @@ test("the agent dropdown preserves the running computer pane and the message dra
   const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
-  fireEvent.change(input, { target: { value: "Keep this sample draft" } });
+  fireEvent.input(input, { target: { value: "Keep this sample draft" } });
 
   const heading = screen.getByRole("button", { name: "Chat options" });
   fireEvent.click(heading);
@@ -1539,7 +1447,7 @@ test("the agent dropdown preserves the running computer pane and the message dra
 test("the workspace bar toggles the computer and switches bots while preserving their drafts", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
-  const { container } = render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const { container } = render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openComputer();
   await screen.findByRole("img", { name: "Computer screen" });
   const workspace = container.firstElementChild;
@@ -1547,7 +1455,7 @@ test("the workspace bar toggles the computer and switches bots while preserving 
   expect(screen.queryByRole("button", { name: "Chat view" })).toBeNull();
   const firstDraft = "A draft for Archive.";
   const secondDraft = "A draft for Field notes.";
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${EXISTING_BOT.name}` }), {
+  fireEvent.input(screen.getByRole("textbox", { name: `Message ${EXISTING_BOT.name}` }), {
     target: { value: firstDraft },
   });
 
@@ -1588,7 +1496,7 @@ test("the workspace bar toggles the computer and switches bots while preserving 
   });
   await waitFor(() => expect(secondInput.disabled).toBe(false));
   expect(secondInput.value).toBe("");
-  fireEvent.change(secondInput, { target: { value: secondDraft } });
+  fireEvent.input(secondInput, { target: { value: secondDraft } });
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Next bot" }).disabled).toBe(true);
 
   fireEvent.click(screen.getByRole("button", { name: "Previous bot" }));
@@ -1608,7 +1516,7 @@ test("the workspace bar toggles the computer and switches bots while preserving 
   expect(computer.input).not.toHaveBeenCalled();
 });
 
-test("switching bots ignores an old snapshot and shows Connecting until the selected chat loads", async () => {
+test("switching bots keeps an old snapshot out of the open chat and shows Connecting until the selected chat loads", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   system.status.mockResolvedValue({
     modelConnected: true,
@@ -1623,15 +1531,15 @@ test("switching bots ignores an old snapshot and shows Connecting until the sele
     blocks: [{ kind: "text", text: "Notes for the selected bot." }],
     createdAt: "2026-10-05T12:00:00.000Z",
   };
-  let finishFirst: ((snapshot: ChatSnapshot) => void) | undefined;
+  let finishFirst: ((snapshot: ChatGetOutput) => void) | undefined;
   chat.get.mockImplementation(({ botId }: { botId: string }) =>
     botId === EXISTING_BOT.id
-      ? new Promise<ChatSnapshot>((resolve) => {
+      ? new Promise<ChatGetOutput>((resolve) => {
           finishFirst = resolve;
         })
-      : Promise.resolve({ messages: [message], cursor: 0, run: null }),
+      : Promise.resolve({ messages: [message], cursor: 0, run: null, live: null }),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await waitFor(() => expect(chat.get).toHaveBeenCalledWith({ botId: EXISTING_BOT.id }));
   const heading = chatIdentity();
   expect(within(heading).getByText("Connecting…")).toBeTruthy();
@@ -1646,23 +1554,28 @@ test("switching bots ignores an old snapshot and shows Connecting until the sele
   expect(within(log).getByText("Notes for the selected bot.")).toBeTruthy();
   expect(within(heading).getByText("Ready")).toBeTruthy();
 
-  await act(async () => {
-    finishFirst?.({
-      messages: [
-        { ...message, id: "old-reply", blocks: [{ kind: "text", text: "First bot only." }] },
-      ],
-      cursor: 0,
-      run: null,
-    });
+  finishFirst?.({
+    messages: [
+      { ...message, id: "old-reply", blocks: [{ kind: "text", text: "First bot only." }] },
+    ],
+    cursor: 0,
+    run: null,
+    live: null,
   });
+  await settle();
 
+  // The late snapshot is still the truth for its own bot: it reaches that bot's
+  // row, never the open conversation.
   expect(within(log).getByText("Notes for the selected bot.")).toBeTruthy();
-  expect(screen.queryByText("First bot only.")).toBeNull();
-  expect(chat.subscribe).toHaveBeenCalledOnce();
-  expect(chat.subscribe).toHaveBeenCalledWith(
-    { botId: SAVED_BOT.id, cursor: 0 },
-    { signal: expect.any(AbortSignal) },
-  );
+  expect(within(log).queryByText("First bot only.")).toBeNull();
+  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+  expect(
+    within(navigation.getByRole("button", { name: EXISTING_BOT.name })).getByText(
+      "First bot only.",
+    ),
+  ).toBeTruthy();
+  // One account stream serves every bot; switching never resubscribes.
+  await waitFor(() => expect(events.subscribe).toHaveBeenCalledOnce());
 });
 
 /** Status calls the test answers by hand, per bot, in the order they were asked. */
@@ -1676,16 +1589,15 @@ function heldStatuses() {
   );
   return async (botId: string, status: ComputerStatus, control: ComputerControl = BOT_CONTROL) => {
     await waitFor(() => expect(waiting[botId]?.length).toBeGreaterThan(0));
-    await act(async () => {
-      waiting[botId]?.shift()?.({ status, control });
-    });
+    waiting[botId]?.shift()?.({ status, control });
+    await settle();
   };
 }
 
 test("switching bots preserves manually opened computer visibility even when unavailable", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   const answer = heldStatuses();
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await answer(EXISTING_BOT.id, { state: "running" });
   await openComputer();
   expect(await screen.findByRole("img", { name: "Computer screen" })).toBeTruthy();
@@ -1723,7 +1635,7 @@ test("switching back to a computer last seen running shows its screen before its
     fetch.mock.calls.filter(
       ([input]) => requestUrl(input) === `/computers/${EXISTING_BOT.id}/stream`,
     ).length;
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await answer(EXISTING_BOT.id, { state: "running" });
   await openComputer();
   await screen.findByRole("img", { name: "Computer screen" });
@@ -1745,10 +1657,10 @@ test("switching back to a computer last seen running shows its screen before its
   expect(computerToggle("Running")).toBeTruthy();
 });
 
-test("a guessed running screen leaves the chip and the control bar waiting for the answer", async () => {
+test("switching back to a computer last seen running shows what the chat remembers while the answer is on its way", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   const answer = heldStatuses();
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await answer(EXISTING_BOT.id, { state: "running" });
   await openComputer();
   await screen.findByRole("img", { name: "Computer screen" });
@@ -1756,15 +1668,21 @@ test("a guessed running screen leaves the chip and the control bar waiting for t
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
   await answer(SAVED_BOT.id, { state: "off" });
 
+  // The chat is kept across the switch, its computer with it: the chip, the
+  // screen and the control bar all read from it at once; the status re-read
+  // confirms or corrects.
   fireEvent.click(navigation.getByRole("button", { name: EXISTING_BOT.name }));
   expect(screen.getByRole("img", { name: "Computer screen" })).toBeTruthy();
-  expect(computerToggle("Connecting…")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
-  // Layout can expand while connecting, but input still waits for confirmed state.
-  expect(screen.getByRole("button", { name: "Expand computer" })).toBeTruthy();
-
-  await answer(EXISTING_BOT.id, { state: "running" });
+  expect(computerToggle("Running")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Expand computer" })).toBeTruthy();
+  await waitFor(() => expect(computer.status).toHaveBeenCalledTimes(3));
+
+  // The answer says the computer stopped meanwhile: everything follows it.
+  await answer(EXISTING_BOT.id, { state: "off" });
+  expect(computerToggle("Off")).toBeTruthy();
+  expect(screen.queryByRole("img", { name: "Computer screen" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
 });
 
 /**
@@ -1805,7 +1723,8 @@ function framedScreens() {
   );
   return async () => {
     await waitFor(() => expect(sends.length).toBeGreaterThan(0));
-    await act(async () => sends.at(-1)?.());
+    sends.at(-1)?.();
+    await settle();
   };
 }
 
@@ -1813,7 +1732,7 @@ test("switching between two running bots never reuses the previous bot's screen"
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   const answer = heldStatuses();
   const sendFrame = framedScreens();
-  const { container } = render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const { container } = render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const canvas = () => screen.getByRole<HTMLCanvasElement>("img", { name: "Computer screen" });
   const pill = () => container.querySelector(".computer-screen-status")?.textContent;
   await answer(EXISTING_BOT.id, { state: "running" });
@@ -1845,28 +1764,25 @@ test("a failed computer status is asked again until it answers", async () => {
     .mockRejectedValueOnce(new Error("Offline test failure"))
     .mockRejectedValueOnce(new Error("Offline test failure"))
     .mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await flushAsyncWork(10);
   expect(computer.status).toHaveBeenCalledOnce();
   expect(computerToggle("Connecting…")).toBeTruthy();
 
-  await act(async () => {
-    vi.advanceTimersByTime(500);
-  });
+  vi.advanceTimersByTime(500);
+  await settle();
   await flushAsyncWork();
   expect(computer.status).toHaveBeenCalledTimes(2);
-  await act(async () => {
-    vi.advanceTimersByTime(1_000);
-  });
+  vi.advanceTimersByTime(1_000);
+  await settle();
   await flushAsyncWork();
   expect(computer.status).toHaveBeenCalledTimes(3);
   expect(computerToggle("Running")).toBeTruthy();
   // Learning a running status never opens the viewer.
   expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
 
-  await act(async () => {
-    vi.advanceTimersByTime(10_000);
-  });
+  vi.advanceTimersByTime(10_000);
+  await settle();
   await flushAsyncWork();
   expect(computer.status).toHaveBeenCalledTimes(3);
 });
@@ -1874,7 +1790,7 @@ test("a failed computer status is asked again until it answers", async () => {
 test("a chat that fails to load never leaves the computer connecting", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   const answer = heldStatuses();
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await answer(EXISTING_BOT.id, { state: "running" });
   await openComputer();
   await screen.findByRole("img", { name: "Computer screen" });
@@ -1893,7 +1809,7 @@ test("a status answer for the previous bot never reaches the next one", async ()
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   const answer = heldStatuses();
   computer.start.mockImplementation(() => new Promise(() => {}));
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await waitFor(() => expect(computer.status).toHaveBeenCalledWith({ botId: EXISTING_BOT.id }));
   const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
@@ -1918,7 +1834,7 @@ test("a status re-check asked before a newer computer event never overrides it",
   const emit = streamEvents();
   const answer = heldStatuses();
   computer.input.mockRejectedValue(new Error("Offline test failure"));
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await answer(EXISTING_BOT.id, { state: "running" });
   await openComputer();
   await screen.findByRole("img", { name: "Computer screen" });
@@ -1928,9 +1844,7 @@ test("a status re-check asked before a newer computer event never overrides it",
   // A failed action re-checks the computer, and an event lands before the answer.
   fireEvent.keyDown(desktop, { key: "a" });
   await waitFor(() => expect(computer.status).toHaveBeenCalledTimes(2));
-  await act(async () =>
-    emit({ type: "computer.status", surface: "own", seq: 1, status: { state: "running" } }),
-  );
+  await emit({ type: "computer.status", surface: "own", seq: 1, status: { state: "running" } });
   await answer(EXISTING_BOT.id, { state: "off" }, OWNER_CONTROL);
   expect(computerToggle("Running")).toBeTruthy();
   expect(screen.getByRole("application", { name: "Desktop" })).toBeTruthy();
@@ -1976,7 +1890,7 @@ test("the sidebar previews each bot's last message with its time and receipt", a
     ],
   });
   chat.get.mockResolvedValue({ messages: [sentMessage], cursor: 3, run: null });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   expect(await navigation.findByText("You: Collect the notes.")).toBeTruthy();
@@ -1993,27 +1907,8 @@ test("the open chat keeps its sidebar preview fresh as events stream", async () 
   chat.previews.mockResolvedValue({
     previews: [{ botId: EXISTING_BOT.id, message: null, run: null }],
   });
-  const queue: BotEvent[] = [];
-  let push: ((result: IteratorResult<BotEvent>) => void) | undefined;
-  const emit = (event: BotEvent) => {
-    if (push) {
-      push({ value: event, done: false });
-      push = undefined;
-    } else {
-      queue.push(event);
-    }
-  };
-  chat.subscribe.mockImplementation(async () => ({
-    [Symbol.asyncIterator]: () => ({
-      next: () =>
-        new Promise<IteratorResult<BotEvent>>((resolve) => {
-          const queued = queue.shift();
-          if (queued) resolve({ value: queued, done: false });
-          else push = resolve;
-        }),
-    }),
-  }));
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   expect(await navigation.findByText("Say hello")).toBeTruthy();
 
@@ -2025,11 +1920,11 @@ test("the open chat keeps its sidebar preview fresh as events stream", async () 
     runId: "run-live",
     createdAt: "2026-10-05T10:00:00.000Z",
   };
-  await act(async () => emit({ type: "message.created", seq: 1, message: question }));
+  await emit({ type: "message.created", seq: 1, message: question });
   expect(await navigation.findByText("You: Fetch the report.")).toBeTruthy();
   expect(navigation.getByRole("img", { name: "Sent" })).toBeTruthy();
 
-  await act(async () => emit({ type: "run.started", seq: 2, runId: "run-live" }));
+  await emit({ type: "run.started", seq: 2, runId: "run-live" });
   expect(await navigation.findByText("Working…")).toBeTruthy();
 
   const reply: Message = {
@@ -2040,8 +1935,8 @@ test("the open chat keeps its sidebar preview fresh as events stream", async () 
     runId: "run-live",
     createdAt: "2026-10-05T10:01:00.000Z",
   };
-  await act(async () => emit({ type: "message.created", seq: 3, message: reply }));
-  await act(async () => emit({ type: "run.completed", seq: 4, runId: "run-live" }));
+  await emit({ type: "message.created", seq: 3, message: reply });
+  await emit({ type: "run.completed", seq: 4, runId: "run-live" });
   expect(await navigation.findByText("Report is ready.")).toBeTruthy();
   expect(navigation.queryByText("Working…")).toBeNull();
   // The bot's own reply carries no receipt.
@@ -2071,22 +1966,21 @@ test("a stale previews snapshot never overwrites the open chat's fresher state",
     cursor: 3,
     run: { id: "run-1", status: "failed", createdAt: message.createdAt },
   });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   expect(await navigation.findByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
 
-  await act(async () => {
-    finishPreviews?.({
-      previews: [
-        {
-          botId: EXISTING_BOT.id,
-          message,
-          run: { id: "run-1", status: "running", createdAt: message.createdAt },
-          control: BOT_CONTROL,
-        },
-      ],
-    });
+  finishPreviews?.({
+    previews: [
+      {
+        botId: EXISTING_BOT.id,
+        message,
+        run: { id: "run-1", status: "running", createdAt: message.createdAt },
+        control: BOT_CONTROL,
+      },
+    ],
   });
+  await settle();
 
   expect(navigation.queryByText("Working…")).toBeNull();
   expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
@@ -2113,7 +2007,7 @@ test("switching to a still-loading bot never borrows the previous bot's preview"
       ? Promise.resolve({ messages: [archiveMessage], cursor: 2, run: null })
       : new Promise(() => {}),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   expect(await navigation.findByText("You: Archive only message.")).toBeTruthy();
 
@@ -2139,7 +2033,7 @@ test("a failed previews fetch still lets the open chat fill its own entry", asyn
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   chat.previews.mockRejectedValue(new Error("Offline test failure"));
   chat.get.mockResolvedValue({ messages: [message], cursor: 1, run: null });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   expect(await navigation.findByText("You: Hello there.")).toBeTruthy();
@@ -2149,14 +2043,14 @@ test("a failed previews fetch still lets the open chat fill its own entry", asyn
 
 test("a typed draft previews in the sidebar under its bot", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
   const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
   expect(navigation.queryByText("Draft:")).toBeNull();
 
-  fireEvent.change(input, { target: { value: "Half-written question" } });
+  fireEvent.input(input, { target: { value: "Half-written question" } });
   expect(navigation.getByText("Draft:")).toBeTruthy();
   expect(navigation.getByText("Half-written question")).toBeTruthy();
 
@@ -2173,7 +2067,7 @@ test("a typed draft previews in the sidebar under its bot", async () => {
 
 test("every bot carries a playful status and the viewer's mood card swaps it for a fresh one", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   fireEvent.click(await screen.findByRole("button", { name: `${EXISTING_BOT.name}’s status` }));
   const viewer = screen.getByRole("dialog", { name: `${EXISTING_BOT.name}’s status` });
@@ -2192,7 +2086,7 @@ test("every bot carries a playful status and the viewer's mood card swaps it for
 
 test("the dp opens the status viewer and the ring reads seen once it closes", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const dp = await screen.findByRole("button", { name: `${EXISTING_BOT.name}’s status` });
   // Never viewed on this device: the ring is armed.
@@ -2214,7 +2108,7 @@ test("the dp opens the status viewer and the ring reads seen once it closes", as
 
 test("the row still selects the chat without opening the status viewer", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
@@ -2225,9 +2119,9 @@ test("the row still selects the chat without opening the status viewer", async (
   ).toBe("true");
 });
 
-test("a background bot's reply surfaces on the previews tick with its badge and ring", async () => {
-  vi.useFakeTimers();
+test("a background bot's reply arrives on the stream with its badge and ring, without polling", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  const emit = streamEvents();
   const reply: Message = {
     id: "background-reply",
     seq: 3,
@@ -2235,25 +2129,17 @@ test("a background bot's reply surfaces on the previews tick with its badge and 
     blocks: [{ kind: "text", text: "Fresh findings." }],
     createdAt: "2026-10-05T09:00:00.000Z",
   };
-  chat.previews
-    .mockResolvedValueOnce({
-      previews: [
-        { botId: EXISTING_BOT.id, message: null, run: null },
-        { botId: SAVED_BOT.id, message: null, run: null },
-      ],
-    })
-    .mockResolvedValue({
-      previews: [
-        { botId: EXISTING_BOT.id, message: null, run: null },
-        { botId: SAVED_BOT.id, message: reply, run: null },
-      ],
-    });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
-  await flushAsyncWork();
+  chat.previews.mockResolvedValue({
+    previews: [
+      { botId: EXISTING_BOT.id, message: null, run: null },
+      { botId: SAVED_BOT.id, message: null, run: null },
+    ],
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
-  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const savedItem = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
-  expect(savedItem.getByText("Say hello")).toBeTruthy();
+  expect(await savedItem.findByText("Say hello")).toBeTruthy();
   const dp = screen.getByRole("button", { name: `${SAVED_BOT.name}’s status` });
 
   // View the story now, so only a real change re-arms the ring.
@@ -2261,11 +2147,10 @@ test("a background bot's reply surfaces on the previews tick with its badge and 
   fireEvent.click(screen.getByRole("button", { name: "Close status" }));
   expect(dp.getAttribute("data-unseen")).toBeNull();
 
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(20_000);
-  });
+  await emit({ type: "message.created", seq: 3, message: reply }, SAVED_BOT.id);
 
-  expect(chat.previews).toHaveBeenCalledTimes(2);
+  // The one previews answer seeded the row; the reply came by the stream.
+  expect(chat.previews).toHaveBeenCalledOnce();
   expect(savedItem.getByText("Fresh findings.")).toBeTruthy();
   const badge = savedItem.getByText("3");
   expect(badge.getAttribute("aria-label")).toBe("3 unread");
@@ -2273,8 +2158,7 @@ test("a background bot's reply surfaces on the previews tick with its badge and 
   expect(dp.getAttribute("data-unseen")).toBe("true");
 });
 
-test("a previews tick never downgrades the open chat's fresher entry", async () => {
-  vi.useFakeTimers();
+test("a live frame for a run the snapshot already settled never resurrects it", async () => {
   const message: Message = {
     id: "tick-tie-break",
     seq: 3,
@@ -2284,68 +2168,80 @@ test("a previews tick never downgrades the open chat's fresher entry", async () 
     createdAt: "2026-10-05T09:00:00.000Z",
   };
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
-  chat.previews.mockResolvedValueOnce({ previews: [] }).mockResolvedValue({
-    previews: [
-      {
-        botId: EXISTING_BOT.id,
-        message,
-        // The tick's run state predates what the open chat already knows.
-        run: { id: "run-1", status: "running", createdAt: message.createdAt },
-      },
-    ],
-  });
+  const emit = streamEvents();
+  // The snapshot already knows the run failed.
   chat.get.mockResolvedValue({
     messages: [message],
     cursor: 3,
     run: { id: "run-1", status: "failed", createdAt: message.createdAt },
+    live: null,
   });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
-  await flushAsyncWork();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  expect(await navigation.findByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
 
-  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
-  expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
-
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(20_000);
-  });
-  expect(chat.previews).toHaveBeenCalledTimes(2);
+  // A reply still streaming when the run failed lands late, as a live frame.
+  await delivered(
+    emit.stream.push({
+      kind: "live",
+      botId: EXISTING_BOT.id,
+      event: {
+        type: "run.live",
+        runId: "run-1",
+        message: {
+          id: "late-live",
+          seq: 4,
+          role: "bot",
+          runId: "run-1",
+          blocks: [{ kind: "text", id: "late-text", text: "Still going.", status: "streaming" }],
+          createdAt: message.createdAt,
+        },
+      },
+    }),
+  );
   expect(navigation.queryByText("Working…")).toBeNull();
+  expect(within(chatIdentity()).queryByText("Working…")).toBeNull();
+  expect(screen.queryByText("Still going.")).toBeNull();
   expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
 });
 
-test("a hidden tab does not poll previews and refreshes at once when shown", async () => {
+test("previews are read once, even on a hidden tab, and the stream keeps the rows fresh", async () => {
   vi.useFakeTimers();
-  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  const emit = streamEvents();
+  const reply: Message = {
+    id: "hidden-reply",
+    seq: 1,
+    role: "bot",
+    blocks: [{ kind: "text", text: "Fresh findings." }],
+    createdAt: "2026-10-05T09:00:00.000Z",
+  };
+  chat.previews.mockResolvedValue({
+    previews: [
+      { botId: EXISTING_BOT.id, message: null, run: null },
+      { botId: SAVED_BOT.id, message: null, run: null },
+    ],
+  });
   Object.defineProperty(document, "hidden", { value: true, configurable: true });
   try {
-    render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
-    await flushAsyncWork();
-    expect(chat.previews).toHaveBeenCalledTimes(0);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
-    });
-    expect(chat.previews).toHaveBeenCalledTimes(0);
-
-    Object.defineProperty(document, "hidden", { value: false, configurable: true });
-    await act(async () => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
     await flushAsyncWork();
     expect(chat.previews).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(20_000);
-    });
-    expect(chat.previews).toHaveBeenCalledTimes(2);
 
-    Object.defineProperty(document, "hidden", { value: true, configurable: true });
-    await act(async () => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
-    });
-    expect(chat.previews).toHaveBeenCalledTimes(2);
+    // Hidden or not, nothing polls: the one answer seeds the rows.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(chat.previews).toHaveBeenCalledTimes(1);
+    const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+    const savedItem = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
+    expect(savedItem.getByText("Say hello")).toBeTruthy();
+
+    // A reply that lands while hidden is on the row when the tab is shown again.
+    await emit({ type: "message.created", seq: 1, message: reply }, SAVED_BOT.id);
+    expect(savedItem.getByText("Fresh findings.")).toBeTruthy();
+    Object.defineProperty(document, "hidden", { value: false, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(chat.previews).toHaveBeenCalledTimes(1);
   } finally {
     delete (document as { hidden?: boolean }).hidden;
   }
@@ -2374,7 +2270,7 @@ test("replies past this device's seen mark badge their row until the chat is ope
         : { messages: [], cursor: 0, run: null },
     ),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const savedItem = within(await navigation.findByRole("button", { name: SAVED_BOT.name }));
@@ -2408,7 +2304,7 @@ test("a bot first seen on this device adopts its history silently", async () => 
       { botId: SAVED_BOT.id, message: reply, run: null },
     ],
   });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   expect(await navigation.findByText("Seven replies deep.")).toBeTruthy();
@@ -2428,29 +2324,19 @@ test("a draft suppresses the unread badge while the row keeps its emphasis", asy
     createdAt: "2026-10-05T09:00:00.000Z",
   };
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  let finishPreviews: ((result: { previews: ChatPreview[] }) => void) | undefined;
-  chat.previews.mockImplementation(
-    () =>
-      new Promise<{ previews: ChatPreview[] }>((resolve) => {
-        finishPreviews = resolve;
-      }),
-  );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
 
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${SAVED_BOT.name}`,
   });
-  fireEvent.change(input, { target: { value: "Half-written question" } });
+  fireEvent.input(input, { target: { value: "Half-written question" } });
   fireEvent.click(navigation.getByRole("button", { name: EXISTING_BOT.name }));
 
-  // The replies arrive while the draft waits: emphasis yes, badge no.
-  await act(async () => {
-    finishPreviews?.({
-      previews: [{ botId: SAVED_BOT.id, message: reply, run: null, control: BOT_CONTROL }],
-    });
-  });
+  // The reply arrives while the draft waits: emphasis yes, badge no.
+  await emit({ type: "message.created", seq: 5, message: reply }, SAVED_BOT.id);
 
   const savedRow = navigation
     .getByRole("button", { name: SAVED_BOT.name })
@@ -2464,7 +2350,7 @@ test("a draft suppresses the unread badge while the row keeps its emphasis", asy
 
 test("the sidebar resize handle steps with the keyboard, persists, and double-click resets", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
-  const { container, unmount } = render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const { container, unmount } = render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await screen.findByRole("heading", { name: EXISTING_BOT.name });
   const workspace = container.firstElementChild as HTMLElement;
   expect(workspace.style.getPropertyValue("--sidebar")).toBe(`${SIDEBAR_WIDTH_DEFAULT}px`);
@@ -2495,7 +2381,7 @@ test("the sidebar resize handle steps with the keyboard, persists, and double-cl
   // The stored width shapes the next mount.
   unmount();
   localStorage.setItem("hush-sidebar-width", "350");
-  const { container: remounted } = render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const { container: remounted } = render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   expect((remounted.firstElementChild as HTMLElement).style.getPropertyValue("--sidebar")).toBe(
     "350px",
   );
@@ -2504,7 +2390,7 @@ test("the sidebar resize handle steps with the keyboard, persists, and double-cl
 
 test("dragging the sidebar seam follows the pointer and persists only on release", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
-  const { container } = render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const { container } = render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await screen.findByRole("heading", { name: EXISTING_BOT.name });
   const workspace = container.firstElementChild as HTMLElement;
   const handle = screen.getByRole("separator", { name: "Resize sidebar" });
@@ -2525,9 +2411,8 @@ test("dragging the sidebar seam follows the pointer and persists only on release
 });
 
 test("an empty workspace has no message composer until a bot is selected", async () => {
-  await act(async () => {
-    render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
-  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await settle();
 
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
@@ -2543,7 +2428,9 @@ const planRefusal = (reason: string) =>
 
 test("the sidebar footer opens apps while Settings keeps access to plans", async () => {
   const onPlans = vi.fn();
-  const { container } = render(<Home {...HOME_PROPS} onPlans={onPlans} onSignOut={() => {}} />);
+  const { container } = render(() => (
+    <Home {...HOME_PROPS} onPlans={onPlans} onSignOut={() => {}} />
+  ));
 
   const footer = await waitFor(() => {
     const element = container.querySelector<HTMLElement>(".side-private");
@@ -2573,7 +2460,7 @@ test("without a plan, all bot composers preserve drafts but cannot send", async 
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   chat.send.mockResolvedValue({ runId: "test-run", replayed: false });
-  render(<Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
 
   expect(await screen.findByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Connect apps" })).toBeTruthy();
@@ -2583,7 +2470,7 @@ test("without a plan, all bot composers preserve drafts but cannot send", async 
     name: `Message ${EXISTING_BOT.name}`,
   });
   await waitFor(() => expect(input.disabled).toBe(false));
-  fireEvent.change(input, { target: { value: "Drafting still works." } });
+  fireEvent.input(input, { target: { value: "Drafting still works." } });
   expect(input.value).toBe("Drafting still works.");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
     true,
@@ -2601,12 +2488,11 @@ test("without a plan, all bot composers preserve drafts but cannot send", async 
   });
   await waitFor(() => expect(boxed.disabled).toBe(false));
   expect(screen.getByText("Subscribe to send messages.")).toBeTruthy();
-  fireEvent.change(boxed, { target: { value: "A draft for later" } });
+  fireEvent.input(boxed, { target: { value: "A draft for later" } });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   expect(send.disabled).toBe(true);
-  await act(async () => {
-    fireEvent.click(send);
-  });
+  fireEvent.click(send);
+  await settle();
   fireEvent.keyDown(boxed, { key: "Enter" });
   expect(chat.send).not.toHaveBeenCalled();
   expect(boxed.value).toBe("A draft for later");
@@ -2620,12 +2506,12 @@ test("without a plan, New bot can be explored but all computer choices and creat
     model: "test/model",
     computers: CONTAINER_COMPUTER,
   });
-  render(<Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
   await flushAsyncWork();
   fireEvent.click(screen.getAllByRole("button", { name: "New bot" })[0] as HTMLElement);
   expect(onPlans).not.toHaveBeenCalled();
 
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Field notes" } });
+  fireEvent.input(screen.getByLabelText("Name"), { target: { value: "Field notes" } });
   fireEvent.click(screen.getByRole("button", { name: "More options" }));
   const computers = within(screen.getByRole("group", { name: "Computer type" }));
   expect(
@@ -2638,9 +2524,8 @@ test("without a plan, New bot can be explored but all computer choices and creat
     true,
   );
 
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
+  await settle();
   expect(bots.create).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "See plans" }));
   expect(onPlans).toHaveBeenCalledOnce();
@@ -2657,17 +2542,16 @@ test("a send refused for the plan locks every bot before the account is re-read"
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   chat.send.mockRejectedValueOnce(planRefusal("expired"));
-  render(<Home {...HOME_PROPS} onRefreshMe={onRefreshMe} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onRefreshMe={onRefreshMe} onSignOut={() => {}} />);
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
   await waitFor(() => expect(input.disabled).toBe(false));
-  fireEvent.change(input, { target: { value: "Still here?" } });
+  fireEvent.input(input, { target: { value: "Still here?" } });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   await waitFor(() => expect(send.disabled).toBe(false));
-  await act(async () => {
-    fireEvent.click(send);
-  });
+  fireEvent.click(send);
+  await settle();
   expect(onRefreshMe).toHaveBeenCalledOnce();
   expect(screen.getByText("Subscribe to send messages.")).toBeTruthy();
 
@@ -2679,7 +2563,7 @@ test("a send refused for the plan locks every bot before the account is re-read"
   });
   await waitFor(() => expect(boxed.disabled).toBe(false));
   expect(screen.getByText("Subscribe to send messages.")).toBeTruthy();
-  fireEvent.change(boxed, { target: { value: "Still fine here" } });
+  fireEvent.input(boxed, { target: { value: "Still fine here" } });
   await waitFor(() =>
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
       true,
@@ -2706,61 +2590,56 @@ test("a send refused for the plan locks the composer, keeps the draft, and re-re
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   chat.send.mockRejectedValueOnce(planRefusal("expired"));
-  const { rerender } = render(
-    <Home {...HOME_PROPS} onRefreshMe={onRefreshMe} onSignOut={() => {}} />,
-  );
+  const view = renderWithProps(Home, { ...HOME_PROPS, onRefreshMe, onSignOut: () => {} });
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
   await waitFor(() => expect(input.disabled).toBe(false));
-  fireEvent.change(input, { target: { value: "Still here?" } });
+  fireEvent.input(input, { target: { value: "Still here?" } });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   await waitFor(() => expect(send.disabled).toBe(false));
 
-  await act(async () => {
-    fireEvent.click(send);
-  });
+  fireEvent.click(send);
+  await settle();
 
   expect(onRefreshMe).toHaveBeenCalledOnce();
   expect(input.value).toBe("Still here?");
   expect(screen.getByText("Subscribe to send messages.")).toBeTruthy();
   expect(screen.queryByText("Something went wrong.")).toBeNull();
-  expect(send.disabled).toBe(true);
+  // The restored draft brings a new send button with it.
+  const sendNow = () => screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  expect(sendNow().disabled).toBe(true);
 
   // The fresh answer says the plan lapsed: still locked.
-  rerender(
-    <Home
-      {...HOME_PROPS}
-      me={{
-        ...ENTITLED_ME,
-        subscription: {
-          planId: "classified",
-          term: "month",
-          status: "expired",
-          currentPeriodEnd: "2026-01-01T00:00:00.000Z",
-        },
-      }}
-      onRefreshMe={onRefreshMe}
-      onSignOut={() => {}}
-    />,
-  );
+  view.setProps({
+    me: {
+      ...ENTITLED_ME,
+      subscription: {
+        planId: "classified",
+        term: "month",
+        status: "expired",
+        currentPeriodEnd: "2026-01-01T00:00:00.000Z",
+      },
+    },
+  });
   expect(screen.getByText("Subscribe to send messages.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Connect apps" })).toBeTruthy();
 
   // Renewed elsewhere: sending opens again.
-  rerender(<Home {...HOME_PROPS} me={{ ...ENTITLED_ME }} onSignOut={() => {}} />);
+  view.setProps({ me: { ...ENTITLED_ME } });
   expect(screen.queryByText("Subscribe to send messages.")).toBeNull();
-  expect(send.disabled).toBe(false);
+  expect(sendNow().disabled).toBe(false);
 });
 
 test("a bot creation refused for the plan re-reads the account and shows the limit", async () => {
   const onRefreshMe = vi.fn();
   bots.create.mockRejectedValueOnce(planRefusal("bot_limit"));
-  render(<Home {...HOME_PROPS} onRefreshMe={onRefreshMe} initialCreating onSignOut={() => {}} />);
+  render(() => (
+    <Home {...HOME_PROPS} onRefreshMe={onRefreshMe} initialCreating onSignOut={() => {}} />
+  ));
   nameAndOpenOptions("One too many");
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
+  await settle();
 
   expect(onRefreshMe).toHaveBeenCalledOnce();
   expect(screen.getByText("Your plan holds 5 bots.")).toBeTruthy();
@@ -2772,7 +2651,7 @@ test("a computer start refused for the plan says so in the panel", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
   computer.start.mockRejectedValueOnce(planRefusal("expired"));
-  render(<Home {...HOME_PROPS} onRefreshMe={onRefreshMe} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onRefreshMe={onRefreshMe} onSignOut={() => {}} />);
 
   await waitFor(() => expect(onRefreshMe).toHaveBeenCalledOnce());
   fireEvent.click(await findComputerToggle("Off"));
@@ -2790,13 +2669,15 @@ test("a computer startup failure reaches the panel and can be retried", async ()
   computer.start
     .mockRejectedValueOnce(new Error("Background startup failed"))
     .mockRejectedValueOnce(new Error("Manual startup failed"));
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await waitFor(() => expect(computer.start).toHaveBeenCalledOnce());
   await flushAsyncWork();
   fireEvent.click(await findComputerToggle("Off"));
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start" })));
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  await settle();
   expect(screen.getByRole("alert").textContent).toBe("Couldn’t start the computer. Try again.");
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start" })));
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  await settle();
   expect(computer.start).toHaveBeenCalledTimes(3);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(computerToggle("Running").getAttribute("data-state")).toBe("running");
@@ -2805,7 +2686,7 @@ test("a computer startup failure reaches the panel and can be retried", async ()
 test("an active plan that excludes Confidential explains the type mismatch before send or start", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
-  render(
+  render(() => (
     <Home
       {...HOME_PROPS}
       me={{
@@ -2818,10 +2699,10 @@ test("an active plan that excludes Confidential explains the type mismatch befor
         },
       }}
       onSignOut={() => {}}
-    />,
-  );
+    />
+  ));
   const input = await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
-  fireEvent.change(input, { target: { value: "A draft for a covered computer." } });
+  fireEvent.input(input, { target: { value: "A draft for a covered computer." } });
   expect(screen.getByText("Your plan doesn’t include this computer.")).toBeTruthy();
   fireEvent.keyDown(input, { key: "Enter" });
   expect(chat.send).not.toHaveBeenCalled();
@@ -2858,7 +2739,7 @@ const OTHER_SPACE: Space = { ...SAMPLE_SPACE, id: "test-other-space", name: "Tri
 
 test("Schedule, Spaces and Mailbox stay below New bot, with Skills absent from the chat header", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const existing = navigation.getByRole("button", { name: EXISTING_BOT.name });
   await waitFor(() => expect(existing.getAttribute("aria-current")).toBe("true"));
@@ -2933,7 +2814,7 @@ test("Schedule, Spaces and Mailbox stay below New bot, with Skills absent from t
 test("clicking a chat that failed to load retries it without expanding the bot row", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   chat.get.mockRejectedValueOnce(new Error("Offline test failure"));
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   expect(await screen.findByText("Couldn’t load this chat.")).toBeTruthy();
   const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
   const row = navigation.getByRole("button", { name: EXISTING_BOT.name });
@@ -2948,11 +2829,11 @@ test("clicking a chat that failed to load retries it without expanding the bot r
 
 test("sidebar views open Schedule and Spaces, and selecting a bot restores its chat draft", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
   const draft = "A draft that waits for the chat.";
-  fireEvent.change(await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` }), {
+  fireEvent.input(await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` }), {
     target: { value: draft },
   });
   const selectedBot = navigation.getByRole("button", { name: EXISTING_BOT.name });
@@ -3008,7 +2889,7 @@ test("the views count schedules once known, and drop answers for a bot no longer
         held[botId] = [...(held[botId] ?? []), resolve];
       }),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
   await waitFor(() => expect(held[EXISTING_BOT.id]).toHaveLength(1));
@@ -3018,15 +2899,15 @@ test("the views count schedules once known, and drop answers for a bot no longer
 
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
   await waitFor(() => expect(held[SAVED_BOT.id]).toHaveLength(1));
-  await act(async () =>
-    held[SAVED_BOT.id]?.[0]?.({
-      schedules: [SAMPLE_SCHEDULE, { ...SAMPLE_SCHEDULE, id: "test-schedule-two" }],
-    }),
-  );
+  held[SAVED_BOT.id]?.[0]?.({
+    schedules: [SAMPLE_SCHEDULE, { ...SAMPLE_SCHEDULE, id: "test-schedule-two" }],
+  });
+  await settle();
   expect(views.getByRole("button", { name: "Schedule 2" })).toBeTruthy();
 
   // The first bot's answer lands late and reaches nobody.
-  await act(async () => held[EXISTING_BOT.id]?.[0]?.({ schedules: [] }));
+  held[EXISTING_BOT.id]?.[0]?.({ schedules: [] });
+  await settle();
   expect(views.getByRole("button", { name: "Schedule 2" })).toBeTruthy();
   expect(views.queryByRole("button", { name: "Schedule 0" })).toBeNull();
 });
@@ -3042,7 +2923,7 @@ test("an open view reports its own count, and an answer asked before it never ov
         }),
     )
     .mockResolvedValue({ schedules: [SAMPLE_SCHEDULE] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
   await waitFor(() => expect(held).toHaveLength(1));
 
@@ -3050,18 +2931,20 @@ test("an open view reports its own count, and an answer asked before it never ov
   expect(await screen.findByText(SAMPLE_SCHEDULE.instruction)).toBeTruthy();
   expect(await views.findByRole("button", { name: "Schedule 1" })).toBeTruthy();
 
-  await act(async () => held[0]?.({ schedules: [] }));
+  held[0]?.({ schedules: [] });
+
+  await settle();
   expect(views.getByRole("button", { name: "Schedule 1" })).toBeTruthy();
 });
 
 test("workspace Spaces loads lazily and refreshes when a bot changes a page", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   const emit = streamEvents();
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
   expect(spaces.list).not.toHaveBeenCalled();
   spaces.list.mockResolvedValue({ spaces: [SAMPLE_SPACE] });
-  await act(async () => emit({ type: "space.changed", seq: 1, spaceId: SAMPLE_SPACE.id }));
+  await emit({ type: "space.changed", seq: 1, spaceId: SAMPLE_SPACE.id });
   expect(spaces.list).not.toHaveBeenCalled();
 
   fireEvent.click(
@@ -3074,7 +2957,7 @@ test("workspace Spaces loads lazily and refreshes when a bot changes a page", as
   expect(spaces.list).toHaveBeenCalledWith({});
   expect(pages.all).toHaveBeenCalledWith({});
   spaces.list.mockResolvedValue({ spaces: [SAMPLE_SPACE, OTHER_SPACE] });
-  await act(async () => emit({ type: "space.changed", seq: 2, spaceId: OTHER_SPACE.id }));
+  await emit({ type: "space.changed", seq: 2, spaceId: OTHER_SPACE.id });
   expect(await tabs.findByRole("option", { name: new RegExp(OTHER_SPACE.name) })).toBeTruthy();
   expect(screen.queryByText(SAMPLE_SPACE.id)).toBeNull();
 });
@@ -3087,7 +2970,7 @@ test("on a narrow screen bot and sidebar view selections close the drawer", asyn
     removeEventListener: () => {},
   }));
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
   await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
@@ -3159,7 +3042,7 @@ test("a schedule's instruction previews as Scheduled, without the owner's receip
       },
     ],
   });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const saved = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
@@ -3171,7 +3054,7 @@ test("a schedule's instruction previews as Scheduled, without the owner's receip
 test("without a plan, every bot's Schedule requires a subscription", async () => {
   const onPlans = vi.fn();
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  render(<Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
 
@@ -3205,7 +3088,7 @@ test("Skills opens from the composer without a header badge and returns to the s
         held[botId] = [...(held[botId] ?? []), resolve];
       }),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
   await waitFor(() => expect(held[EXISTING_BOT.id]).toHaveLength(1));
@@ -3215,19 +3098,17 @@ test("Skills opens from the composer without a header badge and returns to the s
   // The first bot's answer lands after the switch and reaches nobody.
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
   await waitFor(() => expect(held[SAVED_BOT.id]).toHaveLength(1));
-  await act(async () =>
-    held[EXISTING_BOT.id]?.[0]?.({ skills: [skillOn("researcher"), skillOn("note_keeper")] }),
-  );
+  held[EXISTING_BOT.id]?.[0]?.({ skills: [skillOn("researcher"), skillOn("note_keeper")] });
+  await settle();
   expect(botActions().queryByRole("button", { name: "Skills" })).toBeNull();
   // A skill turned off is not counted.
-  await act(async () =>
-    held[SAVED_BOT.id]?.[0]?.({
-      skills: [skillOn("chief_of_staff"), skillOn("researcher", false)],
-    }),
-  );
+  held[SAVED_BOT.id]?.[0]?.({
+    skills: [skillOn("chief_of_staff"), skillOn("researcher", false)],
+  });
+  await settle();
   expect(botActions().queryByRole("button", { name: "Skills" })).toBeNull();
   const draft = "Keep my draft while I choose a skill.";
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${SAVED_BOT.name}` }), {
+  fireEvent.input(screen.getByRole("textbox", { name: `Message ${SAVED_BOT.name}` }), {
     target: { value: draft },
   });
   fireEvent.click(botActions().getByRole("button", { name: "Chat options" }));
@@ -3241,11 +3122,10 @@ test("Skills opens from the composer without a header badge and returns to the s
   expect(views.queryByRole("button", { name: "Chat" })).toBeNull();
   expect(screen.queryByRole("textbox", { name: `Message ${SAVED_BOT.name}` })).toBeNull();
   await waitFor(() => expect(held[SAVED_BOT.id]).toHaveLength(2));
-  await act(async () =>
-    held[SAVED_BOT.id]?.[1]?.({
-      skills: [skillOn("chief_of_staff"), skillOn("researcher", false)],
-    }),
-  );
+  held[SAVED_BOT.id]?.[1]?.({
+    skills: [skillOn("chief_of_staff"), skillOn("researcher", false)],
+  });
+  await settle();
   const onBot = within(await stage.findByRole("region", { name: `On ${SAVED_BOT.name}` }));
   expect(onBot.getByRole("switch", { name: "Use Chief of staff" })).toBeTruthy();
   expect(stage.getByRole("button", { name: "Add Note keeper" })).toBeTruthy();
@@ -3269,7 +3149,7 @@ test("Skills opens from the composer without a header badge and returns to the s
 
 test("a skill's starter kit counts its task and space at once, and See tasks opens Schedule", async () => {
   bots.list.mockResolvedValue({ bots: [SAVED_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
   await openSkills();
   expect(await views.findByRole("button", { name: "Schedule 0" })).toBeTruthy();
@@ -3326,7 +3206,7 @@ test("See pages opens the shared Spaces library and refreshes task counts", asyn
     created: { tasks: 0, pages: 2 },
     skipped: null,
   });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openSkills();
   const stage = within(screen.getByRole("main"));
   fireEvent.click(await stage.findByRole("button", { name: "Add Researcher" }));
@@ -3355,7 +3235,7 @@ test("See pages opens the shared Spaces library and refreshes task counts", asyn
 test("without a plan, every bot's starter tasks ask for a subscription", async () => {
   const onPlans = vi.fn();
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  render(<Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
 
   await openSkills();
@@ -3385,12 +3265,12 @@ test("without a plan, every bot's starter tasks ask for a subscription", async (
 
 test("Overview returns to the same bot without losing its unsent draft", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
   const draft = "Keep the questions open.\nI am still thinking.";
-  fireEvent.change(input, { target: { value: draft } });
+  fireEvent.input(input, { target: { value: draft } });
 
   fireEvent.click(screen.getByRole("button", { name: "Home" }));
   expect(screen.queryByRole("textbox", { name: `Message ${EXISTING_BOT.name}` })).toBeNull();
@@ -3415,34 +3295,34 @@ test("Overview returns to the same bot without losing its unsent draft", async (
 
 test("workspace search filters local results and switching bots preserves the current draft", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
   const draft = "Do not switch this conversation.";
-  fireEvent.change(input, { target: { value: draft } });
+  fireEvent.input(input, { target: { value: draft } });
   const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
   fireEvent.click(screen.getByRole("button", { name: "Search workspace" }));
   const search = screen.getByRole("combobox");
 
-  fireEvent.change(search, { target: { value: "  FIELD  " } });
+  fireEvent.input(search, { target: { value: "  FIELD  " } });
   expect(screen.getAllByRole("option")).toHaveLength(1);
   expect(screen.getByRole("option").textContent).toContain(SAVED_BOT.name);
   expect(navigation.getByRole("button", { name: EXISTING_BOT.name })).toBeTruthy();
   expect(navigation.getByRole("button", { name: SAVED_BOT.name })).toBeTruthy();
   expect(input.value).toBe(draft);
 
-  fireEvent.change(search, { target: { value: "missing-bot" } });
+  fireEvent.input(search, { target: { value: "missing-bot" } });
   expect(screen.queryByRole("option")).toBeNull();
   expect(screen.getByText("No matches. Try a bot or a workspace tool.")).toBeTruthy();
   expect(input.value).toBe(draft);
   expect(chat.get).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id });
 
-  fireEvent.change(search, { target: { value: SAVED_BOT.name } });
+  fireEvent.input(search, { target: { value: SAVED_BOT.name } });
   fireEvent.keyDown(search, { key: "Enter" });
   expect(await screen.findByRole("heading", { name: SAVED_BOT.name })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Search workspace" }));
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: EXISTING_BOT.name } });
+  fireEvent.input(screen.getByRole("combobox"), { target: { value: EXISTING_BOT.name } });
   fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
   const restored = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
@@ -3463,7 +3343,7 @@ test("starters sit above the composer, preserve drafts and disappear once the ch
   });
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   const emit = streamEvents();
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
@@ -3490,26 +3370,24 @@ test("starters sit above the composer, preserve drafts and disappear once the ch
   expect(chat.send).not.toHaveBeenCalled();
 
   const draft = "  My own unfinished idea.\nKeep this wording.  ";
-  fireEvent.change(input, { target: { value: draft } });
+  fireEvent.input(input, { target: { value: draft } });
   fireEvent.click(starters.getByRole("button", { name: "Think it through" }));
   expect(input.value).toBe(draft);
   fireEvent.click(starters.getByRole("button", { name: "Explore a question" }));
   expect(input.value).toBe(draft);
   expect(chat.send).not.toHaveBeenCalled();
 
-  await act(async () =>
-    emit({
-      type: "message.created",
+  await emit({
+    type: "message.created",
+    seq: 1,
+    message: {
+      id: "test-first-message",
       seq: 1,
-      message: {
-        id: "test-first-message",
-        seq: 1,
-        role: "bot",
-        blocks: [{ kind: "text", text: "The sample notes are ready." }],
-        createdAt: "2026-01-01T00:00:00.000Z",
-      },
-    }),
-  );
+      role: "bot",
+      blocks: [{ kind: "text", text: "The sample notes are ready." }],
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+  });
   const log = await screen.findByRole("log", { name: `Conversation with ${EXISTING_BOT.name}` });
   expect(within(log).getByText("The sample notes are ready.")).toBeTruthy();
   expect(screen.queryByRole("region", { name: "Conversation starters" })).toBeNull();
@@ -3536,14 +3414,13 @@ test("the dashboard distinguishes loading bots from a failed list", async () => 
         failList = reject;
       }),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const stage = within(screen.getByRole("main"));
   expect(stage.getByRole("status").textContent).toBe("Opening your workspace…");
   expect(stage.queryByRole("button", { name: /Create a bot/ })).toBeNull();
 
-  await act(async () => {
-    failList?.(new Error("Offline test failure"));
-  });
+  failList?.(new Error("Offline test failure"));
+  await settle();
 
   expect(stage.queryByRole("status")).toBeNull();
   expect(stage.getByRole("alert").textContent).toBe(
@@ -3553,9 +3430,9 @@ test("the dashboard distinguishes loading bots from a failed list", async () => 
   expect(chat.send).not.toHaveBeenCalled();
 });
 
-test("background run changes at the same message sequence refresh the overview", async () => {
-  vi.useFakeTimers();
+test("a background bot's run changes arrive on the stream and refresh the overview", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  const emit = streamEvents();
   const message: Message = {
     id: "background-request",
     seq: 3,
@@ -3564,42 +3441,46 @@ test("background run changes at the same message sequence refresh the overview",
     runId: "background-run",
     createdAt: "2026-10-05T09:00:00.000Z",
   };
-  const preview = (status: "queued" | "running" | "failed"): ChatPreview => ({
-    botId: SAVED_BOT.id,
-    message,
-    run: { id: "background-run", status, createdAt: message.createdAt },
-    control: BOT_CONTROL,
+  chat.previews.mockResolvedValue({
+    previews: [
+      {
+        botId: SAVED_BOT.id,
+        message,
+        run: { id: "background-run", status: "queued", createdAt: message.createdAt },
+        control: BOT_CONTROL,
+      },
+    ],
   });
-  chat.previews
-    .mockResolvedValueOnce({ previews: [preview("queued")] })
-    .mockResolvedValueOnce({ previews: [preview("running")] })
-    .mockResolvedValue({ previews: [preview("failed")] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
-  await flushAsyncWork();
-  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const row = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
-  expect(row.getByText("Waiting…")).toBeTruthy();
+  expect(await row.findByText("Waiting…")).toBeTruthy();
+  // The open chat's own row fills from its snapshot; the overview knows every bot then.
+  await within(navigation.getByRole("button", { name: EXISTING_BOT.name })).findByText("Say hello");
   fireEvent.click(screen.getByRole("button", { name: "Home" }));
   expect(screen.getByRole("button", { name: "Working bots (1)" })).toBeTruthy();
 
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(3_000);
-  });
+  // The store learns the message and its run from the stream; the row follows at once.
+  await emit({ type: "message.created", seq: 3, message }, SAVED_BOT.id);
+  await emit({ type: "run.started", seq: 4, runId: "background-run" }, SAVED_BOT.id);
   expect(row.getByText("Working…")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Working bots (1)" })).toBeTruthy();
 
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(3_000);
-  });
+  await emit(
+    { type: "run.failed", seq: 5, runId: "background-run", error: "Model unavailable" },
+    SAVED_BOT.id,
+  );
   expect(row.queryByText("Working…")).toBeNull();
   expect(row.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Working bots (0)" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Needs attention (1)" })).toBeTruthy();
   expect(row.queryByLabelText(/unread/)).toBeNull();
+  expect(chat.previews).toHaveBeenCalledOnce();
 });
 
-test("a poll started before leaving a chat cannot replace its fresher run state", async () => {
-  vi.useFakeTimers();
+test("a replayed frame below the cursor never rewinds a chat's run, while newer frames settle it", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  const emit = streamEvents();
   const message: Message = {
     id: "departing-request",
     seq: 3,
@@ -3608,94 +3489,75 @@ test("a poll started before leaving a chat cannot replace its fresher run state"
     runId: "departing-run",
     createdAt: "2026-10-05T09:00:00.000Z",
   };
-  const preview = (status: "running" | "cancelled"): ChatPreview => ({
-    botId: EXISTING_BOT.id,
-    message,
-    run: { id: "departing-run", status, createdAt: message.createdAt },
-    control: BOT_CONTROL,
-  });
   chat.get.mockResolvedValue({
     messages: [message],
     cursor: 3,
     run: { id: "departing-run", status: "failed", createdAt: message.createdAt },
+    live: null,
   });
-  let finishPreviews: ((result: { previews: ChatPreview[] }) => void) | undefined;
-  chat.previews
-    .mockResolvedValueOnce({ previews: [] })
-    .mockImplementationOnce(
-      () =>
-        new Promise<{ previews: ChatPreview[] }>((resolve) => {
-          finishPreviews = resolve;
-        }),
-    )
-    .mockResolvedValue({ previews: [preview("cancelled")] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
-  await flushAsyncWork();
-  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
-  expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  expect(await navigation.findByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
 
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(20_000);
-  });
+  // Leaving the chat changes nothing about what its row trusts.
   fireEvent.click(screen.getByRole("button", { name: "Home" }));
-  await act(async () => finishPreviews?.({ previews: [preview("running")] }));
+  await emit({ type: "run.started", seq: 2, runId: "departing-run" });
   expect(navigation.queryByText("Working…")).toBeNull();
   expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
 
-  // A poll begun on Overview can refresh the background bot's equal-sequence state.
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(20_000);
-  });
+  // A newer frame for the background bot still moves its row.
+  await emit({ type: "run.cancelled", seq: 4, runId: "departing-run" });
   expect(navigation.getByRole("img", { name: "Sent · response stopped" })).toBeTruthy();
 });
 
-test("background polls never overlap and the next answer updates the run", async () => {
-  vi.useFakeTimers();
-  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  const message: Message = {
-    id: "overlapping-request",
-    seq: 3,
-    role: "user",
-    blocks: [{ kind: "text", text: "Prepare the sample notes." }],
-    runId: "overlapping-run",
-    createdAt: "2026-10-05T09:00:00.000Z",
-  };
-  const preview = (status: "running" | "failed"): ChatPreview => ({
-    botId: SAVED_BOT.id,
-    message,
-    run: { id: "overlapping-run", status, createdAt: message.createdAt },
-    control: BOT_CONTROL,
-  });
-  let finishEarlierPoll: ((result: { previews: ChatPreview[] }) => void) | undefined;
-  chat.previews
-    .mockResolvedValueOnce({ previews: [preview("running")] })
-    .mockImplementationOnce(
-      () =>
-        new Promise<{ previews: ChatPreview[] }>((resolve) => {
-          finishEarlierPoll = resolve;
-        }),
-    )
-    .mockResolvedValue({ previews: [preview("failed")] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
-  await flushAsyncWork();
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(40_000);
-  });
-  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
-  expect(navigation.getByText("Working…")).toBeTruthy();
-  expect(chat.previews).toHaveBeenCalledTimes(2);
+test("a bot frame adds a bot to the sidebar and renames it without another list call", async () => {
+  // Copies: the workspace store reconciles bots in place.
+  bots.list.mockResolvedValue({ bots: [{ ...EXISTING_BOT }] });
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  expect(navigation.queryByRole("button", { name: SAVED_BOT.name })).toBeNull();
 
-  await act(async () => finishEarlierPoll?.({ previews: [preview("running")] }));
-  await act(async () => vi.advanceTimersByTimeAsync(3_000));
-  expect(chat.previews).toHaveBeenCalledTimes(3);
-  expect(navigation.queryByText("Working…")).toBeNull();
-  expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  await delivered(emit.stream.push({ kind: "bot", bot: { ...SAVED_BOT } }));
+  expect(navigation.getByRole("button", { name: SAVED_BOT.name })).toBeTruthy();
+  expect(bots.list).toHaveBeenCalledOnce();
+
+  await delivered(emit.stream.push({ kind: "bot", bot: { ...SAVED_BOT, name: "Field journal" } }));
+  expect(navigation.getByRole("button", { name: "Field journal" })).toBeTruthy();
+  expect(navigation.queryByRole("button", { name: SAVED_BOT.name })).toBeNull();
+  // Another bot's frame leaves the open chat alone.
+  expect(screen.getByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
+  expect(chat.get).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id });
+});
+
+test("a dropped stream resubscribes from the applied cursors and re-reads the open chat", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  await waitFor(() => expect(events.subscribe).toHaveBeenCalledOnce());
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await emit({ type: "run.started", seq: 4, runId: "run-4" });
+  expect(within(chatIdentity()).getByText("Working…")).toBeTruthy();
+  expect(chat.get).toHaveBeenCalledOnce();
+
+  // The server ends the stream: the client resumes from where it got to.
+  await emit.stream.end();
+  await waitFor(() => expect(events.subscribe).toHaveBeenCalledTimes(2));
+  expect(events.subscribe).toHaveBeenLastCalledWith(
+    { cursors: { [EXISTING_BOT.id]: 4 } },
+    { signal: expect.any(AbortSignal) },
+  );
+  // Connected again: the open chat is re-read in case the gap lost anything.
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await waitFor(() => expect(chat.get).toHaveBeenCalledTimes(2));
+  expect(chat.get).toHaveBeenLastCalledWith({ botId: EXISTING_BOT.id });
 });
 
 test("Overview preserves its trigger focus and returns held computer control", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "running" }, control: OWNER_CONTROL });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openComputer();
   await screen.findByRole("button", { name: "Return control" });
   const overview = screen.getByRole("button", { name: "Home" });
@@ -3716,7 +3578,7 @@ test("Overview moves keyboard focus to its heading when the mobile drawer closes
     removeEventListener: vi.fn(),
   }));
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
   fireEvent.click(screen.getByRole("button", { name: "Show sidebar" }));
   const overview = screen.getByRole("button", { name: "Home" });
@@ -3732,14 +3594,14 @@ test("Overview moves keyboard focus to its heading when the mobile drawer closes
 test("Team and Settings navigation preserve the selected conversation and its unsent draft", async () => {
   const store = vi.spyOn(Storage.prototype, "setItem");
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${SAVED_BOT.name}`,
   });
   const draft = "Keep this idea for Field notes.";
-  fireEvent.change(input, { target: { value: draft } });
+  fireEvent.input(input, { target: { value: draft } });
   const rail = within(screen.getByRole("navigation", { name: "Workspace tools" }));
   expect(teams.list).not.toHaveBeenCalled();
 
@@ -3775,7 +3637,7 @@ test.each(["Teams", "Settings", "Spaces"])(
   async (area) => {
     bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
     computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
-    render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+    render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
     await openComputer();
     await screen.findByRole("img", { name: "Computer screen" });
     fireEvent.click(screen.getByRole("button", { name: "Take over" }));
@@ -3811,18 +3673,17 @@ test.each(["Teams", "Settings", "Spaces"])(
 test("suspending Home returns computer control, pauses the screen and preserves the conversation", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
-  const onSignOut = () => {};
-  const { rerender } = render(<Home {...HOME_PROPS} onSignOut={onSignOut} />);
+  const view = renderWithProps(Home, { ...HOME_PROPS, onSignOut: () => {}, active: true });
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
-  fireEvent.change(input, { target: { value: "A draft waiting behind the plan page." } });
+  fireEvent.input(input, { target: { value: "A draft waiting behind the plan page." } });
   await openComputer();
   await screen.findByRole("img", { name: "Computer screen" });
   fireEvent.click(screen.getByRole("button", { name: "Take over" }));
   await screen.findByRole("application", { name: "Desktop" });
 
-  rerender(<Home {...HOME_PROPS} onSignOut={onSignOut} active={false} />);
+  view.setProps({ active: false });
   await waitFor(() =>
     expect(computer.returnControl).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id }),
   );
@@ -3834,7 +3695,7 @@ test("suspending Home returns computer control, pauses the screen and preserves 
   expect(requests.length).toBeGreaterThan(0);
   expect(requests.every(([, init]) => init?.signal?.aborted)).toBe(true);
 
-  rerender(<Home {...HOME_PROPS} onSignOut={onSignOut} active />);
+  view.setProps({ active: true });
   expect(await screen.findByRole("button", { name: "Take over" })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: `Message ${EXISTING_BOT.name}` })).toBe(input);
   expect(input.value).toBe("A draft waiting behind the plan page.");
@@ -3854,14 +3715,12 @@ test.each(["Teams", "Settings", "Spaces", "inactive"])(
           resolveTakeOver = resolve;
         }),
     );
-    const onSignOut = () => {};
-    const { rerender } = render(<Home {...HOME_PROPS} onSignOut={onSignOut} />);
+    const view = renderWithProps(Home, { ...HOME_PROPS, onSignOut: () => {}, active: true });
     await openComputer();
     await screen.findByRole("img", { name: "Computer screen" });
     fireEvent.click(screen.getByRole("button", { name: "Take over" }));
 
-    if (destination === "inactive")
-      rerender(<Home {...HOME_PROPS} onSignOut={onSignOut} active={false} />);
+    if (destination === "inactive") view.setProps({ active: false });
     else
       fireEvent.click(
         within(
@@ -3873,14 +3732,15 @@ test.each(["Teams", "Settings", "Spaces", "inactive"])(
         }),
       );
     expect(computer.returnControl).not.toHaveBeenCalled();
-    await act(async () => resolveTakeOver?.({ control: OWNER_CONTROL }));
+    resolveTakeOver?.({ control: OWNER_CONTROL });
+    await settle();
     await waitFor(() =>
       expect(computer.returnControl).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id }),
     );
     expect(screen.queryByRole("application", { name: "Desktop" })).toBeNull();
     expect(computer.input).not.toHaveBeenCalled();
 
-    if (destination === "inactive") rerender(<Home {...HOME_PROPS} onSignOut={onSignOut} active />);
+    if (destination === "inactive") view.setProps({ active: true });
     else fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
     expect(await screen.findByRole("button", { name: "Take over" })).toBeTruthy();
     expect(screen.queryByRole("application", { name: "Desktop" })).toBeNull();
@@ -3889,7 +3749,7 @@ test.each(["Teams", "Settings", "Spaces", "inactive"])(
 
 test("the app rail starts with Hush, followed by Home, Teams and Settings", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
   const rail = within(screen.getByRole("navigation", { name: "Workspace tools" }));
   expect(rail.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
@@ -3909,7 +3769,7 @@ test("the app rail starts with Hush, followed by Home, Teams and Settings", asyn
 test("Spaces is available with no bots and stays mounted when chats or settings are opened", async () => {
   bots.list.mockResolvedValue({ bots: [] });
   spaces.list.mockResolvedValue({ spaces: [SAMPLE_SPACE] });
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await screen.findByRole("heading", { name: HOME_PROPS.me.team?.name });
   const sidebar = within(screen.getByRole("navigation", { name: "Bot views" }));
   expect(sidebar.getByRole<HTMLButtonElement>("button", { name: "Schedule" }).disabled).toBe(true);
@@ -3949,7 +3809,7 @@ async function openLocalComputerForPolling() {
     model: "test/model",
     computers: { ...NO_COMPUTERS, host: "macos" },
   });
-  const view = render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const view = render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await flushAsyncWork();
   fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
   fireEvent.click(screen.getByRole("tab", { name: "This computer" }));
@@ -3975,9 +3835,11 @@ test("local status polling waits for an outstanding request before scheduling th
   await openLocalComputerForPolling();
   const baseline = localReads;
   stalled = true;
-  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  await vi.advanceTimersByTimeAsync(5_000);
+  await settle();
   expect(localReads).toBe(baseline + 1);
-  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  await vi.advanceTimersByTimeAsync(20_000);
+  await settle();
   expect(localReads).toBe(baseline + 1);
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   fireEvent(document, new Event("visibilitychange"));
@@ -3985,10 +3847,13 @@ test("local status polling waits for an outstanding request before scheduling th
   fireEvent(document, new Event("visibilitychange"));
   expect(localReads).toBe(baseline + 1);
   stalled = false;
-  await act(async () => finish?.(LOCAL_STATUS));
-  await act(async () => vi.advanceTimersByTimeAsync(4_999));
+  finish?.(LOCAL_STATUS);
+  await settle();
+  await vi.advanceTimersByTimeAsync(4_999);
+  await settle();
   expect(localReads).toBe(baseline + 1);
-  await act(async () => vi.advanceTimersByTimeAsync(1));
+  await vi.advanceTimersByTimeAsync(1);
+  await settle();
   expect(localReads).toBe(baseline + 2);
 });
 
@@ -4005,23 +3870,25 @@ test("local status polling pauses while hidden or outside the visible computer p
   const baseline = localReads;
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   fireEvent(document, new Event("visibilitychange"));
-  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  await vi.advanceTimersByTimeAsync(20_000);
+  await settle();
   expect(localReads).toBe(baseline);
   hidden.mockReturnValue(false);
   fireEvent(document, new Event("visibilitychange"));
   await flushAsyncWork();
   expect(localReads).toBe(baseline + 1);
   fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  await vi.advanceTimersByTimeAsync(20_000);
+  await settle();
   expect(localReads).toBe(baseline + 1);
 });
 
 test("a fast local grant is read after the delayed chat snapshot so its tab is available immediately", async () => {
   vi.useFakeTimers();
-  let finishSnapshot: ((value: ChatSnapshot) => void) | undefined;
+  let finishSnapshot: ((value: ChatGetOutput) => void) | undefined;
   chat.get.mockImplementationOnce(
     () =>
-      new Promise<ChatSnapshot>((resolve) => {
+      new Promise<ChatGetOutput>((resolve) => {
         finishSnapshot = resolve;
       }),
   );
@@ -4039,11 +3906,12 @@ test("a fast local grant is read after the delayed chat snapshot so its tab is a
         : { status: { state: "unavailable" }, control: BOT_CONTROL },
     ),
   );
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await flushAsyncWork();
   expect(chat.get).toHaveBeenCalledWith({ botId: EXISTING_BOT.id });
   expect(computer.status).not.toHaveBeenCalledWith({ botId: EXISTING_BOT.id, surface: "local" });
-  await act(async () => finishSnapshot?.({ messages: [], cursor: 0, run: null }));
+  finishSnapshot?.({ messages: [], cursor: 0, run: null, live: null });
+  await settle();
   await flushAsyncWork();
   expect(computer.status).toHaveBeenCalledWith({ botId: EXISTING_BOT.id, surface: "local" });
   fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
@@ -4073,7 +3941,7 @@ test("a local grant from a previous bot cannot appear after switching chats", as
       grant: { connected: false, since: null },
     });
   });
-  render(<Home {...HOME_PROPS} initialBotId={EXISTING_BOT.id} onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} initialBotId={EXISTING_BOT.id} onSignOut={() => {}} />);
   await flushAsyncWork();
   expect(computer.status).toHaveBeenCalledWith({ botId: EXISTING_BOT.id, surface: "local" });
   fireEvent.click(
@@ -4083,8 +3951,134 @@ test("a local grant from a previous bot cannot appear after switching chats", as
   );
   await flushAsyncWork();
   expect(computer.status).toHaveBeenCalledWith({ botId: SAVED_BOT.id, surface: "local" });
-  await act(async () => finishGrant?.(LOCAL_STATUS));
+  finishGrant?.(LOCAL_STATUS);
+  await settle();
   fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
   expect(screen.queryByRole("tab", { name: "This computer" })).toBeNull();
   expect(screen.getByRole("textbox", { name: `Message ${SAVED_BOT.name}` })).toBeTruthy();
+});
+
+type FakeDesktop = HushDesktop & { calls: string[]; emit: (state: UpdateState) => void };
+
+/** The desktop shell's bridge, as its preload would expose it. */
+function installDesktop(overrides: Partial<HushDesktop> = {}): FakeDesktop {
+  const calls: string[] = [];
+  const listeners = new Set<(state: UpdateState) => void>();
+  const fake: FakeDesktop = {
+    calls,
+    emit: (state) => {
+      for (const listener of listeners) listener(state);
+    },
+    version: "0.1.0",
+    platform: "darwin",
+    updater: {
+      subscribe: (callback) => {
+        listeners.add(callback);
+        callback({ status: "idle" });
+        return () => listeners.delete(callback);
+      },
+      check: async () => {
+        calls.push("check");
+      },
+      install: async () => {
+        calls.push("install");
+      },
+    },
+    whatsNew: async () => null,
+    reportTheme: (theme) => {
+      calls.push(`theme:${theme}`);
+    },
+    ...overrides,
+  };
+  (window as { hushDesktop?: unknown }).hushDesktop = fake;
+  return fake;
+}
+
+test("the desktop update pill asks once per downloaded version and Later remembers the answer", async () => {
+  const desktop = installDesktop();
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  expect(screen.queryByRole("button", { name: "Restart to update" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Update ready" })).toBeNull();
+  // The shell learns the theme for its next first paint.
+  expect(desktop.calls).toContain("theme:light");
+
+  desktop.emit({ status: "downloading", percent: 40 });
+  expect(screen.queryByRole("button", { name: "Restart to update" })).toBeNull();
+  desktop.emit({ status: "ready", version: "0.2.0" });
+  const pill = screen.getByRole("button", { name: "Restart to update" });
+  expect(pill.getAttribute("title")).toBe("0.2.0");
+  const popover = screen.getByRole("dialog", { name: "Update ready" });
+  fireEvent.click(within(popover).getByRole("button", { name: "Later" }));
+  expect(screen.queryByRole("dialog", { name: "Update ready" })).toBeNull();
+  expect(localStorage.getItem("hush-update-seen")).toBe("0.2.0");
+  expect(screen.getByRole("button", { name: "Restart to update" })).toBeTruthy();
+  expect(desktop.calls).not.toContain("install");
+
+  // The same version never asks again; the pill still restarts.
+  desktop.emit({ status: "ready", version: "0.2.0" });
+  expect(screen.queryByRole("dialog", { name: "Update ready" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Restart to update" }));
+  expect(desktop.calls.filter((call) => call === "install")).toHaveLength(1);
+  desktop.emit({ status: "installing" });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Updating…" }).disabled).toBe(true);
+
+  // A newer version asks once more, and Restart installs.
+  desktop.emit({ status: "ready", version: "0.3.0" });
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "Update ready" })).getByRole("button", {
+      name: "Restart",
+    }),
+  );
+  expect(screen.queryByRole("dialog", { name: "Update ready" })).toBeNull();
+  expect(localStorage.getItem("hush-update-seen")).toBe("0.3.0");
+  expect(desktop.calls.filter((call) => call === "install")).toHaveLength(2);
+});
+
+test("What’s new shows once after an update, with Done closing it", async () => {
+  const whatsNew = vi.fn(async () => ({
+    version: "0.2.0",
+    items: ["Faster boots", "Fewer words"],
+  }));
+  installDesktop({ whatsNew });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const dialog = await screen.findByRole("dialog", { name: "What’s new" });
+  expect(within(dialog).getByText("0.2.0")).toBeTruthy();
+  expect(
+    within(dialog)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent),
+  ).toEqual(["Faster boots", "Fewer words"]);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog", { name: "What’s new" })).toBeNull();
+  expect(whatsNew).toHaveBeenCalledOnce();
+  expect(screen.getByRole("textbox", { name: `Message ${EXISTING_BOT.name}` })).toBeTruthy();
+});
+
+test("release notes turned off stay quiet but are still marked seen, and the web shows no update UI", async () => {
+  localStorage.setItem("hush-release-notes", "off");
+  const whatsNew = vi.fn(async () => ({ version: "0.2.0", items: ["Faster boots"] }));
+  const desktop = installDesktop({ whatsNew });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  const { unmount } = render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  await settle();
+  // Asked anyway: the shell marks the notes seen when answering, so they never pile up.
+  expect(whatsNew).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("dialog", { name: "What’s new" })).toBeNull();
+  desktop.emit({ status: "ready", version: "0.2.0" });
+  expect(screen.getByRole("button", { name: "Restart to update" })).toBeTruthy();
+  unmount();
+
+  // A plain browser has no shell: nothing about updates is ever shown.
+  delete (window as { hushDesktop?: unknown }).hushDesktop;
+  localStorage.clear();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  await settle();
+  expect(screen.queryByRole("button", { name: "Restart to update" })).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(whatsNew).toHaveBeenCalledOnce();
 });

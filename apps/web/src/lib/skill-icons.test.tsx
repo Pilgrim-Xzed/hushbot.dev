@@ -1,11 +1,9 @@
 import { SKILL_IDS } from "@hush/contracts/skills";
-import { cleanup, render } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { cleanup, render } from "@solidjs/testing-library";
+import { expect, test } from "vitest";
 import { pixelRuns, SKILL_ART, SKILL_ICON_GRID, SkillIcon } from "./skill-icons";
 
 const TONES = ["accent", "success", "warning", "danger", "ink"];
-
-afterEach(cleanup);
 
 test("every library skill has its own icon", () => {
   expect(Object.keys(SKILL_ART).sort()).toEqual([...SKILL_IDS].sort());
@@ -42,7 +40,7 @@ test("runs cover exactly the inked cells of a row", () => {
 
 test("an icon draws crisp rects colored only by theme tokens and stays out of the accessibility tree", () => {
   for (const id of SKILL_IDS) {
-    const { container } = render(<SkillIcon skillId={id} />);
+    const { container } = render(() => <SkillIcon skillId={id} />);
     const svg = container.querySelector("svg");
     if (!svg) throw new Error("no svg");
     expect(svg.getAttribute("aria-hidden")).toBe("true");

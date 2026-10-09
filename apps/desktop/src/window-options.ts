@@ -1,15 +1,18 @@
 /**
- * Every renderer is the Hush web app loaded over the network, so every window
- * shares one hardening: no Node in the renderer, context isolation on, Chromium
- * sandbox on. The main window has no preload; only the pet gets one, and it
- * exposes a few validated calls (see pet-preload.cts).
+ * Every renderer is the Hush web app on the app origin, so every window shares
+ * one hardening: no Node in the renderer, context isolation on, Chromium
+ * sandbox on. Each window gets its own narrow preload: the main window's
+ * exposes `window.hushDesktop` (main-preload.cts), the pet's `window.hushPet`
+ * (pet-preload.cts); neither exposes ipcRenderer itself.
  *
  * Chrome follows the HUSH design system: inset traffic lights aligned with the
  * compact app toolbar, and a paper background (the `--paper` token in light and
- * dark) so the window never flashes a foreign color before the app paints.
+ * dark) so the window never flashes a foreign color before the app paints. The
+ * main window is created hidden and shown on `ready-to-show`.
  */
 
 import { join } from "node:path";
+import { versionArgument } from "./bridge.js";
 import { PET_INITIAL } from "./pet.js";
 
 /** The product name. package.json `productName` repeats it; Electron reads that as `app.name`. */
@@ -33,11 +36,24 @@ export function appIconPath(platform: string, appPath: string): string {
   return join(appPath, "assets", platform === "win32" ? "icon.ico" : "icon.png");
 }
 
-/** `icon` is the window icon where the platform shows one; macOS uses the Dock instead. */
-export function browserWindowOptions(backgroundColor: string | undefined, icon?: string) {
+/** What the main window's preload needs: its path and the app version it reports. */
+export type MainBridge = { preload: string; version: string };
+
+/**
+ * Hidden until `ready-to-show`. `icon` is the window icon where the platform
+ * shows one; macOS uses the Dock instead. The version travels to the sandboxed
+ * preload as a process argument, the only channel it has before IPC.
+ */
+export function browserWindowOptions(
+  backgroundColor: string | undefined,
+  bridge: MainBridge,
+  icon?: string,
+) {
+  const additionalArguments: string[] = [versionArgument(bridge.version)];
   return {
     title: APP_NAME,
     icon,
+    show: false,
     width: 1280,
     height: 800,
     minWidth: 960,
@@ -45,7 +61,11 @@ export function browserWindowOptions(backgroundColor: string | undefined, icon?:
     titleBarStyle: "hiddenInset",
     trafficLightPosition: { x: 20, y: 15 },
     backgroundColor,
-    webPreferences: { ...HARDENED_WEB_PREFERENCES },
+    webPreferences: {
+      ...HARDENED_WEB_PREFERENCES,
+      preload: bridge.preload,
+      additionalArguments,
+    },
   } as const;
 }
 

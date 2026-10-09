@@ -52,3 +52,24 @@ export function packagedWebUrl(manifest: string): string | undefined {
     return undefined;
   }
 }
+
+/**
+ * The update feed a release build carries in its package.json (`hushUpdateUrl`,
+ * baked at packaging): the first-party `/desktop/updates` directory, always
+ * https. Anything else, including an http feed, leaves the updater off.
+ */
+export function packagedUpdateUrl(manifest: string): string | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(manifest).hushUpdateUrl;
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}

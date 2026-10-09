@@ -1,27 +1,28 @@
-import type { ReactNode } from "react";
-import { useId } from "react";
+import type { JSX } from "solid-js";
+import { createUniqueId, For, mergeProps, Show } from "solid-js";
 import { Brand } from "./Brand";
 import { SetupChrome } from "./SetupChrome";
 
 type AuthEntranceProps = {
-  children: ReactNode;
+  children: JSX.Element;
   stage?: "account" | "workspace";
   variant?: "entry" | "setup";
 };
 
 /** A stable, focused setup shell that inherits the workspace appearance. */
-export function AuthEntrance({ children, stage, variant = "entry" }: AuthEntranceProps) {
+export function AuthEntrance(rawProps: AuthEntranceProps) {
+  const props = mergeProps({ variant: "entry" as const }, rawProps);
   return (
-    <main className="entrance" data-variant={variant}>
+    <main class="entrance" data-variant={props.variant}>
       <EntranceArtwork />
-      <SetupChrome stage={stage} />
-      <section className="entrance-content" aria-label="Hush">
-        <div className="entrance-room">
-          <div className="entrance-identity">
+      <SetupChrome stage={props.stage} />
+      <section class="entrance-content" aria-label="Hush">
+        <div class="entrance-room">
+          <div class="entrance-identity">
             <Brand />
           </div>
-          <div className="entrance-controls">{children}</div>
-          <p className="entrance-assurances">
+          <div class="entrance-controls">{props.children}</div>
+          <p class="entrance-assurances">
             <EntranceLock /> No personal details required.
           </p>
         </div>
@@ -32,11 +33,11 @@ export function AuthEntrance({ children, stage, variant = "entry" }: AuthEntranc
 
 /** Decorative ink dots stay vector-sharp, theme-aware, and entirely local. */
 export function EntranceArtwork() {
-  const id = useId();
+  const id = createUniqueId();
   const silhouette = `${id}-silhouette`;
   const dots = [1.15, 1.85, 2.65, 3.5];
   return (
-    <div className="entrance-artwork" aria-hidden="true">
+    <div class="entrance-artwork" aria-hidden="true">
       <svg
         viewBox="0 0 700 900"
         preserveAspectRatio="xMidYMid slice"
@@ -44,20 +45,21 @@ export function EntranceArtwork() {
         aria-hidden="true"
       >
         <defs>
-          {dots.map((radius, index) => (
-            <pattern
-              key={radius}
-              id={`${id}-dots-${index}`}
-              width="8"
-              height="8"
-              patternUnits="userSpaceOnUse"
-            >
-              <path
-                d={`M4 ${4 - radius} ${4 + radius} 4 4 ${4 + radius} ${4 - radius} 4Z`}
-                fill="currentColor"
-              />
-            </pattern>
-          ))}
+          <For each={dots}>
+            {(radius, index) => (
+              <pattern
+                id={`${id}-dots-${index()}`}
+                width="8"
+                height="8"
+                patternUnits="userSpaceOnUse"
+              >
+                <path
+                  d={`M4 ${4 - radius} ${4 + radius} 4 4 ${4 + radius} ${4 - radius} 4Z`}
+                  fill="currentColor"
+                />
+              </pattern>
+            )}
+          </For>
           <clipPath id={silhouette}>
             <path
               d="M-30-20H740V940H590c-113-102-151-163-239-213-84-48-133-82-119-166 9-52 75-116 54-169-21-54-123-90-165-134C64 198 33 117-30-20Z"
@@ -65,7 +67,7 @@ export function EntranceArtwork() {
             />
           </clipPath>
         </defs>
-        <g clipPath={`url(#${silhouette})`}>
+        <g clip-path={`url(#${silhouette})`}>
           <path d="M0 0H700V900H0Z" fill={`url(#${id}-dots-0)`} />
           <path
             d="M74-30H730V940H620c-98-131-201-172-288-252-115-106 73-215 42-305-25-73-136-112-185-179C123 114 96 40 74-30Z"
@@ -106,12 +108,17 @@ export function EntranceLock() {
   );
 }
 
-export function EntranceArrow({ busy = false }: { busy?: boolean }) {
-  return busy ? (
-    <span className="entrance-spinner" aria-hidden="true" />
-  ) : (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M5 12h14m-5-5 5 5-5 5" />
-    </svg>
+export function EntranceArrow(props: { busy?: boolean }) {
+  return (
+    <Show
+      when={props.busy}
+      fallback={
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 12h14m-5-5 5 5-5 5" />
+        </svg>
+      }
+    >
+      <span class="entrance-spinner" aria-hidden="true" />
+    </Show>
   );
 }

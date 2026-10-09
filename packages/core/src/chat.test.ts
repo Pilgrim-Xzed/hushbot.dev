@@ -9,7 +9,8 @@ import {
   sendMessage,
 } from "./chat.js";
 import { SubscriptionRequiredError } from "./entitlements.js";
-import { createBotEvents, followBotEvents } from "./events.js";
+import { createBotEvents } from "./events.js";
+import { createLiveRuns } from "./live-runs.js";
 import { createBotLocks } from "./locks.js";
 import { createMemoryRepos } from "./memory.js";
 import type { Repos } from "./repos.js";
@@ -38,7 +39,13 @@ async function setup(): Promise<{ repos: Repos; deps: Parameters<typeof getChat>
   });
   return {
     repos,
-    deps: { repos, events: createBotEvents(repos.events), now, locks: createBotLocks() },
+    deps: {
+      repos,
+      events: createBotEvents(repos.events, repos.bots),
+      now,
+      locks: createBotLocks(),
+      liveRuns: createLiveRuns(),
+    },
   };
 }
 
@@ -118,7 +125,38 @@ describe("sendMessage", () => {
     expect((await ghost.deps.repos.runs.findById("ghost-run"))?.status).toBe("queued");
   });
 
-  it("reconcileStaleRuns cancels stranded runs and prunes their progress", async () => {
+  it("refuses to heal a nonce replay beside another active run", async () => {
+    const { repos, deps } = await setup();
+    await repos.messages.append("bot-1", (seq) => ({
+      id: "m1",
+      botId: "bot-1",
+      seq,
+      role: "user",
+      blocks: [{ kind: "text", text: "hello" }],
+      runId: "ghost-run",
+      clientNonce: "n1",
+      createdAt: now(),
+    }));
+    const busy = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "later",
+      clientNonce: "n2",
+    });
+    // The ghost's retry must not queue a second run behind the live one.
+    await expect(
+      sendMessage(deps, { userId: "user-1", botId: "bot-1", text: "hello", clientNonce: "n1" }),
+    ).rejects.toBeInstanceOf(RunActiveError);
+    expect(await repos.runs.findById("ghost-run")).toBeNull();
+    const run = (await repos.runs.findById(busy.runId))!;
+    run.status = "done";
+    await repos.runs.update(run);
+    await expect(
+      sendMessage(deps, { userId: "user-1", botId: "bot-1", text: "hello", clientNonce: "n1" }),
+    ).resolves.toEqual({ runId: "ghost-run", replayed: false });
+  });
+
+  it("reconcileStaleRuns cancels stranded runs, settling the reply they left", async () => {
     const { deps, repos } = await setup();
     const { runId } = await sendMessage(deps, {
       userId: "user-1",
@@ -131,19 +169,50 @@ describe("sendMessage", () => {
       run.status = "running";
       await repos.runs.update(run);
     }
+    // What a crashed executor leaves behind: a reply at its last boundary and a cursor ghost.
+    const reply = await repos.messages.append("bot-1", (seq) => ({
+      id: "reply-1",
+      botId: "bot-1",
+      seq,
+      role: "bot",
+      blocks: [
+        { kind: "text", id: "t1", text: "On it.", status: "done" },
+        { kind: "tool", id: "x1", name: "shell", callId: "c1", status: "running" },
+      ],
+      runId,
+      createdAt: now(),
+    }));
     await deps.events.append("bot-1", (seq) => ({
-      type: "progress",
+      type: "computer.action",
       seq,
       runId,
-      delta: "half a reply",
+      surface: "own",
+      kind: "move",
+      x: 1,
+      y: 2,
     }));
 
     await reconcileStaleRuns(deps);
 
     expect((await repos.runs.findById(runId))?.status).toBe("cancelled");
     const events = await repos.events.listSince("bot-1", 0);
-    expect(events.some((event) => event.type === "progress")).toBe(false);
-    expect(events.at(-1)?.type).toBe("run.cancelled");
+    expect(events.some((event) => event.type === "computer.action")).toBe(false);
+    expect(events.slice(-2)).toMatchObject([
+      {
+        type: "message.updated",
+        message: {
+          id: reply.id,
+          blocks: [
+            { kind: "text", text: "On it." },
+            { kind: "tool", callId: "c1", status: "stopped" },
+          ],
+        },
+      },
+      { type: "run.cancelled", runId },
+    ]);
+    expect((await repos.messages.listByBot("bot-1")).at(-1)?.blocks[1]).toMatchObject({
+      status: "stopped",
+    });
     // Fresh sends work again.
     await expect(
       sendMessage(deps, { userId: "user-1", botId: "bot-1", text: "again", clientNonce: "n2" }),
@@ -213,9 +282,10 @@ describe("plan gate", () => {
       repos,
       deps: {
         repos,
-        events: createBotEvents(repos.events),
+        events: createBotEvents(repos.events, repos.bots),
         now: () => current,
         locks: createBotLocks(),
+        liveRuns: createLiveRuns(),
       },
       at: (date: Date) => {
         current = date;
@@ -365,24 +435,46 @@ describe("plan gate", () => {
   });
 });
 
-describe("followBotEvents", () => {
-  it("replays from the cursor, tails live events, and heartbeats on silence", async () => {
-    const { deps } = await setup();
-    await sendMessage(deps, { userId: "user-1", botId: "bot-1", text: "a", clientNonce: "n1" });
-    const controller = new AbortController();
-    const received: string[] = [];
-    const follow = (async () => {
-      for await (const event of followBotEvents(deps.events, "bot-1", 0, controller.signal, 20)) {
-        received.push(`${event.type}:${event.seq}`);
-        if (received.length >= 3) controller.abort();
-      }
-    })();
-    // One live event plus silence long enough for a heartbeat.
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    await deps.events.append("bot-1", (seq) => ({ type: "run.started", seq, runId: "r1" }));
-    await follow;
-    expect(received[0]).toBe("message.created:1");
-    expect(received).toContain("heartbeat:0");
-    expect(received).toContain("run.started:2");
+describe("getChat", () => {
+  it("reads the cursor as the latest seq, run or no run, and hands out the reply in flight", async () => {
+    const { deps, repos } = await setup();
+    expect(await getChat(deps, { userId: "user-1", botId: "bot-1" })).toEqual({
+      messages: [],
+      cursor: 0,
+      run: null,
+      live: null,
+    });
+    const { runId } = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "go",
+      clientNonce: "n1",
+    });
+    const run = (await repos.runs.findById(runId))!;
+    run.status = "running";
+    await repos.runs.update(run);
+    await deps.events.append("bot-1", (seq) => ({ type: "run.started", seq, runId }));
+    const live = {
+      runId,
+      message: {
+        id: "reply-1",
+        seq: 2,
+        role: "bot" as const,
+        blocks: [{ kind: "text" as const, id: "t1", text: "So far", status: "streaming" as const }],
+        runId,
+        createdAt: now().toISOString(),
+      },
+    };
+    deps.liveRuns.set("bot-1", live);
+
+    const snapshot = await getChat(deps, { userId: "user-1", botId: "bot-1" });
+    expect(snapshot.cursor).toBe(await deps.events.latestSeq("bot-1"));
+    expect(snapshot.cursor).toBe(2);
+    expect(snapshot.run).toMatchObject({ id: runId, status: "running" });
+    expect(snapshot.live).toEqual(live);
+    // A copy: the executor's own object keeps growing without reaching the caller.
+    expect(snapshot.live).not.toBe(live);
+    deps.liveRuns.delete("bot-1");
+    expect((await getChat(deps, { userId: "user-1", botId: "bot-1" })).live).toBeNull();
   });
 });

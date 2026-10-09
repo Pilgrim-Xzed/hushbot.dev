@@ -445,7 +445,7 @@ focused on the current account, workspace, plan or bot choice.
   `See plans`. That line outranks `No model connected` and a failed send's line. A send the
   server refuses for the plan (402) restores the draft, locks the composer, and re-reads
   the account.
-- Drafts stay separate for each bot in React memory, survive bot switches and a trip to
+- Drafts stay separate for each bot in memory, survive bot switches and a trip to
   `New bot` or the plans page and back, and clear when Home unmounts, including sign-out or reload. Unsent
   drafts are never persisted or transmitted. Clear the submitted draft when sending starts
   so the owner can write the next one. On failure, restore the submitted text only if the
@@ -686,7 +686,7 @@ focused on the current account, workspace, plan or bot choice.
   `Add subpage`: `This workspace has 20 spaces.`, `This space is full.`, `Pages nest 4 deep.`
   Any other failed action shows `Something went wrong.` in the same place. The server
   enforces every limit; the UI follows it.
-- Preview is a hand-written renderer of a safe subset, straight to React elements:
+- Preview is a hand-written renderer of a safe subset, straight to DOM elements:
   headings `#` to `###` (one level below the app's own headings), paragraphs, `-` / `*` /
   `1.` lists with one nested level, task items `- [ ]` / `- [x]` as disabled checkboxes,
   `>` quotes, fenced code, inline code, bold, italic, links, and `---` rules. Links, in

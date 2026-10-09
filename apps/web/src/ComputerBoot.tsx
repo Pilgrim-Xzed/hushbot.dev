@@ -1,5 +1,5 @@
 import type { BootProgress } from "@hush/contracts";
-import { useEffect, useId, useState } from "react";
+import { createEffect, createSignal, createUniqueId, Index, on, onCleanup, Show } from "solid-js";
 import type { BootStepState } from "./lib/boot-progress";
 import {
   activeStepIndex,
@@ -19,82 +19,95 @@ const STEP_MARKS: Record<BootStepState, string> = { done: "✓", active: "•", 
  * since the boot began, then the provider's steps checked off in order. A
  * provider that reports no steps gets a moving bar and the state word alone.
  */
-export function ComputerBoot({ progress }: { progress: BootProgress | null }) {
-  const labelId = useId();
-  if (progress) return <ComputerBootSteps progress={progress} />;
+export function ComputerBoot(props: { progress: BootProgress | null }) {
+  const labelId = createUniqueId();
   return (
-    <div className="computer-boot">
-      <div
-        className="computer-boot-track"
-        role="progressbar"
-        aria-labelledby={labelId}
-        data-indeterminate="true"
-      >
-        <span className="computer-boot-fill" />
-      </div>
-      <p className="computer-boot-status">
-        <span id={labelId}>{COMPUTER_STATE_LABELS.starting}</span>
-      </p>
-    </div>
+    <Show
+      when={props.progress}
+      fallback={
+        <div class="computer-boot">
+          <div
+            class="computer-boot-track"
+            role="progressbar"
+            aria-labelledby={labelId}
+            data-indeterminate="true"
+          >
+            <span class="computer-boot-fill" />
+          </div>
+          <p class="computer-boot-status">
+            <span id={labelId}>{COMPUTER_STATE_LABELS.starting}</span>
+          </p>
+        </div>
+      }
+    >
+      {(progress) => <ComputerBootSteps progress={progress()} />}
+    </Show>
   );
 }
 
-function ComputerBootSteps({ progress }: { progress: BootProgress }) {
-  const labelId = useId();
-  const [now, setNow] = useState(() => Date.now());
-  const [held, setHeld] = useState(() => holdFraction(null, progress, now));
+function ComputerBootSteps(props: { progress: BootProgress }) {
+  const labelId = createUniqueId();
+  const [now, setNow] = createSignal(Date.now());
+  const [held, setHeld] = createSignal(holdFraction(null, props.progress, now()));
 
   // One clock drives both the timer and the bar's easing inside a step.
-  useEffect(() => {
-    const tick = () => {
-      const at = Date.now();
-      setNow(at);
-      setHeld((previous) => holdFraction(previous, progress, at));
-    };
-    tick();
-    const timer = window.setInterval(tick, TICK_MS);
-    return () => window.clearInterval(timer);
-  }, [progress]);
+  createEffect(
+    on(
+      () => props.progress,
+      (progress) => {
+        const tick = () => {
+          const at = Date.now();
+          setNow(at);
+          setHeld((previous) => holdFraction(previous, progress, at));
+        };
+        tick();
+        const timer = window.setInterval(tick, TICK_MS);
+        onCleanup(() => window.clearInterval(timer));
+      },
+    ),
+  );
 
-  const states = bootStepStates(progress);
-  const active = progress.steps[activeStepIndex(progress)];
-  const percent = held * 100;
+  const states = () => bootStepStates(props.progress);
+  const activeLabel = () => {
+    const active = props.progress.steps[activeStepIndex(props.progress)];
+    return active ? BOOT_STEP_LABELS[active.id] : COMPUTER_STATE_LABELS.starting;
+  };
+  const percent = () => held() * 100;
   return (
-    <div className="computer-boot">
+    <div class="computer-boot">
       <div
-        className="computer-boot-track"
+        class="computer-boot-track"
         role="progressbar"
         aria-labelledby={labelId}
         aria-valuemin={0}
         aria-valuemax={100}
-        aria-valuenow={Math.round(percent)}
+        aria-valuenow={Math.round(percent())}
       >
-        <span className="computer-boot-fill" style={{ inlineSize: `${percent}%` }} />
+        <span class="computer-boot-fill" style={{ "inline-size": `${percent()}%` }} />
       </div>
-      <p className="computer-boot-status">
-        <span id={labelId}>
-          {active ? BOOT_STEP_LABELS[active.id] : COMPUTER_STATE_LABELS.starting}
-        </span>
-        <span className="computer-boot-elapsed">
-          {formatElapsed(elapsedSince(progress.startedAt, now))}
+      <p class="computer-boot-status">
+        <span id={labelId}>{activeLabel()}</span>
+        <span class="computer-boot-elapsed">
+          {formatElapsed(elapsedSince(props.progress.startedAt, now()))}
         </span>
       </p>
-      <ol className="computer-boot-steps">
-        {progress.steps.map((step, index) => {
-          const state = states[index] ?? "pending";
-          return (
-            <li
-              key={step.id}
-              data-state={state}
-              aria-current={state === "active" ? "step" : undefined}
-            >
-              <span className="computer-boot-mark" aria-hidden="true">
-                {STEP_MARKS[state]}
-              </span>
-              {BOOT_STEP_LABELS[step.id]}
-            </li>
-          );
-        })}
+      <ol class="computer-boot-steps">
+        {/* Position-keyed: each progress report is a fresh object graph with the
+            same positional step ids, so the rows update in place as React's
+            key={step.id} did. */}
+        <Index each={props.progress.steps}>
+          {(step, index) => {
+            const state = () => states()[index] ?? "pending";
+            return (
+              <li data-state={state()} aria-current={state() === "active" ? "step" : undefined}>
+                <span class="computer-boot-mark" aria-hidden="true">
+                  {STEP_MARKS[state()]}
+                </span>
+                {BOOT_STEP_LABELS[step().id]}
+              </li>
+            );
+          }}
+        </Index>
       </ol>
     </div>
   );

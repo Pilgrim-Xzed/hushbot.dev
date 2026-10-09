@@ -1,6 +1,7 @@
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "@hush/core";
 import { computerToolDefs, spaceToolDefs } from "@hush/core";
 import type { ModelMessage, streamText } from "ai";
+import { APICallError } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { createGatewayRuntime } from "./gateway-runtime.js";
@@ -60,6 +61,15 @@ function assertToolPairing(events: AgentRuntimeEvent[]): void {
   expect(pending).toEqual([]);
 }
 
+/** A step ends right before every tool call and before the run is done. */
+function assertStepsFinished(events: AgentRuntimeEvent[]): void {
+  for (const [index, event] of events.entries()) {
+    if (event.type === "tool.called" || event.type === "done") {
+      expect(events[index - 1]?.type).toBe("step.finished");
+    }
+  }
+}
+
 describe("scripted runtime", () => {
   it("never claims confidential inference", () => {
     expect(createScriptedRuntime().inference).toBe("standard");
@@ -81,15 +91,19 @@ describe("scripted runtime", () => {
     expect(firstText).toBeGreaterThanOrEqual(0);
     expect(firstText).toBeLessThan(doneIndex);
     assertToolPairing(events);
+    assertStepsFinished(events);
     expect(calls.map((call) => call.name)).toEqual(["shell", "computer_observe"]);
     expect(calls[0]?.input).toEqual({ command: "echo hush" });
+    // Everything the closing text says was streamed first.
+    const streamed = events.flatMap((event) => (event.type === "text" ? [event.delta] : []));
+    if (done?.type === "done") expect(streamed.at(-1)).toBe(done.text);
   });
 
-  it("streams two text deltas then done when no tools are available", async () => {
+  it("streams two text deltas, ends the step, then is done when no tools are available", async () => {
     const { request, calls } = makeRequest({ tools: [] });
     const events = await collect(createScriptedRuntime(), request);
 
-    expect(events.map((event) => event.type)).toEqual(["text", "text", "done"]);
+    expect(events.map((event) => event.type)).toEqual(["text", "text", "step.finished", "done"]);
     expect(calls).toEqual([]);
   });
 
@@ -99,9 +113,11 @@ describe("scripted runtime", () => {
 
     expect(events.map((event) => event.type)).toEqual([
       "text",
+      "step.finished",
       "tool.called",
       "tool.completed",
       "text",
+      "step.finished",
       "done",
     ]);
     assertToolPairing(events);
@@ -146,8 +162,10 @@ describe("scripted runtime", () => {
 
     expect(events.map((event) => event.type)).toEqual([
       "text",
+      "step.finished",
       "tool.called",
       "tool.completed",
+      "step.finished",
       "done",
     ]);
   });
@@ -199,6 +217,7 @@ interface CapturedArgs {
   tools?: Record<string, FakeTool>;
   abortSignal?: AbortSignal;
   stopWhen?: unknown;
+  maxRetries?: number;
 }
 
 function fakeStreamText(parts: (args: CapturedArgs) => AsyncGenerator<StreamPart>): {
@@ -267,6 +286,7 @@ describe("gateway runtime", () => {
       const events = await collect(runtime, makeRequest().request);
       expect(events).toEqual([
         { type: "text", delta: "Ready." },
+        { type: "step.finished" },
         { type: "done", text: "Ready." },
       ]);
       expect(model.doStreamCalls).toHaveLength(1);
@@ -314,7 +334,7 @@ describe("gateway runtime", () => {
     }
   });
 
-  it("keeps streamed step narration separated without exposing raw reasoning or tool contents", async () => {
+  it("ends each step without exposing raw reasoning or tool contents", async () => {
     const { impl } = fakeStreamText(async function* () {
       yield { type: "reasoning-delta", id: "r1", text: "private-reasoning-fixture" };
       yield { type: "text-delta", id: "t1", text: "Opening the computer." };
@@ -345,9 +365,23 @@ describe("gateway runtime", () => {
       yield { type: "finish", finishReason: "stop" };
     });
     const events = await collect(gatewayRuntime(impl), makeRequest().request);
-    const text = events.flatMap((event) => (event.type === "text" ? [event.delta] : [])).join("");
-    expect(text).toBe("Opening the computer.\n\nHere is the screenshot.");
-    expect(events.at(-1)).toEqual({ type: "done", text });
+    // No separators are invented: the executor closes a block at each finished step.
+    expect(events.map((event) => (event.type === "text" ? event.delta : event.type))).toEqual([
+      "Opening the computer.",
+      "tool.called",
+      "tool.called",
+      "tool.completed",
+      "tool.completed",
+      "step.finished",
+      "step.finished",
+      "Here is the screenshot.",
+      "step.finished",
+      "done",
+    ]);
+    expect(events.at(-1)).toEqual({
+      type: "done",
+      text: "Opening the computer.\n\nHere is the screenshot.",
+    });
     expect(events.filter((event) => event.type === "tool.completed")).toEqual([
       { type: "tool.completed", name: "shell", callId: "second", outcome: "error", durationMs: 0 },
       { type: "tool.completed", name: "shell", callId: "first", outcome: "ok", durationMs: 0 },
@@ -465,6 +499,53 @@ describe("gateway runtime", () => {
     ).toEqual({ type: "error-text", value: "boom" });
   });
 
+  it("reports a transient provider failure as retryable instead of throwing", async () => {
+    const failures = [
+      new APICallError({
+        message: "rate limited",
+        url: "u",
+        requestBodyValues: {},
+        statusCode: 429,
+      }),
+      new APICallError({
+        message: "bad gateway",
+        url: "u",
+        requestBodyValues: {},
+        statusCode: 502,
+      }),
+      new APICallError({
+        message: "fetch failed",
+        url: "u",
+        requestBodyValues: {},
+        isRetryable: true,
+      }),
+    ];
+    for (const failure of failures) {
+      const { impl } = fakeStreamText(async function* () {
+        yield { type: "error", error: failure };
+        yield { type: "text-delta", id: "t1", text: "never" };
+      });
+      expect(await collect(gatewayRuntime(impl), makeRequest().request)).toEqual([
+        { type: "error", message: failure.message, retryable: true },
+      ]);
+    }
+    const { impl } = fakeStreamText(async function* () {
+      yield {
+        type: "error",
+        error: new APICallError({
+          message: "bad request",
+          url: "u",
+          requestBodyValues: { prompt: "private-prompt-fixture" },
+          statusCode: 400,
+          isRetryable: false,
+        }),
+      };
+    });
+    await expect(collect(gatewayRuntime(impl), makeRequest().request)).rejects.toThrow(
+      "bad request",
+    );
+  });
+
   it("passes the api key, model id, prompt and abort signal through", async () => {
     const { impl, captured } = fakeStreamText(async function* () {
       yield { type: "finish", finishReason: "stop" };
@@ -478,6 +559,8 @@ describe("gateway runtime", () => {
     expect(headers?.authorization).toBe("Bearer test-api-key");
     expect(args?.abortSignal).toBe(request.signal);
     expect(args?.system).toBe(request.system);
+    // The executor owns retries: the SDK never calls the provider twice on its own.
+    expect(args?.maxRetries).toBe(0);
     expect(typeof args?.stopWhen).toBe("function");
     expect(args?.messages).toEqual([
       { role: "user", content: "earlier question" },

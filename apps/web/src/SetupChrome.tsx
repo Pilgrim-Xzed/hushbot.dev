@@ -1,3 +1,4 @@
+import { mergeProps, Show } from "solid-js";
 import { Brand } from "./Brand";
 import { ThemeToggle } from "./ThemeToggle";
 
@@ -11,19 +12,25 @@ type SetupChromeProps = {
 };
 
 /** Minimal shared chrome leaves each setup screen focused on its current choice. */
-export function SetupChrome({ onBack, backLabel = "Back", busy = false }: SetupChromeProps) {
+export function SetupChrome(rawProps: SetupChromeProps) {
+  const props = mergeProps({ backLabel: "Back", busy: false }, rawProps);
   return (
-    <header className="setup-chrome">
+    <header class="setup-chrome">
       <Brand />
-      <div className="setup-chrome-tools">
-        {onBack ? (
-          <button type="button" className="setup-back" onClick={onBack} disabled={busy}>
+      <div class="setup-chrome-tools">
+        <Show when={props.onBack}>
+          <button
+            type="button"
+            class="setup-back"
+            onClick={() => props.onBack?.()}
+            disabled={props.busy}
+          >
             <svg viewBox="0 0 20 20" aria-hidden="true">
               <path d="M15 10H5m4-4-4 4 4 4" />
             </svg>
-            {backLabel}
+            {props.backLabel}
           </button>
-        ) : null}
+        </Show>
         <ThemeToggle />
       </div>
     </header>

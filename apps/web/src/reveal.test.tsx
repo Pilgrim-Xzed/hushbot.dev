@@ -1,14 +1,13 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Reveal } from "./screens/Reveal";
+import { flush, renderWithProps } from "./test-solid";
 
 const FAKE_ACCOUNT_NUMBER = "0123-4567-89AB-CDEF-GHJK-MNPQ";
 const FAKE_BLOB_URL = "blob:hush-test";
 const writeText = vi.fn<(text: string) => Promise<void>>();
 const createObjectURL = vi.fn<(file: Blob) => string>();
 const revokeObjectURL = vi.fn<(url: string) => void>();
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -23,7 +22,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -36,7 +34,10 @@ test("generation keeps the readonly field empty and blocks actions until the rev
     vi.fn(() => ({ matches: false })),
   );
   const onContinue = vi.fn(async () => {});
-  const { rerender } = render(<Reveal onContinue={onContinue} />);
+  const view = renderWithProps(Reveal, {
+    accountNumber: undefined as string | undefined,
+    onContinue,
+  });
   const input = screen.getByLabelText<HTMLInputElement>("Account number");
 
   expect(input.readOnly).toBe(true);
@@ -51,16 +52,14 @@ test("generation keeps the readonly field empty and blocks actions until the rev
   expect(createObjectURL).not.toHaveBeenCalled();
   expect(onContinue).not.toHaveBeenCalled();
 
-  rerender(<Reveal accountNumber={FAKE_ACCOUNT_NUMBER} onContinue={onContinue} />);
+  view.setProps({ accountNumber: FAKE_ACCOUNT_NUMBER });
 
   expect(input.value).toBe("");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Copy" }).disabled).toBe(true);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Download" }).disabled).toBe(true);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue" }).disabled).toBe(true);
 
-  act(() => {
-    vi.runAllTimers();
-  });
+  vi.runAllTimers();
 
   expect(input.value).toBe(FAKE_ACCOUNT_NUMBER);
   expect(screen.getByText("Ready")).toBeTruthy();
@@ -74,7 +73,7 @@ test("generation keeps the readonly field empty and blocks actions until the rev
 });
 
 test("reduced motion reveals immediately and Copy exports exactly the account number", async () => {
-  render(<Reveal accountNumber={FAKE_ACCOUNT_NUMBER} onContinue={async () => {}} />);
+  render(() => <Reveal accountNumber={FAKE_ACCOUNT_NUMBER} onContinue={async () => {}} />);
   const input = screen.getByLabelText<HTMLInputElement>("Account number");
 
   expect(input.value).toBe(FAKE_ACCOUNT_NUMBER);
@@ -91,7 +90,7 @@ test("reduced motion reveals immediately and Copy exports exactly the account nu
 
 test("a clipboard failure leaves the full number selected and reports the failure", async () => {
   writeText.mockRejectedValueOnce(new Error("Clipboard unavailable in test"));
-  render(<Reveal accountNumber={FAKE_ACCOUNT_NUMBER} onContinue={async () => {}} />);
+  render(() => <Reveal accountNumber={FAKE_ACCOUNT_NUMBER} onContinue={async () => {}} />);
 
   fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 
@@ -113,7 +112,7 @@ test("Download exports the exact key with a fixed filename and releases its temp
   ) {
     download = { href: this.href, filename: this.download, connected: this.isConnected };
   });
-  render(<Reveal accountNumber={FAKE_ACCOUNT_NUMBER} onContinue={async () => {}} />);
+  render(() => <Reveal accountNumber={FAKE_ACCOUNT_NUMBER} onContinue={async () => {}} />);
   expect(createObjectURL).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole("button", { name: "Download" }));
@@ -141,7 +140,7 @@ test("a failed download still releases the URL and preserves the number", async 
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {
     throw new Error("Download unavailable in test");
   });
-  render(<Reveal accountNumber={FAKE_ACCOUNT_NUMBER} onContinue={async () => {}} />);
+  render(() => <Reveal accountNumber={FAKE_ACCOUNT_NUMBER} onContinue={async () => {}} />);
 
   fireEvent.click(screen.getByRole("button", { name: "Download" }));
 
@@ -156,7 +155,7 @@ test("a failed download still releases the URL and preserves the number", async 
 test("failed generation offers retry without exposing save or continue actions", async () => {
   const onRetry = vi.fn(async () => {});
   const onContinue = vi.fn(async () => {});
-  render(<Reveal failed onRetry={onRetry} onContinue={onContinue} />);
+  render(() => <Reveal failed onRetry={onRetry} onContinue={onContinue} />);
 
   expect(screen.getByRole("alert").textContent).toBe("Couldn’t generate a number. Try again.");
   expect(screen.getByLabelText<HTMLInputElement>("Account number").value).toBe("");
@@ -164,9 +163,8 @@ test("failed generation offers retry without exposing save or continue actions",
     expect(screen.queryByRole("button", { name })).toBeNull();
   }
 
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await flush();
 
   expect(onRetry).toHaveBeenCalledOnce();
   expect(onContinue).not.toHaveBeenCalled();
@@ -176,7 +174,7 @@ test("failed generation offers retry without exposing save or continue actions",
 
 test("Continue prevents duplicate login attempts and preserves the key if authentication fails", async () => {
   const onContinue = vi.fn().mockRejectedValue(new Error("Offline test failure"));
-  render(<Reveal accountNumber={FAKE_ACCOUNT_NUMBER} onContinue={onContinue} />);
+  render(() => <Reveal accountNumber={FAKE_ACCOUNT_NUMBER} onContinue={onContinue} />);
   const proceed = screen.getByRole<HTMLButtonElement>("button", { name: "Continue" });
 
   fireEvent.click(proceed);

@@ -1,7 +1,7 @@
 import type { Bot, ChatPreview, Message, SystemStatus } from "@hush/contracts";
 import { BOT_CONTROL, MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { PET_POLL_ACTIVE_MS, PET_POLL_MS } from "./lib/pet";
 import { HAPPY_BOOP_MS, HAPPY_REPLY_MS, OOPS_MS, SLEEPY_AFTER_MS } from "./lib/pet-expression";
@@ -13,8 +13,6 @@ const chat = vi.hoisted(() => ({ previews: vi.fn(), send: vi.fn() }));
 const system = vi.hoisted(() => ({ status: vi.fn() }));
 const auth = vi.hoisted(() => ({ me: vi.fn() }));
 vi.mock("./lib/rpc", () => ({ rpc: { bots, chat, system, auth } }));
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const NO_COMPUTERS: SystemStatus["computers"] = {
   confidential: "none",
@@ -81,7 +79,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
   delete window.hushPet;
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -91,16 +88,13 @@ afterEach(() => {
 /** Settle chained answers (previews → bots, status) without moving the clock. */
 async function flush(rounds = 6) {
   for (let round = 0; round < rounds; round += 1) {
-    await act(async () => {
-      await Promise.resolve();
-    });
+    // Each round lets one answer land and the call it chains settle.
+    for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
   }
 }
 
 async function advance(ms: number) {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
-  });
+  await vi.advanceTimersByTimeAsync(ms);
   await flush();
 }
 
@@ -122,7 +116,7 @@ function bridge() {
 test("signed out is the mascot alone, and the pill appears once a sign-in lands", async () => {
   vi.useFakeTimers();
   chat.previews.mockRejectedValueOnce(new ORPCError("UNAUTHORIZED"));
-  const { container } = render(<Pet />);
+  const { container } = render(() => <Pet />);
   await flush();
 
   expect(mascot(container)).toBe("/assets/hush.png");
@@ -141,7 +135,7 @@ test("signed out is the mascot alone, and the pill appears once a sign-in lands"
 
   // A draft never outlives the session.
   fireEvent.click(screen.getByRole("button", { name: `Message ${FIELD.name}` }));
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${FIELD.name}` }), {
+  fireEvent.input(screen.getByRole("textbox", { name: `Message ${FIELD.name}` }), {
     target: { value: "Half-written" },
   });
   chat.previews.mockRejectedValueOnce(new ORPCError("UNAUTHORIZED"));
@@ -162,22 +156,18 @@ test("a sign-in or sign-out in the main window is heard at once", async () => {
   FakeChannel.open = [];
   vi.stubGlobal("BroadcastChannel", FakeChannel);
   const main = new FakeChannel("hush-auth");
-  const { container } = render(<Pet />);
+  const { container } = render(() => <Pet />);
   await flush();
   expect(screen.getByRole("button", { name: `Message ${FIELD.name}` })).toBeTruthy();
 
   chat.previews.mockRejectedValueOnce(new ORPCError("UNAUTHORIZED"));
-  await act(async () => {
-    main.postMessage("changed");
-  });
+  main.postMessage("changed");
   await flush();
   expect(chat.previews).toHaveBeenCalledTimes(2);
   expect(mascot(container)).toBe("/assets/hush.png");
   expect(screen.queryAllByRole("button")).toHaveLength(0);
 
-  await act(async () => {
-    main.postMessage("changed");
-  });
+  main.postMessage("changed");
   await flush();
   expect(chat.previews).toHaveBeenCalledTimes(3);
   expect(screen.getByRole("button", { name: `Message ${FIELD.name}` })).toBeTruthy();
@@ -186,7 +176,7 @@ test("a sign-in or sign-out in the main window is heard at once", async () => {
 
 test("other failures keep the last state and polling carries on", async () => {
   vi.useFakeTimers();
-  render(<Pet />);
+  render(() => <Pet />);
   await flush();
   expect(screen.getByRole("button", { name: `Message ${FIELD.name}` })).toBeTruthy();
 
@@ -201,7 +191,7 @@ test("other failures keep the last state and polling carries on", async () => {
 
 test("the pill follows the most recent bot and polls sooner while a reply is on its way", async () => {
   vi.useFakeTimers();
-  render(<Pet />);
+  render(() => <Pet />);
   await flush();
   // Nobody has talked yet: the newest bot is the most recent.
   expect(screen.getByRole("button", { name: `Call ${FIELD.name}` })).toBeTruthy();
@@ -225,7 +215,7 @@ test("a bot the pet has not met reloads the bot list", async () => {
   vi.useFakeTimers();
   bots.list.mockResolvedValueOnce({ bots: [ARCHIVE] });
   chat.previews.mockResolvedValueOnce({ previews: [preview(ARCHIVE.id)] });
-  render(<Pet />);
+  render(() => <Pet />);
   await flush();
   expect(screen.getByRole("button", { name: `Call ${ARCHIVE.name}` })).toBeTruthy();
 
@@ -245,7 +235,7 @@ test("the pencil sends to the most recent bot, then folds away and refreshes", a
       preview(FIELD.id, { message: message(3, "2026-02-01T00:00:00.000Z") }),
     ],
   });
-  render(<Pet />);
+  render(() => <Pet />);
   const pencil = await screen.findByRole("button", { name: `Message ${FIELD.name}` });
   await flush();
   fireEvent.click(pencil);
@@ -258,12 +248,10 @@ test("the pencil sends to the most recent bot, then folds away and refreshes", a
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   expect(send.disabled).toBe(true);
 
-  fireEvent.change(input, { target: { value: "  Pick up the notes.  " } });
+  fireEvent.input(input, { target: { value: "  Pick up the notes.  " } });
   expect(send.disabled).toBe(false);
   const polls = chat.previews.mock.calls.length;
-  await act(async () => {
-    fireEvent.keyDown(input, { key: "Enter" });
-  });
+  fireEvent.keyDown(input, { key: "Enter" });
   await flush();
 
   expect(chat.send).toHaveBeenCalledExactlyOnceWith({
@@ -302,15 +290,13 @@ test("a send never hides replies that were already waiting, nor counts itself", 
     });
     return { runId: "run-sent" };
   });
-  render(<Pet />);
+  render(() => <Pet />);
   expect(await screen.findByRole("button", { name: "Notifications, 2" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: `Message ${FIELD.name}` }));
   await flush();
   const input = screen.getByRole("textbox", { name: `Message ${FIELD.name}` });
-  fireEvent.change(input, { target: { value: "Thanks." } });
-  await act(async () => {
-    fireEvent.keyDown(input, { key: "Enter" });
-  });
+  fireEvent.input(input, { target: { value: "Thanks." } });
+  fireEvent.keyDown(input, { key: "Enter" });
   await flush();
 
   expect(chat.send).toHaveBeenCalledOnce();
@@ -329,14 +315,14 @@ test("sending follows the composer's rules", async () => {
   chat.previews.mockResolvedValue({
     previews: [preview(ARCHIVE.id), preview(FIELD.id, { run: RUNNING })],
   });
-  const { unmount } = render(<Pet />);
+  const { unmount } = render(() => <Pet />);
   fireEvent.click(await screen.findByRole("button", { name: `Message ${FIELD.name}` }));
   await flush();
   const input = screen.getByRole("textbox", { name: `Message ${FIELD.name}` });
   const send = () => screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
 
   // No model and a reply under way: nothing sends, even on Enter.
-  fireEvent.change(input, { target: { value: "Next question" } });
+  fireEvent.input(input, { target: { value: "Next question" } });
   expect(send().disabled).toBe(true);
   fireEvent.keyDown(input, { key: "Enter" });
   unmount();
@@ -347,14 +333,14 @@ test("sending follows the composer's rules", async () => {
     model: "test/model",
     computers: NO_COMPUTERS,
   });
-  render(<Pet />);
+  render(() => <Pet />);
   fireEvent.click(await screen.findByRole("button", { name: `Message ${FIELD.name}` }));
   await flush();
   const next = screen.getByRole("textbox", { name: `Message ${FIELD.name}` });
-  fireEvent.change(next, { target: { value: "Next question" } });
+  fireEvent.input(next, { target: { value: "Next question" } });
   // Still running: the bot answers one message at a time.
   expect(send().disabled).toBe(true);
-  fireEvent.change(next, { target: { value: "   " } });
+  fireEvent.input(next, { target: { value: "   " } });
   expect(send().disabled).toBe(true);
   // An IME composition's Enter picks a candidate; it never sends.
   fireEvent.keyDown(next, { key: "Enter", keyCode: 229 });
@@ -368,39 +354,37 @@ test("no connected model means no send, even with nothing running", async () => 
     model: null,
     computers: NO_COMPUTERS,
   });
-  render(<Pet />);
+  render(() => <Pet />);
   fireEvent.click(await screen.findByRole("button", { name: `Message ${FIELD.name}` }));
   await flush();
   const input = screen.getByRole("textbox", { name: `Message ${FIELD.name}` });
-  fireEvent.change(input, { target: { value: "Next question" } });
+  fireEvent.input(input, { target: { value: "Next question" } });
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
     true,
   );
-  await act(async () => {
-    fireEvent.keyDown(input, { key: "Enter" });
-  });
+  fireEvent.keyDown(input, { key: "Enter" });
   await flush();
   expect(chat.send).not.toHaveBeenCalled();
 });
 
 test("an oversized or blank draft never sends", async () => {
-  render(<Pet />);
+  render(() => <Pet />);
   fireEvent.click(await screen.findByRole("button", { name: `Message ${FIELD.name}` }));
   await flush();
   const input = screen.getByRole<HTMLInputElement>("textbox", { name: `Message ${FIELD.name}` });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   expect(input.maxLength).toBe(MESSAGE_TEXT_MAX_LENGTH);
-  fireEvent.change(input, { target: { value: "a".repeat(MESSAGE_TEXT_MAX_LENGTH + 1) } });
+  fireEvent.input(input, { target: { value: "a".repeat(MESSAGE_TEXT_MAX_LENGTH + 1) } });
   expect(send.disabled).toBe(true);
-  fireEvent.change(input, { target: { value: "a".repeat(MESSAGE_TEXT_MAX_LENGTH) } });
+  fireEvent.input(input, { target: { value: "a".repeat(MESSAGE_TEXT_MAX_LENGTH) } });
   expect(send.disabled).toBe(false);
 });
 
 test("Esc folds the input away and the pencil brings the draft back", async () => {
-  render(<Pet />);
+  render(() => <Pet />);
   fireEvent.click(await screen.findByRole("button", { name: `Message ${FIELD.name}` }));
   const input = screen.getByRole("textbox", { name: `Message ${FIELD.name}` });
-  fireEvent.change(input, { target: { value: "Keep this" } });
+  fireEvent.input(input, { target: { value: "Keep this" } });
   fireEvent.keyDown(input, { key: "Escape" });
 
   expect(screen.queryByRole("textbox")).toBeNull();
@@ -415,21 +399,17 @@ test("Esc folds the input away and the pencil brings the draft back", async () =
 
 test("a failed send keeps the draft, and retrying the same text reuses its key", async () => {
   chat.send.mockRejectedValueOnce(new ORPCError("CONFLICT"));
-  render(<Pet />);
+  render(() => <Pet />);
   fireEvent.click(await screen.findByRole("button", { name: `Message ${FIELD.name}` }));
   await flush();
   const input = screen.getByRole<HTMLInputElement>("textbox", { name: `Message ${FIELD.name}` });
-  fireEvent.change(input, { target: { value: "Try again" } });
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-  });
+  fireEvent.input(input, { target: { value: "Try again" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await flush();
 
   expect(input.value).toBe("Try again");
   expect(input.getAttribute("aria-invalid")).toBe("true");
-  await act(async () => {
-    fireEvent.keyDown(input, { key: "Enter" });
-  });
+  fireEvent.keyDown(input, { key: "Enter" });
   await flush();
 
   expect(chat.send).toHaveBeenCalledTimes(2);
@@ -439,7 +419,7 @@ test("a failed send keeps the draft, and retrying the same text reuses its key",
 });
 
 test("the waveform opens the Call dialog for the most recent bot; nothing else happens", async () => {
-  render(<Pet />);
+  render(() => <Pet />);
   fireEvent.click(await screen.findByRole("button", { name: `Call ${FIELD.name}` }));
   expect(bridge().open).toHaveBeenCalledExactlyOnceWith({ view: "call", botId: FIELD.id });
   expect(chat.send).not.toHaveBeenCalled();
@@ -453,7 +433,7 @@ test("the bell counts unread replies plus bots that need you, and leads to the r
       preview(FIELD.id, { message: message(2, "2026-01-05T00:00:00.000Z"), control: NEEDS_YOU }),
     ],
   });
-  const { container } = render(<Pet />);
+  const { container } = render(() => <Pet />);
   const bell = await screen.findByRole("button", { name: "Notifications, 4" });
   expect(container.querySelector(".pet-badge")?.textContent).toBe("4");
 
@@ -463,9 +443,7 @@ test("the bell counts unread replies plus bots that need you, and leads to the r
 
   // The main window read Archive: its storage write clears that part of the count.
   localStorage.setItem("hush-chat-seen", JSON.stringify({ [ARCHIVE.id]: 4, [FIELD.id]: 2 }));
-  await act(async () => {
-    window.dispatchEvent(new StorageEvent("storage", { key: "hush-chat-seen" }));
-  });
+  window.dispatchEvent(new StorageEvent("storage", { key: "hush-chat-seen" }));
   expect(screen.getByRole("button", { name: "Notifications, 1" })).toBeTruthy();
 });
 
@@ -478,7 +456,7 @@ test("the bell leads to the newest unread chat, or just the app", async () => {
       preview(FIELD.id, { message: message(2, "2026-02-02T00:00:00.000Z") }),
     ],
   });
-  const { container } = render(<Pet />);
+  const { container } = render(() => <Pet />);
   await flush();
   fireEvent.click(screen.getByRole("button", { name: "Notifications, 3" }));
   expect(bridge().open).toHaveBeenLastCalledWith({ view: "chat", botId: ARCHIVE.id });
@@ -503,7 +481,7 @@ test("the mascot plays the working loop only while a reply runs, and stays still
   chat.previews.mockResolvedValue({
     previews: [preview(ARCHIVE.id), preview(FIELD.id, { run: RUNNING })],
   });
-  const first = render(<Pet />);
+  const first = render(() => <Pet />);
   await flush();
   expect(mascot(first.container)).toBe("/assets/hush-working.gif");
 
@@ -516,7 +494,7 @@ test("the mascot plays the working loop only while a reply runs, and stays still
   chat.previews.mockResolvedValue({
     previews: [preview(ARCHIVE.id), preview(FIELD.id, { run: RUNNING })],
   });
-  const second = render(<Pet />);
+  const second = render(() => <Pet />);
   await flush();
   expect(mascot(second.container)).toBe("/assets/hush.png");
 });
@@ -533,7 +511,7 @@ test("the window is told the content's whole-pixel size, once per change", async
       disconnect() {}
     },
   );
-  const { container } = render(<Pet />);
+  const { container } = render(() => <Pet />);
   const root = container.firstElementChild as HTMLElement;
   let box = { width: 131.2, height: 100.01 };
   root.getBoundingClientRect = () => box as DOMRect;
@@ -551,7 +529,7 @@ test("the window is told the content's whole-pixel size, once per change", async
 test("in a plain browser the bell opens the app in a new tab", async () => {
   delete window.hushPet;
   const open = vi.spyOn(window, "open").mockReturnValue(null);
-  render(<Pet />);
+  render(() => <Pet />);
   fireEvent.click(await screen.findByRole("button", { name: `Call ${FIELD.name}` }));
   expect(open).toHaveBeenLastCalledWith(`/#view=call&bot=${FIELD.id}`, "_blank", "noopener");
   fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
@@ -564,7 +542,7 @@ test("a new bot reply cheers for a while; the first load and the owner's own mes
   chat.previews.mockResolvedValue({
     previews: [preview(FIELD.id, { message: message(3, "2026-02-01T00:00:00.000Z") })],
   });
-  const { container } = render(<Pet />);
+  const { container } = render(() => <Pet />);
   await flush();
   expect(face(container)).toBe("idle");
 
@@ -595,7 +573,7 @@ test("a bot that needs you raises the alert for as long as it waits", async () =
   chat.previews.mockResolvedValue({
     previews: [preview(ARCHIVE.id), preview(FIELD.id, { control: NEEDS_YOU })],
   });
-  const { container } = render(<Pet />);
+  const { container } = render(() => <Pet />);
   await flush();
   expect(face(container)).toBe("alert");
   await advance(PET_POLL_MS * 3);
@@ -615,21 +593,17 @@ test("a send shows on the mascot, and a failed one says oops before it listens a
         fail = reject;
       }),
   );
-  const { container } = render(<Pet />);
+  const { container } = render(() => <Pet />);
   await flush();
   fireEvent.click(screen.getByRole("button", { name: `Message ${FIELD.name}` }));
   expect(face(container)).toBe("listening");
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${FIELD.name}` }), {
+  fireEvent.input(screen.getByRole("textbox", { name: `Message ${FIELD.name}` }), {
     target: { value: "Hello" },
   });
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   expect(face(container)).toBe("sending");
 
-  await act(async () => {
-    fail(new Error("Offline test failure"));
-  });
+  fail(new Error("Offline test failure"));
   await flush();
   expect(face(container)).toBe("oops");
   await advance(OOPS_MS);
@@ -638,7 +612,7 @@ test("a send shows on the mascot, and a failed one says oops before it listens a
 
 test("a feed that keeps failing says oops once, and only signed in", async () => {
   vi.useFakeTimers();
-  const { container } = render(<Pet />);
+  const { container } = render(() => <Pet />);
   await flush();
   chat.previews.mockRejectedValue(new Error("Offline test failure"));
   await advance(PET_POLL_MS);
@@ -655,7 +629,7 @@ test("a feed that keeps failing says oops once, and only signed in", async () =>
 
 test("after ten quiet minutes it sleeps, and a pointer wakes it", async () => {
   vi.useFakeTimers();
-  const { container } = render(<Pet />);
+  const { container } = render(() => <Pet />);
   await flush();
   await advance(SLEEPY_AFTER_MS - 1);
   expect(face(container)).toBe("idle");
@@ -674,7 +648,7 @@ test("a running reply keeps it awake", async () => {
   chat.previews.mockResolvedValue({
     previews: [preview(ARCHIVE.id), preview(FIELD.id, { run: RUNNING })],
   });
-  const { container } = render(<Pet />);
+  const { container } = render(() => <Pet />);
   await flush();
   await advance(SLEEPY_AFTER_MS - PET_POLL_MS);
   chat.previews.mockResolvedValue({ previews: [preview(ARCHIVE.id), preview(FIELD.id)] });
@@ -694,7 +668,7 @@ test("dragging the mascot moves the window and dangles it; a press boops it", as
     resetPosition: vi.fn(),
   };
   window.hushPet = pet;
-  const { container } = render(<Pet />);
+  const { container } = render(() => <Pet />);
   await flush();
   const mascotStage = screen.getByRole("img", { name: "Hush" });
   mascotStage.setPointerCapture = vi.fn();
@@ -731,22 +705,20 @@ test("a send refused for the plan keeps its draft and stays locked while it is e
   chat.send.mockRejectedValueOnce(
     new ORPCError("SUBSCRIPTION_REQUIRED", { status: 402, data: { reason: "expired" } }),
   );
-  render(<Pet />);
+  render(() => <Pet />);
   await flush();
   fireEvent.click(screen.getByRole("button", { name: `Message ${FIELD.name}` }));
   await flush();
   const input = screen.getByRole<HTMLInputElement>("textbox", { name: `Message ${FIELD.name}` });
-  fireEvent.change(input, { target: { value: "Still here?" } });
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-  });
+  fireEvent.input(input, { target: { value: "Still here?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await flush();
 
   expect(screen.getByRole("alert").textContent).toBe("Subscribe to send messages.Open Hush");
   expect(input.value).toBe("Still here?");
 
   // Editing does not override a known refusal.
-  fireEvent.change(input, { target: { value: "Still here" } });
+  fireEvent.input(input, { target: { value: "Still here" } });
   expect(screen.getByRole("alert")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   expect(chat.send).toHaveBeenCalledOnce();
@@ -754,9 +726,7 @@ test("a send refused for the plan keeps its draft and stays locked while it is e
   await advance(PET_POLL_MS);
   expect(screen.queryByRole("alert")).toBeNull();
   chat.send.mockRejectedValueOnce(new ORPCError("CONFLICT"));
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await flush();
   expect(screen.queryByText("Subscribe to send messages.")).toBeNull();
   expect(input.getAttribute("aria-invalid")).toBe("true");
@@ -770,11 +740,11 @@ test.each(["missing", "expired"] as const)(
       subscription:
         status === "missing" ? null : { ...ENTITLED_ME.subscription, status: "expired" },
     });
-    render(<Pet />);
+    render(() => <Pet />);
     await flush();
     fireEvent.click(screen.getByRole("button", { name: `Message ${FIELD.name}` }));
     const input = screen.getByRole<HTMLInputElement>("textbox", { name: `Message ${FIELD.name}` });
-    fireEvent.change(input, { target: { value: "Save this draft." } });
+    fireEvent.input(input, { target: { value: "Save this draft." } });
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
       true,
     );
@@ -799,15 +769,16 @@ test("the pet waits for subscription confirmation and fails closed until a later
         reject = no;
       }),
   );
-  render(<Pet />);
+  render(() => <Pet />);
   await flush();
   fireEvent.click(screen.getByRole("button", { name: `Message ${FIELD.name}` }));
   const input = screen.getByRole<HTMLInputElement>("textbox", { name: `Message ${FIELD.name}` });
-  fireEvent.change(input, { target: { value: "Save this draft." } });
+  fireEvent.input(input, { target: { value: "Save this draft." } });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   expect(send.disabled).toBe(true);
   expect(screen.getByText("Checking your subscription…")).toBeTruthy();
-  await act(async () => reject(new Error("Offline account read")));
+  reject(new Error("Offline account read"));
+  await flush();
   expect(screen.getByText("Couldn’t check your subscription.")).toBeTruthy();
   expect(send.disabled).toBe(true);
   fireEvent.keyDown(input, { key: "Enter" });

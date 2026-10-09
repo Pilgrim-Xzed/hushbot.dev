@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { createSignal } from "solid-js";
 import type { UnlockOutcome } from "./Login";
 import { Login } from "./Login";
 
@@ -9,21 +9,21 @@ type ResumeProps = {
 };
 
 /** A new account left before confirming its number: entering it finishes the step. */
-export function Resume({ onUnlock, onStartOver }: ResumeProps) {
-  const [leaving, setLeaving] = useState(false);
+export function Resume(props: ResumeProps) {
+  const [leaving, setLeaving] = createSignal(false);
   return (
-    <div className="entrance-resume">
-      <Login onUnlock={onUnlock} resuming />
-      <div className="entrance-restart">
+    <div class="entrance-resume">
+      <Login onUnlock={props.onUnlock} resuming />
+      <div class="entrance-restart">
         <span>Lost your number?</span>
         <button
           type="button"
-          className="text-btn entrance-secondary"
-          disabled={leaving}
+          class="text-btn entrance-secondary"
+          disabled={leaving()}
           onClick={async () => {
             setLeaving(true);
             try {
-              await onStartOver();
+              await props.onStartOver();
             } finally {
               setLeaving(false);
             }

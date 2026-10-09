@@ -1,11 +1,11 @@
-import type { ReactNode } from "react";
-import { Fragment, useMemo } from "react";
+import type { Accessor, JSX } from "solid-js";
+import { createMemo, For, Index } from "solid-js";
 
 /*
  * A hand-written renderer for the small markdown subset a Space page supports:
  * headings (# to ###), paragraphs, - / * / 1. lists with one nested level, task
  * items, > quotes, ``` fenced code, `inline code`, **bold**, *italic*, links and
- * --- rules. It builds React elements only, so raw HTML in a page stays text. Links
+ * --- rules. It builds elements through JSX only, so raw HTML in a page stays text. Links
  * are kept only for http(s) and mailto and open outside the app; images render as
  * their alt text, so a page never makes the app fetch anything. Pages may be
  * bot-written: everything here treats their text as data.
@@ -377,49 +377,49 @@ function parseInline(text: string, depth = 0): Inline[] {
 }
 
 /** Text with its line breaks kept as <br>. */
-function lines(text: string, at: number): ReactNode {
+function lines(text: string): JSX.Element {
   if (!text.includes("\n")) return text;
-  const parts: ReactNode[] = [];
-  let offset = 0;
+  const parts: JSX.Element[] = [];
+  let first = true;
   for (const line of text.split("\n")) {
-    if (offset > 0) parts.push(<br key={`${at}:${offset}`} />);
+    if (!first) parts.push(<br />);
     parts.push(line);
-    offset += line.length + 1;
+    first = false;
   }
   return parts;
 }
 
-function renderNode(node: Inline): ReactNode {
-  if (node.kind === "text") return <Fragment key={node.at}>{lines(node.text, node.at)}</Fragment>;
-  if (node.kind === "code") return <code key={node.at}>{node.text}</code>;
+function renderNode(node: Inline): JSX.Element {
+  if (node.kind === "text") return lines(node.text);
+  if (node.kind === "code") return <code>{node.text}</code>;
   const children = renderInline(node.children);
-  if (node.kind === "strong") return <strong key={node.at}>{children}</strong>;
-  if (node.kind === "em") return <em key={node.at}>{children}</em>;
+  if (node.kind === "strong") return <strong>{children}</strong>;
+  if (node.kind === "em") return <em>{children}</em>;
   return node.href ? (
-    <a key={node.at} href={node.href} target="_blank" rel="noopener noreferrer">
+    <a href={node.href} target="_blank" rel="noopener noreferrer">
       {children}
     </a>
   ) : (
-    <Fragment key={node.at}>{children}</Fragment>
+    children
   );
 }
 
-function renderInline(nodes: readonly Inline[]): ReactNode[] {
+function renderInline(nodes: readonly Inline[]): JSX.Element[] {
   return nodes.map(renderNode);
 }
 
-function inline(text: string): ReactNode[] {
+function inline(text: string): JSX.Element[] {
   return renderInline(parseInline(text));
 }
 
-function renderList(list: List): ReactNode {
+function renderList(list: List): JSX.Element {
   const items = list.items.map((item) => (
-    <li key={item.at} className={item.task === null ? undefined : "markdown-task"}>
+    <li class={item.task === null ? undefined : "markdown-task"}>
       {item.task === null ? (
         inline(item.text)
       ) : (
         <label>
-          <input type="checkbox" checked={item.task} disabled readOnly />
+          <input type="checkbox" checked={item.task} disabled readonly />
           <span>{inline(item.text)}</span>
         </label>
       )}
@@ -427,50 +427,112 @@ function renderList(list: List): ReactNode {
     </li>
   ));
   return list.ordered ? (
-    <ol key={list.at} start={list.start === 1 ? undefined : list.start}>
-      {items}
-    </ol>
+    <ol start={list.start === 1 ? undefined : list.start}>{items}</ol>
   ) : (
-    <ul key={list.at}>{items}</ul>
+    <ul>{items}</ul>
   );
 }
 
-function renderBlock(block: Block): ReactNode {
+/** One block as DOM. Blocks are immutable, so this runs once per block. */
+function renderBlock(block: Block): JSX.Element {
   switch (block.kind) {
     // Page headings sit below the app's own: # is the page's top heading, an h2.
     case "heading":
       return block.level === 1 ? (
-        <h2 key={block.at}>{inline(block.text)}</h2>
+        <h2>{inline(block.text)}</h2>
       ) : block.level === 2 ? (
-        <h3 key={block.at}>{inline(block.text)}</h3>
+        <h3>{inline(block.text)}</h3>
       ) : (
-        <h4 key={block.at}>{inline(block.text)}</h4>
+        <h4>{inline(block.text)}</h4>
       );
     case "paragraph":
-      return <p key={block.at}>{inline(block.text)}</p>;
+      return <p>{inline(block.text)}</p>;
     case "list":
       return renderList(block.list);
     case "quote":
       return (
-        <blockquote key={block.at}>
+        <blockquote>
           {block.paragraphs.map((paragraph) => (
-            <p key={paragraph.at}>{inline(paragraph.text)}</p>
+            <p>{inline(paragraph.text)}</p>
           ))}
         </blockquote>
       );
     case "code":
       return (
-        <pre key={block.at}>
+        <pre>
           <code>{block.text}</code>
         </pre>
       );
     case "rule":
-      return <hr key={block.at} />;
+      return <hr />;
   }
 }
 
 /** A page's markdown, rendered from the safe subset above. */
-export function Markdown({ source }: { source: string }) {
-  const content = useMemo(() => parseBlocks(source).map(renderBlock), [source]);
-  return <div className="markdown">{content}</div>;
+export function Markdown(props: { source: string }) {
+  const blocks = createMemo(() => parseBlocks(props.source));
+  return (
+    <div class="markdown">
+      <For each={blocks()}>{(block) => renderBlock(block)}</For>
+    </div>
+  );
+}
+
+/**
+ * A growing source as the part that can no longer change and the part that
+ * still can. Blocks end at a blank line, except inside a fenced code block, so
+ * the cut is the last blank line outside a fence; each half parses on its own
+ * to the blocks it would have in the whole.
+ */
+export function splitStableMarkdown(source: string): { stable: string; tail: string } {
+  const lines = source.replace(/\r\n?/g, "\n").split("\n");
+  let fence = 0;
+  let cut = -1;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    if (fence > 0) {
+      if (closesFence(line, fence)) fence = 0;
+      continue;
+    }
+    const opened = fenceOf(line);
+    if (opened > 0) fence = opened;
+    else if (line.trim() === "") cut = index;
+  }
+  if (cut === -1) return { stable: "", tail: source };
+  return { stable: lines.slice(0, cut + 1).join("\n"), tail: lines.slice(cut + 1).join("\n") };
+}
+
+/** Equal blocks render the same DOM; where they sat in the source (`at`) is not part of it. */
+function sameBlock(previous: Block, next: Block): boolean {
+  return previous === next || blockKey(previous) === blockKey(next);
+}
+
+function blockKey(block: Block): string {
+  return JSON.stringify(block, (key, value) => (key === "at" ? undefined : value));
+}
+
+/** A block at a fixed position, re-created only when its content changes. */
+function StreamBlock(props: { block: Accessor<Block> }) {
+  const block = createMemo(() => props.block(), undefined, { equals: sameBlock });
+  return <>{renderBlock(block())}</>;
+}
+
+/**
+ * Markdown that is still arriving. While `live`, the leading blocks that can
+ * no longer change are parsed once, and only the tail after the last block
+ * boundary is parsed again as text grows; blocks are keyed by position and
+ * kept as long as their content is unchanged, so earlier paragraphs are never
+ * re-created. Once `live` ends everything is stable.
+ */
+export function MarkdownStream(props: { source: string; live: boolean }) {
+  const split = createMemo(() =>
+    props.live ? splitStableMarkdown(props.source) : { stable: props.source, tail: "" },
+  );
+  const stable = createMemo(() => parseBlocks(split().stable));
+  const blocks = createMemo(() => [...stable(), ...parseBlocks(split().tail)]);
+  return (
+    <div class="markdown">
+      <Index each={blocks()}>{(block) => <StreamBlock block={block} />}</Index>
+    </div>
+  );
 }

@@ -19,7 +19,8 @@ export interface ScriptedRuntimeOptions {
 
 /**
  * Deterministic, offline runtime for tests and first-run demos. Tool calls go
- * through `request.executeTool` exactly like a real runtime's would.
+ * through `request.executeTool` exactly like a real runtime's would, and a
+ * step ends before each tool call and at the end, like a model's would.
  */
 export function createScriptedRuntime(options: ScriptedRuntimeOptions = {}): AgentRuntime {
   const script = options.script;
@@ -50,6 +51,7 @@ async function* replay(
         yield* callTool(request, turn.name, turn.input ?? {});
         break;
       case "done":
+        yield { type: "step.finished" };
         yield { type: "done", text: turn.text };
         return;
     }
@@ -72,6 +74,7 @@ async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntim
       ? "No computer is attached, so I only looked through my spaces."
       : "No computer is attached, so there is nothing to run.";
     yield { type: "text", delta: note };
+    yield { type: "step.finished" };
     yield { type: "done", text: `Hello. ${note}` };
     return;
   }
@@ -86,10 +89,10 @@ async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntim
   yield* callTool(request, "computer_observe", {});
   if (request.signal.aborted) return;
   const exitCode = /exit code: (-?\d+)/.exec(joinText(shellResult.parts))?.[1] ?? "unknown";
-  yield {
-    type: "done",
-    text: `Ran a shell check (exit code ${exitCode}) and took a look at the screen.`,
-  };
+  const summary = `Ran a shell check (exit code ${exitCode}) and took a look at the screen.`;
+  yield { type: "text", delta: summary };
+  yield { type: "step.finished" };
+  yield { type: "done", text: summary };
 }
 
 async function* callTool(
@@ -97,6 +100,7 @@ async function* callTool(
   name: string,
   input: unknown,
 ): AsyncGenerator<AgentRuntimeEvent, AgentToolResult> {
+  yield { type: "step.finished" };
   yield { type: "tool.called", name };
   const startedAt = Date.now();
   const result = await request.executeTool(name, input);

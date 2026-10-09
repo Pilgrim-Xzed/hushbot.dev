@@ -1,6 +1,7 @@
 import type { ComputerState } from "@hush/contracts";
-import type { Ref } from "react";
+import { Match, mergeProps, Show, Switch } from "solid-js";
 import { computerStateLabel } from "./lib/computer-labels";
+import type { UpdateState } from "./lib/desktop";
 
 type WorkspaceBarProps = {
   botName: string | undefined;
@@ -8,7 +9,7 @@ type WorkspaceBarProps = {
   computerOpen: boolean;
   computerState?: ComputerState | null;
   computerExpanded?: boolean;
-  computerButtonRef?: Ref<HTMLButtonElement>;
+  computerButtonRef?: (element: HTMLButtonElement) => void;
   onToggleExpanded?: () => void;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
@@ -16,38 +17,29 @@ type WorkspaceBarProps = {
   onCloseComputer: () => void;
   onPreviousBot?: () => void;
   onNextBot?: () => void;
+  /** The desktop updater's state; null (or absent) outside the desktop app. */
+  update?: UpdateState | null;
+  /** Restart into the downloaded version. */
+  onInstallUpdate?: () => void;
 };
 
-export function WorkspaceBar({
-  botName,
-  contextLabel,
-  computerOpen,
-  computerState,
-  computerExpanded = false,
-  computerButtonRef,
-  onToggleExpanded,
-  sidebarCollapsed,
-  onToggleSidebar,
-  onShowComputer,
-  onCloseComputer,
-  onPreviousBot,
-  onNextBot,
-}: WorkspaceBarProps) {
+export function WorkspaceBar(rawProps: WorkspaceBarProps) {
+  const props = mergeProps({ computerExpanded: false }, rawProps);
   return (
     <header
-      className="workspace-bar"
-      data-sidebar-collapsed={sidebarCollapsed}
+      class="workspace-bar"
+      data-sidebar-collapsed={props.sidebarCollapsed}
       data-mac={navigator.platform.startsWith("Mac") || undefined}
     >
-      <nav className="workspace-bar-navigation" aria-label="Workspace navigation">
-        <div className="workspace-bar-history">
+      <nav class="workspace-bar-navigation" aria-label="Workspace navigation">
+        <div class="workspace-bar-history">
           <button
             type="button"
-            className="workspace-bar-icon"
+            class="workspace-bar-icon"
             aria-label="Previous bot"
             title="Previous bot"
-            disabled={!onPreviousBot}
-            onClick={onPreviousBot}
+            disabled={!props.onPreviousBot}
+            onClick={() => props.onPreviousBot?.()}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m12 19-7-7 7-7M5 12h14" />
@@ -55,11 +47,11 @@ export function WorkspaceBar({
           </button>
           <button
             type="button"
-            className="workspace-bar-icon"
+            class="workspace-bar-icon"
             aria-label="Next bot"
             title="Next bot"
-            disabled={!onNextBot}
-            onClick={onNextBot}
+            disabled={!props.onNextBot}
+            onClick={() => props.onNextBot?.()}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M5 12h14m-7-7 7 7-7 7" />
@@ -68,11 +60,11 @@ export function WorkspaceBar({
         </div>
         <button
           type="button"
-          className="workspace-bar-icon"
-          aria-label={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
-          title={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
-          aria-expanded={!sidebarCollapsed}
-          onClick={onToggleSidebar}
+          class="workspace-bar-icon"
+          aria-label={props.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+          title={props.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+          aria-expanded={!props.sidebarCollapsed}
+          onClick={() => props.onToggleSidebar()}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -80,47 +72,72 @@ export function WorkspaceBar({
           </svg>
         </button>
       </nav>
-      <span className="workspace-bar-divider" aria-hidden="true" />
-      <div className="workspace-bar-center">
+      <span class="workspace-bar-divider" aria-hidden="true" />
+      <div class="workspace-bar-center">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2Z" />
         </svg>
-        <span className="workspace-bar-context" title={contextLabel ?? botName ?? "Workspace"}>
-          {contextLabel ?? botName ?? "Workspace"}
+        <span
+          class="workspace-bar-context"
+          title={props.contextLabel ?? props.botName ?? "Workspace"}
+        >
+          {props.contextLabel ?? props.botName ?? "Workspace"}
         </span>
       </div>
-      <div className="workspace-bar-actions">
-        {computerOpen && onToggleExpanded ? (
+      <div class="workspace-bar-actions">
+        <Switch>
+          <Match when={props.update?.status === "ready" ? props.update : null}>
+            {(update) => (
+              <button
+                type="button"
+                class="workspace-bar-update"
+                data-state="ready"
+                title={update().version}
+                onClick={() => props.onInstallUpdate?.()}
+              >
+                Restart to update
+              </button>
+            )}
+          </Match>
+          <Match when={props.update?.status === "installing"}>
+            <button type="button" class="workspace-bar-update" data-state="installing" disabled>
+              Updating…
+            </button>
+          </Match>
+        </Switch>
+        <Show when={props.computerOpen && props.onToggleExpanded}>
           <button
             type="button"
-            className="workspace-bar-icon"
-            aria-label={computerExpanded ? "Restore split workspace" : "Expand computer workspace"}
-            title={computerExpanded ? "Restore split workspace" : "Expand computer workspace"}
-            aria-pressed={computerExpanded}
-            onClick={onToggleExpanded}
+            class="workspace-bar-icon"
+            aria-label={
+              props.computerExpanded ? "Restore split workspace" : "Expand computer workspace"
+            }
+            title={props.computerExpanded ? "Restore split workspace" : "Expand computer workspace"}
+            aria-pressed={props.computerExpanded}
+            onClick={() => props.onToggleExpanded?.()}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path
                 d={
-                  computerExpanded
+                  props.computerExpanded
                     ? "M4 10h6V4m-6 6 6-6m10 10h-6v6m6-6-6 6"
                     : "M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7"
                 }
               />
             </svg>
           </button>
-        ) : null}
+        </Show>
         <button
-          ref={computerButtonRef}
+          ref={(element) => props.computerButtonRef?.(element)}
           type="button"
-          className="workspace-bar-icon"
-          aria-label={computerOpen ? "Hide computer" : "Show computer"}
-          aria-description={computerStateLabel(computerState ?? null)}
-          data-state={computerState ?? undefined}
-          title={`${computerOpen ? "Hide computer" : "Show computer"} · ${computerStateLabel(computerState ?? null)}`}
-          aria-pressed={computerOpen}
-          disabled={!botName && !computerOpen}
-          onClick={computerOpen ? onCloseComputer : onShowComputer}
+          class="workspace-bar-icon"
+          aria-label={props.computerOpen ? "Hide computer" : "Show computer"}
+          aria-description={computerStateLabel(props.computerState ?? null)}
+          data-state={props.computerState ?? undefined}
+          title={`${props.computerOpen ? "Hide computer" : "Show computer"} · ${computerStateLabel(props.computerState ?? null)}`}
+          aria-pressed={props.computerOpen}
+          disabled={!props.botName && !props.computerOpen}
+          onClick={() => (props.computerOpen ? props.onCloseComputer() : props.onShowComputer())}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect x="3" y="4" width="18" height="13" rx="2" />

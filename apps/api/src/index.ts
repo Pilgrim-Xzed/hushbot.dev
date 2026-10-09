@@ -9,6 +9,7 @@ import { createApp } from "./app.js";
 import { resolveBillingProvider } from "./billing.js";
 import {
   keepAliveBehind,
+  resolveDesktopUpdatesUpstream,
   resolveListenHost,
   resolveTrustedProxy,
   resolveWebDist,
@@ -65,6 +66,7 @@ const app = createApp({
   webDist: resolveWebDist(process.env),
   trustedProxy,
   accessCode: resolveAccessCode(process.env),
+  desktopUpdatesUpstream: resolveDesktopUpdatesUpstream(process.env),
 });
 
 // Expired sessions are deleted at boot and hourly; the timer never holds the process open.

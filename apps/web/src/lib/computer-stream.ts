@@ -1,7 +1,8 @@
 import type { ComputerFrameMeta } from "@hush/contracts";
 import { COMPUTER_FRAME_MAX_BYTES, ComputerFrameMetaSchema } from "@hush/contracts";
-import type { RefObject } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import type { Accessor } from "solid-js";
+import { createEffect, createSignal, on, onCleanup, untrack } from "solid-js";
+import { createDocumentVisibility } from "./solid/document-visibility";
 
 /**
  * The live screen requests the next frame only after drawing the previous one.
@@ -329,8 +330,6 @@ export type ComputerStreamOptions = {
   fetchImpl?: typeof fetch;
   /** The server refused the stream: the parent re-checks the computer's state. */
   onScreenError?: () => void;
-  /** Which computer to stream: the bot's own (default) or the owner's own machine. */
-  surface?: "own" | "local";
 };
 
 async function decodeBitmap(frame: ComputerFrame): Promise<DecodedFrame> {
@@ -350,6 +349,14 @@ async function decodeBitmap(frame: ComputerFrame): Promise<DecodedFrame> {
 
 const isRefusal = (error: unknown) =>
   error instanceof ComputerStreamError && (error.status === 404 || error.status === 409);
+export type ComputerSurface = "own" | "local";
+
+export type ComputerStreamParams = {
+  botId: string;
+  /** Which computer to stream: the bot's own or the owner's own machine. */
+  surface: ComputerSurface;
+  enabled: boolean;
+};
 
 /**
  * A paced request/decode/draw loop per canvas acknowledges only painted
@@ -357,355 +364,351 @@ const isRefusal = (error: unknown) =>
  * trigger a full refresh. A 501 switches to the legacy stream, which keeps
  * only its latest pending frame. Canvas dimensions stay in physical screen
  * pixels for pointer input. Both paths reconnect with backoff and stop while
- * hidden or unmounted; a bot or surface change discards every stale response.
+ * hidden or disposed; a bot, surface or canvas change discards every stale
+ * response. Options are read when used, so a parent's new closures never
+ * restart the stream.
  */
-export function useComputerStream(
-  botId: string,
-  enabled: boolean,
+export function createComputerStream(
+  params: Accessor<ComputerStreamParams>,
   options: ComputerStreamOptions = {},
 ): {
-  status: ComputerStreamStatus;
-  canvasRef: RefObject<HTMLCanvasElement | null>;
+  status: Accessor<ComputerStreamStatus>;
+  /** The canvas to paint, as a ref: `<canvas ref={setCanvas} />`. */
+  setCanvas: (el: HTMLCanvasElement | undefined) => void;
   /** Ask for a fresh frame after input without adding a second request in flight. */
   refresh: () => void;
 } {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const refreshRef = useRef<(() => void) | null>(null);
-  const refresh = useCallback(() => refreshRef.current?.(), []);
-  const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
-  const [status, setStatus] = useState<ComputerStreamStatus>(() =>
-    enabled && document.visibilityState !== "hidden" ? "connecting" : "idle",
+  const [canvasRef, setCanvasSignal] = createSignal<HTMLCanvasElement | undefined>();
+  const setCanvas = (el: HTMLCanvasElement | undefined) => {
+    setCanvasSignal(el);
+  };
+  let refreshCurrent: (() => void) | null = null;
+  const refresh = () => refreshCurrent?.();
+  const visible = createDocumentVisibility();
+  const [status, setStatus] = createSignal<ComputerStreamStatus>(
+    untrack(params).enabled && document.visibilityState !== "hidden" ? "connecting" : "idle",
   );
-  // Callbacks are read when used, so a parent's new closures never restart the stream.
-  const latest = useRef(options);
-  useEffect(() => {
-    latest.current = options;
-  });
-  // A primitive, so it can key the stream without restarting it on closure changes.
-  const surface = options.surface ?? "own";
   // The bot + surface whose frame the canvas holds.
-  const drawnFor = useRef<string | null>(null);
+  let drawnFor: string | null = null;
 
-  useEffect(() => {
-    const onVisibility = () => setVisible(document.visibilityState !== "hidden");
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, []);
-
-  useEffect(() => {
-    const streamKey = `${botId}:${surface}`;
-    if (!enabled || !visible) {
-      setStatus("idle");
-      return;
-    }
-    const canvas = canvasRef.current;
-    if (drawnFor.current !== streamKey) {
-      drawnFor.current = null;
-      // A 0x0 canvas is blank and maps no pointer: another bot's frame (or the
-      // default 300x150 box) never shows or takes input here.
-      if (canvas) {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
-    }
-    setStatus("connecting");
-    let cancelled = false;
-    let attempt: AbortController | null = null;
-    let generation = 0;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    let watchdog: ReturnType<typeof setTimeout> | undefined;
-    let backoff = RECONNECT_MIN_MS;
-    let notified = false;
-    let live = false;
-    let pending: { frame: ComputerFrame; generation: number } | null = null;
-    let decoding = false;
-    let legacy = false;
-    let revision: string | undefined;
-    let frameMeta: ComputerFrameMeta | undefined;
-    let unchangedDelay = FRAME_UNCHANGED_MIN_MS;
-    let inFlight: number | undefined;
-    let wakePending = false;
-    const viewport = canvas?.parentElement ?? canvas;
-    let maxWidth = computerFrameWidth(
-      viewport?.getBoundingClientRect().width ?? 0,
-      window.devicePixelRatio,
-    );
-
-    const isCurrent = (from: number) => !cancelled && from === generation;
-    const markLive = () => {
-      drawnFor.current = streamKey;
-      backoff = RECONNECT_MIN_MS;
-      notified = false;
-      if (!live) {
-        live = true;
-        setStatus("live");
-      }
-    };
-
-    const draw = async () => {
-      decoding = true;
-      while (pending && !cancelled) {
-        const { frame, generation: from } = pending;
-        pending = null;
-        try {
-          const image = await (latest.current.decode ?? decodeBitmap)(frame);
-          try {
-            const target = canvasRef.current;
-            // A frame from an attempt that has since failed is stale.
-            if (cancelled || from !== generation || !target) continue;
-            const size = frame.screen ?? image;
-            if (target.width !== size.width) target.width = size.width;
-            if (target.height !== size.height) target.height = size.height;
-            image.drawTo(target);
-            markLive();
-          } finally {
-            image.close();
+  createEffect(
+    on(
+      [() => params().botId, () => params().surface, () => params().enabled, visible, canvasRef],
+      ([botId, surface, enabled, shown, canvas]) => {
+        const streamKey = `${botId}:${surface}`;
+        if (!enabled || !shown) {
+          setStatus("idle");
+          return;
+        }
+        if (drawnFor !== streamKey) {
+          drawnFor = null;
+          // A 0x0 canvas is blank and maps no pointer: another bot's frame (or the
+          // default 300x150 box) never shows or takes input here.
+          if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
           }
-        } catch {
-          // An undecodable frame is skipped; the next one replaces it.
         }
-      }
-      decoding = false;
-    };
-
-    const fail = (from: number, error: unknown) => {
-      if (cancelled || from !== generation) return;
-      clearTimeout(watchdog);
-      attempt?.abort();
-      generation += 1;
-      pending = null;
-      revision = undefined;
-      frameMeta = undefined;
-      live = false;
-      wakePending = false;
-      if (isRefusal(error)) {
-        setStatus("offline");
-        // Once per failure streak; the parent's state decides what shows.
-        if (!notified) {
-          notified = true;
-          latest.current.onScreenError?.();
-        }
-      } else {
-        setStatus(drawnFor.current === streamKey ? "reconnecting" : "connecting");
-      }
-      const wait = backoff;
-      backoff = Math.min(RECONNECT_MAX_MS, backoff * 2);
-      retry = setTimeout(connect, wait);
-    };
-
-    const arm = (current: number) => {
-      clearTimeout(watchdog);
-      watchdog = setTimeout(() => fail(current, null), STALL_MS);
-    };
-
-    const connectLegacy = (current: number) => {
-      if (!attempt) return;
-      arm(current);
-      openComputerStream({
-        url: `/computers/${encodeURIComponent(botId)}/stream${surface === "local" ? "?surface=local" : ""}`,
-        signal: attempt.signal,
-        fetchImpl: latest.current.fetchImpl,
-        onFrame: (frame) => {
-          if (!isCurrent(current)) return;
-          arm(current);
-          pending = { frame, generation: current };
-          if (!decoding) void draw();
-        },
-      }).then(
-        () => fail(current, null),
-        (error: unknown) => fail(current, error),
-      );
-    };
-
-    const requestFrame = async (current: number) => {
-      if (!isCurrent(current) || !attempt || inFlight === current) return;
-      inFlight = current;
-      const signal = attempt.signal;
-      const started = Date.now();
-      const after = revision;
-      const query = new URLSearchParams({ maxWidth: String(maxWidth) });
-      if (after !== undefined) query.set("after", after);
-      if (surface === "local") query.set("surface", "local");
-      arm(current);
-      try {
-        const response = await (latest.current.fetchImpl ?? globalFetch)(
-          `/computers/${encodeURIComponent(botId)}/frame?${query}`,
-          { credentials: "include", cache: "no-store", signal },
+        setStatus("connecting");
+        let cancelled = false;
+        let attempt: AbortController | null = null;
+        let generation = 0;
+        let retry: ReturnType<typeof setTimeout> | undefined;
+        let watchdog: ReturnType<typeof setTimeout> | undefined;
+        let backoff = RECONNECT_MIN_MS;
+        let notified = false;
+        let live = false;
+        let pending: { frame: ComputerFrame; generation: number } | null = null;
+        let decoding = false;
+        let legacy = false;
+        let revision: string | undefined;
+        let frameMeta: ComputerFrameMeta | undefined;
+        let unchangedDelay = FRAME_UNCHANGED_MIN_MS;
+        let inFlight: number | undefined;
+        let wakePending = false;
+        const viewport = canvas?.parentElement ?? canvas;
+        let maxWidth = computerFrameWidth(
+          viewport?.getBoundingClientRect().width ?? 0,
+          window.devicePixelRatio,
         );
-        if (!isCurrent(current)) {
-          await response.body?.cancel().catch(() => {});
-          return;
-        }
-        if (response.status === 501) {
-          await response.body?.cancel().catch(() => {});
-          legacy = true;
-          clearTimeout(watchdog);
-          connectLegacy(current);
-          return;
-        }
-        if (!response.ok) {
-          await response.body?.cancel().catch(() => {});
-          throw new ComputerStreamError(response.status);
-        }
-        if (response.status === 204) {
-          if (!after) throw new InvalidComputerFrame();
-          clearTimeout(watchdog);
-          const delay = unchangedDelay;
-          unchangedDelay = Math.min(FRAME_UNCHANGED_MAX_MS, Math.ceil(unchangedDelay * 1.5));
-          scheduleFrame(current, delay);
-          return;
-        }
-        let meta: ComputerFrameMeta;
-        try {
-          meta = ComputerFrameMetaSchema.parse(
-            JSON.parse(response.headers.get("x-hush-frame") ?? ""),
-          );
-        } catch {
-          await response.body?.cancel().catch(() => {});
-          throw new InvalidComputerFrame();
-        }
-        const type = response.headers.get("content-type")?.split(";")[0]?.trim();
-        const target = canvasRef.current;
-        const patch = meta.patch;
-        if (
-          !target ||
-          meta.width > maxWidth ||
-          (type !== "image/jpeg" && type !== "image/png") ||
-          (patch &&
-            (patch.base !== after ||
-              !frameMeta ||
-              frameMeta.width !== meta.width ||
-              frameMeta.height !== meta.height ||
-              frameMeta.screen.width !== meta.screen.width ||
-              frameMeta.screen.height !== meta.screen.height ||
-              target.width !== meta.screen.width ||
-              target.height !== meta.screen.height))
-        ) {
-          await response.body?.cancel().catch(() => {});
-          throw new InvalidComputerFrame();
-        }
-        const bytes = await frameBytes(response, signal);
-        if (!isCurrent(current)) return;
-        let image: DecodedFrame;
-        try {
-          image = await (latest.current.decode ?? decodeBitmap)({
-            bytes,
-            type,
-            screen: meta.screen,
-          });
-        } catch {
-          throw new InvalidComputerFrame();
-        }
-        try {
-          if (!isCurrent(current) || target !== canvasRef.current) return;
-          if (
-            image.width !== (patch?.width ?? meta.width) ||
-            image.height !== (patch?.height ?? meta.height)
-          ) {
-            throw new InvalidComputerFrame();
+
+        const isCurrent = (from: number) => !cancelled && from === generation;
+        const markLive = () => {
+          drawnFor = streamKey;
+          backoff = RECONNECT_MIN_MS;
+          notified = false;
+          if (!live) {
+            live = true;
+            setStatus("live");
           }
-          if (patch) {
-            image.drawTo(target, {
-              x: (patch.x * meta.screen.width) / meta.width,
-              y: (patch.y * meta.screen.height) / meta.height,
-              width: (patch.width * meta.screen.width) / meta.width,
-              height: (patch.height * meta.screen.height) / meta.height,
-            });
-          } else {
-            if (target.width !== meta.screen.width) target.width = meta.screen.width;
-            if (target.height !== meta.screen.height) target.height = meta.screen.height;
-            image.drawTo(target);
+        };
+
+        const draw = async () => {
+          decoding = true;
+          while (pending && !cancelled) {
+            const { frame, generation: from } = pending;
+            pending = null;
+            try {
+              const image = await (options.decode ?? decodeBitmap)(frame);
+              try {
+                const target = canvasRef();
+                // A frame from an attempt that has since failed is stale.
+                if (cancelled || from !== generation || !target) continue;
+                const size = frame.screen ?? image;
+                if (target.width !== size.width) target.width = size.width;
+                if (target.height !== size.height) target.height = size.height;
+                image.drawTo(target);
+                markLive();
+              } finally {
+                image.close();
+              }
+            } catch {
+              // An undecodable frame is skipped; the next one replaces it.
+            }
           }
-          // Only a frame successfully painted on this exact canvas can be acknowledged.
-          revision = meta.revision;
-          frameMeta = meta;
-          markLive();
-        } finally {
-          image.close();
-        }
-        clearTimeout(watchdog);
-        unchangedDelay = FRAME_UNCHANGED_MIN_MS;
-        scheduleFrame(current, Math.max(0, FRAME_INTERVAL_MS - (Date.now() - started)));
-      } catch (error) {
-        if (!isCurrent(current)) return;
-        if (error instanceof InvalidComputerFrame) {
+          decoding = false;
+        };
+
+        const fail = (from: number, error: unknown) => {
+          if (cancelled || from !== generation) return;
           clearTimeout(watchdog);
+          attempt?.abort();
+          generation += 1;
+          pending = null;
           revision = undefined;
           frameMeta = undefined;
           live = false;
-          setStatus(drawnFor.current === streamKey ? "reconnecting" : "connecting");
-          scheduleFrame(current, FRAME_UNCHANGED_MIN_MS);
-        } else fail(current, error);
-      } finally {
-        if (inFlight === current) inFlight = undefined;
-      }
-    };
+          wakePending = false;
+          if (isRefusal(error)) {
+            setStatus("offline");
+            // Once per failure streak; the parent's state decides what shows.
+            if (!notified) {
+              notified = true;
+              options.onScreenError?.();
+            }
+          } else {
+            setStatus(drawnFor === streamKey ? "reconnecting" : "connecting");
+          }
+          const wait = backoff;
+          backoff = Math.min(RECONNECT_MAX_MS, backoff * 2);
+          retry = setTimeout(connect, wait);
+        };
 
-    const scheduleFrame = (current: number, delay: number) => {
-      clearTimeout(retry);
-      if (wakePending) unchangedDelay = FRAME_UNCHANGED_MIN_MS;
-      retry = setTimeout(() => void requestFrame(current), wakePending ? 0 : delay);
-      wakePending = false;
-    };
+        const arm = (current: number) => {
+          clearTimeout(watchdog);
+          watchdog = setTimeout(() => fail(current, null), STALL_MS);
+        };
 
-    refreshRef.current = () => {
-      if (cancelled || legacy || !attempt || attempt.signal.aborted) return;
-      unchangedDelay = FRAME_UNCHANGED_MIN_MS;
-      if (inFlight === generation) wakePending = true;
-      else {
-        clearTimeout(retry);
-        void requestFrame(generation);
-      }
-    };
+        const connectLegacy = (current: number) => {
+          if (!attempt) return;
+          arm(current);
+          openComputerStream({
+            url: `/computers/${encodeURIComponent(botId)}/stream${surface === "local" ? "?surface=local" : ""}`,
+            signal: attempt.signal,
+            fetchImpl: options.fetchImpl,
+            onFrame: (frame) => {
+              if (!isCurrent(current)) return;
+              arm(current);
+              pending = { frame, generation: current };
+              if (!decoding) void draw();
+            },
+          }).then(
+            () => fail(current, null),
+            (error: unknown) => fail(current, error),
+          );
+        };
 
-    const connect = () => {
-      generation += 1;
-      const current = generation;
-      attempt = new AbortController();
-      revision = undefined;
-      frameMeta = undefined;
-      unchangedDelay = FRAME_UNCHANGED_MIN_MS;
-      wakePending = false;
-      // A desktop can acquire frame support during an image/service upgrade.
-      // Re-probe after a disconnected legacy stream instead of pinning this
-      // viewer to the old transport until the user closes it.
-      legacy = false;
-      void requestFrame(current);
-    };
+        const requestFrame = async (current: number) => {
+          if (!isCurrent(current) || !attempt || inFlight === current) return;
+          inFlight = current;
+          const signal = attempt.signal;
+          const started = Date.now();
+          const after = revision;
+          const query = new URLSearchParams({ maxWidth: String(maxWidth) });
+          if (after !== undefined) query.set("after", after);
+          if (surface === "local") query.set("surface", "local");
+          arm(current);
+          try {
+            const response = await (options.fetchImpl ?? globalFetch)(
+              `/computers/${encodeURIComponent(botId)}/frame?${query}`,
+              { credentials: "include", cache: "no-store", signal },
+            );
+            if (!isCurrent(current)) {
+              await response.body?.cancel().catch(() => {});
+              return;
+            }
+            if (response.status === 501) {
+              await response.body?.cancel().catch(() => {});
+              legacy = true;
+              clearTimeout(watchdog);
+              connectLegacy(current);
+              return;
+            }
+            if (!response.ok) {
+              await response.body?.cancel().catch(() => {});
+              throw new ComputerStreamError(response.status);
+            }
+            if (response.status === 204) {
+              if (!after) throw new InvalidComputerFrame();
+              clearTimeout(watchdog);
+              const delay = unchangedDelay;
+              unchangedDelay = Math.min(FRAME_UNCHANGED_MAX_MS, Math.ceil(unchangedDelay * 1.5));
+              scheduleFrame(current, delay);
+              return;
+            }
+            let meta: ComputerFrameMeta;
+            try {
+              meta = ComputerFrameMetaSchema.parse(
+                JSON.parse(response.headers.get("x-hush-frame") ?? ""),
+              );
+            } catch {
+              await response.body?.cancel().catch(() => {});
+              throw new InvalidComputerFrame();
+            }
+            const type = response.headers.get("content-type")?.split(";")[0]?.trim();
+            const target = canvasRef();
+            const patch = meta.patch;
+            if (
+              !target ||
+              meta.width > maxWidth ||
+              (type !== "image/jpeg" && type !== "image/png") ||
+              (patch &&
+                (patch.base !== after ||
+                  !frameMeta ||
+                  frameMeta.width !== meta.width ||
+                  frameMeta.height !== meta.height ||
+                  frameMeta.screen.width !== meta.screen.width ||
+                  frameMeta.screen.height !== meta.screen.height ||
+                  target.width !== meta.screen.width ||
+                  target.height !== meta.screen.height))
+            ) {
+              await response.body?.cancel().catch(() => {});
+              throw new InvalidComputerFrame();
+            }
+            const bytes = await frameBytes(response, signal);
+            if (!isCurrent(current)) return;
+            let image: DecodedFrame;
+            try {
+              image = await (options.decode ?? decodeBitmap)({
+                bytes,
+                type,
+                screen: meta.screen,
+              });
+            } catch {
+              throw new InvalidComputerFrame();
+            }
+            try {
+              if (!isCurrent(current) || target !== canvasRef()) return;
+              if (
+                image.width !== (patch?.width ?? meta.width) ||
+                image.height !== (patch?.height ?? meta.height)
+              ) {
+                throw new InvalidComputerFrame();
+              }
+              if (patch) {
+                image.drawTo(target, {
+                  x: (patch.x * meta.screen.width) / meta.width,
+                  y: (patch.y * meta.screen.height) / meta.height,
+                  width: (patch.width * meta.screen.width) / meta.width,
+                  height: (patch.height * meta.screen.height) / meta.height,
+                });
+              } else {
+                if (target.width !== meta.screen.width) target.width = meta.screen.width;
+                if (target.height !== meta.screen.height) target.height = meta.screen.height;
+                image.drawTo(target);
+              }
+              // Only a frame successfully painted on this exact canvas can be acknowledged.
+              revision = meta.revision;
+              frameMeta = meta;
+              markLive();
+            } finally {
+              image.close();
+            }
+            clearTimeout(watchdog);
+            unchangedDelay = FRAME_UNCHANGED_MIN_MS;
+            scheduleFrame(current, Math.max(0, FRAME_INTERVAL_MS - (Date.now() - started)));
+          } catch (error) {
+            if (!isCurrent(current)) return;
+            if (error instanceof InvalidComputerFrame) {
+              clearTimeout(watchdog);
+              revision = undefined;
+              frameMeta = undefined;
+              live = false;
+              setStatus(drawnFor === streamKey ? "reconnecting" : "connecting");
+              scheduleFrame(current, FRAME_UNCHANGED_MIN_MS);
+            } else fail(current, error);
+          } finally {
+            if (inFlight === current) inFlight = undefined;
+          }
+        };
 
-    const resize = () => {
-      if (cancelled || !viewport) return;
-      const next = computerFrameWidth(
-        viewport.getBoundingClientRect().width,
-        window.devicePixelRatio,
-      );
-      if (next === maxWidth || legacy) return;
-      maxWidth = next;
-      clearTimeout(retry);
-      clearTimeout(watchdog);
-      attempt?.abort();
-      live = false;
-      setStatus(drawnFor.current === streamKey ? "reconnecting" : "connecting");
-      connect();
-    };
-    const observer =
-      typeof ResizeObserver === "function" && viewport ? new ResizeObserver(resize) : undefined;
-    observer?.observe(viewport as Element);
-    // Moving a window between displays can change pixel density without changing its CSS size.
-    window.addEventListener("resize", resize);
+        const scheduleFrame = (current: number, delay: number) => {
+          clearTimeout(retry);
+          if (wakePending) unchangedDelay = FRAME_UNCHANGED_MIN_MS;
+          retry = setTimeout(() => void requestFrame(current), wakePending ? 0 : delay);
+          wakePending = false;
+        };
 
-    connect();
-    return () => {
-      cancelled = true;
-      clearTimeout(retry);
-      clearTimeout(watchdog);
-      attempt?.abort();
-      pending = null;
-      refreshRef.current = null;
-      observer?.disconnect();
-      window.removeEventListener("resize", resize);
-    };
-  }, [botId, surface, enabled, visible]);
+        refreshCurrent = () => {
+          if (cancelled || legacy || !attempt || attempt.signal.aborted) return;
+          unchangedDelay = FRAME_UNCHANGED_MIN_MS;
+          if (inFlight === generation) wakePending = true;
+          else {
+            clearTimeout(retry);
+            void requestFrame(generation);
+          }
+        };
 
-  return { status, canvasRef, refresh };
+        const connect = () => {
+          generation += 1;
+          const current = generation;
+          attempt = new AbortController();
+          revision = undefined;
+          frameMeta = undefined;
+          unchangedDelay = FRAME_UNCHANGED_MIN_MS;
+          wakePending = false;
+          // A desktop can acquire frame support during an image/service upgrade.
+          // Re-probe after a disconnected legacy stream instead of pinning this
+          // viewer to the old transport until the user closes it.
+          legacy = false;
+          void requestFrame(current);
+        };
+
+        const resize = () => {
+          if (cancelled || !viewport) return;
+          const next = computerFrameWidth(
+            viewport.getBoundingClientRect().width,
+            window.devicePixelRatio,
+          );
+          if (next === maxWidth || legacy) return;
+          maxWidth = next;
+          clearTimeout(retry);
+          clearTimeout(watchdog);
+          attempt?.abort();
+          live = false;
+          setStatus(drawnFor === streamKey ? "reconnecting" : "connecting");
+          connect();
+        };
+        const observer =
+          typeof ResizeObserver === "function" && viewport ? new ResizeObserver(resize) : undefined;
+        observer?.observe(viewport as Element);
+        // Moving a window between displays can change pixel density without changing its CSS size.
+        window.addEventListener("resize", resize);
+
+        connect();
+        onCleanup(() => {
+          cancelled = true;
+          clearTimeout(retry);
+          clearTimeout(watchdog);
+          attempt?.abort();
+          pending = null;
+          refreshCurrent = null;
+          observer?.disconnect();
+          window.removeEventListener("resize", resize);
+        });
+      },
+    ),
+  );
+
+  return { status, setCanvas, refresh };
 }

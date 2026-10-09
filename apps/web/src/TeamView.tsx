@@ -1,8 +1,19 @@
 import type { Me, TeamInvite, TeamMember, TeamSummary } from "@hush/contracts";
 import { TEAM_NAME_MAX_LENGTH } from "@hush/contracts";
-import type { FormEvent } from "react";
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  createEffect,
+  createSignal,
+  createUniqueId,
+  For,
+  Match,
+  on,
+  onCleanup,
+  Show,
+  Switch,
+  untrack,
+} from "solid-js";
 import { rpc } from "./lib/rpc";
+import { createModalDialog } from "./lib/solid";
 
 type TeamViewProps = {
   me: Me;
@@ -32,536 +43,586 @@ function memberLabel(member: TeamMember, index: number): string {
 }
 
 /** Membership management only: selecting a team never changes the bot or billing workspace. */
-export function TeamView({ me, onChanged, initialTeamId }: TeamViewProps) {
-  const id = useId();
-  const [teams, setTeams] = useState<TeamSummary[] | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selectedIdRef = useRef(selectedId);
-  selectedIdRef.current = selectedId;
-  const [details, setDetails] = useState<TeamDetails | null>(null);
-  const [listFailed, setListFailed] = useState(false);
-  const [detailFailed, setDetailFailed] = useState(false);
-  const [listAttempt, setListAttempt] = useState(0);
-  const [detailAttempt, setDetailAttempt] = useState(0);
-  const [renaming, setRenaming] = useState(false);
-  const [name, setName] = useState("");
-  const [freshInvite, setFreshInvite] = useState<FreshInvite | null>(null);
-  const freshInviteRef = useRef(freshInvite);
-  freshInviteRef.current = freshInvite;
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [confirm, setConfirm] = useState<Confirmation | null>(null);
-  const nameInput = useRef<HTMLInputElement>(null);
-  const renameButton = useRef<HTMLButtonElement>(null);
-  const returnToRename = useRef(false);
-  const inviteInput = useRef<HTMLInputElement>(null);
-  const alive = useRef(false);
+export function TeamView(props: TeamViewProps) {
+  const id = createUniqueId();
+  const [teams, setTeams] = createSignal<TeamSummary[] | null>(null);
+  const [selectedId, setSelectedId] = createSignal<string | null>(null);
+  const [details, setDetails] = createSignal<TeamDetails | null>(null);
+  const [listFailed, setListFailed] = createSignal(false);
+  const [detailFailed, setDetailFailed] = createSignal(false);
+  const [listAttempt, setListAttempt] = createSignal(0);
+  const [detailAttempt, setDetailAttempt] = createSignal(0);
+  const [renaming, setRenaming] = createSignal(false);
+  const [name, setName] = createSignal("");
+  const [freshInvite, setFreshInvite] = createSignal<FreshInvite | null>(null);
+  const [copyState, setCopyState] = createSignal<"idle" | "copied" | "failed">("idle");
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
+  const [confirm, setConfirm] = createSignal<Confirmation | null>(null);
+  let nameInput: HTMLInputElement | undefined;
+  let renameButton: HTMLButtonElement | undefined;
+  let returnToRename = false;
+  let inviteInput: HTMLInputElement | undefined;
 
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: listAttempt is the explicit retry trigger.
-  useEffect(() => {
-    let cancelled = false;
-    setListFailed(false);
-    rpc.teams
-      .list()
-      .then(({ teams: loaded }) => {
-        if (cancelled) return;
-        setTeams(loaded);
-        setSelectedId((current) => {
-          const preferred = initialTeamId ?? current ?? me.team?.id;
-          return loaded.find((team) => team.id === preferred)?.id ?? loaded[0]?.id ?? null;
+  // listAttempt is the explicit retry trigger.
+  createEffect(
+    on(
+      [() => props.me.userId, () => props.me.team?.id, () => props.initialTeamId, listAttempt],
+      () => {
+        let cancelled = false;
+        setListFailed(false);
+        rpc.teams
+          .list()
+          .then(({ teams: loaded }) => {
+            if (cancelled) return;
+            setTeams(loaded);
+            setSelectedId((current) => {
+              const preferred = props.initialTeamId ?? current ?? props.me.team?.id;
+              return loaded.find((team) => team.id === preferred)?.id ?? loaded[0]?.id ?? null;
+            });
+          })
+          .catch(() => {
+            if (!cancelled) setListFailed(true);
+          });
+        onCleanup(() => {
+          cancelled = true;
         });
-      })
-      .catch(() => {
-        if (!cancelled) setListFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [me.userId, me.team?.id, initialTeamId, listAttempt]);
+      },
+    ),
+  );
 
   // Fresh invite links live only in this selected view's memory, never in browser storage.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: detailAttempt is the explicit retry trigger.
-  useEffect(() => {
-    let cancelled = false;
-    setDetails(null);
-    setDetailFailed(false);
-    setFreshInvite(null);
-    setCopyState("idle");
-    setRenaming(false);
-    setConfirm(null);
-    setFailed(false);
-    if (selectedId) {
-      rpc.teams
-        .get({ teamId: selectedId })
-        .then((loaded) => {
-          if (!cancelled) setDetails(loaded);
-        })
-        .catch(() => {
-          if (!cancelled) setDetailFailed(true);
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedId, detailAttempt]);
+  // detailAttempt is the explicit retry trigger.
+  createEffect(
+    on([selectedId, detailAttempt], ([teamId]) => {
+      let cancelled = false;
+      setDetails(null);
+      setDetailFailed(false);
+      setFreshInvite(null);
+      setCopyState("idle");
+      setRenaming(false);
+      setConfirm(null);
+      setFailed(false);
+      if (teamId) {
+        rpc.teams
+          .get({ teamId })
+          .then((loaded) => {
+            if (!cancelled) setDetails(loaded);
+          })
+          .catch(() => {
+            if (!cancelled) setDetailFailed(true);
+          });
+      }
+      onCleanup(() => {
+        cancelled = true;
+      });
+    }),
+  );
 
-  useEffect(() => {
-    if (renaming) {
-      nameInput.current?.focus();
-      nameInput.current?.select();
-    }
-  }, [renaming]);
+  createEffect(
+    on(renaming, (value) => {
+      if (value) {
+        nameInput?.focus();
+        nameInput?.select();
+      }
+    }),
+  );
 
-  useEffect(() => {
-    if (!renaming && !busy && returnToRename.current) {
-      returnToRename.current = false;
-      renameButton.current?.focus();
-    }
-  }, [renaming, busy]);
+  createEffect(
+    on([renaming, busy], ([isRenaming, isBusy]) => {
+      if (!isRenaming && !isBusy && returnToRename) {
+        returnToRename = false;
+        renameButton?.focus();
+      }
+    }),
+  );
 
-  const team = details?.team;
-  const owner = team?.role === "owner";
+  const team = () => details()?.team;
+  const owner = () => team()?.role === "owner";
+  let teamSelect: HTMLSelectElement | undefined;
+  // A renamed team's option is a new element, so the selection is re-applied after the list changes.
+  createEffect(
+    on(
+      teams,
+      () => {
+        if (teamSelect) teamSelect.value = untrack(selectedId) ?? "";
+      },
+      { defer: true },
+    ),
+  );
 
   const run = async (operation: () => Promise<void>) => {
-    if (busy) return;
-    const operationTeamId = selectedIdRef.current;
+    if (untrack(busy)) return;
+    const operationTeamId = untrack(selectedId);
     setBusy(true);
     setFailed(false);
     try {
       await operation();
     } catch {
-      if (alive.current && selectedIdRef.current === operationTeamId) setFailed(true);
+      if (untrack(selectedId) === operationTeamId) setFailed(true);
     } finally {
-      if (alive.current) setBusy(false);
+      setBusy(false);
     }
   };
 
-  const rename = (event: FormEvent) => {
+  const rename = (event: Event) => {
     event.preventDefault();
-    const trimmed = name.trim();
-    if (!team || !owner || !trimmed || trimmed.length > TEAM_NAME_MAX_LENGTH) return;
+    const trimmed = name().trim();
+    const current = team();
+    if (!current || !owner() || !trimmed || trimmed.length > TEAM_NAME_MAX_LENGTH) return;
     void run(async () => {
-      const { team: updated } = await rpc.teams.rename({ teamId: team.id, name: trimmed });
-      if (!alive.current || selectedIdRef.current !== team.id) return;
-      setDetails((current) => (current ? { ...current, team: updated } : current));
+      const { team: updated } = await rpc.teams.rename({ teamId: current.id, name: trimmed });
+      if (untrack(selectedId) !== current.id) return;
+      setDetails((existing) => (existing ? { ...existing, team: updated } : existing));
       setTeams(
-        (current) => current?.map((item) => (item.id === updated.id ? updated : item)) ?? null,
+        (existing) => existing?.map((item) => (item.id === updated.id ? updated : item)) ?? null,
       );
-      returnToRename.current = true;
+      returnToRename = true;
       setRenaming(false);
-      onChanged();
+      props.onChanged();
     });
   };
 
   const createInvite = () => {
-    if (!team || !owner) return;
+    const current = team();
+    if (!current || !owner()) return;
     void run(async () => {
-      const { invite, token } = await rpc.teams.createInvite({ teamId: team.id });
-      if (!alive.current || selectedIdRef.current !== team.id) return;
+      const { invite, token } = await rpc.teams.createInvite({ teamId: current.id });
+      if (untrack(selectedId) !== current.id) return;
       const link = `${window.location.origin}${window.location.pathname}#invite=${encodeURIComponent(token)}`;
       setFreshInvite({ invite, link });
       setCopyState("idle");
-      setDetails((current) =>
-        current ? { ...current, invites: [invite, ...current.invites] } : current,
+      setDetails((existing) =>
+        existing ? { ...existing, invites: [invite, ...existing.invites] } : existing,
       );
     });
   };
 
   const copyInvite = async () => {
-    if (!freshInvite) return;
+    const fresh = untrack(freshInvite);
+    if (!fresh) return;
     try {
-      await navigator.clipboard.writeText(freshInvite.link);
-      if (alive.current && freshInviteRef.current?.link === freshInvite.link)
-        setCopyState("copied");
+      await navigator.clipboard.writeText(fresh.link);
+      if (untrack(freshInvite)?.link === fresh.link) setCopyState("copied");
     } catch {
-      if (!alive.current || freshInviteRef.current?.link !== freshInvite.link) return;
+      if (untrack(freshInvite)?.link !== fresh.link) return;
       setCopyState("failed");
-      inviteInput.current?.focus();
-      inviteInput.current?.select();
+      inviteInput?.focus();
+      inviteInput?.select();
     }
   };
 
   const confirmAction = () => {
-    if (!team || !confirm) return;
+    const current = team();
+    const pending = confirm();
+    if (!current || !pending) return;
     void run(async () => {
-      if (confirm.kind === "leave") {
-        await rpc.teams.leave({ teamId: team.id });
-        if (!alive.current || selectedIdRef.current !== team.id) return;
-        const remaining = teams?.filter((item) => item.id !== team.id) ?? [];
+      if (pending.kind === "leave") {
+        await rpc.teams.leave({ teamId: current.id });
+        if (untrack(selectedId) !== current.id) return;
+        const remaining = untrack(teams)?.filter((item) => item.id !== current.id) ?? [];
         setTeams(remaining);
         setSelectedId(
-          remaining.find((item) => item.id === me.team?.id)?.id ?? remaining[0]?.id ?? null,
+          remaining.find((item) => item.id === props.me.team?.id)?.id ?? remaining[0]?.id ?? null,
         );
         setDetails(null);
-      } else if (confirm.kind === "remove") {
-        await rpc.teams.removeMember({ teamId: team.id, memberId: confirm.memberId });
-        if (!alive.current || selectedIdRef.current !== team.id) return;
-        const updated = { ...team, memberCount: Math.max(0, team.memberCount - 1) };
-        setDetails((current) =>
-          current
+      } else if (pending.kind === "remove") {
+        await rpc.teams.removeMember({ teamId: current.id, memberId: pending.memberId });
+        if (untrack(selectedId) !== current.id) return;
+        const updated = { ...current, memberCount: Math.max(0, current.memberCount - 1) };
+        setDetails((existing) =>
+          existing
             ? {
-                ...current,
+                ...existing,
                 team: updated,
-                members: current.members.filter((member) => member.id !== confirm.memberId),
+                members: existing.members.filter((member) => member.id !== pending.memberId),
               }
-            : current,
+            : existing,
         );
         setTeams(
-          (current) => current?.map((item) => (item.id === team.id ? updated : item)) ?? null,
+          (existing) => existing?.map((item) => (item.id === current.id ? updated : item)) ?? null,
         );
       } else {
-        await rpc.teams.revokeInvite({ teamId: team.id, inviteId: confirm.inviteId });
-        if (!alive.current || selectedIdRef.current !== team.id) return;
-        setDetails((current) =>
-          current
+        await rpc.teams.revokeInvite({ teamId: current.id, inviteId: pending.inviteId });
+        if (untrack(selectedId) !== current.id) return;
+        setDetails((existing) =>
+          existing
             ? {
-                ...current,
-                invites: current.invites.filter((invite) => invite.id !== confirm.inviteId),
+                ...existing,
+                invites: existing.invites.filter((invite) => invite.id !== pending.inviteId),
               }
-            : current,
+            : existing,
         );
-        if (freshInvite?.invite.id === confirm.inviteId) setFreshInvite(null);
+        if (untrack(freshInvite)?.invite.id === pending.inviteId) setFreshInvite(null);
       }
       setConfirm(null);
-      onChanged();
+      props.onChanged();
     });
   };
 
   return (
-    <section className="team-view" aria-label="Teams" id={`${id}-view`} tabIndex={-1}>
-      {listFailed ? (
-        <div className="team-load-error" role="alert">
-          <p>Couldn’t load teams.</p>
-          <button
-            type="button"
-            className="btn quiet team-button"
-            onClick={() => setListAttempt((value) => value + 1)}
-          >
-            Try again
-          </button>
-        </div>
-      ) : teams === null ? (
-        <p className="team-loading" role="status">
-          Loading teams…
-        </p>
-      ) : teams.length === 0 ? (
-        <div className="team-empty">
-          <TeamGlyph />
-          <p>No teams yet.</p>
-        </div>
-      ) : (
-        <div className="team-workspace">
-          <div className="team-context">
-            <label htmlFor={`${id}-select`}>Team</label>
-            <select
-              id={`${id}-select`}
-              aria-label="Select team"
-              value={selectedId ?? ""}
-              disabled={busy}
-              onChange={(event) => setSelectedId(event.target.value)}
-            >
-              {teams.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="team-content" aria-busy={busy}>
-            {detailFailed ? (
-              <div className="team-load-error" role="alert">
-                <p>Couldn’t load this team.</p>
-                <button
-                  type="button"
-                  className="btn quiet team-button"
-                  onClick={() => setDetailAttempt((value) => value + 1)}
-                >
-                  Try again
-                </button>
-              </div>
-            ) : !details || !team ? (
-              <p className="team-loading" role="status">
-                Loading team…
-              </p>
-            ) : (
-              <>
-                <header className="team-profile">
-                  <div>
-                    <h2>{team.name}</h2>
-                    <p>{owner ? "You own this team." : "You’re a member of this team."}</p>
-                    <span className="team-created">
-                      Created <time dateTime={team.createdAt}>{dateLabel(team.createdAt)}</time>
-                    </span>
-                  </div>
-                  {owner ? (
+    <section class="team-view" aria-label="Teams" id={`${id}-view`} tabindex={-1}>
+      <Switch
+        fallback={
+          <div class="team-workspace">
+            <div class="team-context">
+              <label for={`${id}-select`}>Team</label>
+              <select
+                id={`${id}-select`}
+                ref={teamSelect}
+                aria-label="Select team"
+                value={selectedId() ?? ""}
+                disabled={busy()}
+                onChange={(event) => setSelectedId(event.currentTarget.value)}
+              >
+                <For each={teams()}>{(item) => <option value={item.id}>{item.name}</option>}</For>
+              </select>
+            </div>
+            <div class="team-content" aria-busy={busy()}>
+              <Switch
+                fallback={
+                  <p class="team-loading" role="status">
+                    Loading team…
+                  </p>
+                }
+              >
+                <Match when={detailFailed()}>
+                  <div class="team-load-error" role="alert">
+                    <p>Couldn’t load this team.</p>
                     <button
                       type="button"
-                      className="btn team-button"
-                      disabled={busy}
-                      onClick={createInvite}
+                      class="btn quiet team-button"
+                      onClick={() => setDetailAttempt((value) => value + 1)}
                     >
-                      <PlusGlyph />
-                      Create invite
+                      Try again
                     </button>
-                  ) : null}
-                </header>
-                {failed && !confirm ? (
-                  <p className="team-error" role="alert">
-                    Something went wrong. Try again.
-                  </p>
-                ) : null}
-                <div className="team-sections">
-                  <section className="team-section" aria-labelledby={`${id}-members`}>
-                    <header className="team-section-head">
-                      <h3 id={`${id}-members`}>
-                        Members <span>{details.members.length}</span>
-                      </h3>
-                      <span>Anonymous accounts</span>
-                    </header>
-                    <ul className="team-members">
-                      {details.members.map((member, index) => {
-                        const label = memberLabel(member, index);
-                        return (
-                          <li className="team-member" key={member.id}>
-                            <span className="team-member-mark" aria-hidden="true">
-                              <MemberGlyph />
-                            </span>
-                            <span className="team-member-info">
-                              <strong>{label}</strong>
-                              <span>
-                                Joined{" "}
-                                <time dateTime={member.joinedAt}>{dateLabel(member.joinedAt)}</time>
-                              </span>
-                            </span>
-                            <span className="team-role">
-                              {member.role === "owner" ? "Owner" : "Member"}
-                            </span>
-                            {owner && member.role !== "owner" && !member.isYou ? (
+                  </div>
+                </Match>
+                <Match when={details()}>
+                  {(details) => (
+                    <>
+                      <header class="team-profile">
+                        <div>
+                          <h2>{details().team.name}</h2>
+                          <p>{owner() ? "You own this team." : "You’re a member of this team."}</p>
+                          <span class="team-created">
+                            Created{" "}
+                            <time datetime={details().team.createdAt}>
+                              {dateLabel(details().team.createdAt)}
+                            </time>
+                          </span>
+                        </div>
+                        <Show when={owner()}>
+                          <button
+                            type="button"
+                            class="btn team-button"
+                            disabled={busy()}
+                            onClick={createInvite}
+                          >
+                            <PlusGlyph />
+                            Create invite
+                          </button>
+                        </Show>
+                      </header>
+                      <Show when={failed() && !confirm()}>
+                        <p class="team-error" role="alert">
+                          Something went wrong. Try again.
+                        </p>
+                      </Show>
+                      <div class="team-sections">
+                        <section class="team-section" aria-labelledby={`${id}-members`}>
+                          <header class="team-section-head">
+                            <h3 id={`${id}-members`}>
+                              Members <span>{details().members.length}</span>
+                            </h3>
+                            <span>Anonymous accounts</span>
+                          </header>
+                          <ul class="team-members">
+                            <For each={details().members}>
+                              {(member, index) => {
+                                const label = () => memberLabel(member, index());
+                                return (
+                                  <li class="team-member">
+                                    <span class="team-member-mark" aria-hidden="true">
+                                      <MemberGlyph />
+                                    </span>
+                                    <span class="team-member-info">
+                                      <strong>{label()}</strong>
+                                      <span>
+                                        Joined{" "}
+                                        <time datetime={member.joinedAt}>
+                                          {dateLabel(member.joinedAt)}
+                                        </time>
+                                      </span>
+                                    </span>
+                                    <span class="team-role">
+                                      {member.role === "owner" ? "Owner" : "Member"}
+                                    </span>
+                                    <Show
+                                      when={owner() && member.role !== "owner" && !member.isYou}
+                                    >
+                                      <button
+                                        type="button"
+                                        class="text-btn team-row-action"
+                                        aria-label={`Remove ${label()}`}
+                                        disabled={busy()}
+                                        onClick={() => {
+                                          setConfirm({
+                                            kind: "remove",
+                                            memberId: member.id,
+                                            label: label(),
+                                          });
+                                          setFailed(false);
+                                        }}
+                                      >
+                                        Remove
+                                      </button>
+                                    </Show>
+                                  </li>
+                                );
+                              }}
+                            </For>
+                          </ul>
+                          <Show when={!owner()}>
+                            <p class="team-member-note">
+                              The owner manages invitations and membership.
+                            </p>
+                          </Show>
+                        </section>
+                        <Show when={owner()}>
+                          <section class="team-section" aria-labelledby={`${id}-invites`}>
+                            <header class="team-section-head">
+                              <div>
+                                <h3 id={`${id}-invites`}>
+                                  Invitations <span>{details().invites.length}</span>
+                                </h3>
+                                <p>Single-use links, no personal details.</p>
+                              </div>
+                            </header>
+                            <Show when={freshInvite()}>
+                              {(fresh) => (
+                                <div class="team-fresh-invite">
+                                  <div class="team-fresh-head">
+                                    <strong>Invite link ready</strong>
+                                    <button
+                                      type="button"
+                                      class="text-btn"
+                                      onClick={() => {
+                                        setFreshInvite(null);
+                                        setCopyState("idle");
+                                      }}
+                                    >
+                                      Hide link
+                                    </button>
+                                  </div>
+                                  <p>Copy it now. This link won’t be shown again.</p>
+                                  <div class="team-invite-copy">
+                                    <input
+                                      ref={inviteInput}
+                                      aria-label="Invite link"
+                                      value={fresh().link}
+                                      readonly
+                                      onFocus={(event) => event.currentTarget.select()}
+                                    />
+                                    <button
+                                      type="button"
+                                      class="btn quiet team-button"
+                                      onClick={() => void copyInvite()}
+                                    >
+                                      {copyState() === "copied" ? "Copied" : "Copy link"}
+                                    </button>
+                                  </div>
+                                  <Show
+                                    when={copyState() === "failed"}
+                                    fallback={
+                                      <p role="status">
+                                        {copyState() === "copied"
+                                          ? "Link copied."
+                                          : `Expires ${dateLabel(fresh().invite.expiresAt)}.`}
+                                      </p>
+                                    }
+                                  >
+                                    <p class="team-error" role="alert">
+                                      Couldn’t copy. Select and copy the link above.
+                                    </p>
+                                  </Show>
+                                </div>
+                              )}
+                            </Show>
+                            <Show
+                              when={details().invites.length > 0}
+                              fallback={<p class="team-empty-line">No active invitations.</p>}
+                            >
+                              <ul class="team-invites">
+                                <For each={details().invites}>
+                                  {(invite, index) => (
+                                    <li class="team-invite">
+                                      <span class="team-invite-mark" aria-hidden="true">
+                                        <LinkGlyph />
+                                      </span>
+                                      <span class="team-invite-info">
+                                        <strong>Invite {index() + 1}</strong>
+                                        <span>
+                                          Expires{" "}
+                                          <time datetime={invite.expiresAt}>
+                                            {dateLabel(invite.expiresAt)}
+                                          </time>
+                                        </span>
+                                      </span>
+                                      <button
+                                        type="button"
+                                        class="text-btn team-row-action"
+                                        aria-label={`Revoke invite ${index() + 1}`}
+                                        disabled={busy()}
+                                        onClick={() => {
+                                          setConfirm({ kind: "revoke", inviteId: invite.id });
+                                          setFailed(false);
+                                        }}
+                                      >
+                                        Revoke
+                                      </button>
+                                    </li>
+                                  )}
+                                </For>
+                              </ul>
+                            </Show>
+                          </section>
+                        </Show>
+                      </div>
+                      <section class="team-settings" aria-labelledby={`${id}-settings`}>
+                        <div class="team-settings-row">
+                          <div>
+                            <h3 id={`${id}-settings`}>Team settings</h3>
+                            <Show when={!owner()}>
+                              <p>You’ll need an invitation to rejoin.</p>
+                            </Show>
+                          </div>
+                          <Show
+                            when={owner()}
+                            fallback={
                               <button
                                 type="button"
-                                className="text-btn team-row-action"
-                                aria-label={`Remove ${label}`}
-                                disabled={busy}
+                                class="btn quiet team-button team-leave"
+                                disabled={busy()}
                                 onClick={() => {
-                                  setConfirm({ kind: "remove", memberId: member.id, label });
+                                  setConfirm({ kind: "leave" });
                                   setFailed(false);
                                 }}
                               >
-                                Remove
+                                Leave team
                               </button>
-                            ) : null}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                    {!owner ? (
-                      <p className="team-member-note">
-                        The owner manages invitations and membership.
-                      </p>
-                    ) : null}
-                  </section>
-                  {owner ? (
-                    <section className="team-section" aria-labelledby={`${id}-invites`}>
-                      <header className="team-section-head">
-                        <div>
-                          <h3 id={`${id}-invites`}>
-                            Invitations <span>{details.invites.length}</span>
-                          </h3>
-                          <p>Single-use links, no personal details.</p>
-                        </div>
-                      </header>
-                      {freshInvite ? (
-                        <div className="team-fresh-invite">
-                          <div className="team-fresh-head">
-                            <strong>Invite link ready</strong>
+                            }
+                          >
                             <button
+                              ref={renameButton}
                               type="button"
-                              className="text-btn"
+                              class="btn quiet team-button"
+                              aria-expanded={renaming()}
+                              aria-controls={renaming() ? `${id}-rename` : undefined}
+                              disabled={busy()}
                               onClick={() => {
-                                setFreshInvite(null);
-                                setCopyState("idle");
+                                setName(details().team.name);
+                                setRenaming((current) => !current);
+                                setFailed(false);
                               }}
                             >
-                              Hide link
+                              Rename team
                             </button>
-                          </div>
-                          <p>Copy it now. This link won’t be shown again.</p>
-                          <div className="team-invite-copy">
-                            <input
-                              ref={inviteInput}
-                              aria-label="Invite link"
-                              value={freshInvite.link}
-                              readOnly
-                              onFocus={(event) => event.target.select()}
-                            />
-                            <button
-                              type="button"
-                              className="btn quiet team-button"
-                              onClick={() => void copyInvite()}
-                            >
-                              {copyState === "copied" ? "Copied" : "Copy link"}
-                            </button>
-                          </div>
-                          {copyState === "failed" ? (
-                            <p className="team-error" role="alert">
-                              Couldn’t copy. Select and copy the link above.
-                            </p>
-                          ) : (
-                            <p role="status">
-                              {copyState === "copied"
-                                ? "Link copied."
-                                : `Expires ${dateLabel(freshInvite.invite.expiresAt)}.`}
-                            </p>
-                          )}
+                          </Show>
                         </div>
-                      ) : null}
-                      {details.invites.length === 0 ? (
-                        <p className="team-empty-line">No active invitations.</p>
-                      ) : (
-                        <ul className="team-invites">
-                          {details.invites.map((invite, index) => (
-                            <li className="team-invite" key={invite.id}>
-                              <span className="team-invite-mark" aria-hidden="true">
-                                <LinkGlyph />
-                              </span>
-                              <span className="team-invite-info">
-                                <strong>Invite {index + 1}</strong>
-                                <span>
-                                  Expires{" "}
-                                  <time dateTime={invite.expiresAt}>
-                                    {dateLabel(invite.expiresAt)}
-                                  </time>
-                                </span>
-                              </span>
+                        <Show when={renaming()}>
+                          <form id={`${id}-rename`} class="team-name-form" onSubmit={rename}>
+                            <label for={`${id}-name`}>Team name</label>
+                            <div>
+                              <input
+                                id={`${id}-name`}
+                                ref={nameInput}
+                                value={name()}
+                                maxlength={TEAM_NAME_MAX_LENGTH}
+                                readonly={busy()}
+                                onInput={(event) => setName(event.currentTarget.value)}
+                              />
                               <button
                                 type="button"
-                                className="text-btn team-row-action"
-                                aria-label={`Revoke invite ${index + 1}`}
-                                disabled={busy}
+                                class="btn quiet team-button"
+                                disabled={busy()}
                                 onClick={() => {
-                                  setConfirm({ kind: "revoke", inviteId: invite.id });
-                                  setFailed(false);
+                                  returnToRename = true;
+                                  setRenaming(false);
                                 }}
                               >
-                                Revoke
+                                Cancel
                               </button>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </section>
-                  ) : null}
-                </div>
-                <section className="team-settings" aria-labelledby={`${id}-settings`}>
-                  <div className="team-settings-row">
-                    <div>
-                      <h3 id={`${id}-settings`}>Team settings</h3>
-                      {!owner ? <p>You’ll need an invitation to rejoin.</p> : null}
-                    </div>
-                    {owner ? (
-                      <button
-                        ref={renameButton}
-                        type="button"
-                        className="btn quiet team-button"
-                        aria-expanded={renaming}
-                        aria-controls={renaming ? `${id}-rename` : undefined}
-                        disabled={busy}
-                        onClick={() => {
-                          setName(team.name);
-                          setRenaming((current) => !current);
-                          setFailed(false);
-                        }}
-                      >
-                        Rename team
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn quiet team-button team-leave"
-                        disabled={busy}
-                        onClick={() => {
-                          setConfirm({ kind: "leave" });
-                          setFailed(false);
-                        }}
-                      >
-                        Leave team
-                      </button>
-                    )}
-                  </div>
-                  {renaming ? (
-                    <form id={`${id}-rename`} className="team-name-form" onSubmit={rename}>
-                      <label htmlFor={`${id}-name`}>Team name</label>
-                      <div>
-                        <input
-                          id={`${id}-name`}
-                          ref={nameInput}
-                          value={name}
-                          maxLength={TEAM_NAME_MAX_LENGTH}
-                          readOnly={busy}
-                          onChange={(event) => setName(event.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="btn quiet team-button"
-                          disabled={busy}
-                          onClick={() => {
-                            returnToRename.current = true;
-                            setRenaming(false);
-                          }}
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="submit"
-                          className="btn team-button"
-                          disabled={busy || !name.trim() || name.trim() === team.name}
-                        >
-                          Save name
-                        </button>
-                      </div>
-                    </form>
-                  ) : null}
-                </section>
-              </>
-            )}
+                              <button
+                                type="submit"
+                                class="btn team-button"
+                                disabled={
+                                  busy() || !name().trim() || name().trim() === details().team.name
+                                }
+                              >
+                                Save name
+                              </button>
+                            </div>
+                          </form>
+                        </Show>
+                      </section>
+                    </>
+                  )}
+                </Match>
+              </Switch>
+            </div>
           </div>
-        </div>
-      )}
-      {confirm && team ? (
-        <TeamConfirmation
-          confirm={confirm}
-          teamName={team.name}
-          fallbackFocusId={`${id}-view`}
-          busy={busy}
-          failed={failed}
-          onCancel={() => {
-            setConfirm(null);
-            setFailed(false);
-          }}
-          onConfirm={confirmAction}
-        />
-      ) : null}
+        }
+      >
+        <Match when={listFailed()}>
+          <div class="team-load-error" role="alert">
+            <p>Couldn’t load teams.</p>
+            <button
+              type="button"
+              class="btn quiet team-button"
+              onClick={() => setListAttempt((value) => value + 1)}
+            >
+              Try again
+            </button>
+          </div>
+        </Match>
+        <Match when={teams() === null}>
+          <p class="team-loading" role="status">
+            Loading teams…
+          </p>
+        </Match>
+        <Match when={teams()?.length === 0}>
+          <div class="team-empty">
+            <TeamGlyph />
+            <p>No teams yet.</p>
+          </div>
+        </Match>
+      </Switch>
+      <Show when={confirm()}>
+        {(confirm) => (
+          <Show when={team()}>
+            {(team) => (
+              <TeamConfirmation
+                confirm={confirm()}
+                teamName={team().name}
+                fallbackFocusId={`${id}-view`}
+                busy={busy()}
+                failed={failed()}
+                onCancel={() => {
+                  setConfirm(null);
+                  setFailed(false);
+                }}
+                onConfirm={confirmAction}
+              />
+            )}
+          </Show>
+        )}
+      </Show>
     </section>
   );
 }
 
-function TeamConfirmation({
-  confirm,
-  teamName,
-  fallbackFocusId,
-  busy,
-  failed,
-  onCancel,
-  onConfirm,
-}: {
+function TeamConfirmation(props: {
   confirm: Confirmation;
   teamName: string;
   fallbackFocusId: string;
@@ -570,74 +631,72 @@ function TeamConfirmation({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  const id = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const cancel = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const opener = document.activeElement;
-    const node = dialog.current;
-    if (typeof node?.showModal === "function") node.showModal();
-    else node?.setAttribute("open", "");
-    cancel.current?.focus();
-    return () => {
-      if (typeof node?.close === "function") node.close();
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
-      else document.getElementById(fallbackFocusId)?.focus();
-    };
-  }, [fallbackFocusId]);
-  const title =
-    confirm.kind === "remove"
-      ? `Remove ${confirm.label}?`
-      : confirm.kind === "revoke"
+  const id = createUniqueId();
+  let dialog: HTMLDialogElement | undefined;
+  let cancel: HTMLButtonElement | undefined;
+  // Focus returns to the opener, or to the view when the opener's row is gone.
+  const opener = document.activeElement;
+  createModalDialog(() => dialog, {
+    open: () => true,
+    onRequestClose: () => {
+      if (!props.busy) props.onCancel();
+    },
+    initialFocus: () => cancel,
+    restoreFocus: false,
+  });
+  onCleanup(() => {
+    if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    else document.getElementById(props.fallbackFocusId)?.focus();
+  });
+  const title = () =>
+    props.confirm.kind === "remove"
+      ? `Remove ${props.confirm.label}?`
+      : props.confirm.kind === "revoke"
         ? "Revoke this invitation?"
-        : `Leave ${teamName}?`;
-  const description =
-    confirm.kind === "remove"
+        : `Leave ${props.teamName}?`;
+  const description = () =>
+    props.confirm.kind === "remove"
       ? "This account will lose its membership. You can invite it again."
-      : confirm.kind === "revoke"
+      : props.confirm.kind === "revoke"
         ? "Anyone holding this link will no longer be able to join."
         : "You’ll need a new invitation to rejoin this team.";
-  const action =
-    confirm.kind === "remove"
+  const action = () =>
+    props.confirm.kind === "remove"
       ? "Remove member"
-      : confirm.kind === "revoke"
+      : props.confirm.kind === "revoke"
         ? "Revoke invitation"
         : "Leave team";
   return (
     <dialog
       ref={dialog}
-      className="team-confirm"
+      class="team-confirm"
       aria-labelledby={`${id}-title`}
       aria-describedby={`${id}-description`}
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onCancel();
-      }}
     >
-      <h3 id={`${id}-title`}>{title}</h3>
-      <p id={`${id}-description`}>{description}</p>
-      {failed ? (
-        <p className="team-error" role="alert">
+      <h3 id={`${id}-title`}>{title()}</h3>
+      <p id={`${id}-description`}>{description()}</p>
+      <Show when={props.failed}>
+        <p class="team-error" role="alert">
           Something went wrong. Try again.
         </p>
-      ) : null}
+      </Show>
       <div>
         <button
           ref={cancel}
           type="button"
-          className="btn quiet team-button"
-          disabled={busy}
-          onClick={onCancel}
+          class="btn quiet team-button"
+          disabled={props.busy}
+          onClick={() => props.onCancel()}
         >
           Cancel
         </button>
         <button
           type="button"
-          className="btn team-button team-danger"
-          disabled={busy}
-          onClick={onConfirm}
+          class="btn team-button team-danger"
+          disabled={props.busy}
+          onClick={() => props.onConfirm()}
         >
-          {action}
+          {action()}
         </button>
       </div>
     </dialog>

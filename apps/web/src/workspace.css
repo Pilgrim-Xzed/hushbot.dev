@@ -332,3 +332,74 @@
   max-inline-size: none;
   border-inline-start: 0;
 }
+
+/* The update popover waits under the bar's pill until the owner answers it. */
+.update-popover {
+  position: fixed;
+  z-index: 60;
+  display: grid;
+  gap: 10px;
+  min-inline-size: 200px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-panel);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+}
+.update-popover-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.update-popover-actions .btn {
+  min-block-size: 30px;
+  padding-block: 4px;
+}
+.is-desktop .update-popover {
+  -webkit-app-region: no-drag;
+}
+
+/* What changed, once after an update: a short list and one way out. */
+.whats-new {
+  inline-size: min(400px, calc(100vw - 40px));
+  margin: auto;
+  padding: 28px 32px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: var(--shadow-panel);
+}
+.whats-new::backdrop {
+  background: var(--scrim);
+  backdrop-filter: blur(4px);
+}
+.whats-new h2 {
+  margin: 0;
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-leading);
+  font-weight: 550;
+  letter-spacing: -0.02em;
+}
+.whats-new-version {
+  display: block;
+  margin-block-start: 2px;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+.whats-new ul {
+  display: grid;
+  gap: 6px;
+  margin: 18px 0 24px;
+  padding-inline-start: 18px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+}
+.whats-new-done {
+  inline-size: 100%;
+  border-radius: var(--radius-control);
+}

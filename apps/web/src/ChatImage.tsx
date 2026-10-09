@@ -1,25 +1,28 @@
 import type { MessageBlock } from "@hush/contracts";
-import type { RefObject } from "react";
-import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show } from "solid-js";
+import { Portal } from "solid-js/web";
+import { createModalDialog } from "./lib/solid";
 
 type ImageBlock = Extract<MessageBlock, { kind: "image" }>;
 type ImageState = "loading" | "ready" | "unavailable" | "expired" | "error";
 
 /** Only owned, first-party attachments load here; Markdown never supplies an image URL. */
-export function ChatImage({ botId, image }: { botId: string; image: ImageBlock }) {
-  const figure = useRef<HTMLElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
-  const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<ImageState>("loading");
-  const [source, setSource] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const endpoint = `/chat-images/${encodeURIComponent(botId)}/${encodeURIComponent(image.imageId)}`;
+export function ChatImage(props: { botId: string; image: ImageBlock }) {
+  let figure!: HTMLElement;
+  let trigger: HTMLButtonElement | undefined;
+  const [visible, setVisible] = createSignal(typeof IntersectionObserver === "undefined");
+  const [attempt, setAttempt] = createSignal(0);
+  const [state, setState] = createSignal<ImageState>("loading");
+  const [source, setSource] = createSignal<string | null>(null);
+  const [expanded, setExpanded] = createSignal(false);
+  // Compared by value: the block swapped for its stored copy at the same URL keeps its bytes.
+  const endpoint = createMemo(
+    () =>
+      `/chat-images/${encodeURIComponent(props.botId)}/${encodeURIComponent(props.image.imageId)}`,
+  );
 
-  useEffect(() => {
-    const node = figure.current;
-    if (!node || typeof IntersectionObserver === "undefined") return;
+  onMount(() => {
+    if (typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
@@ -29,176 +32,172 @@ export function ChatImage({ botId, image }: { botId: string; image: ImageBlock }
       },
       { rootMargin: "240px" },
     );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
+    observer.observe(figure);
+    onCleanup(() => observer.disconnect());
+  });
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: attempt explicitly retries a failed attachment.
-  useEffect(() => {
-    if (!visible) return;
-    const controller = new AbortController();
-    let objectUrl: string | undefined;
-    setState("loading");
-    setSource(null);
-    void (async () => {
-      try {
-        const response = await fetch(endpoint, {
-          credentials: "include",
-          cache: "no-store",
-          redirect: "error",
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        if (!response.ok) {
-          setState(
-            response.status === 410 ? "expired" : response.status === 404 ? "unavailable" : "error",
-          );
-          return;
+  // `attempt` explicitly retries a failed attachment.
+  createEffect(
+    on([endpoint, visible, attempt], ([endpoint, visible]) => {
+      if (!visible) return;
+      const controller = new AbortController();
+      let objectUrl: string | undefined;
+      setState("loading");
+      setSource(null);
+      void (async () => {
+        try {
+          const response = await fetch(endpoint, {
+            credentials: "include",
+            cache: "no-store",
+            redirect: "error",
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
+          if (!response.ok) {
+            setState(
+              response.status === 410
+                ? "expired"
+                : response.status === 404
+                  ? "unavailable"
+                  : "error",
+            );
+            return;
+          }
+          const mediaType = response.headers.get("content-type")?.split(";")[0]?.trim();
+          if (mediaType !== "image/png" && mediaType !== "image/jpeg") {
+            setState("error");
+            return;
+          }
+          const blob = await response.blob();
+          if (controller.signal.aborted) return;
+          objectUrl = URL.createObjectURL(blob);
+          setSource(objectUrl);
+        } catch {
+          if (!controller.signal.aborted) setState("error");
         }
-        const mediaType = response.headers.get("content-type")?.split(";")[0]?.trim();
-        if (mediaType !== "image/png" && mediaType !== "image/jpeg") {
-          setState("error");
-          return;
-        }
-        const blob = await response.blob();
-        if (controller.signal.aborted) return;
-        objectUrl = URL.createObjectURL(blob);
-        setSource(objectUrl);
-      } catch {
-        if (!controller.signal.aborted) setState("error");
-      }
-    })();
-    return () => {
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [endpoint, visible, attempt]);
+      })();
+      onCleanup(() => {
+        controller.abort();
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+      });
+    }),
+  );
 
-  const label = image.surface === "local" ? "Your computer screenshot" : image.alt;
-  const failed = state === "unavailable" || state === "expired" || state === "error";
+  const label = () =>
+    props.image.surface === "local" ? "Your computer screenshot" : props.image.alt;
+  const failed = () => state() === "unavailable" || state() === "expired" || state() === "error";
   return (
     <figure
       ref={figure}
-      className="chat-image"
-      style={{ aspectRatio: `${image.width} / ${image.height}` }}
+      class="chat-image"
+      style={{ "aspect-ratio": `${props.image.width} / ${props.image.height}` }}
     >
-      {source && !failed ? (
+      <Show when={source() && !failed()}>
         <button
           ref={trigger}
           type="button"
-          className="chat-image-open"
-          aria-label={`Expand ${label.toLowerCase()}`}
+          class="chat-image-open"
+          aria-label={`Expand ${label().toLowerCase()}`}
           aria-haspopup="dialog"
-          disabled={state !== "ready"}
+          disabled={state() !== "ready"}
           onClick={() => setExpanded(true)}
         >
           <img
-            src={source}
-            alt={label}
-            width={image.width}
-            height={image.height}
+            src={source() ?? undefined}
+            alt={label()}
+            width={props.image.width}
+            height={props.image.height}
             loading="lazy"
             decoding="async"
             onLoad={() => setState("ready")}
             onError={() => setState("error")}
           />
-          {state === "ready" ? (
-            <span className="chat-image-expand" aria-hidden="true">
+          <Show when={state() === "ready"}>
+            <span class="chat-image-expand" aria-hidden="true">
               ↗
             </span>
-          ) : null}
+          </Show>
         </button>
-      ) : null}
-      {state !== "ready" ? (
-        <div className="chat-image-state" role="status">
+      </Show>
+      <Show when={state() !== "ready"}>
+        <div class="chat-image-state" role="status">
           <span>
-            {state === "loading"
+            {state() === "loading"
               ? "Loading image…"
-              : state === "expired"
+              : state() === "expired"
                 ? "Image expired"
-                : state === "unavailable"
+                : state() === "unavailable"
                   ? "Image unavailable"
                   : "Couldn’t load image"}
           </span>
-          {state === "error" ? (
+          <Show when={state() === "error"}>
             <button type="button" onClick={() => setAttempt((value) => value + 1)}>
               Retry
             </button>
-          ) : null}
+          </Show>
         </div>
-      ) : null}
-      {expanded && source && state === "ready"
-        ? createPortal(
+      </Show>
+      <Show when={expanded() && state() === "ready" && source()}>
+        {(source) => (
+          <Portal mount={document.body}>
             <ImageDialog
-              source={source}
-              label={label}
-              returnFocus={trigger}
+              source={source()}
+              label={label()}
+              returnFocus={() => trigger}
               onClose={() => setExpanded(false)}
-            />,
-            document.body,
-          )
-        : null}
+            />
+          </Portal>
+        )}
+      </Show>
     </figure>
   );
 }
 
-function ImageDialog({
-  source,
-  label,
-  onClose,
-  returnFocus,
-}: {
+function ImageDialog(props: {
   source: string;
   label: string;
   onClose: () => void;
-  returnFocus: RefObject<HTMLButtonElement | null>;
+  returnFocus: () => HTMLButtonElement | undefined;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const close = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const node = dialog.current;
-    if (!node) return;
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-    close.current?.focus();
-    return () => {
-      if (typeof node.close === "function") node.close();
-      // The native dialog must release its inert background before focus can return.
-      returnFocus.current?.focus({ preventScroll: true });
-    };
-  }, [returnFocus]);
+  let dialog!: HTMLDialogElement;
+  let close!: HTMLButtonElement;
+  createModalDialog(() => dialog, {
+    open: () => true,
+    onRequestClose: () => props.onClose(),
+    initialFocus: () => close,
+    restoreFocus: false,
+  });
+  // Runs after the dialog's own cleanup: the native dialog must release its
+  // inert background before focus can return.
+  onCleanup(() => props.returnFocus()?.focus({ preventScroll: true }));
   return (
     <dialog
       ref={dialog}
-      className="chat-image-dialog"
-      aria-label={label}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
+      class="chat-image-dialog"
+      aria-label={props.label}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          onClose();
+          props.onClose();
         }
       }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) props.onClose();
       }}
     >
       <button
         ref={close}
         type="button"
-        className="chat-image-close"
+        class="chat-image-close"
         aria-label="Close image"
-        onClick={onClose}
+        onClick={() => props.onClose()}
       >
         <svg viewBox="0 0 20 20" aria-hidden="true">
           <path d="m5 5 10 10M15 5 5 15" />
         </svg>
       </button>
-      <img src={source} alt={label} decoding="async" />
+      <img src={props.source} alt={props.label} decoding="async" />
     </dialog>
   );
 }

@@ -1,12 +1,25 @@
 import type { AddSkillResult, Bot, BotSkill, SkillStarterSkip } from "@hush/contracts";
 import type { Skill, SkillId, SkillUse } from "@hush/contracts/skills";
 import { findSkill, SKILLS } from "@hush/contracts/skills";
-import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
-import { useEffect, useId, useRef, useState } from "react";
+import type { JSX } from "solid-js";
+import {
+  children,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Match,
+  on,
+  onCleanup,
+  Show,
+  Switch,
+} from "solid-js";
 import { Markdown } from "./lib/markdown";
 import { rpc } from "./lib/rpc";
 import { deviceTimeZone, recurrenceLabel } from "./lib/schedule-format";
 import { SKILL_ART, SkillIcon } from "./lib/skill-icons";
+import { createModalDialog, createOutsidePointer } from "./lib/solid";
 
 type SkillsViewProps = {
   bot: Bot;
@@ -37,6 +50,7 @@ const USE_NAMES: Record<SkillUse, string> = {
   schedule: "Schedule",
   asks_you: "Asks you",
 };
+const USE_ENTRIES = Object.entries(USE_NAMES) as [SkillUse, string][];
 
 const FAILED_COPY = "Something went wrong.";
 
@@ -45,83 +59,86 @@ const FAILED_COPY = "Something went wrong.";
  * of the built-in library to add. Playbooks are first-party catalog text; what a
  * starter kit creates is the owner's own from then on.
  */
-export function SkillsView({ bot, locked, onPlans, onCount, onOpenView, onBack }: SkillsViewProps) {
-  const headingId = useId();
-  const onBotId = useId();
-  const libraryId = useId();
-  const root = useRef<HTMLElement>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
-  const searchInput = useRef<HTMLInputElement>(null);
+export function SkillsView(props: SkillsViewProps) {
+  const headingId = createUniqueId();
+  const onBotId = createUniqueId();
+  const libraryId = createUniqueId();
+  let root!: HTMLElement;
+  let heading!: HTMLHeadingElement;
+  let searchInput: HTMLInputElement | undefined;
   // Null while loading; the count is never reported until the list is known.
-  const [skills, setSkills] = useState<BotSkill[] | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const [opened, setOpened] = useState<Opened | null>(null);
-  const [added, setAdded] = useState<Added | null>(null);
-  const [pending, setPending] = useState<ReadonlySet<SkillId>>(new Set());
-  const [failed, setFailed] = useState<SkillId | null>(null);
-  const [confirming, setConfirming] = useState<SkillId | null>(null);
-  const [query, setQuery] = useState("");
-  const [capability, setCapability] = useState<SkillUse | "all">("all");
-  const opener = useRef<Element | null>(null);
-  // Where focus goes once the next render has settled (a moved card, a closed dialog).
-  const focusNext = useRef<(() => Element | null | undefined) | null>(null);
-  const [settled, setSettled] = useState(0);
-  const reportCount = useRef(onCount);
-  reportCount.current = onCount;
+  const [skills, setSkills] = createSignal<BotSkill[] | null>(null);
+  const [loadFailed, setLoadFailed] = createSignal(false);
+  const [attempt, setAttempt] = createSignal(0);
+  const [opened, setOpened] = createSignal<Opened | null>(null);
+  const [added, setAdded] = createSignal<Added | null>(null);
+  const [pending, setPending] = createSignal<ReadonlySet<SkillId>>(new Set());
+  const [failed, setFailed] = createSignal<SkillId | null>(null);
+  const [confirming, setConfirming] = createSignal<SkillId | null>(null);
+  const [query, setQuery] = createSignal("");
+  const [capability, setCapability] = createSignal<SkillUse | "all">("all");
+  let opener: Element | null = null;
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: attempt re-runs the effect to retry a failed load
-  useEffect(() => {
-    let cancelled = false;
-    setLoadFailed(false);
-    rpc.skills
-      .list({ botId: bot.id })
-      .then(({ skills: loaded }) => {
-        if (!cancelled) setSkills(loaded);
-      })
-      .catch(() => {
-        if (!cancelled) setLoadFailed(true);
+  // The list is read per bot, and again per Try again.
+  createEffect(
+    on([() => props.bot.id, attempt], ([botId]) => {
+      let cancelled = false;
+      setLoadFailed(false);
+      rpc.skills
+        .list({ botId })
+        .then(({ skills: loaded }) => {
+          if (!cancelled) setSkills(loaded);
+        })
+        .catch(() => {
+          if (!cancelled) setLoadFailed(true);
+        });
+      onCleanup(() => {
+        cancelled = true;
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [bot.id, attempt]);
+    }),
+  );
 
-  const count = skills === null ? null : skills.filter((skill) => skill.enabled).length;
-  useEffect(() => {
-    if (count !== null) reportCount.current(count);
-  }, [count]);
+  const count = createMemo(() => {
+    const list = skills();
+    return list === null ? null : list.filter((skill) => skill.enabled).length;
+  });
+  createEffect(
+    on(count, (value) => {
+      if (value !== null) props.onCount(value);
+    }),
+  );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: settled marks a render whose focus target is ready
-  useEffect(() => {
-    const find = focusNext.current;
-    if (!find) return;
-    focusNext.current = null;
-    const target = find();
-    if (target instanceof HTMLElement && target !== document.body && target.isConnected) {
-      target.focus();
-      if (document.activeElement === target) return;
-    }
-    heading.current?.focus();
-  }, [settled]);
-
+  // Where focus goes once what is shown has settled (a moved card, a closed dialog's
+  // opener); the heading takes it when the target cannot. The handler's remaining
+  // writes land first (a card is busy until its request's `finally`), so the move
+  // waits a microtask; the latest request wins.
+  let focusNext: (() => Element | null | undefined) | null = null;
   const focusSoon = (find: () => Element | null | undefined) => {
-    focusNext.current = find;
-    setSettled((current) => current + 1);
+    focusNext = find;
+    queueMicrotask(() => {
+      if (focusNext !== find) return;
+      focusNext = null;
+      const target = find();
+      if (target instanceof HTMLElement && target !== document.body && target.isConnected) {
+        target.focus();
+        if (document.activeElement === target) return;
+      }
+      heading.focus();
+    });
   };
   const inCard = (skillId: SkillId, selector: string) => () =>
-    root.current?.querySelector(`[data-skill="${skillId}"] ${selector}`);
+    root.querySelector(`[data-skill="${skillId}"] ${selector}`);
 
   const open = (mode: Opened["mode"], skill: Skill) => {
-    opener.current = document.activeElement;
+    opener = document.activeElement;
     setFailed(null);
     setOpened({ mode, skill });
   };
 
   const close = () => {
     setOpened(null);
-    const previous = opener.current;
-    opener.current = null;
+    const previous = opener;
+    opener = null;
     focusSoon(() => previous);
   };
 
@@ -138,7 +155,7 @@ export function SkillsView({ bot, locked, onPlans, onCount, onOpenView, onBack }
     busy(botSkill.skillId, true);
     try {
       const { skill: saved } = await rpc.skills.update({
-        botId: bot.id,
+        botId: props.bot.id,
         skillId: botSkill.skillId,
         enabled: !botSkill.enabled,
       });
@@ -158,7 +175,7 @@ export function SkillsView({ bot, locked, onPlans, onCount, onOpenView, onBack }
     setFailed(null);
     busy(skillId, true);
     try {
-      await rpc.skills.remove({ botId: bot.id, skillId });
+      await rpc.skills.remove({ botId: props.bot.id, skillId });
       setSkills((current) =>
         current ? current.filter((skill) => skill.skillId !== skillId) : current,
       );
@@ -192,220 +209,252 @@ export function SkillsView({ bot, locked, onPlans, onCount, onOpenView, onBack }
       skipped: result.skipped,
     });
     setOpened(null);
-    opener.current = null;
+    opener = null;
     // The card moved up to the bot's skills; its switch takes focus.
     focusSoon(inCard(skill.id, "[role='switch']"));
   };
 
-  const onBot = (skills ?? []).flatMap((botSkill) => {
-    const skill = findSkill(botSkill.skillId);
-    return skill ? [{ skill, botSkill }] : [];
-  });
-  const addedIds = new Set(skills?.map((skill) => skill.skillId));
-  const library = SKILLS.filter((skill) => !addedIds.has(skill.id));
-  const search = query.trim().toLowerCase();
-  const matching = library.filter(
-    (skill) =>
-      (capability === "all" || skill.uses.includes(capability)) &&
-      [skill.name, skill.description, ...skill.uses.map((use) => USE_NAMES[use])]
-        .join(" ")
-        .toLowerCase()
-        .includes(search),
+  /** The catalog entries on the bot, in the order they were added; a card keeps its element. */
+  const onBot = createMemo(() =>
+    (skills() ?? []).flatMap((botSkill) => findSkill(botSkill.skillId) ?? []),
   );
+  const botSkillOf = (skillId: SkillId) =>
+    skills()?.find((botSkill) => botSkill.skillId === skillId);
+  const addedIds = createMemo(() => new Set(skills()?.map((skill) => skill.skillId)));
+  const library = createMemo(() => SKILLS.filter((skill) => !addedIds().has(skill.id)));
+  const search = createMemo(() => query().trim().toLowerCase());
+  const matching = createMemo(() => {
+    const use = capability();
+    return library().filter(
+      (skill) =>
+        (use === "all" || skill.uses.includes(use)) &&
+        [skill.name, skill.description, ...skill.uses.map((entry) => USE_NAMES[entry])]
+          .join(" ")
+          .toLowerCase()
+          .includes(search()),
+    );
+  });
 
   return (
-    <section ref={root} className="skills-view" aria-labelledby={headingId}>
-      <div className="skills-body">
-        <div className="skills-content">
-          <header className="skills-head">
-            {onBack ? (
-              <button type="button" className="skills-back" onClick={onBack}>
+    <section ref={root} class="skills-view" aria-labelledby={headingId}>
+      <div class="skills-body">
+        <div class="skills-content">
+          <header class="skills-head">
+            <Show when={props.onBack}>
+              <button type="button" class="skills-back" onClick={() => props.onBack?.()}>
                 <BackGlyph />
                 Back to chat
               </button>
-            ) : null}
-            <div className="skills-intro">
+            </Show>
+            <div class="skills-intro">
               <div>
-                <h2 id={headingId} ref={heading} tabIndex={-1}>
+                <h2 id={headingId} ref={heading} tabindex={-1}>
                   Skills
                 </h2>
-                <p>Playbooks for the way {bot.name} works.</p>
+                <p>Playbooks for the way {props.bot.name} works.</p>
               </div>
-              {count !== null ? (
-                <span className="skills-enabled-count">{count} enabled</span>
-              ) : null}
+              <Show when={count() !== null}>
+                <span class="skills-enabled-count">{count()} enabled</span>
+              </Show>
             </div>
           </header>
-          <div className="skills-status" role="status">
-            {added ? (
-              <>
-                <p>
-                  {added.name} added.
-                  {added.tasks > 0 ? (
-                    <button
-                      type="button"
-                      className="text-btn"
-                      onClick={() => onOpenView("schedule")}
-                    >
-                      See tasks
-                    </button>
-                  ) : null}
-                  {added.pages > 0 ? (
-                    <button type="button" className="text-btn" onClick={() => onOpenView("spaces")}>
-                      See pages
-                    </button>
-                  ) : null}
-                </p>
-                {added.skipped === "needs_plan" ? (
-                  <p className="skills-status-skip">
-                    Some tasks need a plan.
-                    <button type="button" className="text-btn" onClick={onPlans}>
-                      See plans
-                    </button>
+          <div class="skills-status" role="status">
+            <Show when={added()}>
+              {(latest) => (
+                <>
+                  <p>
+                    {latest().name} added.
+                    <Show when={latest().tasks > 0}>
+                      <button
+                        type="button"
+                        class="text-btn"
+                        onClick={() => props.onOpenView("schedule")}
+                      >
+                        See tasks
+                      </button>
+                    </Show>
+                    <Show when={latest().pages > 0}>
+                      <button
+                        type="button"
+                        class="text-btn"
+                        onClick={() => props.onOpenView("spaces")}
+                      >
+                        See pages
+                      </button>
+                    </Show>
                   </p>
-                ) : added.skipped === "limit" ? (
-                  <p className="skills-status-skip">A task or workspace space limit was reached.</p>
-                ) : null}
-              </>
-            ) : null}
+                  <Switch>
+                    <Match when={latest().skipped === "needs_plan"}>
+                      <p class="skills-status-skip">
+                        Some tasks need a plan.
+                        <button type="button" class="text-btn" onClick={() => props.onPlans()}>
+                          See plans
+                        </button>
+                      </p>
+                    </Match>
+                    <Match when={latest().skipped === "limit"}>
+                      <p class="skills-status-skip">A task or workspace space limit was reached.</p>
+                    </Match>
+                  </Switch>
+                </>
+              )}
+            </Show>
           </div>
-          {loadFailed ? (
-            <div className="skills-load-error" role="alert">
-              <p>Couldn’t load skills.</p>
-              <button
-                type="button"
-                className="btn quiet"
-                onClick={() => setAttempt((current) => current + 1)}
-              >
-                Try again
-              </button>
-            </div>
-          ) : skills === null ? (
-            <p className="skills-loading">Loading skills…</p>
-          ) : (
-            <>
-              {onBot.length > 0 ? (
-                <section className="skills-section" aria-labelledby={onBotId}>
-                  <div className="skills-section-head">
-                    <h3 id={onBotId}>On {bot.name}</h3>
-                    <span className="skills-section-count">{onBot.length} added</span>
+          <Switch>
+            <Match when={loadFailed()}>
+              <div class="skills-load-error" role="alert">
+                <p>Couldn’t load skills.</p>
+                <button
+                  type="button"
+                  class="btn quiet"
+                  onClick={() => setAttempt((current) => current + 1)}
+                >
+                  Try again
+                </button>
+              </div>
+            </Match>
+            <Match when={skills() === null}>
+              <p class="skills-loading">Loading skills…</p>
+            </Match>
+            <Match when={skills()}>
+              <Show when={onBot().length > 0}>
+                <section class="skills-section" aria-labelledby={onBotId}>
+                  <div class="skills-section-head">
+                    <h3 id={onBotId}>On {props.bot.name}</h3>
+                    <span class="skills-section-count">{onBot().length} added</span>
                   </div>
-                  <ul className="skills-grid skills-installed">
-                    {onBot.map(({ skill, botSkill }) => (
-                      <AddedCard
-                        key={skill.id}
-                        skill={skill}
-                        enabled={botSkill.enabled}
-                        busy={pending.has(skill.id)}
-                        failed={failed === skill.id}
-                        confirming={confirming === skill.id}
-                        onToggle={() => void toggle(botSkill)}
-                        onView={() => open("view", skill)}
-                        onAskRemove={() => {
-                          setFailed(null);
-                          setConfirming(skill.id);
-                        }}
-                        onCancelRemove={() => setConfirming(null)}
-                        onRemove={() => void remove(skill.id)}
-                      />
-                    ))}
+                  <ul class="skills-grid skills-installed">
+                    <For each={onBot()}>
+                      {(skill) => {
+                        const botSkill = () => botSkillOf(skill.id);
+                        return (
+                          <AddedCard
+                            skill={skill}
+                            enabled={botSkill()?.enabled ?? false}
+                            busy={pending().has(skill.id)}
+                            failed={failed() === skill.id}
+                            confirming={confirming() === skill.id}
+                            onToggle={() => {
+                              const current = botSkill();
+                              if (current) void toggle(current);
+                            }}
+                            onView={() => open("view", skill)}
+                            onAskRemove={() => {
+                              setFailed(null);
+                              setConfirming(skill.id);
+                            }}
+                            onCancelRemove={() => setConfirming(null)}
+                            onRemove={() => void remove(skill.id)}
+                          />
+                        );
+                      }}
+                    </For>
                   </ul>
                 </section>
-              ) : null}
-              <section className="skills-section skills-library" aria-labelledby={libraryId}>
-                <div className="skills-library-toolbar">
-                  <div className="skills-section-head">
+              </Show>
+              <section class="skills-section skills-library" aria-labelledby={libraryId}>
+                <div class="skills-library-toolbar">
+                  <div class="skills-section-head">
                     <h3 id={libraryId}>Library</h3>
-                    <span className="skills-section-count" aria-live="polite" aria-atomic="true">
-                      {search || capability !== "all"
-                        ? `${matching.length} found`
-                        : `${library.length} available`}
+                    <span class="skills-section-count" aria-live="polite" aria-atomic="true">
+                      {search() || capability() !== "all"
+                        ? `${matching().length} found`
+                        : `${library().length} available`}
                     </span>
                   </div>
-                  {library.length > 0 ? (
-                    <label className="skills-search">
+                  <Show when={library().length > 0}>
+                    <label class="skills-search">
                       <SearchGlyph />
                       <input
                         ref={searchInput}
                         type="search"
                         aria-label="Search skills"
                         placeholder="Find a skill…"
-                        value={query}
-                        onChange={(event) => setQuery(event.target.value)}
+                        value={query()}
+                        onInput={(event) => setQuery(event.currentTarget.value)}
                       />
                     </label>
-                  ) : null}
+                  </Show>
                 </div>
-                {library.length > 0 ? (
-                  <fieldset className="skills-filters" aria-label="Filter skills">
+                <Show when={library().length > 0}>
+                  <fieldset class="skills-filters" aria-label="Filter skills">
                     <button
                       type="button"
-                      aria-pressed={capability === "all"}
+                      aria-pressed={capability() === "all"}
                       onClick={() => setCapability("all")}
                     >
                       All skills
                     </button>
-                    {Object.entries(USE_NAMES).map(([use, name]) => (
-                      <button
-                        key={use}
-                        type="button"
-                        aria-pressed={capability === use}
-                        onClick={() => setCapability(use as SkillUse)}
-                      >
-                        <UseGlyph use={use as SkillUse} />
-                        {name}
-                      </button>
-                    ))}
+                    <For each={USE_ENTRIES}>
+                      {([use, name]) => (
+                        <button
+                          type="button"
+                          aria-pressed={capability() === use}
+                          onClick={() => setCapability(use)}
+                        >
+                          <UseGlyph use={use} />
+                          {name}
+                        </button>
+                      )}
+                    </For>
                   </fieldset>
-                ) : null}
-                {library.length === 0 ? (
-                  <p className="skills-empty">Every skill is on {bot.name}.</p>
-                ) : matching.length === 0 ? (
-                  <div className="skills-empty">
-                    <p>
-                      {search ? "No skills match that search." : "No skills use this capability."}
-                    </p>
-                    <button
-                      type="button"
-                      className="text-btn"
-                      onClick={() => {
-                        setQuery("");
-                        setCapability("all");
-                        searchInput.current?.focus();
-                      }}
-                    >
-                      {capability === "all" ? "Clear search" : "Reset filters"}
-                    </button>
-                  </div>
-                ) : (
-                  <ul className="skills-grid">
-                    {matching.map((skill) => (
-                      <LibraryCard key={skill.id} skill={skill} onAdd={() => open("add", skill)} />
-                    ))}
-                  </ul>
-                )}
+                </Show>
+                <Switch
+                  fallback={
+                    <ul class="skills-grid">
+                      <For each={matching()}>
+                        {(skill) => <LibraryCard skill={skill} onAdd={() => open("add", skill)} />}
+                      </For>
+                    </ul>
+                  }
+                >
+                  <Match when={library().length === 0}>
+                    <p class="skills-empty">Every skill is on {props.bot.name}.</p>
+                  </Match>
+                  <Match when={matching().length === 0}>
+                    <div class="skills-empty">
+                      <p>
+                        {search()
+                          ? "No skills match that search."
+                          : "No skills use this capability."}
+                      </p>
+                      <button
+                        type="button"
+                        class="text-btn"
+                        onClick={() => {
+                          setQuery("");
+                          setCapability("all");
+                          searchInput?.focus();
+                        }}
+                      >
+                        {capability() === "all" ? "Clear search" : "Reset filters"}
+                      </button>
+                    </div>
+                  </Match>
+                </Switch>
               </section>
-            </>
-          )}
+            </Match>
+          </Switch>
         </div>
       </div>
-      {opened !== null ? (
-        <SkillDialog
-          key={`${opened.mode}-${opened.skill.id}`}
-          bot={bot}
-          skill={opened.skill}
-          mode={opened.mode}
-          locked={locked}
-          onAdded={(result) => onAdded(result, opened.skill)}
-          onPlans={() => {
-            // A modal left open under the plans page would keep it inert.
-            setOpened(null);
-            opener.current = null;
-            onPlans();
-          }}
-          onClose={close}
-        />
-      ) : null}
+      <Show when={opened()} keyed>
+        {(current) => (
+          <SkillDialog
+            bot={props.bot}
+            skill={current.skill}
+            mode={current.mode}
+            locked={props.locked}
+            onAdded={(result) => onAdded(result, current.skill)}
+            onPlans={() => {
+              // A modal left open under the plans page would keep it inert.
+              setOpened(null);
+              opener = null;
+              props.onPlans();
+            }}
+            onClose={close}
+          />
+        )}
+      </Show>
     </section>
   );
 }
@@ -415,46 +464,52 @@ type CardProps = {
   /** Labels the card's own actions with its description. */
   descriptionId: string;
   off?: boolean;
-  actions: ReactNode;
+  actions: JSX.Element;
   /** Takes the place of the description and chips (the remove confirmation). */
-  replace?: ReactNode;
-  children?: ReactNode;
+  replace?: JSX.Element;
+  children?: JSX.Element;
 };
 
 /** The card both sections share: icon, name, two-line description and what it uses. */
-function SkillCard({ skill, descriptionId, off, actions, replace, children }: CardProps) {
+function SkillCard(props: CardProps) {
+  const replace = children(() => props.replace);
   return (
-    <li className="skills-card" data-skill={skill.id} data-off={off ? "" : undefined}>
-      <SkillTile skill={skill} />
-      <h4 className="skills-card-name">{skill.name}</h4>
-      {replace ?? (
-        <>
-          <p id={descriptionId} className="skills-card-description">
-            {skill.description}
-          </p>
-          <SkillChips uses={skill.uses} />
-        </>
-      )}
-      <div className="skills-card-actions">{actions}</div>
-      {children}
+    <li class="skills-card" data-skill={props.skill.id} data-off={props.off ? "" : undefined}>
+      <SkillTile skill={props.skill} />
+      <h4 class="skills-card-name">{props.skill.name}</h4>
+      <Show
+        when={replace()}
+        fallback={
+          <>
+            <p id={props.descriptionId} class="skills-card-description">
+              {props.skill.description}
+            </p>
+            <SkillChips uses={props.skill.uses} />
+          </>
+        }
+      >
+        {replace()}
+      </Show>
+      <div class="skills-card-actions">{props.actions}</div>
+      {props.children}
     </li>
   );
 }
 
 /** A library card: its Add pill covers the whole card, so the card itself is one button. */
-function LibraryCard({ skill, onAdd }: { skill: Skill; onAdd: () => void }) {
-  const descriptionId = useId();
+function LibraryCard(props: { skill: Skill; onAdd: () => void }) {
+  const descriptionId = createUniqueId();
   return (
     <SkillCard
-      skill={skill}
+      skill={props.skill}
       descriptionId={descriptionId}
       actions={
         <button
           type="button"
-          className="skills-add"
-          aria-label={`Add ${skill.name}`}
+          class="skills-add"
+          aria-label={`Add ${props.skill.name}`}
           aria-describedby={descriptionId}
-          onClick={onAdd}
+          onClick={() => props.onAdd()}
         >
           <PlusGlyph />
           Add
@@ -477,70 +532,64 @@ type AddedCardProps = {
   onRemove: () => void;
 };
 
-function AddedCard({
-  skill,
-  enabled,
-  busy,
-  failed,
-  confirming,
-  onToggle,
-  onView,
-  onAskRemove,
-  onCancelRemove,
-  onRemove,
-}: AddedCardProps) {
-  const descriptionId = useId();
-  const more = useRef<HTMLButtonElement>(null);
-  const keep = useRef<HTMLButtonElement>(null);
-  const wasConfirming = useRef(false);
+function AddedCard(props: AddedCardProps) {
+  const descriptionId = createUniqueId();
+  let more: HTMLButtonElement | undefined;
+  let keep: HTMLButtonElement | undefined;
+  let wasConfirming = false;
 
   // The confirmation takes focus on its safe choice and gives it back to the menu,
   // unless focus has already moved on (another card's confirmation).
-  useEffect(() => {
-    if (confirming) {
-      wasConfirming.current = true;
-      keep.current?.focus();
-    } else if (wasConfirming.current) {
-      wasConfirming.current = false;
-      const card = more.current?.closest("li");
-      const active = document.activeElement;
-      if (card && (!active || active === document.body || card.contains(active))) {
-        more.current?.focus();
-      }
-    }
-  }, [confirming]);
+  createEffect(
+    on(
+      () => props.confirming,
+      (confirming) => {
+        if (confirming) {
+          wasConfirming = true;
+          keep?.focus();
+        } else if (wasConfirming) {
+          wasConfirming = false;
+          const card = more?.closest("li");
+          const active = document.activeElement;
+          if (card && (!active || active === document.body || card.contains(active))) {
+            more?.focus();
+          }
+        }
+      },
+    ),
+  );
 
-  const onConfirmKey = (event: ReactKeyboardEvent<HTMLFieldSetElement>) => {
-    if (event.key !== "Escape" || busy) return;
+  const onConfirmKey = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || props.busy) return;
     event.preventDefault();
     event.stopPropagation();
-    onCancelRemove();
+    props.onCancelRemove();
   };
 
   return (
     <SkillCard
-      skill={skill}
+      skill={props.skill}
       descriptionId={descriptionId}
-      off={!enabled}
+      off={!props.enabled}
       replace={
-        confirming ? (
-          <fieldset className="skills-confirm" onKeyDown={onConfirmKey}>
-            <legend>Remove {skill.name}? Its tasks and pages stay.</legend>
-            <div className="skills-confirm-actions">
+        props.confirming ? (
+          <fieldset class="skills-confirm" onKeyDown={onConfirmKey}>
+            <legend>Remove {props.skill.name}? Its tasks and pages stay.</legend>
+            <div class="skills-confirm-actions">
               <button
                 ref={keep}
                 type="button"
-                className="btn quiet"
-                disabled={busy}
-                onClick={onCancelRemove}
+                class="btn quiet"
+                disabled={props.busy}
+                onClick={() => props.onCancelRemove()}
               >
                 Cancel
               </button>
               <button
                 type="button"
-                className="btn skills-confirm-remove"
-                disabled={busy}
-                onClick={onRemove}
+                class="btn skills-confirm-remove"
+                disabled={props.busy}
+                onClick={() => props.onRemove()}
               >
                 Remove
               </button>
@@ -550,63 +599,71 @@ function AddedCard({
       }
       actions={
         <>
-          <span className="skills-enabled-label" aria-hidden="true">
-            {enabled ? "Enabled" : "Off"}
+          <span class="skills-enabled-label" aria-hidden="true">
+            {props.enabled ? "Enabled" : "Off"}
           </span>
-          <span className="schedule-switch skills-switch">
+          <span class="schedule-switch skills-switch">
             <input
               type="checkbox"
               role="switch"
-              aria-label={`Use ${skill.name}`}
-              aria-checked={enabled}
-              aria-describedby={confirming ? undefined : descriptionId}
-              checked={enabled}
-              disabled={busy}
-              onChange={onToggle}
+              aria-label={`Use ${props.skill.name}`}
+              aria-checked={props.enabled}
+              aria-describedby={props.confirming ? undefined : descriptionId}
+              checked={props.enabled}
+              disabled={props.busy}
+              onChange={(event) => {
+                // The switch shows the saved state until the server answers.
+                event.currentTarget.checked = props.enabled;
+                props.onToggle();
+              }}
             />
-            <span className="schedule-switch-track" aria-hidden="true" />
+            <span class="schedule-switch-track" aria-hidden="true" />
           </span>
           <CardMenu
-            trigger={more}
-            label={`${skill.name} options`}
-            disabled={busy}
+            trigger={(element) => {
+              more = element;
+            }}
+            label={`${props.skill.name} options`}
+            disabled={props.busy}
             entries={[
-              { label: "View playbook", onSelect: onView },
-              { label: "Remove skill", danger: true, onSelect: onAskRemove },
+              { label: "View playbook", onSelect: () => props.onView() },
+              { label: "Remove skill", danger: true, onSelect: () => props.onAskRemove() },
             ]}
           />
         </>
       }
     >
-      {failed ? (
-        <p className="skills-card-error" role="alert">
+      <Show when={props.failed}>
+        <p class="skills-card-error" role="alert">
           {FAILED_COPY}
         </p>
-      ) : null}
+      </Show>
     </SkillCard>
   );
 }
 
-function SkillTile({ skill, large = false }: { skill: Skill; large?: boolean }) {
+function SkillTile(props: { skill: Skill; large?: boolean }) {
   return (
     <span
-      className={large ? "skills-tile skills-tile-large" : "skills-tile"}
-      data-tone={SKILL_ART[skill.id].tone}
+      class={props.large ? "skills-tile skills-tile-large" : "skills-tile"}
+      data-tone={SKILL_ART[props.skill.id].tone}
     >
-      <SkillIcon skillId={skill.id} />
+      <SkillIcon skillId={props.skill.id} />
     </span>
   );
 }
 
-function SkillChips({ uses }: { uses: readonly SkillUse[] }) {
+function SkillChips(props: { uses: readonly SkillUse[] }) {
   return (
-    <ul className="skills-chips">
-      {uses.map((use) => (
-        <li key={use} className="skills-chip">
-          <UseGlyph use={use} />
-          {USE_NAMES[use]}
-        </li>
-      ))}
+    <ul class="skills-chips">
+      <For each={props.uses}>
+        {(use) => (
+          <li class="skills-chip">
+            <UseGlyph use={use} />
+            {USE_NAMES[use]}
+          </li>
+        )}
+      </For>
     </ul>
   );
 }
@@ -631,15 +688,15 @@ function BackGlyph() {
 type MenuEntry = { label: string; onSelect: () => void; danger?: boolean };
 
 type CardMenuProps = {
-  /** The … button, so the card can hand focus back to it. */
-  trigger: RefObject<HTMLButtonElement | null>;
+  /** Receives the … button, so the card can hand focus back to it. */
+  trigger: (element: HTMLButtonElement) => void;
   /** The button's and the menu's accessible name. */
   label: string;
   disabled: boolean;
   entries: readonly MenuEntry[];
 };
 
-function menuItems(menu: HTMLElement | null): HTMLElement[] {
+function menuItems(menu: HTMLElement | undefined): HTMLElement[] {
   return [...(menu?.querySelectorAll<HTMLElement>("[role='menuitem']") ?? [])];
 }
 
@@ -648,34 +705,37 @@ function menuItems(menu: HTMLElement | null): HTMLElement[] {
  * through the items; choosing one or Escape closes it and returns focus to the
  * button; Tab or a press outside closes it.
  */
-function CardMenu({ trigger, label, disabled, entries }: CardMenuProps) {
-  const [open, setOpen] = useState(false);
-  const menuId = useId();
-  const anchor = useRef<HTMLDivElement>(null);
-  const list = useRef<HTMLDivElement>(null);
+function CardMenu(props: CardMenuProps) {
+  const [open, setOpen] = createSignal(false);
+  const menuId = createUniqueId();
+  let anchor!: HTMLDivElement;
+  let trigger!: HTMLButtonElement;
+  let list: HTMLDivElement | undefined;
 
-  useEffect(() => {
-    if (!open) return;
-    list.current?.scrollIntoView?.({ block: "nearest" });
-    menuItems(list.current)[0]?.focus();
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !anchor.current?.contains(event.target)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open]);
+  createEffect(
+    on(open, (shown) => {
+      if (!shown) return;
+      list?.scrollIntoView?.({ block: "nearest" });
+      menuItems(list)[0]?.focus();
+    }),
+  );
+  createOutsidePointer(
+    () => anchor,
+    () => setOpen(false),
+    open,
+  );
 
-  useEffect(() => {
-    if (disabled) setOpen(false);
-  }, [disabled]);
+  createEffect(() => {
+    if (props.disabled) setOpen(false);
+  });
 
   function close() {
     setOpen(false);
-    trigger.current?.focus();
+    trigger.focus();
   }
 
-  function onKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    const items = menuItems(list.current);
+  function onKeyDown(event: KeyboardEvent) {
+    const items = menuItems(list);
     const active = document.activeElement;
     const index = active instanceof HTMLElement ? items.indexOf(active) : -1;
     const move = (next: number) => {
@@ -694,48 +754,52 @@ function CardMenu({ trigger, label, disabled, entries }: CardMenuProps) {
   }
 
   return (
-    <div ref={anchor} className="spaces-menu-anchor">
+    <div ref={anchor} class="spaces-menu-anchor">
       <button
-        ref={trigger}
+        ref={(element) => {
+          trigger = element;
+          props.trigger(element);
+        }}
         type="button"
-        className="spaces-icon-btn skills-more"
-        aria-label={label}
+        class="spaces-icon-btn skills-more"
+        aria-label={props.label}
         aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        disabled={disabled}
+        aria-expanded={open()}
+        aria-controls={open() ? menuId : undefined}
+        disabled={props.disabled}
         onClick={() => setOpen((value) => !value)}
       >
         <MoreGlyph />
       </button>
-      {open ? (
+      <Show when={open()}>
         <div
           ref={list}
           id={menuId}
           role="menu"
-          aria-label={label}
-          tabIndex={-1}
-          className="spaces-menu"
+          aria-label={props.label}
+          tabindex={-1}
+          class="spaces-menu"
           onKeyDown={onKeyDown}
         >
-          {entries.map((entry) => (
-            <button
-              key={entry.label}
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              data-danger={entry.danger ? true : undefined}
-              onClick={() => {
-                // Focus is back on the button first, so whatever the entry opens returns it there.
-                close();
-                entry.onSelect();
-              }}
-            >
-              <span>{entry.label}</span>
-            </button>
-          ))}
+          <For each={props.entries}>
+            {(entry) => (
+              <button
+                type="button"
+                role="menuitem"
+                tabindex={-1}
+                data-danger={entry.danger ? true : undefined}
+                onClick={() => {
+                  // Focus is back on the button first, so whatever the entry opens returns it there.
+                  close();
+                  entry.onSelect();
+                }}
+              >
+                <span>{entry.label}</span>
+              </button>
+            )}
+          </For>
         </div>
-      ) : null}
+      </Show>
     </div>
   );
 }
@@ -752,34 +816,33 @@ type SkillDialogProps = {
 };
 
 /** Adding a skill (its playbook folded away, then the starter kit), or reading its playbook. */
-function SkillDialog({ bot, skill, mode, locked, onAdded, onPlans, onClose }: SkillDialogProps) {
-  const id = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const mounted = useRef(false);
-  const primary = useRef<HTMLButtonElement>(null);
-  const { tasks, space } = skill.starter;
+function SkillDialog(props: SkillDialogProps) {
+  const id = createUniqueId();
+  let dialog!: HTMLDialogElement;
+  let primary: HTMLButtonElement | undefined;
+  const tasks = () => props.skill.starter.tasks;
+  const space = () => props.skill.starter.space;
   // Everything in the kit starts ticked, except tasks without an active subscription.
-  const [picked, setPicked] = useState<ReadonlySet<number>>(
-    () => new Set(locked ? [] : tasks.map((_, index) => index)),
+  // The dialog is made anew per skill, so what it opened with is read once.
+  const [picked, setPicked] = createSignal<ReadonlySet<number>>(
+    new Set(props.locked ? [] : tasks().map((_, index) => index)),
   );
-  const [withSpace, setWithSpace] = useState(space !== null);
-  const [playbook, setPlaybook] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [withSpace, setWithSpace] = createSignal(space() !== null);
+  const [playbook, setPlaybook] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
 
-  useEffect(() => {
-    const node = dialog.current;
-    if (!node) return;
-    mounted.current = true;
-    // Native modal dialogs contain focus and make the view behind them inert.
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-    primary.current?.focus();
-    return () => {
-      mounted.current = false;
-      if (typeof node.close === "function") node.close();
-    };
-  }, []);
+  // Native modal dialogs contain focus and make the view behind them inert; the
+  // owner decides where focus goes afterwards.
+  createModalDialog(() => dialog, {
+    open: () => true,
+    onRequestClose: () => {
+      // Escape waits for an add in flight; a dialog the UA already closed must still go.
+      if (!busy() || !dialog.hasAttribute("open")) props.onClose();
+    },
+    initialFocus: () => primary,
+    restoreFocus: false,
+  });
 
   const togglePick = (index: number) => {
     setPicked((current) => {
@@ -791,151 +854,154 @@ function SkillDialog({ bot, skill, mode, locked, onAdded, onPlans, onClose }: Sk
     setFailed(false);
   };
 
-  const add = async (event: FormEvent) => {
+  const add = async (event: Event) => {
     event.preventDefault();
-    if (mode !== "add" || busy) return;
+    if (props.mode !== "add" || busy()) return;
     setBusy(true);
     setFailed(false);
-    const chosen = locked ? [] : [...picked].sort((a, b) => a - b);
+    const chosen = props.locked ? [] : [...picked()].sort((a, b) => a - b);
     try {
       const result = await rpc.skills.add({
-        botId: bot.id,
-        skillId: skill.id,
-        starter: { tasks: chosen, space: space !== null && withSpace },
+        botId: props.bot.id,
+        skillId: props.skill.id,
+        starter: { tasks: chosen, space: space() !== null && withSpace() },
         // The zone travels only with starter tasks, which run on its clock.
         ...(chosen.length > 0 ? { timeZone: deviceTimeZone() } : {}),
       });
-      onAdded(result);
+      props.onAdded(result);
     } catch {
       setFailed(true);
       setBusy(false);
     }
   };
 
-  const pages = space?.pages.length ?? 0;
-  const kit = mode === "add" && (tasks.length > 0 || space !== null);
+  const pages = () => space()?.pages.length ?? 0;
+  const kit = () => props.mode === "add" && (tasks().length > 0 || space() !== null);
 
   return (
     <dialog
       ref={dialog}
-      className="schedule-dialog skills-dialog"
+      class="schedule-dialog skills-dialog"
       aria-labelledby={`${id}-title`}
       aria-describedby={`${id}-description`}
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onClose();
-      }}
-      onClose={() => {
-        // The browser may close it on its own (a repeated Escape); follow along.
-        if (mounted.current && !dialog.current?.open) onClose();
-      }}
     >
-      <form className="schedule-dialog-form" aria-busy={busy} onSubmit={(event) => void add(event)}>
-        <header className="skills-dialog-head">
-          <SkillTile skill={skill} large />
-          <div className="skills-dialog-title">
-            <span className="skills-dialog-eyebrow">
-              {mode === "add" ? `Add to ${bot.name}` : `On ${bot.name}`}
+      <form class="schedule-dialog-form" aria-busy={busy()} onSubmit={(event) => void add(event)}>
+        <header class="skills-dialog-head">
+          <SkillTile skill={props.skill} large />
+          <div class="skills-dialog-title">
+            <span class="skills-dialog-eyebrow">
+              {props.mode === "add" ? `Add to ${props.bot.name}` : `On ${props.bot.name}`}
             </span>
-            <h2 id={`${id}-title`}>{skill.name}</h2>
-            <p id={`${id}-description`}>{skill.description}</p>
-            <SkillChips uses={skill.uses} />
+            <h2 id={`${id}-title`}>{props.skill.name}</h2>
+            <p id={`${id}-description`}>{props.skill.description}</p>
+            <SkillChips uses={props.skill.uses} />
           </div>
           <button
             type="button"
-            className="icon-btn schedule-dialog-close"
+            class="icon-btn schedule-dialog-close"
             aria-label="Close"
-            disabled={busy}
-            onClick={onClose}
+            disabled={busy()}
+            onClick={() => props.onClose()}
           >
             <CloseGlyph />
           </button>
         </header>
-        <div className="schedule-dialog-body skills-dialog-body">
-          {mode === "add" ? (
-            <>
-              <button
-                type="button"
-                className="schedule-advanced"
-                aria-expanded={playbook}
-                aria-controls={`${id}-playbook`}
-                onClick={() => setPlaybook((current) => !current)}
-              >
-                Playbook
-                <ChevronGlyph />
-              </button>
-              <div id={`${id}-playbook`} className="skills-playbook" hidden={!playbook}>
-                <Markdown source={playbookBody(skill.playbook)} />
+        <div class="schedule-dialog-body skills-dialog-body">
+          <Show
+            when={props.mode === "add"}
+            fallback={
+              <div class="skills-playbook">
+                <Markdown source={playbookBody(props.skill.playbook)} />
               </div>
-            </>
-          ) : (
-            <div className="skills-playbook">
-              <Markdown source={playbookBody(skill.playbook)} />
+            }
+          >
+            <button
+              type="button"
+              class="schedule-advanced"
+              aria-expanded={playbook()}
+              aria-controls={`${id}-playbook`}
+              onClick={() => setPlaybook((current) => !current)}
+            >
+              Playbook
+              <ChevronGlyph />
+            </button>
+            <div id={`${id}-playbook`} class="skills-playbook" hidden={!playbook()}>
+              <Markdown source={playbookBody(props.skill.playbook)} />
             </div>
-          )}
-          {kit ? (
-            <fieldset className="skills-kit" disabled={busy}>
+          </Show>
+          <Show when={kit()}>
+            <fieldset class="skills-kit" disabled={busy()}>
               <legend>Starter kit</legend>
-              <div className="skills-kit-card">
-                {tasks.map((task, index) => (
-                  <KitRow
-                    // biome-ignore lint/suspicious/noArrayIndexKey: a kit's tasks are fixed catalog entries, picked by index
-                    key={index}
-                    label={firstLine(task.instruction)}
-                    detail={recurrenceLabel({ days: [...task.days], time: task.time })}
-                    glyph={<ClockGlyph />}
-                    checked={!locked && picked.has(index)}
-                    disabled={locked}
-                    onChange={() => togglePick(index)}
-                  />
-                ))}
-                {space ? (
-                  <KitRow
-                    label={`${space.name} space with ${pages} ${pages === 1 ? "page" : "pages"}`}
-                    detail={space.pages.map((page) => page.title).join(" · ")}
-                    glyph={<StackGlyph />}
-                    checked={withSpace}
-                    disabled={false}
-                    onChange={() => {
-                      setWithSpace((current) => !current);
-                      setFailed(false);
-                    }}
-                  />
-                ) : null}
+              <div class="skills-kit-card">
+                <For each={tasks()}>
+                  {(task, index) => (
+                    <KitRow
+                      label={firstLine(task.instruction)}
+                      detail={recurrenceLabel({ days: [...task.days], time: task.time })}
+                      glyph={<ClockGlyph />}
+                      checked={!props.locked && picked().has(index())}
+                      disabled={props.locked}
+                      onChange={() => togglePick(index())}
+                    />
+                  )}
+                </For>
+                <Show when={space()}>
+                  {(entry) => (
+                    <KitRow
+                      label={`${entry().name} space with ${pages()} ${pages() === 1 ? "page" : "pages"}`}
+                      detail={entry()
+                        .pages.map((page) => page.title)
+                        .join(" · ")}
+                      glyph={<StackGlyph />}
+                      checked={withSpace()}
+                      disabled={false}
+                      onChange={() => {
+                        setWithSpace((current) => !current);
+                        setFailed(false);
+                      }}
+                    />
+                  )}
+                </Show>
               </div>
-              {locked && tasks.length > 0 ? (
-                <p className="schedule-note skills-kit-note">
+              <Show when={props.locked && tasks().length > 0}>
+                <p class="schedule-note skills-kit-note">
                   Tasks need a plan.
-                  <button type="button" className="text-btn" onClick={onPlans}>
+                  <button type="button" class="text-btn" onClick={() => props.onPlans()}>
                     See plans
                   </button>
                 </p>
-              ) : null}
+              </Show>
             </fieldset>
-          ) : null}
+          </Show>
         </div>
-        {failed ? (
-          <div className="schedule-dialog-lines">
-            <p className="schedule-error" role="alert">
+        <Show when={failed()}>
+          <div class="schedule-dialog-lines">
+            <p class="schedule-error" role="alert">
               {FAILED_COPY}
             </p>
           </div>
-        ) : null}
-        <div className="schedule-dialog-foot">
-          {mode === "add" ? (
-            <>
-              <button type="button" className="btn quiet" disabled={busy} onClick={onClose}>
-                Cancel
+        </Show>
+        <div class="schedule-dialog-foot">
+          <Show
+            when={props.mode === "add"}
+            fallback={
+              <button ref={primary} type="button" class="btn quiet" onClick={() => props.onClose()}>
+                Close
               </button>
-              <button ref={primary} type="submit" className="btn" disabled={busy}>
-                {busy ? "Adding…" : "Add skill"}
-              </button>
-            </>
-          ) : (
-            <button ref={primary} type="button" className="btn quiet" onClick={onClose}>
-              Close
+            }
+          >
+            <button
+              type="button"
+              class="btn quiet"
+              disabled={busy()}
+              onClick={() => props.onClose()}
+            >
+              Cancel
             </button>
-          )}
+            <button ref={primary} type="submit" class="btn" disabled={busy()}>
+              {busy() ? "Adding…" : "Add skill"}
+            </button>
+          </Show>
         </div>
       </form>
     </dialog>
@@ -945,39 +1011,39 @@ function SkillDialog({ bot, skill, mode, locked, onAdded, onPlans, onClose }: Sk
 type KitRowProps = {
   label: string;
   detail: string;
-  glyph: ReactNode;
+  glyph: JSX.Element;
   checked: boolean;
   disabled: boolean;
   onChange: () => void;
 };
 
 /** One starter item: a drawn checkbox, its name and when or what it is. */
-function KitRow({ label, detail, glyph, checked, disabled, onChange }: KitRowProps) {
-  const id = useId();
+function KitRow(props: KitRowProps) {
+  const id = createUniqueId();
   return (
-    <label className="skills-kit-row" data-disabled={disabled ? "" : undefined}>
-      <span className="skills-check">
+    <label class="skills-kit-row" data-disabled={props.disabled ? "" : undefined}>
+      <span class="skills-check">
         <input
           type="checkbox"
           aria-labelledby={`${id}-label`}
           aria-describedby={`${id}-detail`}
-          checked={checked}
-          disabled={disabled}
-          onChange={onChange}
+          checked={props.checked}
+          disabled={props.disabled}
+          onChange={() => props.onChange()}
         />
-        <span className="skills-check-box" aria-hidden="true">
+        <span class="skills-check-box" aria-hidden="true">
           <CheckGlyph />
         </span>
       </span>
-      <span className="skills-kit-text">
-        <span id={`${id}-label`} className="skills-kit-label">
-          {label}
+      <span class="skills-kit-text">
+        <span id={`${id}-label`} class="skills-kit-label">
+          {props.label}
         </span>
-        <span id={`${id}-detail`} className="skills-kit-detail">
-          {detail}
+        <span id={`${id}-detail`} class="skills-kit-detail">
+          {props.detail}
         </span>
       </span>
-      {glyph}
+      {props.glyph}
     </label>
   );
 }
@@ -992,27 +1058,29 @@ function playbookBody(playbook: string): string {
   return playbook.replace(/^# [^\n]*\n+/, "");
 }
 
-function UseGlyph({ use }: { use: SkillUse }) {
-  switch (use) {
-    case "computer":
-      return (
+function UseGlyph(props: { use: SkillUse }) {
+  return (
+    <Switch>
+      <Match when={props.use === "computer"}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <rect x="3" y="4" width="18" height="13" rx="2" />
           <path d="M9 21h6m-3-4v4" />
         </svg>
-      );
-    case "spaces":
-      return <StackGlyph />;
-    case "schedule":
-      return <ClockGlyph />;
-    case "asks_you":
-      return (
+      </Match>
+      <Match when={props.use === "spaces"}>
+        <StackGlyph />
+      </Match>
+      <Match when={props.use === "schedule"}>
+        <ClockGlyph />
+      </Match>
+      <Match when={props.use === "asks_you"}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M20 14a3 3 0 0 1-3 3H9l-5 4V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8Z" />
           <path d="M10 8.2a2.2 2.2 0 1 1 3 2c-.6.3-1 .7-1 1.3M12 14h.01" />
         </svg>
-      );
-  }
+      </Match>
+    </Switch>
+  );
 }
 
 function ClockGlyph() {
@@ -1043,7 +1111,7 @@ function PlusGlyph() {
 
 function MoreGlyph() {
   return (
-    <svg className="spaces-more" viewBox="0 0 24 24" aria-hidden="true">
+    <svg class="spaces-more" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M6 12h.01M12 12h.01M18 12h.01" />
     </svg>
   );

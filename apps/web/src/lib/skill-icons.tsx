@@ -1,4 +1,5 @@
 import type { SkillId } from "@hush/contracts/skills";
+import { For } from "solid-js";
 
 /*
  * One pixel-art icon per library skill, in the blocky style of the Hush mark: a
@@ -271,26 +272,26 @@ const RUNS = Object.fromEntries(
 ) as Record<SkillId, Layers>;
 
 /** A skill's pixel icon; decorative, so its name comes from the text beside it. */
-export function SkillIcon({ skillId }: { skillId: SkillId }) {
-  const { tone } = SKILL_ART[skillId];
-  const runs = RUNS[skillId];
+export function SkillIcon(props: { skillId: SkillId }) {
+  const tone = () => SKILL_ART[props.skillId].tone;
+  const runs = () => RUNS[props.skillId];
   return (
     <svg
-      className="skill-icon"
+      class="skill-icon"
       viewBox={`0 0 ${SKILL_ICON_GRID} ${SKILL_ICON_GRID}`}
-      shapeRendering="crispEdges"
+      shape-rendering="crispEdges"
       aria-hidden="true"
-      data-tone={tone}
+      data-tone={tone()}
     >
-      <g stroke="none" style={{ fill: TONE_FILL[tone] }}>
-        {runs.tone.map(({ x, y, width }) => (
-          <rect key={`${x}-${y}`} x={x} y={y} width={width} height={1} />
-        ))}
+      <g stroke="none" style={{ fill: TONE_FILL[tone()] }}>
+        <For each={runs().tone}>
+          {(run) => <rect x={run.x} y={run.y} width={run.width} height={1} />}
+        </For>
       </g>
       <g stroke="none" style={{ fill: PAPER_FILL }}>
-        {runs.paper.map(({ x, y, width }) => (
-          <rect key={`${x}-${y}`} x={x} y={y} width={width} height={1} />
-        ))}
+        <For each={runs().paper}>
+          {(run) => <rect x={run.x} y={run.y} width={run.width} height={1} />}
+        </For>
       </g>
     </svg>
   );

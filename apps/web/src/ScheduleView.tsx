@@ -8,8 +8,19 @@ import {
   TimeOfDaySchema,
 } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import type { FormEvent } from "react";
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  batch,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Match,
+  on,
+  onCleanup,
+  Show,
+  Switch,
+} from "solid-js";
 import { rpc } from "./lib/rpc";
 import type { Repeat } from "./lib/schedule-format";
 import {
@@ -25,6 +36,7 @@ import {
   sortDays,
   zoneLabel,
 } from "./lib/schedule-format";
+import { createModalDialog, Keyed } from "./lib/solid";
 import { subscriptionRefusal } from "./lib/subscription";
 
 type ScheduleViewProps = {
@@ -48,67 +60,71 @@ const GATE_COPY = "Subscribe to run schedules.";
 const LIMIT_COPY = `A bot can have ${SCHEDULES_PER_BOT_MAX} tasks.`;
 
 /** The bot's recurring tasks. Instructions are user content: shown here, never logged. */
-export function ScheduleView({ bot, locked, onPlans, onCount }: ScheduleViewProps) {
-  const headingId = useId();
-  const heading = useRef<HTMLHeadingElement>(null);
-  const newButton = useRef<HTMLButtonElement>(null);
+export function ScheduleView(props: ScheduleViewProps) {
+  const headingId = createUniqueId();
+  let heading: HTMLHeadingElement | undefined;
+  let newButton: HTMLButtonElement | undefined;
   // Null while loading; the count is never reported until the list is known.
-  const [schedules, setSchedules] = useState<Schedule[] | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const [editing, setEditing] = useState<Schedule | "new" | null>(null);
+  const [schedules, setSchedules] = createSignal<Schedule[] | null>(null);
+  const [loadFailed, setLoadFailed] = createSignal(false);
+  const [attempt, setAttempt] = createSignal(0);
+  const [editing, setEditing] = createSignal<Schedule | "new" | null>(null);
   // A plan refusal (402) shows the gate even when the plan looked live here.
-  const [refused, setRefused] = useState(false);
-  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
-  const [rowFailed, setRowFailed] = useState<string | null>(null);
-  const opener = useRef<Element | null>(null);
-  const wasEditing = useRef(false);
-  const reportCount = useRef(onCount);
-  reportCount.current = onCount;
+  const [refused, setRefused] = createSignal(false);
+  const [pending, setPending] = createSignal<ReadonlySet<string>>(new Set());
+  const [rowFailed, setRowFailed] = createSignal<string | null>(null);
+  let opener: Element | null = null;
+  let wasEditing = false;
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: attempt re-runs the effect to retry a failed load
-  useEffect(() => {
-    let cancelled = false;
-    setLoadFailed(false);
-    rpc.schedules
-      .list({ botId: bot.id })
-      .then(({ schedules: loaded }) => {
-        if (!cancelled) setSchedules(loaded);
-      })
-      .catch(() => {
-        if (!cancelled) setLoadFailed(true);
+  // attempt re-runs the effect to retry a failed load
+  createEffect(
+    on([() => props.bot.id, attempt], ([botId]) => {
+      let cancelled = false;
+      setLoadFailed(false);
+      rpc.schedules
+        .list({ botId })
+        .then(({ schedules: loaded }) => {
+          if (!cancelled) setSchedules(loaded);
+        })
+        .catch(() => {
+          if (!cancelled) setLoadFailed(true);
+        });
+      onCleanup(() => {
+        cancelled = true;
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [bot.id, attempt]);
+    }),
+  );
 
-  const count = schedules?.length ?? null;
-  useEffect(() => {
-    if (count !== null) reportCount.current(count);
-  }, [count]);
+  const count = createMemo(() => schedules()?.length ?? null);
+  createEffect(
+    on(count, (value) => {
+      if (value !== null) props.onCount(value);
+    }),
+  );
 
   // A closed dialog hands focus back to whatever opened it; when that is gone (a deleted
   // row) or disabled, New task or the heading takes it.
-  useEffect(() => {
-    if (editing !== null) {
-      wasEditing.current = true;
-      return;
-    }
-    if (!wasEditing.current) return;
-    wasEditing.current = false;
-    const previous = opener.current;
-    opener.current = null;
-    if (previous instanceof HTMLElement && previous !== document.body && previous.isConnected) {
-      previous.focus();
-      if (document.activeElement === previous) return;
-    }
-    if (newButton.current && !newButton.current.disabled) newButton.current.focus();
-    else heading.current?.focus();
-  }, [editing]);
+  createEffect(
+    on(editing, (value) => {
+      if (value !== null) {
+        wasEditing = true;
+        return;
+      }
+      if (!wasEditing) return;
+      wasEditing = false;
+      const previous = opener;
+      opener = null;
+      if (previous instanceof HTMLElement && previous !== document.body && previous.isConnected) {
+        previous.focus();
+        if (document.activeElement === previous) return;
+      }
+      if (newButton && !newButton.disabled) newButton.focus();
+      else heading?.focus();
+    }),
+  );
 
   const open = (target: Schedule | "new") => {
-    opener.current = document.activeElement;
+    opener = document.activeElement;
     setRowFailed(null);
     setEditing(target);
   };
@@ -119,12 +135,12 @@ export function ScheduleView({ bot, locked, onPlans, onCount }: ScheduleViewProp
     );
 
   const toggle = async (schedule: Schedule) => {
-    if (locked && !schedule.enabled) return;
+    if (props.locked && !schedule.enabled) return;
     setRowFailed(null);
     setPending((current) => new Set(current).add(schedule.id));
     try {
       const { schedule: saved } = await rpc.schedules.update({
-        botId: bot.id,
+        botId: props.bot.id,
         scheduleId: schedule.id,
         enabled: !schedule.enabled,
       });
@@ -142,127 +158,163 @@ export function ScheduleView({ bot, locked, onPlans, onCount }: ScheduleViewProp
     }
   };
 
-  const gated = locked || refused;
-  const full = count !== null && count >= SCHEDULES_PER_BOT_MAX;
-  const activeCount = schedules?.filter((schedule) => schedule.enabled).length;
-  const now = new Date();
+  const gated = () => props.locked || refused();
+  const full = () => {
+    const value = count();
+    return value !== null && value >= SCHEDULES_PER_BOT_MAX;
+  };
+  const activeCount = () => schedules()?.filter((schedule) => schedule.enabled).length;
+  // Re-read whenever the list changes, as a render did.
+  const now = createMemo(on(schedules, () => new Date()));
+  // Rows are keyed by id, so an edited or toggled task keeps its row (and the focus on it).
+  const ids = createMemo(() => schedules()?.map((schedule) => schedule.id));
+  const byId = (id: string) => schedules()?.find((schedule) => schedule.id === id);
+  const editingSchedule = () => {
+    const value = editing();
+    return value === "new" ? null : value;
+  };
 
   return (
-    <section className="schedule-view" aria-labelledby={headingId}>
-      <header className="schedule-head">
-        <div className="schedule-heading">
-          <h2 id={headingId} ref={heading} tabIndex={-1}>
+    <section class="schedule-view" aria-labelledby={headingId}>
+      <header class="schedule-head">
+        <div class="schedule-heading">
+          <h2 id={headingId} ref={heading} tabindex={-1}>
             Schedule
           </h2>
-          {count !== null && count > 0 ? (
-            <span className="schedule-summary">{activeCount} active</span>
-          ) : null}
+          <Show when={count() !== null && (count() ?? 0) > 0}>
+            <span class="schedule-summary">{activeCount()} active</span>
+          </Show>
         </div>
         <button
           ref={newButton}
           type="button"
-          className="btn schedule-new"
-          disabled={schedules === null || locked || full}
+          class="btn schedule-new"
+          disabled={schedules() === null || props.locked || full()}
           onClick={() => open("new")}
         >
           <PlusGlyph />
           New task
         </button>
       </header>
-      <div className="schedule-body">
-        <div className="schedule-content">
-          {gated ? (
-            <p className="schedule-note">
-              {GATE_COPY}
-              <button type="button" className="text-btn" onClick={onPlans}>
-                See plans
-              </button>
-            </p>
-          ) : full ? (
-            <p className="schedule-note">{LIMIT_COPY}</p>
-          ) : null}
-          {loadFailed ? (
-            <div className="schedule-load-error" role="alert">
-              <p>Couldn’t load tasks.</p>
-              <button
-                type="button"
-                className="btn quiet"
-                onClick={() => setAttempt((current) => current + 1)}
-              >
-                Try again
-              </button>
-            </div>
-          ) : schedules === null ? (
-            <p className="schedule-loading" role="status">
-              Loading tasks…
-            </p>
-          ) : schedules.length === 0 ? (
-            <div className="schedule-empty">
-              <ClockGlyph />
-              <div>
-                <p>No tasks yet.</p>
-                <span>Give your bot a routine.</span>
+      <div class="schedule-body">
+        <div class="schedule-content">
+          <Switch>
+            <Match when={gated()}>
+              <p class="schedule-note">
+                {GATE_COPY}
+                <button type="button" class="text-btn" onClick={() => props.onPlans()}>
+                  See plans
+                </button>
+              </p>
+            </Match>
+            <Match when={full()}>
+              <p class="schedule-note">{LIMIT_COPY}</p>
+            </Match>
+          </Switch>
+          <Switch>
+            <Match when={loadFailed()}>
+              <div class="schedule-load-error" role="alert">
+                <p>Couldn’t load tasks.</p>
+                <button
+                  type="button"
+                  class="btn quiet"
+                  onClick={() => setAttempt((current) => current + 1)}
+                >
+                  Try again
+                </button>
               </div>
-            </div>
-          ) : (
-            <table className="schedule-table">
-              <thead>
-                <tr>
-                  <th scope="col">Task</th>
-                  <th scope="col" className="schedule-col-repeat">
-                    Repeat
-                  </th>
-                  <th scope="col">Next run</th>
-                  <td className="schedule-col-switch" />
-                </tr>
-              </thead>
-              <tbody>
-                {schedules.map((schedule) => (
-                  <ScheduleRow
-                    key={schedule.id}
-                    schedule={schedule}
-                    now={now}
-                    busy={pending.has(schedule.id)}
-                    failed={rowFailed === schedule.id}
-                    // Turning a task off never needs a plan; turning one on does.
-                    canEnable={!locked}
-                    onOpen={() => open(schedule)}
-                    onToggle={() => void toggle(schedule)}
-                  />
-                ))}
-              </tbody>
-            </table>
-          )}
+            </Match>
+            <Match when={schedules() === null}>
+              <p class="schedule-loading" role="status">
+                Loading tasks…
+              </p>
+            </Match>
+            <Match when={schedules()?.length === 0}>
+              <div class="schedule-empty">
+                <ClockGlyph />
+                <div>
+                  <p>No tasks yet.</p>
+                  <span>Give your bot a routine.</span>
+                </div>
+              </div>
+            </Match>
+            <Match when={ids()}>
+              {(ids) => (
+                <table class="schedule-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Task</th>
+                      <th scope="col" class="schedule-col-repeat">
+                        Repeat
+                      </th>
+                      <th scope="col">Next run</th>
+                      <td class="schedule-col-switch" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <For each={ids()}>
+                      {(id) => (
+                        <Show when={byId(id)}>
+                          {(schedule) => (
+                            <ScheduleRow
+                              schedule={schedule()}
+                              now={now()}
+                              busy={pending().has(id)}
+                              failed={rowFailed() === id}
+                              // Turning a task off never needs a plan; turning one on does.
+                              canEnable={!props.locked}
+                              onOpen={() => open(schedule())}
+                              onToggle={() => void toggle(schedule())}
+                            />
+                          )}
+                        </Show>
+                      )}
+                    </For>
+                  </tbody>
+                </table>
+              )}
+            </Match>
+          </Switch>
         </div>
       </div>
-      {editing !== null ? (
-        <TaskDialog
-          key={editing === "new" ? "new" : editing.id}
-          bot={bot}
-          schedule={editing === "new" ? null : editing}
-          locked={locked}
-          gated={gated}
-          onSaved={(saved, created) => {
-            if (created) setSchedules((current) => [...(current ?? []), saved]);
-            else replace(saved);
-            if (saved.enabled) setRefused(false);
-            setEditing(null);
-          }}
-          onDeleted={(id) => {
-            setSchedules((current) =>
-              current ? current.filter((schedule) => schedule.id !== id) : current,
-            );
-            setEditing(null);
-          }}
-          onRefused={() => setRefused(true)}
-          onPlans={() => {
-            // A modal left open under the plans page would keep it inert.
-            setEditing(null);
-            onPlans();
-          }}
-          onCancel={() => setEditing(null)}
-        />
-      ) : null}
+      <Show when={editing()}>
+        {(editing) => (
+          <Keyed
+            by={() => {
+              const value = editing();
+              return value === "new" ? "new" : value.id;
+            }}
+          >
+            {() => (
+              <TaskDialog
+                bot={props.bot}
+                schedule={editingSchedule()}
+                locked={props.locked}
+                gated={gated()}
+                onSaved={(saved, created) => {
+                  if (created) setSchedules((current) => [...(current ?? []), saved]);
+                  else replace(saved);
+                  if (saved.enabled) setRefused(false);
+                  setEditing(null);
+                }}
+                onDeleted={(id) => {
+                  setSchedules((current) =>
+                    current ? current.filter((schedule) => schedule.id !== id) : current,
+                  );
+                  setEditing(null);
+                }}
+                onRefused={() => setRefused(true)}
+                onPlans={() => {
+                  // A modal left open under the plans page would keep it inert.
+                  setEditing(null);
+                  props.onPlans();
+                }}
+                onCancel={() => setEditing(null)}
+              />
+            )}
+          </Keyed>
+        )}
+      </Show>
     </section>
   );
 }
@@ -277,54 +329,48 @@ type ScheduleRowProps = {
   onToggle: () => void;
 };
 
-function ScheduleRow({
-  schedule,
-  now,
-  busy,
-  failed,
-  canEnable,
-  onOpen,
-  onToggle,
-}: ScheduleRowProps) {
-  const id = useId();
-  const repeat = recurrenceLabel(schedule);
-  const next = nextRunLabel(schedule, { now });
-  const outcome = outcomeLabel(schedule.lastOutcome);
+function ScheduleRow(props: ScheduleRowProps) {
+  const id = createUniqueId();
+  const repeat = createMemo(() => recurrenceLabel(props.schedule));
+  const next = createMemo(() => nextRunLabel(props.schedule, { now: props.now }));
+  const outcome = createMemo(() => outcomeLabel(props.schedule.lastOutcome));
   return (
-    <tr className="schedule-row" data-off={schedule.enabled ? undefined : ""}>
-      <td className="schedule-cell-task">
+    <tr class="schedule-row" data-off={props.schedule.enabled ? undefined : ""}>
+      <td class="schedule-cell-task">
         {/* The button stretches over the whole row; the switch sits above it. */}
         <button
           type="button"
-          className="schedule-row-open"
+          class="schedule-row-open"
           aria-describedby={`${id}-repeat ${id}-next`}
-          onClick={onOpen}
+          onClick={() => props.onOpen()}
         >
-          <span className="schedule-row-text">{schedule.instruction}</span>
+          <span class="schedule-row-text">{props.schedule.instruction}</span>
         </button>
         {/* Narrow stages drop the Repeat column and show it here; the cell still describes. */}
-        <span className="schedule-row-sub" aria-hidden="true">
-          {repeat}
+        <span class="schedule-row-sub" aria-hidden="true">
+          {repeat()}
         </span>
-        {failed ? (
-          <p className="schedule-row-error" role="alert">
+        <Show when={props.failed}>
+          <p class="schedule-row-error" role="alert">
             Something went wrong.
           </p>
-        ) : null}
+        </Show>
       </td>
-      <td id={`${id}-repeat`} className="schedule-cell-repeat">
-        {repeat}
+      <td id={`${id}-repeat`} class="schedule-cell-repeat">
+        {repeat()}
       </td>
-      <td id={`${id}-next`} className="schedule-cell-next">
-        <span className="schedule-next-value">{next ?? "—"}</span>{" "}
-        {outcome ? <span className="schedule-row-outcome">{outcome}</span> : null}
+      <td id={`${id}-next`} class="schedule-cell-next">
+        <span class="schedule-next-value">{next() ?? "—"}</span>{" "}
+        <Show when={outcome()}>
+          <span class="schedule-row-outcome">{outcome()}</span>
+        </Show>
       </td>
-      <td className="schedule-cell-switch">
-        <Switch
+      <td class="schedule-cell-switch">
+        <ToggleSwitch
           label="Run this task"
-          checked={schedule.enabled}
-          disabled={busy || (!schedule.enabled && !canEnable)}
-          onChange={onToggle}
+          checked={props.schedule.enabled}
+          disabled={props.busy || (!props.schedule.enabled && !props.canEnable)}
+          onChange={() => props.onToggle()}
         />
       </td>
     </tr>
@@ -345,91 +391,93 @@ type TaskDialogProps = {
   onCancel: () => void;
 };
 
-function TaskDialog({
-  bot,
-  schedule,
-  locked,
-  gated,
-  onSaved,
-  onDeleted,
-  onRefused,
-  onPlans,
-  onCancel,
-}: TaskDialogProps) {
-  const id = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const mounted = useRef(false);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const deleteOpen = useRef<HTMLButtonElement>(null);
-  const confirmCancel = useRef<HTMLButtonElement>(null);
-  const wasConfirming = useRef(false);
-  const [instruction, setInstruction] = useState(schedule?.instruction ?? "");
-  const [repeat, setRepeat] = useState<Repeat>(schedule ? repeatOf(schedule.days) : "daily");
-  const [day, setDay] = useState<ScheduleDay>((schedule && sortDays(schedule.days)[0]) || "mon");
-  const [custom, setCustom] = useState<ScheduleDay[]>(schedule ? sortDays(schedule.days) : []);
-  const [time, setTime] = useState(schedule?.time ?? "09:00");
+function TaskDialog(props: TaskDialogProps) {
+  const id = createUniqueId();
+  let dialog: HTMLDialogElement | undefined;
+  let input: HTMLTextAreaElement | undefined;
+  let deleteOpen: HTMLButtonElement | undefined;
+  let confirmCancel: HTMLButtonElement | undefined;
+  let wasConfirming = false;
+  // The task this dialog opened on; a new key remounts it, so these are read once.
+  const schedule = props.schedule;
+  const [instruction, setInstruction] = createSignal(schedule?.instruction ?? "");
+  const [repeat, setRepeat] = createSignal<Repeat>(schedule ? repeatOf(schedule.days) : "daily");
+  const [day, setDay] = createSignal<ScheduleDay>(
+    (schedule && sortDays(schedule.days)[0]) || "mon",
+  );
+  const [custom, setCustom] = createSignal<ScheduleDay[]>(schedule ? sortDays(schedule.days) : []);
+  const [time, setTime] = createSignal(schedule?.time ?? "09:00");
   // The zone this device is in; it travels only with the saved task.
-  const [timeZone] = useState(deviceTimeZone);
-  const [zone] = useState(() => zoneLabel(timeZone));
+  const timeZone = deviceTimeZone();
+  const zone = zoneLabel(timeZone);
   const options = schedule ?? SCHEDULE_OPTION_DEFAULTS;
-  const [useComputer, setUseComputer] = useState(options.useComputer);
-  const [freshStart, setFreshStart] = useState(options.freshStart);
-  const [effort, setEffort] = useState<ScheduleEffort>(options.effort);
+  const [useComputer, setUseComputer] = createSignal(options.useComputer);
+  const [freshStart, setFreshStart] = createSignal(options.freshStart);
+  const [effort, setEffort] = createSignal<ScheduleEffort>(options.effort);
   // Closed for a new task; open when an edited task strays from the defaults.
-  const [advanced, setAdvanced] = useState(
+  const [advanced, setAdvanced] = createSignal(
     options.useComputer !== SCHEDULE_OPTION_DEFAULTS.useComputer ||
       options.freshStart !== SCHEDULE_OPTION_DEFAULTS.freshStart ||
       options.effort !== SCHEDULE_OPTION_DEFAULTS.effort,
   );
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<"limit" | "failed" | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = createSignal(false);
+  const [failure, setFailure] = createSignal<"limit" | "failed" | null>(null);
+  const [confirming, setConfirming] = createSignal(false);
 
-  useEffect(() => {
-    const node = dialog.current;
-    if (!node) return;
-    mounted.current = true;
-    // Native modal dialogs contain focus and make the view behind them inert.
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-    input.current?.focus();
-    return () => {
-      mounted.current = false;
-      if (typeof node.close === "function") node.close();
-    };
-  }, []);
+  // Native modal dialogs contain focus and make the view behind them inert. The owner
+  // restores focus (to the row, or New task when that row is gone), not the dialog.
+  createModalDialog(() => dialog, {
+    open: () => true,
+    onRequestClose: () => {
+      // The browser may close it on its own (a repeated Escape); follow along.
+      if (dialog && !dialog.hasAttribute("open")) {
+        props.onCancel();
+        return;
+      }
+      // Escape steps back out of the confirmation before it closes the dialog.
+      if (busy()) return;
+      if (confirming()) setConfirming(false);
+      else props.onCancel();
+    },
+    initialFocus: () => input,
+    restoreFocus: false,
+  });
 
   // The confirmation takes focus on its safe choice and gives it back to Delete task.
-  useEffect(() => {
-    if (confirming) {
-      wasConfirming.current = true;
-      confirmCancel.current?.focus();
-    } else if (wasConfirming.current) {
-      wasConfirming.current = false;
-      deleteOpen.current?.focus();
-    }
-  }, [confirming]);
+  createEffect(
+    on(confirming, (value) => {
+      if (value) {
+        wasConfirming = true;
+        confirmCancel?.focus();
+      } else if (wasConfirming) {
+        wasConfirming = false;
+        deleteOpen?.focus();
+      }
+    }),
+  );
 
-  const days = daysFor(repeat, { day, custom });
-  const text = instruction.trim();
+  const days = createMemo(() => daysFor(repeat(), { day: day(), custom: custom() }));
+  const text = () => instruction().trim();
   // A new task starts on, and an edited one keeps its state: on needs a plan.
   const needsPlan = schedule?.enabled ?? true;
-  const canSave =
-    !busy &&
-    text.length > 0 &&
-    text.length <= SCHEDULE_INSTRUCTION_MAX_LENGTH &&
-    days.length > 0 &&
-    TimeOfDaySchema.safeParse(time).success &&
-    !(locked && needsPlan);
-  const timing =
-    days.length > 0 && TimeOfDaySchema.safeParse(time).success
-      ? recurrenceLabel({ days, time })
+  const validTime = () => TimeOfDaySchema.safeParse(time()).success;
+  const canSave = () =>
+    !busy() &&
+    text().length > 0 &&
+    text().length <= SCHEDULE_INSTRUCTION_MAX_LENGTH &&
+    days().length > 0 &&
+    validTime() &&
+    !(props.locked && needsPlan);
+  const timing = () =>
+    days().length > 0 && validTime()
+      ? recurrenceLabel({ days: days(), time: time() })
       : "Choose days and a time";
 
   const chooseRepeat = (next: Repeat) => {
     // Weekly and Custom start from the days the previous choice stood for.
-    if (next === "custom") setCustom(days);
-    if (next === "weekly" && repeat !== "weekly") setDay(days[0] ?? day);
+    const current = days();
+    if (next === "custom") setCustom(current);
+    if (next === "weekly" && repeat() !== "weekly") setDay(current[0] ?? day());
     setRepeat(next);
     setFailure(null);
   };
@@ -443,26 +491,34 @@ function TaskDialog({
     setFailure(null);
   };
 
-  const save = async (event: FormEvent) => {
+  const save = async (event: Event) => {
     event.preventDefault();
-    if (!canSave) return;
+    if (!canSave()) return;
     setBusy(true);
     setFailure(null);
-    const fields = { instruction: text, days, time, timeZone, useComputer, freshStart, effort };
+    const fields = {
+      instruction: text(),
+      days: days(),
+      time: time(),
+      timeZone,
+      useComputer: useComputer(),
+      freshStart: freshStart(),
+      effort: effort(),
+    };
     try {
       if (schedule) {
         const { schedule: saved } = await rpc.schedules.update({
-          botId: bot.id,
+          botId: props.bot.id,
           scheduleId: schedule.id,
           ...fields,
         });
-        onSaved(saved, false);
+        props.onSaved(saved, false);
       } else {
-        const { schedule: saved } = await rpc.schedules.create({ botId: bot.id, ...fields });
-        onSaved(saved, true);
+        const { schedule: saved } = await rpc.schedules.create({ botId: props.bot.id, ...fields });
+        props.onSaved(saved, true);
       }
     } catch (error) {
-      if (subscriptionRefusal(error)) onRefused();
+      if (subscriptionRefusal(error)) props.onRefused();
       else setFailure(isScheduleLimit(error) ? "limit" : "failed");
       setBusy(false);
     }
@@ -473,241 +529,234 @@ function TaskDialog({
     setBusy(true);
     setFailure(null);
     try {
-      await rpc.schedules.delete({ botId: bot.id, scheduleId: schedule.id });
-      onDeleted(schedule.id);
+      await rpc.schedules.delete({ botId: props.bot.id, scheduleId: schedule.id });
+      props.onDeleted(schedule.id);
     } catch {
-      setConfirming(false);
-      setFailure("failed");
-      setBusy(false);
+      // Together, so Delete task is enabled again by the time it takes focus back.
+      batch(() => {
+        setConfirming(false);
+        setFailure("failed");
+        setBusy(false);
+      });
     }
   };
 
   return (
-    <dialog
-      ref={dialog}
-      className="schedule-dialog"
-      aria-labelledby={`${id}-title`}
-      onCancel={(event) => {
-        // Escape steps back out of the confirmation before it closes the dialog.
-        event.preventDefault();
-        if (busy) return;
-        if (confirming) setConfirming(false);
-        else onCancel();
-      }}
-      onClose={() => {
-        // The browser may close it on its own (a repeated Escape); follow along.
-        if (mounted.current && !dialog.current?.open) onCancel();
-      }}
-    >
-      <form
-        className="schedule-dialog-form"
-        aria-busy={busy}
-        onSubmit={(event) => void save(event)}
-      >
-        <header className="schedule-dialog-head">
+    <dialog ref={dialog} class="schedule-dialog" aria-labelledby={`${id}-title`}>
+      <form class="schedule-dialog-form" aria-busy={busy()} onSubmit={(event) => void save(event)}>
+        <header class="schedule-dialog-head">
           <h2 id={`${id}-title`}>{schedule ? "Edit task" : "Schedule a task"}</h2>
           <button
             type="button"
-            className="icon-btn schedule-dialog-close"
+            class="icon-btn schedule-dialog-close"
             aria-label="Close"
-            disabled={busy}
-            onClick={onCancel}
+            disabled={busy()}
+            onClick={() => props.onCancel()}
           >
             <CloseGlyph />
           </button>
         </header>
-        <div className="schedule-dialog-body">
-          <div className="schedule-editor-field">
-            <label htmlFor={`${id}-instructions`}>Instructions</label>
+        <div class="schedule-dialog-body">
+          <div class="schedule-editor-field">
+            <label for={`${id}-instructions`}>Instructions</label>
             <textarea
               id={`${id}-instructions`}
               ref={input}
-              className="schedule-instructions"
+              class="schedule-instructions"
               placeholder="Instructions…"
-              maxLength={SCHEDULE_INSTRUCTION_MAX_LENGTH}
+              maxlength={SCHEDULE_INSTRUCTION_MAX_LENGTH}
               rows={4}
-              readOnly={busy}
-              value={instruction}
-              onChange={(event) => {
-                setInstruction(event.target.value);
+              readonly={busy()}
+              value={instruction()}
+              onInput={(event) => {
+                setInstruction(event.currentTarget.value);
                 setFailure(null);
               }}
             />
           </div>
-          <div className="schedule-card">
-            <div className="schedule-card-row">
-              <label htmlFor={`${id}-repeat`}>Repeat</label>
+          <div class="schedule-card">
+            <div class="schedule-card-row">
+              <label for={`${id}-repeat`}>Repeat</label>
               <SelectValue
                 id={`${id}-repeat`}
-                value={repeat}
+                value={repeat()}
                 options={REPEAT_OPTIONS}
-                disabled={busy}
+                disabled={busy()}
                 onChange={chooseRepeat}
               />
             </div>
-            {repeat === "weekly" ? (
-              <div className="schedule-card-row">
-                <label htmlFor={`${id}-day`}>Day</label>
+            <Show when={repeat() === "weekly"}>
+              <div class="schedule-card-row">
+                <label for={`${id}-day`}>Day</label>
                 <SelectValue
                   id={`${id}-day`}
-                  value={day}
+                  value={day()}
                   options={DAY_OPTIONS}
-                  disabled={busy}
+                  disabled={busy()}
                   onChange={(next) => {
                     setDay(next);
                     setFailure(null);
                   }}
                 />
               </div>
-            ) : null}
-            {repeat === "custom" ? (
-              <fieldset className="schedule-card-row schedule-fieldset">
+            </Show>
+            <Show when={repeat() === "custom"}>
+              <fieldset class="schedule-card-row schedule-fieldset">
                 <legend>Days</legend>
-                <span className="schedule-days">
-                  {SCHEDULE_DAYS.map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      className="schedule-day"
-                      aria-label={DAY_NAMES[option].name}
-                      aria-pressed={custom.includes(option)}
-                      disabled={busy}
-                      onClick={() => toggleDay(option)}
-                    >
-                      {DAY_NAMES[option].letter}
-                    </button>
-                  ))}
+                <span class="schedule-days">
+                  <For each={SCHEDULE_DAYS}>
+                    {(option) => (
+                      <button
+                        type="button"
+                        class="schedule-day"
+                        aria-label={DAY_NAMES[option].name}
+                        aria-pressed={custom().includes(option)}
+                        disabled={busy()}
+                        onClick={() => toggleDay(option)}
+                      >
+                        {DAY_NAMES[option].letter}
+                      </button>
+                    )}
+                  </For>
                 </span>
               </fieldset>
-            ) : null}
-            <div className="schedule-card-row">
-              <label htmlFor={`${id}-time`}>Time</label>
-              <span className="schedule-time">
+            </Show>
+            <div class="schedule-card-row">
+              <label for={`${id}-time`}>Time</label>
+              <span class="schedule-time">
                 <input
                   id={`${id}-time`}
                   type="time"
-                  className="schedule-time-input"
+                  class="schedule-time-input"
                   aria-describedby={`${id}-zone`}
-                  readOnly={busy}
-                  value={time}
-                  onChange={(event) => {
-                    setTime(event.target.value);
+                  readonly={busy()}
+                  value={time()}
+                  onInput={(event) => {
+                    setTime(event.currentTarget.value);
                     setFailure(null);
                   }}
                 />
-                <span id={`${id}-zone`} className="schedule-zone">
+                <span id={`${id}-zone`} class="schedule-zone">
                   {zone}
                 </span>
               </span>
             </div>
           </div>
-          <output className="schedule-timing-preview" aria-label="Task timing" aria-live="polite">
+          <output class="schedule-timing-preview" aria-label="Task timing" aria-live="polite">
             <ClockGlyph />
-            {timing}
+            {timing()}
           </output>
           <button
             type="button"
-            className="schedule-advanced"
-            aria-expanded={advanced}
+            class="schedule-advanced"
+            aria-expanded={advanced()}
             aria-controls={`${id}-advanced`}
             onClick={() => setAdvanced((current) => !current)}
           >
             Advanced
             <ChevronGlyph />
           </button>
-          <div id={`${id}-advanced`} className="schedule-options" hidden={!advanced}>
-            <label className="schedule-option" htmlFor={`${id}-computer`}>
+          <div id={`${id}-advanced`} class="schedule-options" hidden={!advanced()}>
+            <label class="schedule-option" for={`${id}-computer`}>
               <span>Use its computer</span>
-              <Switch
+              <ToggleSwitch
                 id={`${id}-computer`}
-                checked={useComputer}
-                disabled={busy}
+                checked={useComputer()}
+                disabled={busy()}
                 onChange={() => setUseComputer((current) => !current)}
               />
             </label>
-            <label className="schedule-option" htmlFor={`${id}-fresh`}>
+            <label class="schedule-option" for={`${id}-fresh`}>
               <span>Start each run fresh</span>
-              <Switch
+              <ToggleSwitch
                 id={`${id}-fresh`}
-                checked={freshStart}
-                disabled={busy}
+                checked={freshStart()}
+                disabled={busy()}
                 onChange={() => setFreshStart((current) => !current)}
               />
             </label>
-            <div className="schedule-option">
-              <label htmlFor={`${id}-effort`}>Effort</label>
+            <div class="schedule-option">
+              <label for={`${id}-effort`}>Effort</label>
               <SelectValue
                 id={`${id}-effort`}
-                value={effort}
+                value={effort()}
                 options={EFFORT_OPTIONS}
-                disabled={busy}
+                disabled={busy()}
                 onChange={setEffort}
               />
             </div>
           </div>
         </div>
-        {(gated && needsPlan) || failure ? (
-          <div className="schedule-dialog-lines">
-            {gated && needsPlan ? (
-              <p className="schedule-note" role="status">
+        <Show when={(props.gated && needsPlan) || failure()}>
+          <div class="schedule-dialog-lines">
+            <Show when={props.gated && needsPlan}>
+              <p class="schedule-note" role="status">
                 {GATE_COPY}
-                <button type="button" className="text-btn" onClick={onPlans}>
+                <button type="button" class="text-btn" onClick={() => props.onPlans()}>
                   See plans
                 </button>
               </p>
-            ) : null}
-            {failure ? (
-              <p className="schedule-error" role="alert">
-                {failure === "limit" ? LIMIT_COPY : "Something went wrong."}
+            </Show>
+            <Show when={failure()}>
+              <p class="schedule-error" role="alert">
+                {failure() === "limit" ? LIMIT_COPY : "Something went wrong."}
               </p>
-            ) : null}
+            </Show>
           </div>
-        ) : null}
-        {confirming ? (
-          <fieldset className="schedule-dialog-foot schedule-fieldset schedule-confirm">
+        </Show>
+        <Show
+          when={confirming()}
+          fallback={
+            <div class="schedule-dialog-foot">
+              <Show when={schedule}>
+                <button
+                  ref={deleteOpen}
+                  type="button"
+                  class="text-btn schedule-delete-open"
+                  disabled={busy()}
+                  onClick={() => {
+                    setFailure(null);
+                    setConfirming(true);
+                  }}
+                >
+                  Delete task
+                </button>
+              </Show>
+              <button
+                type="button"
+                class="btn quiet"
+                disabled={busy()}
+                onClick={() => props.onCancel()}
+              >
+                Cancel
+              </button>
+              <button type="submit" class="btn" disabled={!canSave()}>
+                {schedule ? "Save" : "Create"}
+              </button>
+            </div>
+          }
+        >
+          <fieldset class="schedule-dialog-foot schedule-fieldset schedule-confirm">
             <legend>Delete this task?</legend>
             <button
               ref={confirmCancel}
               type="button"
-              className="btn quiet"
-              disabled={busy}
+              class="btn quiet"
+              disabled={busy()}
               onClick={() => setConfirming(false)}
             >
               Cancel
             </button>
             <button
               type="button"
-              className="btn schedule-confirm-delete"
-              disabled={busy}
+              class="btn schedule-confirm-delete"
+              disabled={busy()}
               onClick={() => void remove()}
             >
               Delete
             </button>
           </fieldset>
-        ) : (
-          <div className="schedule-dialog-foot">
-            {schedule ? (
-              <button
-                ref={deleteOpen}
-                type="button"
-                className="text-btn schedule-delete-open"
-                disabled={busy}
-                onClick={() => {
-                  setFailure(null);
-                  setConfirming(true);
-                }}
-              >
-                Delete task
-              </button>
-            ) : null}
-            <button type="button" className="btn quiet" disabled={busy} onClick={onCancel}>
-              Cancel
-            </button>
-            <button type="submit" className="btn" disabled={!canSave}>
-              {schedule ? "Save" : "Create"}
-            </button>
-          </div>
-        )}
+        </Show>
       </form>
     </dialog>
   );
@@ -722,36 +771,28 @@ type SelectValueProps<T extends string> = {
 };
 
 /** A native select drawn as a quiet value with a chevron, right of its row's label. */
-function SelectValue<T extends string>({
-  id,
-  value,
-  options,
-  disabled,
-  onChange,
-}: SelectValueProps<T>) {
+function SelectValue<T extends string>(props: SelectValueProps<T>) {
   return (
-    <span className="schedule-select">
+    <span class="schedule-select">
       <select
-        id={id}
-        value={value}
-        disabled={disabled}
+        id={props.id}
+        value={props.value}
+        disabled={props.disabled}
         onChange={(event) => {
-          const picked = options.find(([option]) => option === event.target.value);
-          if (picked) onChange(picked[0]);
+          const picked = props.options.find(([option]) => option === event.currentTarget.value);
+          if (picked) props.onChange(picked[0]);
         }}
       >
-        {options.map(([option, label]) => (
-          <option key={option} value={option}>
-            {label}
-          </option>
-        ))}
+        <For each={props.options}>
+          {([option, label]) => <option value={option}>{label}</option>}
+        </For>
       </select>
       <ChevronGlyph />
     </span>
   );
 }
 
-type SwitchProps = {
+type ToggleSwitchProps = {
   id?: string;
   /** Without one, a label for the id names the switch. */
   label?: string;
@@ -760,21 +801,27 @@ type SwitchProps = {
   onChange: () => void;
 };
 
-/** An on/off switch: an invisible checkbox over a drawn track, so the track is the hit target. */
-function Switch({ id, label, checked, disabled, onChange }: SwitchProps) {
+/**
+ * An on/off switch: an invisible checkbox over a drawn track, so the track is the hit target.
+ * Controlled: the box shows `checked` until its owner changes it, so a failed toggle snaps back.
+ */
+export function ToggleSwitch(props: ToggleSwitchProps) {
   return (
-    <span className="schedule-switch">
+    <span class="schedule-switch">
       <input
-        id={id}
+        id={props.id}
         type="checkbox"
         role="switch"
-        aria-label={label}
-        aria-checked={checked}
-        checked={checked}
-        disabled={disabled}
-        onChange={onChange}
+        aria-label={props.label}
+        aria-checked={props.checked}
+        checked={props.checked}
+        disabled={props.disabled}
+        onChange={(event) => {
+          event.currentTarget.checked = props.checked;
+          props.onChange();
+        }}
       />
-      <span className="schedule-switch-track" aria-hidden="true" />
+      <span class="schedule-switch-track" aria-hidden="true" />
     </span>
   );
 }

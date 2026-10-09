@@ -1,5 +1,16 @@
 import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  Match,
+  mergeProps,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js";
 import { ComposerAddMenu } from "./ComposerAddMenu";
 import { ComposerVoiceDialog } from "./ComposerVoiceDialog";
 import { startLocalDictation } from "./lib/local-speech";
@@ -25,70 +36,56 @@ type MessageComposerProps = {
   reply?: { id: string; text: string };
 };
 
-export function MessageComposer({
-  botName,
-  value,
-  onChange,
-  modelConnected,
-  running,
-  disabled = false,
-  locked = false,
-  planMismatch = false,
-  onPlans,
-  onSend,
-  onStop,
-  onSkills,
-  onConnectApps,
-  onVoiceSend,
-  reply,
-}: MessageComposerProps) {
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const sending = useRef(false);
-  const composing = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [dictating, setDictating] = useState(false);
-  const [checkingMic, setCheckingMic] = useState(false);
-  const [voiceOpen, setVoiceOpen] = useState(false);
-  const dictation = useRef<{ stop: () => void; cancel: () => void } | null>(null);
-  const speechRequest = useRef<AbortController | null>(null);
-  const dictationBase = useRef("");
-  const latestValue = useRef(value);
-  latestValue.current = value;
-  const toolsDisabled = disabled || locked || running || busy;
-  const textLength = value.trim().length;
-  const canSend =
-    !disabled &&
-    !locked &&
-    !running &&
-    !busy &&
-    !dictating &&
-    !checkingMic &&
-    modelConnected &&
-    textLength > 0 &&
-    textLength <= MESSAGE_TEXT_MAX_LENGTH;
+export function MessageComposer(rawProps: MessageComposerProps) {
+  const props = mergeProps({ disabled: false, locked: false, planMismatch: false }, rawProps);
+  let input!: HTMLTextAreaElement;
+  let sending = false;
+  let composing = false;
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
+  const [notice, setNotice] = createSignal("");
+  const [dictating, setDictating] = createSignal(false);
+  const [checkingMic, setCheckingMic] = createSignal(false);
+  const [voiceOpen, setVoiceOpen] = createSignal(false);
+  let dictation: { stop: () => void; cancel: () => void } | null = null;
+  let speechRequest: AbortController | null = null;
+  let dictationBase = "";
+  // A memo, so the teardown effect below runs when this flips, not on every input to it.
+  const toolsDisabled = createMemo(() => props.disabled || props.locked || props.running || busy());
+  const textLength = () => props.value.trim().length;
+  const canSend = createMemo(
+    () =>
+      !props.disabled &&
+      !props.locked &&
+      !props.running &&
+      !busy() &&
+      !dictating() &&
+      !checkingMic() &&
+      props.modelConnected &&
+      textLength() > 0 &&
+      textLength() <= MESSAGE_TEXT_MAX_LENGTH,
+  );
 
-  useEffect(() => () => speechRequest.current?.abort(), []);
+  onCleanup(() => speechRequest?.abort());
 
-  useEffect(() => {
-    if (!toolsDisabled) return;
-    speechRequest.current?.abort();
-    speechRequest.current = null;
-    dictation.current = null;
+  createEffect(() => {
+    if (!toolsDisabled()) return;
+    speechRequest?.abort();
+    speechRequest = null;
+    dictation = null;
     setDictating(false);
     setCheckingMic(false);
-  }, [toolsDisabled]);
+  });
 
   const record = async () => {
-    if (dictation.current) {
-      dictation.current.stop();
+    if (dictation) {
+      dictation.stop();
       return;
     }
-    if (toolsDisabled || speechRequest.current) return;
+    if (toolsDisabled() || speechRequest) return;
     const request = new AbortController();
-    speechRequest.current = request;
-    dictationBase.current = value;
+    speechRequest = request;
+    dictationBase = props.value;
     setCheckingMic(true);
     setNotice("");
     try {
@@ -96,20 +93,20 @@ export function MessageComposer({
         {
           onText: (text) => {
             if (request.signal.aborted) return;
-            const next = [dictationBase.current, text].filter(Boolean).join(" ");
-            onChange(next.slice(0, MESSAGE_TEXT_MAX_LENGTH));
+            const next = [dictationBase, text].filter(Boolean).join(" ");
+            props.onChange(next.slice(0, MESSAGE_TEXT_MAX_LENGTH));
             if (next.length > MESSAGE_TEXT_MAX_LENGTH) {
               setNotice("Message limit reached. Review your draft.");
-              dictation.current?.stop();
+              dictation?.stop();
             }
           },
           onEnd: () => {
             if (request.signal.aborted) return;
-            dictation.current = null;
-            speechRequest.current = null;
+            dictation = null;
+            speechRequest = null;
             setDictating(false);
             setCheckingMic(false);
-            inputRef.current?.focus();
+            input.focus();
           },
           onError: (message) => {
             if (!request.signal.aborted) setNotice(message);
@@ -117,41 +114,41 @@ export function MessageComposer({
         },
         request.signal,
       );
-      if (request.signal.aborted || speechRequest.current !== request) {
+      if (request.signal.aborted || speechRequest !== request) {
         session.cancel();
         return;
       }
-      dictation.current = session;
+      dictation = session;
       setCheckingMic(false);
       setDictating(true);
     } catch (error) {
       if (request.signal.aborted) return;
-      speechRequest.current = null;
+      speechRequest = null;
       setCheckingMic(false);
       setNotice(error instanceof Error ? error.message : "Voice input is unavailable.");
     }
   };
 
   const cancelRecording = () => {
-    speechRequest.current?.abort();
-    speechRequest.current = null;
-    dictation.current = null;
+    speechRequest?.abort();
+    speechRequest = null;
+    dictation = null;
     setDictating(false);
     setCheckingMic(false);
-    onChange(dictationBase.current);
-    inputRef.current?.focus();
+    props.onChange(dictationBase);
+    input.focus();
   };
 
-  useLayoutEffect(() => {
-    const input = inputRef.current;
-    if (!input) return;
-    resizeInput(input, value);
-  }, [value]);
+  createEffect(
+    on(
+      () => props.value,
+      (value) => resizeInput(input, value),
+    ),
+  );
 
-  useLayoutEffect(() => {
-    const input = inputRef.current;
-    const container = input?.parentElement;
-    if (!input || !container || typeof ResizeObserver === "undefined") return;
+  onMount(() => {
+    const container = input.parentElement;
+    if (!container || typeof ResizeObserver === "undefined") return;
     let width: number | undefined;
     const observer = new ResizeObserver(([entry]) => {
       // Changing the textarea height also resizes its container. Only width changes
@@ -161,199 +158,218 @@ export function MessageComposer({
       resizeInput(input, input.value);
     });
     observer.observe(container);
-    return () => observer.disconnect();
-  }, []);
+    onCleanup(() => observer.disconnect());
+  });
 
   const send = async () => {
-    if (!canSend || sending.current) return;
-    sending.current = true;
+    if (!canSend() || sending) return;
+    sending = true;
     setBusy(true);
     setFailed(false);
     try {
-      await onSend();
+      await props.onSend();
     } catch {
       // The draft stays; only the failure line changes.
       setFailed(true);
     } finally {
-      sending.current = false;
+      sending = false;
       setBusy(false);
     }
   };
 
   return (
     <section
-      className="message-composer"
+      class="message-composer"
       aria-label="Message composer"
-      data-running={running || undefined}
-      data-locked={locked || undefined}
+      data-running={props.running || undefined}
+      data-locked={props.locked || undefined}
     >
-      <div className="message-composer-field">
+      <div class="message-composer-field">
         <ComposerAddMenu
-          disabled={busy || dictating || checkingMic}
-          onSkills={onSkills}
-          onConnectApps={onConnectApps}
+          disabled={busy() || dictating() || checkingMic()}
+          onSkills={props.onSkills}
+          onConnectApps={props.onConnectApps}
           onError={setNotice}
           onText={(text) => {
-            const next = [latestValue.current, text].filter(Boolean).join("\n\n");
+            const next = [props.value, text].filter(Boolean).join("\n\n");
             if (next.length > MESSAGE_TEXT_MAX_LENGTH) {
               setNotice("That file won’t fit. Choose a shorter file or clear your draft.");
               return;
             }
             setNotice("");
-            onChange(next);
-            inputRef.current?.focus();
+            props.onChange(next);
+            input.focus();
           }}
         />
         <textarea
-          ref={inputRef}
-          className="message-composer-input"
-          aria-label={`Message ${botName}`}
+          ref={input}
+          class="message-composer-input"
+          aria-label={`Message ${props.botName}`}
           aria-describedby="composer-help composer-status"
-          placeholder={`Message ${botName}…`}
+          placeholder={`Message ${props.botName}…`}
           rows={1}
-          maxLength={MESSAGE_TEXT_MAX_LENGTH}
-          value={value}
-          readOnly={dictating || checkingMic}
+          maxlength={MESSAGE_TEXT_MAX_LENGTH}
+          value={props.value}
+          readonly={dictating() || checkingMic()}
           onCompositionStart={() => {
-            composing.current = true;
+            composing = true;
           }}
           onCompositionEnd={() => {
-            composing.current = false;
+            composing = false;
           }}
           onKeyDown={(event) => {
             if (
               event.key !== "Enter" ||
               event.shiftKey ||
-              composing.current ||
-              event.nativeEvent.isComposing ||
-              event.nativeEvent.keyCode === 229
+              composing ||
+              event.isComposing ||
+              event.keyCode === 229
             ) {
               return;
             }
             event.preventDefault();
             if (!event.repeat) void send();
           }}
-          onChange={(event) => {
+          onInput={(event) => {
             setFailed(false);
             setNotice("");
-            onChange(event.target.value);
+            props.onChange(event.currentTarget.value);
           }}
         />
-        {!running ? (
+        <Show when={!props.running}>
           <button
             type="button"
-            className="composer-tool composer-record"
-            aria-label={dictating ? "Stop recording" : "Record voice input"}
-            title={dictating ? "Stop recording" : "Dictate a message"}
-            aria-pressed={dictating}
-            aria-busy={checkingMic}
-            disabled={toolsDisabled || checkingMic}
+            class="composer-tool composer-record"
+            aria-label={dictating() ? "Stop recording" : "Record voice input"}
+            title={dictating() ? "Stop recording" : "Dictate a message"}
+            aria-pressed={dictating()}
+            aria-busy={checkingMic()}
+            disabled={toolsDisabled() || checkingMic()}
             onClick={() => void record()}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
-              {dictating ? (
+              <Show
+                when={dictating()}
+                fallback={
+                  <>
+                    <rect x="9" y="3" width="6" height="12" rx="3" />
+                    <path d="M6 11v1a6 6 0 0 0 12 0v-1m-6 7v3m-3 0h6" />
+                  </>
+                }
+              >
                 <rect x="7" y="7" width="10" height="10" rx="2" />
-              ) : (
-                <>
-                  <rect x="9" y="3" width="6" height="12" rx="3" />
-                  <path d="M6 11v1a6 6 0 0 0 12 0v-1m-6 7v3m-3 0h6" />
-                </>
-              )}
+              </Show>
             </svg>
           </button>
-        ) : null}
-        {running ? (
-          <button
-            type="button"
-            className="btn message-composer-send"
-            aria-label="Stop"
-            onClick={onStop}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="7" y="7" width="10" height="10" rx="1.5" />
-            </svg>
-          </button>
-        ) : textLength > 0 ? (
-          <button
-            type="button"
-            className="btn message-composer-send"
-            aria-label="Send message"
-            aria-describedby="composer-status"
-            disabled={!canSend}
-            onClick={() => void send()}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 19V5m-6 6 6-6 6 6" />
-            </svg>
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn message-composer-send message-composer-voice"
-            aria-label="Start voice chat"
-            title="Voice chat"
-            disabled={toolsDisabled || !modelConnected || dictating || checkingMic}
-            onClick={() => setVoiceOpen(true)}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 10v4m4-8v12m4-15v18m4-15v12m4-8v4" />
-            </svg>
-          </button>
-        )}
+        </Show>
+        <Switch
+          fallback={
+            <button
+              type="button"
+              class="btn message-composer-send message-composer-voice"
+              aria-label="Start voice chat"
+              title="Voice chat"
+              disabled={toolsDisabled() || !props.modelConnected || dictating() || checkingMic()}
+              onClick={() => setVoiceOpen(true)}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 10v4m4-8v12m4-15v18m4-15v12m4-8v4" />
+              </svg>
+            </button>
+          }
+        >
+          <Match when={props.running}>
+            <button
+              type="button"
+              class="btn message-composer-send"
+              aria-label="Stop"
+              onClick={() => props.onStop()}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="7" y="7" width="10" height="10" rx="1.5" />
+              </svg>
+            </button>
+          </Match>
+          <Match when={textLength() > 0}>
+            <button
+              type="button"
+              class="btn message-composer-send"
+              aria-label="Send message"
+              aria-describedby="composer-status"
+              disabled={!canSend()}
+              onClick={() => void send()}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 19V5m-6 6 6-6 6 6" />
+              </svg>
+            </button>
+          </Match>
+        </Switch>
       </div>
-      {dictating || checkingMic || notice ? (
-        <div className="composer-feedback" role="status">
-          <span>{checkingMic ? "Checking microphone…" : dictating ? "Listening…" : notice}</span>
-          {dictating || checkingMic ? (
-            <button type="button" className="text-btn" onClick={cancelRecording}>
+      <Show when={dictating() || checkingMic() || notice()}>
+        <div class="composer-feedback" role="status">
+          <span>
+            {checkingMic() ? "Checking microphone…" : dictating() ? "Listening…" : notice()}
+          </span>
+          <Show
+            when={dictating() || checkingMic()}
+            fallback={
+              <button type="button" class="text-btn" onClick={() => setNotice("")}>
+                Dismiss
+              </button>
+            }
+          >
+            <button type="button" class="text-btn" onClick={cancelRecording}>
               Cancel
             </button>
-          ) : (
-            <button type="button" className="text-btn" onClick={() => setNotice("")}>
-              Dismiss
-            </button>
-          )}
+          </Show>
         </div>
-      ) : null}
-      <span id="composer-help" className="sr-only">
+      </Show>
+      <span id="composer-help" class="sr-only">
         Enter to send. Shift+Enter for a new line.
       </span>
-      <div className="message-composer-note">
+      <div class="message-composer-note">
         <span
           id="composer-status"
           aria-live="polite"
-          className={
-            failed && !locked ? "message-composer-status text-danger" : "message-composer-status"
+          class={
+            failed() && !props.locked
+              ? "message-composer-status text-danger"
+              : "message-composer-status"
           }
         >
-          {locked
-            ? planMismatch
+          {props.locked
+            ? props.planMismatch
               ? "Your plan doesn’t include this computer."
               : "Subscribe to send messages."
-            : failed
+            : failed()
               ? "Something went wrong."
-              : modelConnected
+              : props.modelConnected
                 ? ""
                 : "No model connected"}
         </span>
-        {locked && onPlans ? (
-          <button type="button" className="text-btn message-composer-plans" onClick={onPlans}>
+        <Show when={props.locked && props.onPlans}>
+          <button
+            type="button"
+            class="text-btn message-composer-plans"
+            onClick={() => props.onPlans?.()}
+          >
             See plans
           </button>
-        ) : null}
+        </Show>
       </div>
-      {voiceOpen ? (
+      <Show when={voiceOpen()}>
         <ComposerVoiceDialog
-          botName={botName}
-          locked={locked}
-          disabled={disabled || !onVoiceSend}
-          running={running}
-          modelConnected={modelConnected}
-          onSend={onVoiceSend ?? (async () => {})}
-          reply={reply}
+          botName={props.botName}
+          locked={props.locked}
+          disabled={props.disabled || !props.onVoiceSend}
+          running={props.running}
+          modelConnected={props.modelConnected}
+          onSend={props.onVoiceSend ?? (async () => {})}
+          reply={props.reply}
           onClose={() => setVoiceOpen(false)}
         />
-      ) : null}
+      </Show>
     </section>
   );
 }

@@ -73,6 +73,10 @@ spec:
               value: /app/web
             - name: HUSH_WEB_ORIGINS
               value: https://__APP_HOSTNAME__
+            # The desktop app's update feed reads the public release store
+            # server-side; desktop clients only ever talk to this API.
+            - name: HUSH_DESKTOP_UPDATES_UPSTREAM
+              value: https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest/download/
             # Cloudflare in front of the Google balancer; Cloud Armor admits
             # only Cloudflare (terraform cloudflare_only), so its visitor
             # address can be trusted.

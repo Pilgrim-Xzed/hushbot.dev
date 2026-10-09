@@ -1,6 +1,6 @@
 import type { Bot, Me } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { reportUnauthorized } from "./lib/auth-events";
@@ -20,14 +20,7 @@ const billing = vi.hoisted(() => ({ subscribe: vi.fn() }));
 
 vi.mock("./lib/rpc", () => ({ rpc: { auth, teams, bots, billing } }));
 vi.mock("./screens/Home", () => ({
-  Home: ({
-    me,
-    initialCreating = false,
-    initialBotId,
-    initialComputerOpen = false,
-    onPlans,
-    onSignOut,
-  }: {
+  Home: (props: {
     me: Me;
     initialCreating?: boolean;
     initialBotId?: string;
@@ -36,16 +29,16 @@ vi.mock("./screens/Home", () => ({
     onSignOut: () => void;
   }) => (
     <main aria-label="Test home">
-      <p>{initialCreating ? "Create first bot" : "Home"}</p>
-      <p>{me.team?.name}</p>
-      <p>{initialBotId ? `Selected ${initialBotId}` : "Default selection"}</p>
-      <p>{initialComputerOpen ? "Computer sidebar open" : "Computer sidebar closed"}</p>
-      <p>{me.subscription ? `Plan ${me.subscription.planId}` : "No plan"}</p>
+      <p>{props.initialCreating ? "Create first bot" : "Home"}</p>
+      <p>{props.me.team?.name}</p>
+      <p>{props.initialBotId ? `Selected ${props.initialBotId}` : "Default selection"}</p>
+      <p>{props.initialComputerOpen ? "Computer sidebar open" : "Computer sidebar closed"}</p>
+      <p>{props.me.subscription ? `Plan ${props.me.subscription.planId}` : "No plan"}</p>
       <input aria-label="Draft" />
-      <button type="button" onClick={onPlans}>
+      <button type="button" onClick={() => props.onPlans()}>
         Plans
       </button>
-      <button type="button" onClick={onSignOut}>
+      <button type="button" onClick={() => props.onSignOut()}>
         Sign out
       </button>
     </main>
@@ -113,7 +106,10 @@ const SAVED_ME: Me = { ...NEW_ME, backupConfirmed: true };
 const TEAM_ME: Me = { ...SAVED_ME, team: TEAM };
 const ENTITLED_ME: Me = { ...TEAM_ME, subscription: SUBSCRIPTION };
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+/** Lets every pending promise settle, as React's async `act` did. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -143,10 +139,9 @@ afterEach(() => {
 });
 
 async function signIn(accountNumber = FAKE_ACCOUNT_NUMBER) {
-  fireEvent.change(screen.getByLabelText("Account number"), { target: { value: accountNumber } });
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
-  });
+  fireEvent.input(screen.getByLabelText("Account number"), { target: { value: accountNumber } });
+  fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+  await settle();
 }
 
 /** Another tab of this app, listening on the same channel. */
@@ -158,7 +153,7 @@ function otherTab() {
 }
 
 test("login and back keep the same theme-aware entrance mounted", async () => {
-  render(<App />);
+  render(() => <App />);
   const haveNumber = await screen.findByRole("button", { name: "I have a number" });
   const entrance = screen.getByRole("main");
   const chrome = entrance.querySelector(".setup-chrome");
@@ -175,7 +170,7 @@ test("login and back keep the same theme-aware entrance mounted", async () => {
   expect(entrance.querySelector(".setup-chrome")).toBe(chrome);
   expect(screen.getByRole("button", { name: "Switch color theme" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "New account" })).toBeNull();
-  fireEvent.change(input, { target: { value: FAKE_ACCOUNT_NUMBER } });
+  fireEvent.input(input, { target: { value: FAKE_ACCOUNT_NUMBER } });
   fireEvent.click(screen.getByRole("button", { name: "Show account number" }));
   expect(input.value).toBe(FAKE_ACCOUNT_NUMBER);
 
@@ -212,7 +207,7 @@ test("a new account saves its once-only key, prepares a workspace, then explicit
       }),
   );
   const tab = otherTab();
-  render(<App />);
+  render(() => <App />);
   const newAccount = await screen.findByRole("button", { name: "New account" });
   const entrance = screen.getByRole("main");
   const chrome = entrance.querySelector(".setup-chrome");
@@ -227,9 +222,8 @@ test("a new account saves its once-only key, prepares a workspace, then explicit
   expect(screen.getByText("Generating…")).toBeTruthy();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue" }).disabled).toBe(true);
 
-  await act(async () => {
-    finishOnboard?.({ accountNumber: FAKE_ACCOUNT_NUMBER });
-  });
+  finishOnboard?.({ accountNumber: FAKE_ACCOUNT_NUMBER });
+  await settle();
 
   const readyInput = screen.getByLabelText<HTMLInputElement>("Account number");
   expect(readyInput).toBe(pendingInput);
@@ -241,9 +235,8 @@ test("a new account saves its once-only key, prepares a workspace, then explicit
   expect(tab.heard).toEqual(["changed"]);
 
   auth.me.mockResolvedValue(SAVED_ME);
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await settle();
 
   // The onboarding session is the session: no second sign-in.
   expect(auth.confirmBackup).toHaveBeenCalledOnce();
@@ -258,7 +251,8 @@ test("a new account saves its once-only key, prepares a workspace, then explicit
   expect(screen.queryByRole("heading", { name: "Choose a plan." })).toBeNull();
   expect(billing.subscribe).not.toHaveBeenCalled();
   expect(auth.onboard).toHaveBeenCalledOnce();
-  await act(async () => finishTeam?.({ team: TEAM }));
+  finishTeam?.({ team: TEAM });
+  await settle();
   await screen.findByRole("main", { name: "Test quick setup" });
   expect(screen.queryByRole("main", { name: "Test home" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Finish setup" }));
@@ -273,7 +267,7 @@ test("a new account saves its once-only key, prepares a workspace, then explicit
 
 test("an invite-only server asks for the access code before revealing the new account", async () => {
   auth.onboard.mockRejectedValueOnce(new ORPCError("FORBIDDEN"));
-  render(<App />);
+  render(() => <App />);
   fireEvent.click(await screen.findByRole("button", { name: "New account" }));
 
   const input = await screen.findByLabelText<HTMLInputElement>("Access code");
@@ -282,18 +276,16 @@ test("an invite-only server asks for the access code before revealing the new ac
   expect(submit.disabled).toBe(true);
 
   auth.onboard.mockRejectedValueOnce(new ORPCError("FORBIDDEN"));
-  fireEvent.change(input, { target: { value: "guess" } });
-  await act(async () => {
-    fireEvent.click(submit);
-  });
+  fireEvent.input(input, { target: { value: "guess" } });
+  fireEvent.click(submit);
+  await settle();
   expect(screen.getByRole("alert").textContent).toBe("That code didn’t work.");
   expect(screen.queryByText("Shown once. We can’t recover it for you.")).toBeNull();
 
-  fireEvent.change(input, { target: { value: " quiet-harbor-7 " } });
+  fireEvent.input(input, { target: { value: " quiet-harbor-7 " } });
   expect(screen.queryByRole("alert")).toBeNull();
-  await act(async () => {
-    fireEvent.click(submit);
-  });
+  fireEvent.click(submit);
+  await settle();
   expect(auth.onboard).toHaveBeenLastCalledWith({ accessCode: "quiet-harbor-7" });
   expect(screen.getByLabelText<HTMLInputElement>("Account number").value).toBe(FAKE_ACCOUNT_NUMBER);
   expect(screen.getByText("Shown once. We can’t recover it for you.")).toBeTruthy();
@@ -302,7 +294,7 @@ test("an invite-only server asks for the access code before revealing the new ac
 test("another tab signing in while a code is checked cannot replace the new number", async () => {
   auth.onboard.mockRejectedValueOnce(new ORPCError("FORBIDDEN"));
   const tab = otherTab();
-  render(<App />);
+  render(() => <App />);
   fireEvent.click(await screen.findByRole("button", { name: "New account" }));
   const input = await screen.findByLabelText("Access code");
 
@@ -320,12 +312,15 @@ test("another tab signing in while a code is checked cannot replace the new numb
         finishMe = resolve;
       }),
   );
-  fireEvent.change(input, { target: { value: "quiet-harbor-7" } });
+  fireEvent.input(input, { target: { value: "quiet-harbor-7" } });
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  await act(async () => tab.channel.postMessage("changed"));
-  await act(async () => finishOnboard?.({ accountNumber: FAKE_ACCOUNT_NUMBER }));
+  tab.channel.postMessage("changed");
+  await settle();
+  finishOnboard?.({ accountNumber: FAKE_ACCOUNT_NUMBER });
+  await settle();
   // The other tab's account answers only after this one was created.
-  await act(async () => finishMe?.(TEAM_ME));
+  finishMe?.(TEAM_ME);
+  await settle();
 
   expect(screen.getByLabelText<HTMLInputElement>("Account number").value).toBe(FAKE_ACCOUNT_NUMBER);
   expect(screen.queryByRole("main", { name: "Test home" })).toBeNull();
@@ -333,7 +328,7 @@ test("another tab signing in while a code is checked cannot replace the new numb
 
 test("leaving the access code returns to the welcome choices", async () => {
   auth.onboard.mockRejectedValueOnce(new ORPCError("FORBIDDEN"));
-  render(<App />);
+  render(() => <App />);
   fireEvent.click(await screen.findByRole("button", { name: "New account" }));
   await screen.findByLabelText("Access code");
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
@@ -343,7 +338,7 @@ test("leaving the access code returns to the welcome choices", async () => {
 
 test("preparation retries after backup without generating or confirming the account again", async () => {
   teams.create.mockRejectedValueOnce(new Error("Offline test failure"));
-  render(<App />);
+  render(() => <App />);
   fireEvent.click(await screen.findByRole("button", { name: "New account" }));
   await screen.findByDisplayValue(FAKE_ACCOUNT_NUMBER);
   auth.me.mockResolvedValue(SAVED_ME);
@@ -362,7 +357,7 @@ test("preparation retries after backup without generating or confirming the acco
 test("a team creation conflict rereads the owned workspace before quick setup", async () => {
   auth.me.mockResolvedValueOnce(SAVED_ME).mockResolvedValue(TEAM_ME);
   teams.create.mockRejectedValueOnce(new ORPCError("CONFLICT"));
-  render(<App />);
+  render(() => <App />);
   const form = await screen.findByRole("main", { name: "Test quick setup" });
   expect(within(form).getByText(TEAM.name)).toBeTruthy();
   expect(auth.me).toHaveBeenCalledTimes(2);
@@ -373,7 +368,7 @@ test("a team creation conflict rereads the owned workspace before quick setup", 
 });
 
 test("retrying a post-backup account read still opens quick setup in an existing workspace", async () => {
-  render(<App />);
+  render(() => <App />);
   fireEvent.click(await screen.findByRole("button", { name: "New account" }));
   await screen.findByDisplayValue(FAKE_ACCOUNT_NUMBER);
   auth.me.mockRejectedValueOnce(new Error("Offline test failure")).mockResolvedValue(TEAM_ME);
@@ -396,11 +391,12 @@ test("a slow preparation response cannot reopen the workspace after the session 
       finish = resolve;
     }),
   );
-  render(<App />);
+  render(() => <App />);
   await screen.findByText("Preparing your workspace…");
-  act(() => reportUnauthorized(["teams", "create"]));
+  reportUnauthorized(["teams", "create"]);
   await screen.findByRole("button", { name: "New account" });
-  await act(async () => finish?.({ team: TEAM }));
+  finish?.({ team: TEAM });
+  await settle();
   expect(screen.getByText("You were signed out.")).toBeTruthy();
   expect(screen.queryByRole("main", { name: "Test home" })).toBeNull();
   expect(bots.workspaceAssistant).not.toHaveBeenCalled();
@@ -408,18 +404,17 @@ test("a slow preparation response cannot reopen the workspace after the session 
 
 test("stale setup completion and subscription callbacks cannot replace a newer account", async () => {
   auth.me.mockResolvedValue(SAVED_ME);
-  render(<App />);
+  render(() => <App />);
   await screen.findByRole("main", { name: "Test quick setup" });
   const previous = setup.render.mock.lastCall?.[0] as SetupProps;
   const newer = { ...TEAM_ME, userId: "different-account", team: { ...TEAM, name: "Other team" } };
   auth.me.mockResolvedValue(newer);
   const tab = otherTab();
-  await act(async () => tab.channel.postMessage("changed"));
+  tab.channel.postMessage("changed");
+  await settle();
   const home = await screen.findByRole("main", { name: "Test home" });
-  act(() => {
-    previous.onSubscriptionChange(SUBSCRIPTION);
-    previous.onComplete(ASSISTANT);
-  });
+  previous.onSubscriptionChange(SUBSCRIPTION);
+  previous.onComplete(ASSISTANT);
   expect(within(home).getByText("Other team")).toBeTruthy();
   expect(within(home).getByText("No plan")).toBeTruthy();
   expect(within(home).getByText("Default selection")).toBeTruthy();
@@ -428,7 +423,7 @@ test("stale setup completion and subscription callbacks cannot replace a newer a
 
 test("a saved account without a workspace prepares it before plan and computer choices", async () => {
   auth.me.mockResolvedValue(SAVED_ME);
-  render(<App />);
+  render(() => <App />);
   const form = within(await screen.findByRole("main", { name: "Test quick setup" }));
   expect(form.getByText("No plan")).toBeTruthy();
   expect(teams.create).toHaveBeenCalledExactlyOnceWith({ name: "My workspace" });
@@ -447,7 +442,7 @@ test("a saved account without a workspace prepares it before plan and computer c
 test("finishing bot setup opens its chat and computer sidebar immediately", async () => {
   auth.me.mockResolvedValue(TEAM_ME);
   bots.list.mockResolvedValue({ bots: [] });
-  render(<App />);
+  render(() => <App />);
   const form = within(await screen.findByRole("main", { name: "Test quick setup" }));
   fireEvent.click(form.getByRole("button", { name: "Apply chosen plan" }));
   fireEvent.click(form.getByRole("button", { name: "Finish bot setup" }));
@@ -460,7 +455,7 @@ test("finishing bot setup opens its chat and computer sidebar immediately", asyn
 test("an existing empty workspace resumes quick setup after checkout or reload", async () => {
   auth.me.mockResolvedValue(ENTITLED_ME);
   bots.list.mockResolvedValue({ bots: [] });
-  render(<App />);
+  render(() => <App />);
   const form = within(await screen.findByRole("main", { name: "Test quick setup" }));
   expect(form.getByText("Plan classified")).toBeTruthy();
   expect(teams.create).not.toHaveBeenCalled();
@@ -471,7 +466,7 @@ test("an existing empty workspace resumes quick setup after checkout or reload",
 test("failed bot inventory retries instead of inventing an empty workspace", async () => {
   auth.me.mockResolvedValue(TEAM_ME);
   bots.list.mockRejectedValueOnce(new Error("Offline test failure"));
-  render(<App />);
+  render(() => <App />);
   await screen.findByRole("alert");
   expect(screen.queryByRole("main", { name: "Test quick setup" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -486,7 +481,7 @@ test("session loss during initial bot inventory leaves loading for the sign-in s
     reportUnauthorized(["bots", "list"]);
     throw new ORPCError("UNAUTHORIZED");
   });
-  render(<App />);
+  render(() => <App />);
   await screen.findByRole("button", { name: "New account" });
   expect(screen.getByText("You were signed out.")).toBeTruthy();
   expect(screen.queryByText("Opening Hush…")).toBeNull();
@@ -496,7 +491,7 @@ test("session loss during initial bot inventory leaves loading for the sign-in s
 test("generation retry stays in place and a failed confirmation keeps the newly created key", async () => {
   auth.onboard.mockRejectedValueOnce(new Error("Generation unavailable in test"));
   auth.confirmBackup.mockRejectedValueOnce(new Error("Confirmation unavailable in test"));
-  render(<App />);
+  render(() => <App />);
   const newAccount = await screen.findByRole("button", { name: "New account" });
   const entrance = screen.getByRole("main");
 
@@ -521,9 +516,8 @@ test("generation retry stays in place and a failed confirmation keeps the newly 
   expect(input.value).toBe(FAKE_ACCOUNT_NUMBER);
 
   auth.me.mockResolvedValue(SAVED_ME);
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await settle();
 
   expect(await screen.findByRole("main", { name: "Test quick setup" })).toBeTruthy();
   expect(auth.confirmBackup).toHaveBeenCalledTimes(2);
@@ -532,7 +526,7 @@ test("generation retry stays in place and a failed confirmation keeps the newly 
 
 test("a returning login opens an existing workspace or prepares a missing one", async () => {
   const tab = otherTab();
-  render(<App />);
+  render(() => <App />);
   fireEvent.click(await screen.findByRole("button", { name: "I have a number" }));
   auth.me.mockResolvedValue(ENTITLED_ME);
   await signIn();
@@ -544,9 +538,8 @@ test("a returning login opens an existing workspace or prepares a missing one", 
   expect(tab.heard).toEqual(["changed"]);
 
   // Signing out waits for the server, then returns to Welcome without the signed-out line.
-  await act(async () => {
-    fireEvent.click(home.getByRole("button", { name: "Sign out" }));
-  });
+  fireEvent.click(home.getByRole("button", { name: "Sign out" }));
+  await settle();
   expect(auth.logout).toHaveBeenCalledOnce();
   expect(await screen.findByRole("button", { name: "New account" })).toBeTruthy();
   expect(screen.queryByText("You were signed out.")).toBeNull();
@@ -561,7 +554,7 @@ test("a returning login opens an existing workspace or prepares a missing one", 
 
 test("an unrecognized number stays on Login", async () => {
   auth.login.mockRejectedValueOnce(new ORPCError("UNAUTHORIZED"));
-  render(<App />);
+  render(() => <App />);
   fireEvent.click(await screen.findByRole("button", { name: "I have a number" }));
   await signIn();
 
@@ -573,7 +566,7 @@ test("a busy or unreachable server is not a wrong number", async () => {
   auth.login
     .mockRejectedValueOnce(new ORPCError("TOO_MANY_REQUESTS"))
     .mockRejectedValueOnce(new TypeError("Failed to fetch"));
-  render(<App />);
+  render(() => <App />);
   fireEvent.click(await screen.findByRole("button", { name: "I have a number" }));
   await signIn();
   expect(screen.getByRole("alert").textContent).toBe("Too many tries. Wait a minute.");
@@ -584,14 +577,14 @@ test("a busy or unreachable server is not a wrong number", async () => {
 
 test("an existing session routes by what the account still needs", async () => {
   auth.me.mockResolvedValueOnce(ENTITLED_ME);
-  render(<App />);
+  render(() => <App />);
   expect(
     within(await screen.findByRole("main", { name: "Test home" })).getByText("Home"),
   ).toBeTruthy();
   cleanup();
 
   auth.me.mockResolvedValueOnce(SAVED_ME);
-  render(<App />);
+  render(() => <App />);
   expect(await screen.findByRole("main", { name: "Test quick setup" })).toBeTruthy();
   expect(auth.onboard).not.toHaveBeenCalled();
   expect(auth.login).not.toHaveBeenCalled();
@@ -599,7 +592,7 @@ test("an existing session routes by what the account still needs", async () => {
 
 test("an unconfirmed account resumes by entering its number, or starts over", async () => {
   auth.me.mockResolvedValue(NEW_ME);
-  render(<App />);
+  render(() => <App />);
   expect(await screen.findByLabelText("Account number")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
 
@@ -610,45 +603,39 @@ test("an unconfirmed account resumes by entering its number, or starts over", as
   cleanup();
 
   auth.me.mockResolvedValue(NEW_ME);
-  render(<App />);
+  render(() => <App />);
   const startOver = await screen.findByRole("button", { name: "Start over" });
-  await act(async () => {
-    fireEvent.click(startOver);
-  });
+  fireEvent.click(startOver);
+  await settle();
   expect(auth.logout).toHaveBeenCalledOnce();
   expect(await screen.findByRole("button", { name: "New account" })).toBeTruthy();
 });
 
 test("an unreachable server offers Try again instead of the welcome", async () => {
   auth.me.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-  render(<App />);
+  render(() => <App />);
 
   expect((await screen.findByRole("alert")).textContent).toBe("Can’t reach Hush.");
   expect(screen.queryByRole("button", { name: "New account" })).toBeNull();
 
   auth.me.mockResolvedValueOnce(ENTITLED_ME);
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await settle();
 
   expect(await screen.findByRole("main", { name: "Test home" })).toBeTruthy();
 });
 
 test("a refused session signs out once and says so", async () => {
   auth.me.mockResolvedValue(ENTITLED_ME);
-  render(<App />);
+  render(() => <App />);
   await screen.findByRole("main", { name: "Test home" });
 
-  act(() => {
-    // Public procedures answer UNAUTHORIZED for a wrong number, not a lost session.
-    reportUnauthorized(["auth", "login"]);
-  });
+  // Public procedures answer UNAUTHORIZED for a wrong number, not a lost session.
+  reportUnauthorized(["auth", "login"]);
   expect(screen.getByRole("main", { name: "Test home" })).toBeTruthy();
 
-  act(() => {
-    reportUnauthorized(["bots", "list"]);
-    reportUnauthorized(["chat", "previews"]);
-  });
+  reportUnauthorized(["bots", "list"]);
+  reportUnauthorized(["chat", "previews"]);
 
   expect((await screen.findByRole("status")).textContent).toBe("You were signed out.");
   expect(screen.getByRole("button", { name: "New account" })).toBeTruthy();
@@ -656,14 +643,13 @@ test("a refused session signs out once and says so", async () => {
 });
 
 test("a sign-in or sign-out in another tab re-runs the boot here", async () => {
-  render(<App />);
+  render(() => <App />);
   expect(await screen.findByRole("button", { name: "New account" })).toBeTruthy();
   const tab = otherTab();
 
   auth.me.mockResolvedValue(ENTITLED_ME);
-  await act(async () => {
-    tab.channel.postMessage("changed");
-  });
+  tab.channel.postMessage("changed");
+  await settle();
 
   expect(await screen.findByRole("main", { name: "Test home" })).toBeTruthy();
   tab.channel.close();
@@ -671,7 +657,7 @@ test("a sign-in or sign-out in another tab re-runs the boot here", async () => {
 
 test("a sign-out in another tab says so here", async () => {
   auth.me.mockResolvedValueOnce(ENTITLED_ME);
-  render(<App />);
+  render(() => <App />);
   expect(await screen.findByRole("main", { name: "Test home" })).toBeTruthy();
   const tab = otherTab();
 
@@ -680,9 +666,8 @@ test("a sign-out in another tab says so here", async () => {
     reportUnauthorized(["auth", "me"]);
     throw new ORPCError("UNAUTHORIZED");
   });
-  await act(async () => {
-    tab.channel.postMessage("changed");
-  });
+  tab.channel.postMessage("changed");
+  await settle();
 
   expect((await screen.findByRole("status")).textContent).toBe("You were signed out.");
   expect(screen.getByRole("button", { name: "New account" })).toBeTruthy();
@@ -691,9 +676,9 @@ test("a sign-out in another tab says so here", async () => {
 
 test("plans opened from the workspace keep it, and its drafts, underneath", async () => {
   auth.me.mockResolvedValue(ENTITLED_ME);
-  render(<App />);
+  render(() => <App />);
   const draft = await screen.findByLabelText<HTMLInputElement>("Draft");
-  fireEvent.change(draft, { target: { value: "Half a thought" } });
+  fireEvent.input(draft, { target: { value: "Half a thought" } });
 
   fireEvent.click(screen.getByRole("button", { name: "Plans" }));
   expect(screen.getByRole("heading", { name: "Choose a plan." })).toBeTruthy();
@@ -707,13 +692,12 @@ test("plans opened from the workspace keep it, and its drafts, underneath", asyn
 
 test("plans from the workspace subscribe and return to it with the new plan", async () => {
   auth.me.mockResolvedValue(TEAM_ME);
-  render(<App />);
+  render(() => <App />);
   fireEvent.click(await screen.findByRole("button", { name: "Plans" }));
   fireEvent.click(screen.getByRole("button", { name: /^Yearly/ }));
   fireEvent.click(screen.getByRole("radio", { name: "Top Secret" }));
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Subscribe to Top Secret" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Subscribe to Top Secret" }));
+  await settle();
 
   expect(billing.subscribe).toHaveBeenCalledExactlyOnceWith({ planId: "top_secret", term: "year" });
   const home = within(await screen.findByRole("main", { name: "Test home" }));

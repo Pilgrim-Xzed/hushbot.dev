@@ -1,0 +1,155 @@
+import { randomUUID } from "node:crypto";
+import {
+  BOT_NAME_MAX_LENGTH,
+  BOT_TASK_MAX_LENGTH,
+  DEFAULT_TASK_SESSION_NAME,
+} from "@hush/contracts";
+import * as z from "zod";
+import type { AgentToolDef, AgentToolResult } from "./agent.js";
+import type { ChatDeps } from "./chat.js";
+import { enqueueUserMessage, messageText, RunActiveError } from "./chat.js";
+import type { Bot } from "./domain.js";
+import { SubscriptionRequiredError } from "./entitlements.js";
+import { LimitReachedError } from "./errors.js";
+import type { RunExecutor } from "./executor.js";
+import { createBotSession } from "./services.js";
+
+export const DELEGATE_TOOL = "delegate";
+
+const DelegateInput = z.object({
+  task: z
+    .string()
+    .trim()
+    .min(1)
+    .max(BOT_TASK_MAX_LENGTH)
+    .describe("Everything the sub task needs to know, as a self-contained brief"),
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(BOT_NAME_MAX_LENGTH)
+    .optional()
+    .describe("A short name for the sub task; its first words are used otherwise"),
+});
+
+export function isDelegateToolName(name: string): name is typeof DELEGATE_TOOL {
+  return name === DELEGATE_TOOL;
+}
+
+/**
+ * The tool that hands work to a sub task, offered only to a root bot: a sub
+ * task of a sub task is refused when created, so the tool is not even shown.
+ */
+export function delegateToolDefs(bot: Pick<Bot, "parentBotId">): AgentToolDef[] {
+  if (bot.parentBotId) return [];
+  return [
+    {
+      name: DELEGATE_TOOL,
+      description:
+        "Hand a self-contained task to a sub task that works in its own conversation with your tools, and wait for its result. Give it everything it needs: it sees none of this chat.",
+      inputSchema: DelegateInput,
+    },
+  ];
+}
+
+export interface DelegateDeps extends ChatDeps {
+  executor: Pick<RunExecutor, "start" | "stop" | "wait">;
+}
+
+/** The parent run the tool is called from. */
+export interface DelegateRun {
+  bot: Bot;
+  signal: AbortSignal;
+  /** Called with the child's id before its run starts, so the parent can stop it. */
+  onChild(childBotId: string): void;
+  /** Called once the child has settled, however it did. */
+  onChildDone(childBotId: string): void;
+}
+
+function failure(text: string): AgentToolResult {
+  return { parts: [{ type: "text", text }], isError: true };
+}
+
+function creationFailure(error: unknown): string {
+  if (error instanceof LimitReachedError) return "Too many sub tasks. Finish or stop some first.";
+  if (error instanceof SubscriptionRequiredError) return "Subscription required";
+  if (error instanceof RunActiveError) return "That sub task is still busy.";
+  return "The sub task could not be started.";
+}
+
+/**
+ * Creates a sub task of the run's bot, posts the brief as its first message,
+ * runs it through the same executor as any send and waits for it, racing the
+ * parent's abort. The result is the child's final prose only; a child that
+ * failed or was stopped is a tool error carrying its run error. Everything
+ * the child says lives in its own chat; nothing of it is logged here.
+ */
+export async function executeDelegateTool(
+  deps: DelegateDeps,
+  run: DelegateRun,
+  input: unknown,
+): Promise<AgentToolResult> {
+  const parsed = DelegateInput.safeParse(input ?? {});
+  if (!parsed.success) {
+    return failure(
+      `Invalid ${DELEGATE_TOOL} input: ${parsed.error.issues[0]?.message ?? "bad shape"}`,
+    );
+  }
+  if (run.signal.aborted) return failure("Run stopped.");
+  const { bot } = run;
+  let child: Bot;
+  let childRunId: string;
+  try {
+    child = await createBotSession(deps, {
+      userId: bot.userId,
+      botId: bot.id,
+      // Unnamed, the child takes its title and task from the brief itself.
+      ...(parsed.data.name
+        ? { name: parsed.data.name, task: parsed.data.task }
+        : { name: DEFAULT_TASK_SESSION_NAME }),
+    });
+    deps.events.publishBot(child);
+    const enqueued = await enqueueUserMessage(deps, {
+      bot: child,
+      text: parsed.data.task,
+      clientNonce: `delegate:${randomUUID()}`,
+    });
+    childRunId = enqueued.runId;
+    const named = await deps.repos.bots.findById(child.id);
+    if (named && named.name !== child.name) deps.events.publishBot(named);
+  } catch (error) {
+    return failure(creationFailure(error));
+  }
+  run.onChild(child.id);
+  try {
+    deps.executor.start(childRunId);
+    await Promise.race([deps.executor.wait(childRunId), aborted(run.signal)]);
+    if (run.signal.aborted) {
+      await deps.executor.stop(child.id);
+      return failure("Run stopped.");
+    }
+  } finally {
+    run.onChildDone(child.id);
+  }
+  const childRun = await deps.repos.runs.findById(childRunId);
+  if (childRun?.status !== "done") {
+    const error =
+      childRun?.error ??
+      (childRun?.status === "cancelled" ? "The sub task was stopped." : "The sub task failed.");
+    return failure(`<task id="${child.id}" state="error">\n${error}\n</task>`);
+  }
+  const reply = (await deps.repos.messages.listByBot(child.id)).findLast(
+    (message) => message.role === "bot" && message.runId === childRunId,
+  );
+  const text = reply ? messageText(reply) : "";
+  return {
+    parts: [{ type: "text", text: `<task id="${child.id}" state="completed">\n${text}\n</task>` }],
+  };
+}
+
+function aborted(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+}

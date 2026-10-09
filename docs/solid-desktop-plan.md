@@ -149,6 +149,13 @@ existing test that still describes wanted behavior; rewrite the ones about remov
    `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no` on the stream response.
    Keep `chat.previews` (the pet uses it).
 
+As built (deviations from the text above, kept on purpose): `pruneTransient` runs before the
+terminal event; `getChat` takes `ChatDeps & { liveRuns }`; `createBotEvents(repo, bots?)` exposes
+`ownerOf`; `progressFlushMs` became `deltaFlushMs`; a runtime's `done.text` is used only when
+nothing was streamed; a text block opens only once non-whitespace prose arrives; the live copy
+holds exactly the deltas already published; scheduled (unattended) runs are not offered
+`delegate`; the reply shell stays even when a run fails with no blocks.
+
 Tests that must exist (deterministic, memory repos, scripted runtimes): block order
 text→tool→text→image; deltas are never in the event log; `run.live` on subscribe mid-run;
 reconnect with cursors replays only newer durable events; a stored legacy `progress` row is
@@ -394,14 +401,22 @@ install on the Offline screen. Copy stays minimal; the version only in a tooltip
   verify with `codesign`, `stapler validate` and `spctl`, keep `latest-mac.yml` and the
   `.blockmap`. `release.yml`: upload zip + blockmap + yml to the draft (yml last), compose the
   release body from the changelog, then publish. The DMG stays the human download.
-- `apps/api/src/desktop-updates.ts`: `createDesktopUpdatesApp(upstream: string | null)` returns a
+- `apps/api/src/desktop-updates.ts`: `createDesktopUpdatesApp({ upstream })` returns a
   Hono app mounted at `/desktop/updates`: `GET /latest-mac.yml` and `GET /<asset>` where the
   asset name matches `^Hush-\d+\.\d+\.\d+-universal\.zip(\.blockmap)?$`; it streams the file from
   `upstream` (`HUSH_DESKTOP_UPDATES_UPSTREAM`, e.g. the releases repository's
   `releases/latest/download/` base, or an object store), sets `Cache-Control` (`no-cache` for the
   yml, `public, max-age=31536000, immutable` for versioned assets), never reads or sets cookies,
   bypasses the request guard and session, and logs nothing. 404 when no upstream is configured.
-  The coordinator wires it into `app.ts` and `index.ts`.
+  Mounted in `app.ts`; `HUSH_DESKTOP_UPDATES_UPSTREAM` (an https directory URL, see
+  `.env.example`) is resolved in `hosting.ts`; the pilot manifest points it at the public release
+  store's `releases/latest/download/`.
+- `apps/api/src/desktop-download.ts` (same upstream): the landing page's link. `GET
+  /desktop/download/mac` reads the channel file (cached 60 s), then streams the newest release's
+  `Hush-<version>-universal.dmg` under that file name, so the address printed on the site never
+  changes and every release is downloadable the moment its channel file is published; `GET
+  /desktop/download/latest.json` → `{version, releaseDate, mac}` with `Access-Control-Allow-Origin:
+  *` for the page to show the version. The site links to `https://<app host>/desktop/download/mac`.
 
 ## 6. Verification
 

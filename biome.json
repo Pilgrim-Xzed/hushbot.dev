@@ -45,5 +45,16 @@
     "parser": {
       "tailwindDirectives": true
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["apps/web/**"],
+      "linter": {
+        "domains": {
+          "solid": "recommended",
+          "react": "none"
+        }
+      }
+    }
+  ]
 }

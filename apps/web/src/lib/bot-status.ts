@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Accessor } from "solid-js";
+import { createComputed, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 
 export const BOT_STATUS_LINES = [
   "This human thinks I am sleeping.",
@@ -39,28 +40,34 @@ export function pickBotStatus(previous?: string, random: () => number = Math.ran
   return choices[Math.min(choices.length - 1, Math.max(0, Math.floor(random() * choices.length)))]!;
 }
 
-/** Decorative statuses live only in this workspace session, never in stored bot data. */
-export function useBotStatuses(botIds: readonly string[]) {
-  const activeIds = useRef(botIds);
-  const [entries, setEntries] = useState<StatusEntries>(() =>
-    renewStatuses({}, botIds, Date.now()),
+/**
+ * Decorative statuses live only in this workspace session, never in stored bot
+ * data. Each bot keeps its line for four hours, checked every minute; `refresh`
+ * gives one bot a new line at once.
+ */
+export function createBotStatuses(ids: Accessor<readonly string[]>): {
+  statuses: Accessor<Record<string, string>>;
+  refresh: (botId: string) => void;
+} {
+  const [entries, setEntries] = createSignal<StatusEntries>(
+    renewStatuses({}, untrack(ids), Date.now()),
   );
 
-  // Layout effect: new bots get a status before paint, so list rows never grow a frame later.
-  useLayoutEffect(() => {
-    activeIds.current = botIds;
-    setEntries((current) => renewStatuses(current, botIds, Date.now()));
-  }, [botIds]);
+  // Synchronous with the id change: new bots get a status before paint, so
+  // list rows never grow a frame later.
+  createComputed(
+    on(ids, (current) => setEntries((entries) => renewStatuses(entries, current, Date.now())), {
+      defer: true,
+    }),
+  );
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setEntries((current) => renewStatuses(current, activeIds.current, Date.now()));
-    }, STATUS_CHECK_MS);
-    return () => window.clearInterval(timer);
-  }, []);
+  const timer = window.setInterval(() => {
+    setEntries((current) => renewStatuses(current, untrack(ids), Date.now()));
+  }, STATUS_CHECK_MS);
+  onCleanup(() => window.clearInterval(timer));
 
-  const refreshStatus = useCallback((botId: string) => {
-    if (!activeIds.current.includes(botId)) return;
+  const refresh = (botId: string) => {
+    if (!untrack(ids).includes(botId)) return;
     setEntries((current) => ({
       ...current,
       [botId]: {
@@ -68,14 +75,13 @@ export function useBotStatuses(botIds: readonly string[]) {
         expiresAt: Date.now() + STATUS_LIFETIME_MS,
       },
     }));
-  }, []);
+  };
 
-  const statuses = useMemo<Record<string, string>>(
-    () => Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.text])),
-    [entries],
+  const statuses = createMemo<Record<string, string>>(() =>
+    Object.fromEntries(Object.entries(entries()).map(([id, entry]) => [id, entry.text])),
   );
 
-  return { statuses, refreshStatus };
+  return { statuses, refresh };
 }
 
 function renewStatuses(

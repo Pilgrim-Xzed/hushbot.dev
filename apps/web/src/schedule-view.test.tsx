@@ -1,7 +1,7 @@
 import type { Bot, Schedule } from "@hush/contracts";
 import { SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { deviceTimeZone, formatNextRun, zoneLabel } from "./lib/schedule-format";
 import { ScheduleView } from "./ScheduleView";
@@ -75,7 +75,7 @@ const OFF = schedule({
 
 function renderView(overrides: Partial<Parameters<typeof ScheduleView>[0]> = {}) {
   const props = { bot: BOT, locked: false, onPlans: vi.fn(), onCount: vi.fn(), ...overrides };
-  render(<ScheduleView {...props} />);
+  render(() => <ScheduleView {...props} />);
   return props;
 }
 
@@ -95,7 +95,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
 });
 
@@ -194,7 +193,7 @@ test("a new task picks custom days and a time, saves in this device's zone and j
   const create = dialog.getByRole("button", { name: "Create" });
   expect(create.hasAttribute("disabled")).toBe(true);
 
-  fireEvent.change(instruction, { target: { value: "  Read the sample digest.  " } });
+  fireEvent.input(instruction, { target: { value: "  Read the sample digest.  " } });
   expect(create.hasAttribute("disabled")).toBe(false);
   const repeat = dialog.getByLabelText("Repeat") as HTMLSelectElement;
   expect(repeat.value).toBe("daily");
@@ -230,7 +229,7 @@ test("a new task picks custom days and a time, saves in this device's zone and j
   const time = dialog.getByLabelText("Time") as HTMLInputElement;
   expect(time.type).toBe("time");
   expect(time.value).toBe("09:00");
-  fireEvent.change(time, { target: { value: "07:30" } });
+  fireEvent.input(time, { target: { value: "07:30" } });
   fireEvent.click(create);
 
   expect(await screen.findByRole("button", { name: "Read the sample digest." })).toBeTruthy();
@@ -258,7 +257,7 @@ test("the timing preview follows unsaved choices without creating or changing a 
   expect(preview.textContent).toMatch(/^Daily · 9:00/i);
   fireEvent.change(dialog.getByLabelText("Repeat"), { target: { value: "weekly" } });
   fireEvent.change(dialog.getByLabelText("Day"), { target: { value: "fri" } });
-  fireEvent.change(dialog.getByLabelText("Time"), { target: { value: "17:30" } });
+  fireEvent.input(dialog.getByLabelText("Time"), { target: { value: "17:30" } });
   expect(preview.textContent).toMatch(/^Fridays · 5:30/i);
 
   fireEvent.change(dialog.getByLabelText("Repeat"), { target: { value: "custom" } });
@@ -267,7 +266,7 @@ test("the timing preview follows unsaved choices without creating or changing a 
   expect(dialog.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(true);
   fireEvent.click(dialog.getByRole("button", { name: "Monday" }));
   expect(preview.textContent).toMatch(/^Mondays · 5:30/i);
-  fireEvent.change(dialog.getByLabelText("Time"), { target: { value: "" } });
+  fireEvent.input(dialog.getByLabelText("Time"), { target: { value: "" } });
   expect(preview.textContent).toBe("Choose days and a time");
 
   fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
@@ -282,7 +281,7 @@ test("Weekly asks for one day, and Advanced sets the run options", async () => {
 
   fireEvent.click(await screen.findByRole("button", { name: "New task" }));
   const dialog = dialogNamed("Schedule a task");
-  fireEvent.change(dialog.getByLabelText("Instructions"), {
+  fireEvent.input(dialog.getByLabelText("Instructions"), {
     target: { value: "Plan the sample week." },
   });
   fireEvent.change(dialog.getByLabelText("Repeat"), { target: { value: "weekly" } });
@@ -346,7 +345,7 @@ test("Cancel, the close button and Escape all leave the list as it was", async (
   for (const dismiss of close) {
     opener.focus();
     fireEvent.click(opener);
-    fireEvent.change(dialogNamed("Edit task").getByLabelText("Instructions"), {
+    fireEvent.input(dialogNamed("Edit task").getByLabelText("Instructions"), {
       target: { value: "Changed." },
     });
     dismiss();
@@ -380,7 +379,7 @@ test("a row opens Edit task with its values and saves the edit", async () => {
   );
   expect(dialog.getByRole("button", { name: "Delete task" })).toBeTruthy();
 
-  fireEvent.change(instruction, { target: { value: "Tidy the sample notes twice." } });
+  fireEvent.input(instruction, { target: { value: "Tidy the sample notes twice." } });
   fireEvent.change(dialog.getByLabelText("Repeat"), { target: { value: "custom" } });
   const days = within(dialog.getByRole("group", { name: "Days" }));
   for (const day of DAYS) fireEvent.click(days.getByRole("button", { name: day }));
@@ -562,7 +561,7 @@ test("a plan refusal on save shows the gate in the dialog and keeps the draft", 
 
   fireEvent.click(await screen.findByRole("button", { name: "New task" }));
   const dialog = dialogNamed("Schedule a task");
-  fireEvent.change(dialog.getByLabelText("Instructions"), {
+  fireEvent.input(dialog.getByLabelText("Instructions"), {
     target: { value: "Read the sample digest." },
   });
   fireEvent.click(dialog.getByRole("button", { name: "Create" }));
@@ -600,7 +599,7 @@ test("the task cap reads as the limit, from the server and at the cap", async ()
 
   fireEvent.click(await screen.findByRole("button", { name: "New task" }));
   const dialog = dialogNamed("Schedule a task");
-  fireEvent.change(dialog.getByLabelText("Instructions"), {
+  fireEvent.input(dialog.getByLabelText("Instructions"), {
     target: { value: "Read the sample digest." },
   });
   fireEvent.click(dialog.getByRole("button", { name: "Create" }));
@@ -625,7 +624,7 @@ test("any other save failure says Something went wrong and keeps the dialog", as
 
   fireEvent.click(await screen.findByRole("button", { name: "New task" }));
   const dialog = dialogNamed("Schedule a task");
-  fireEvent.change(dialog.getByLabelText("Instructions"), {
+  fireEvent.input(dialog.getByLabelText("Instructions"), {
     target: { value: "Read the sample digest." },
   });
   fireEvent.click(dialog.getByRole("button", { name: "Create" }));

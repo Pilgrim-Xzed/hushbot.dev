@@ -1,4 +1,5 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
+import { For, Show } from "solid-js";
 
 export function taskIsRunning(preview: ChatPreview | undefined): boolean {
   return preview?.run?.status === "queued" || preview?.run?.status === "running";
@@ -14,100 +15,92 @@ function taskStatus(preview: ChatPreview | undefined): string {
   return "Ready";
 }
 
-export function BotSessionList({
-  parent,
-  sessions,
-  selectedId,
-  previews,
-  onSelect,
-}: {
+export function BotSessionList(props: {
   parent: Bot;
   sessions: readonly Bot[];
   selectedId?: string;
   previews: Readonly<Record<string, ChatPreview>>;
   onSelect: (botId: string) => void;
 }) {
-  if (sessions.length === 0) return null;
   return (
-    <fieldset className="bot-session-list" aria-label={`${parent.name} tasks`}>
-      {sessions.map((session) => (
-        <button
-          key={session.id}
-          type="button"
-          className="bot-session-row"
-          aria-label={session.name === "Sub task" ? "Open sub task" : `${session.name} task`}
-          aria-current={selectedId === session.id ? "page" : undefined}
-          onClick={() => onSelect(session.id)}
-          title={session.task}
-          aria-description={taskStatus(previews[session.id])}
-        >
-          <span
-            className="task-state-dot"
-            data-running={taskIsRunning(previews[session.id]) || undefined}
-            data-failed={previews[session.id]?.run?.status === "failed" || undefined}
-            aria-hidden="true"
-          />
-          <span className="bot-session-name">{session.name}</span>
-          <span
-            className="bot-session-state"
-            data-idle={taskStatus(previews[session.id]) === "Ready" || undefined}
-          >
-            {taskStatus(previews[session.id])}
-          </span>
-        </button>
-      ))}
-    </fieldset>
+    <Show when={props.sessions.length > 0}>
+      <fieldset class="bot-session-list" aria-label={`${props.parent.name} tasks`}>
+        <For each={props.sessions}>
+          {(session) => (
+            <button
+              type="button"
+              class="bot-session-row"
+              aria-label={session.name === "Sub task" ? "Open sub task" : `${session.name} task`}
+              aria-current={props.selectedId === session.id ? "page" : undefined}
+              onClick={() => props.onSelect(session.id)}
+              title={session.task}
+              aria-description={taskStatus(props.previews[session.id])}
+            >
+              <span
+                class="task-state-dot"
+                data-running={taskIsRunning(props.previews[session.id]) || undefined}
+                data-failed={props.previews[session.id]?.run?.status === "failed" || undefined}
+                aria-hidden="true"
+              />
+              <span class="bot-session-name">{session.name}</span>
+              <span
+                class="bot-session-state"
+                data-idle={taskStatus(props.previews[session.id]) === "Ready" || undefined}
+              >
+                {taskStatus(props.previews[session.id])}
+              </span>
+            </button>
+          )}
+        </For>
+      </fieldset>
+    </Show>
   );
 }
 
 /** Task navigation lives in the sidebar; this breadcrumb keeps the current context light. */
-export function BotSessionBreadcrumb({
-  parent,
-  session,
-  onParent,
-}: {
-  parent: Bot;
-  session: Bot;
-  onParent: () => void;
-}) {
-  if (!session.parentBotId) return <>{parent.name}</>;
+export function BotSessionBreadcrumb(props: { parent: Bot; session: Bot; onParent: () => void }) {
   return (
-    <span className="bot-session-breadcrumb">
-      <button
-        type="button"
-        onClick={onParent}
-        title={`Return to ${parent.name}`}
-        aria-label={`Return to ${parent.name}`}
-      >
-        Parent
-      </button>
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d="m6 4 4 4-4 4" />
-      </svg>
-      <span title={session.name}>{session.name}</span>
-    </span>
+    <Show when={props.session.parentBotId} fallback={props.parent.name}>
+      <span class="bot-session-breadcrumb">
+        <button
+          type="button"
+          onClick={() => props.onParent()}
+          title={`Return to ${props.parent.name}`}
+          aria-label={`Return to ${props.parent.name}`}
+        >
+          Parent
+        </button>
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="m6 4 4 4-4 4" />
+        </svg>
+        <span title={props.session.name}>{props.session.name}</span>
+      </span>
+    </Show>
   );
 }
 
-export function SubTaskButton({ busy, onCreate }: { busy: boolean; onCreate: () => void }) {
+export function SubTaskButton(props: { busy: boolean; onCreate: () => void }) {
   return (
     <button
       type="button"
-      className="bot-session-add"
-      onClick={onCreate}
-      disabled={busy}
-      aria-busy={busy}
+      class="bot-session-add"
+      onClick={() => props.onCreate()}
+      disabled={props.busy}
+      aria-busy={props.busy}
       aria-label="Sub task"
       title="Open a separate chat for this bot"
     >
-      {busy ? (
-        <span className="task-state-dot" data-running aria-hidden="true" />
-      ) : (
-        <svg viewBox="0 0 20 20" aria-hidden="true">
-          <path d="M10 4v12M4 10h12" />
-        </svg>
-      )}
-      <span>{busy ? "Opening…" : "Sub task"}</span>
+      <Show
+        when={props.busy}
+        fallback={
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M10 4v12M4 10h12" />
+          </svg>
+        }
+      >
+        <span class="task-state-dot" data-running aria-hidden="true" />
+      </Show>
+      <span>{props.busy ? "Opening…" : "Sub task"}</span>
     </button>
   );
 }

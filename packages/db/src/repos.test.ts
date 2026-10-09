@@ -477,6 +477,17 @@ function createStubPrisma() {
           .filter((row) => row.botId === where.botId)
           .sort((a, b) => a.seq - b.seq)
           .map((row) => ({ ...row })),
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { id: string; botId: string };
+        data: Pick<MessageRow, "blocks" | "inference">;
+      }) => {
+        const matching = messages.filter((row) => row.id === where.id && row.botId === where.botId);
+        for (const row of matching) Object.assign(row, structuredClone(data));
+        return { count: matching.length };
+      },
     },
     run: {
       create: async ({ data }: { data: RunRow }) => {
@@ -1137,6 +1148,47 @@ describe("createPrismaRepos", () => {
     });
   });
 
+  it("rewrites a reply's blocks and inference in place, scoped to its bot", async () => {
+    const { prisma, messages } = createStubPrisma();
+    const repos = createPrismaRepos(prisma);
+    await repos.bots.create(createBot());
+    await repos.bots.create(createBot({ id: "bot-2" }));
+    const reply = await repos.messages.append("bot-1", (seq) => ({
+      id: "reply-1",
+      botId: "bot-1",
+      seq,
+      role: "bot",
+      blocks: [],
+      runId: "run-1",
+      createdAt: CREATED_AT,
+    }));
+    await repos.messages.update({
+      ...reply,
+      blocks: [
+        { kind: "text", id: "t1", text: "On it.", status: "done" },
+        { kind: "tool", id: "x1", name: "shell", callId: "c1", status: "running" },
+      ],
+      inference: "confidential",
+    });
+    expect(await repos.messages.listByBot("bot-1")).toEqual([
+      {
+        ...reply,
+        blocks: [
+          { kind: "text", id: "t1", text: "On it.", status: "done" },
+          { kind: "tool", id: "x1", name: "shell", callId: "c1", status: "running" },
+        ],
+        inference: "confidential",
+        clientNonce: undefined,
+        scheduleId: undefined,
+      },
+    ]);
+    // Another bot's id, or a message that is gone, changes nothing and throws nothing.
+    await repos.messages.update({ ...reply, botId: "bot-2", blocks: [] });
+    await repos.messages.update({ ...reply, id: "missing", blocks: [] });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.blocks).toHaveLength(2);
+  });
+
   it("finds a bot's latest message by sequence even when the clock moves backwards", async () => {
     const { prisma, messages, messageFindFirstCalls } = createStubPrisma();
     const repos = createPrismaRepos(prisma);
@@ -1200,20 +1252,19 @@ describe("createPrismaRepos", () => {
         createdAt: CREATED_AT.toISOString(),
       },
     }));
-    const progress = await repos.events.append("bot-1", (seq) => ({
-      type: "progress",
+    const started = await repos.events.append("bot-1", (seq) => ({
+      type: "run.started",
       seq,
       runId: "run-1",
-      delta: "thinking",
     }));
     expect(created.seq).toBe(1);
-    expect(progress.seq).toBe(2);
+    expect(started.seq).toBe(2);
     expect(events.map((row) => [row.seq, row.type, row.runId])).toEqual([
       [1, "message.created", null],
-      [2, "progress", "run-1"],
+      [2, "run.started", "run-1"],
     ]);
-    expect(await repos.events.listSince("bot-1", 0)).toEqual([created, progress]);
-    expect(await repos.events.listSince("bot-1", 1)).toEqual([progress]);
+    expect(await repos.events.listSince("bot-1", 0)).toEqual([created, started]);
+    expect(await repos.events.listSince("bot-1", 1)).toEqual([started]);
     expect(await repos.events.latestSeq("bot-1")).toBe(2);
     expect(await repos.events.latestSeq("bot-2")).toBe(0);
   });
@@ -1225,18 +1276,17 @@ describe("createPrismaRepos", () => {
     const append = (event: Omit<BotEvent, "seq">) =>
       repos.events.append("bot-1", (seq) => ({ ...event, seq }) as BotEvent);
     await append({ type: "run.started", runId: "run-1" } as Omit<BotEvent, "seq">);
-    await append({ type: "progress", runId: "run-1", delta: "a" } as Omit<BotEvent, "seq">);
     await append({ type: "computer.action", runId: "run-1", kind: "move", x: 1, y: 2 } as Omit<
       BotEvent,
       "seq"
     >);
-    await append({ type: "progress", runId: "run-2", delta: "b" } as Omit<BotEvent, "seq">);
+    await append({ type: "computer.action", runId: "run-2", kind: "key" } as Omit<BotEvent, "seq">);
     await repos.events.pruneTransient("bot-1", "run-1");
     expect(eventDeleteManyCalls).toEqual([
-      { where: { botId: "bot-1", runId: "run-1", type: { in: ["progress", "computer.action"] } } },
+      { where: { botId: "bot-1", runId: "run-1", type: { in: ["computer.action"] } } },
     ]);
     const remaining = await repos.events.listSince("bot-1", 0);
-    expect(remaining.map((event) => event.type)).toEqual(["run.started", "progress"]);
+    expect(remaining.map((event) => event.type)).toEqual(["run.started", "computer.action"]);
   });
 
   it("queries runs by active status and latest creation", async () => {

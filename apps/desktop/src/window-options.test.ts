@@ -14,6 +14,9 @@ import { readWindowPaper } from "./window-theme.js";
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const tokens = new URL("../../web/src/tokens.css", import.meta.url);
 const paper = (prefersDark: boolean) => readWindowPaper(tokens, prefersDark);
+const bridge = { preload: "/app/dist/main-preload.cjs", version: "0.1.0" };
+const mainOptions = (prefersDark: boolean, icon?: string) =>
+  browserWindowOptions(paper(prefersDark), bridge, icon);
 
 describe("APP_NAME", () => {
   it("is the productName Electron reads as app.name", () => {
@@ -48,16 +51,29 @@ describe("appIconPath", () => {
 describe("browserWindowOptions", () => {
   it("hardens the renderer regardless of theme", () => {
     for (const prefersDark of [false, true]) {
-      const { webPreferences } = browserWindowOptions(paper(prefersDark));
+      const { webPreferences } = mainOptions(prefersDark);
       expect(webPreferences.contextIsolation).toBe(true);
       expect(webPreferences.nodeIntegration).toBe(false);
       expect(webPreferences.sandbox).toBe(true);
-      expect("preload" in webPreferences).toBe(false);
     }
   });
 
+  it("adds only the main preload and the version argument to the hardening", () => {
+    const { webPreferences } = mainOptions(false);
+    expect(webPreferences).toMatchObject(HARDENED_WEB_PREFERENCES);
+    expect(webPreferences.preload).toBe(bridge.preload);
+    expect(webPreferences.additionalArguments).toEqual(["--hush-version=0.1.0"]);
+    expect(Object.keys(webPreferences).sort()).toEqual(
+      [...Object.keys(HARDENED_WEB_PREFERENCES), "preload", "additionalArguments"].sort(),
+    );
+  });
+
+  it("starts hidden, to be shown on ready-to-show", () => {
+    expect(mainOptions(false).show).toBe(false);
+  });
+
   it("opens at 1280x800 and never shrinks below 960x640", () => {
-    const options = browserWindowOptions(paper(false));
+    const options = mainOptions(false);
     expect(options.width).toBe(1280);
     expect(options.height).toBe(800);
     expect(options.minWidth).toBe(960);
@@ -65,14 +81,14 @@ describe("browserWindowOptions", () => {
   });
 
   it("uses inset window chrome with traffic lights on the sidebar brand row", () => {
-    const options = browserWindowOptions(paper(false));
+    const options = mainOptions(false);
     expect(options.titleBarStyle).toBe("hiddenInset");
     expect(options.trafficLightPosition).toEqual({ x: 20, y: 15 });
   });
 
   it("paints the paper background for the active theme", () => {
-    expect(browserWindowOptions(paper(false)).backgroundColor).toBe(paper(false));
-    expect(browserWindowOptions(paper(true)).backgroundColor).toBe(paper(true));
+    expect(mainOptions(false).backgroundColor).toBe(paper(false));
+    expect(mainOptions(true).backgroundColor).toBe(paper(true));
     expect(paper(false)).toMatch(/^#[0-9a-f]{6}$/i);
     expect(paper(true)).toMatch(/^#[0-9a-f]{6}$/i);
     expect(paper(false)).not.toBe(paper(true));
@@ -80,17 +96,15 @@ describe("browserWindowOptions", () => {
 
   it("keeps hardened preferences when the appearance asset is unavailable", () => {
     const color = readWindowPaper(new URL("./missing-tokens.css", import.meta.url), false);
-    const options = browserWindowOptions(color);
+    const options = browserWindowOptions(color, bridge);
     expect(options.backgroundColor).toBeUndefined();
-    expect(options.webPreferences).toEqual(HARDENED_WEB_PREFERENCES);
+    expect(options.webPreferences).toMatchObject(HARDENED_WEB_PREFERENCES);
   });
 
   it("is titled with the product name and carries the window icon only when given one", () => {
-    expect(browserWindowOptions(paper(false)).title).toBe(APP_NAME);
-    expect(browserWindowOptions(paper(false)).icon).toBeUndefined();
-    expect(browserWindowOptions(paper(false), "/app/assets/icon.ico").icon).toBe(
-      "/app/assets/icon.ico",
-    );
+    expect(mainOptions(false).title).toBe(APP_NAME);
+    expect(mainOptions(false).icon).toBeUndefined();
+    expect(mainOptions(false, "/app/assets/icon.ico").icon).toBe("/app/assets/icon.ico");
   });
 });
 
@@ -138,6 +152,7 @@ describe("petWindowOptions", () => {
   it("never leaks its preload into the shared preferences or the main window", () => {
     petWindowOptions(preload);
     expect("preload" in HARDENED_WEB_PREFERENCES).toBe(false);
-    expect("preload" in browserWindowOptions(paper(true)).webPreferences).toBe(false);
+    expect(mainOptions(true).webPreferences.preload).not.toBe(preload);
+    expect("additionalArguments" in petWindowOptions(preload).webPreferences).toBe(false);
   });
 });

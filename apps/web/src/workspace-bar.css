@@ -139,3 +139,27 @@
     display: none;
   }
 }
+/* The update pill waits quietly among the actions until the owner restarts. */
+.workspace-bar-update {
+  flex-shrink: 0;
+  block-size: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--emphasis);
+  color: var(--ink);
+  font-size: var(--type-caption-size);
+  line-height: 24px;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+  transition:
+    color var(--duration),
+    background var(--duration);
+}
+.workspace-bar-update:hover:not(:disabled) {
+  background: var(--primary-soft);
+  color: var(--ink-strong);
+}
+.workspace-bar-update:disabled {
+  color: var(--ink-muted);
+}

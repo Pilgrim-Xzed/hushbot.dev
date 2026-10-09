@@ -8,6 +8,7 @@ import type {
   ComputerStatus,
   Inference,
   PlanId,
+  StreamFrame,
 } from "@hush/contracts";
 import {
   BOT_COMPUTER_TYPES,
@@ -152,7 +153,8 @@ const TEST_REPLY = "Checked the island map and tidied the files.";
 
 /**
  * Inline scripted runtime: emits a delta, runs one shell tool call through
- * the computer, then finishes. Defined here to keep the test self-contained.
+ * the computer, then streams its closing line and finishes. Defined here to
+ * keep the test self-contained.
  */
 function createTestRuntime(inference: Inference = "standard"): AgentRuntime {
   return {
@@ -160,6 +162,7 @@ function createTestRuntime(inference: Inference = "standard"): AgentRuntime {
     async *run({ executeTool, tools }) {
       yield { type: "text", delta: "Looking around. " };
       if (tools.some((tool) => tool.name === "shell")) {
+        yield { type: "step.finished" };
         yield { type: "tool.called", name: "shell" };
         const started = Date.now();
         const result = await executeTool("shell", { command: "echo ready" });
@@ -170,10 +173,19 @@ function createTestRuntime(inference: Inference = "standard"): AgentRuntime {
           durationMs: Date.now() - started,
         };
       }
+      yield { type: "text", delta: TEST_REPLY };
+      yield { type: "step.finished" };
       yield { type: "done", text: TEST_REPLY };
     },
   };
 }
+
+/** The reply's blocks `createTestRuntime` leaves behind with a shell. */
+const TEST_REPLY_BLOCKS = [
+  { kind: "text", text: "Looking around." },
+  { kind: "tool", name: "shell", status: "complete" },
+  { kind: "text", text: TEST_REPLY },
+];
 
 type AppClient = ContractRouterClient<typeof appContract>;
 
@@ -189,27 +201,40 @@ async function signIn(
   return { accountNumber };
 }
 
-/** Follows the bot's event stream from seq 0 until the run settles. */
-async function consumeRun(client: AppClient, botId: string): Promise<BotEvent[]> {
+/** Follows the account stream until `until` says so; returns every frame it saw. */
+async function consumeStream(
+  client: AppClient,
+  cursors: Record<string, number>,
+  until: (frame: StreamFrame) => boolean,
+): Promise<StreamFrame[]> {
   const controller = new AbortController();
-  const collected: BotEvent[] = [];
+  const collected: StreamFrame[] = [];
   try {
-    const stream = await client.chat.subscribe({ botId, cursor: 0 }, { signal: controller.signal });
-    for await (const event of stream) {
-      if (event.type === "heartbeat") continue;
-      collected.push(event);
-      if (
-        event.type === "run.completed" ||
-        event.type === "run.failed" ||
-        event.type === "run.cancelled"
-      ) {
-        break;
-      }
+    const stream = await client.events.subscribe({ cursors }, { signal: controller.signal });
+    for await (const frame of stream) {
+      if (frame.kind === "heartbeat") continue;
+      collected.push(frame);
+      if (until(frame)) break;
     }
   } finally {
     controller.abort();
   }
   return collected;
+}
+
+const settles = (botId: string) => (frame: StreamFrame) =>
+  frame.kind === "event" &&
+  frame.botId === botId &&
+  (frame.event.type === "run.completed" ||
+    frame.event.type === "run.failed" ||
+    frame.event.type === "run.cancelled");
+
+/** Follows the bot's durable events from seq 0 until the run settles. */
+async function consumeRun(client: AppClient, botId: string): Promise<BotEvent[]> {
+  const frames = await consumeStream(client, { [botId]: 0 }, settles(botId));
+  return frames.flatMap((frame) =>
+    frame.kind === "event" && frame.botId === botId ? [frame.event] : [],
+  );
 }
 
 /** Waits until the bot's chat holds `count` messages and no run is live. */
@@ -233,6 +258,23 @@ async function firstChunk(response: Response): Promise<string> {
   try {
     const { value } = await reader.read();
     return Buffer.from(value ?? []).toString("latin1");
+  } finally {
+    await reader.cancel();
+  }
+}
+
+/** Reads a stream until `needle` shows up (or it ends), then lets go of it. */
+async function untilText(response: Response, needle: string): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("expected a body");
+  let text = "";
+  try {
+    while (!text.includes(needle)) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += Buffer.from(value ?? []).toString("utf8");
+    }
+    return text;
   } finally {
     await reader.cancel();
   }
@@ -587,9 +629,15 @@ describe("rpc", () => {
           .filter((event) => "runId" in event)
           .every((event) => event.runId === secondRun.runId),
       ).toBe(true);
-      expect((await client.chat.get({ botId: first.id })).messages).toHaveLength(1);
+      // The stopped task said nothing: its reply, claimed with the run, stays empty.
+      expect(
+        (await client.chat.get({ botId: first.id })).messages.map((m) => [m.role, m.blocks]),
+      ).toEqual([
+        ["user", [{ kind: "text", text: "first" }]],
+        ["bot", []],
+      ]);
       expect((await client.chat.get({ botId: second.id })).messages.at(-1)?.blocks).toEqual([
-        { kind: "text", text: "Finished second." },
+        { kind: "text", id: expect.any(String), text: "Finished second.", status: "done" },
       ]);
     } finally {
       finish.open();
@@ -799,7 +847,7 @@ describe("rpc", () => {
     await expect(client.auth.me()).rejects.toMatchObject({ code: "UNAUTHORIZED", status: 401 });
   });
 
-  it("streams tool activity and one final reply without publishing unused prose deltas", async () => {
+  it("streams a reply live, block by block, and settles it once in the durable log", async () => {
     const ready = gate();
     const finish = gate();
     const runtime: AgentRuntime = {
@@ -807,6 +855,7 @@ describe("rpc", () => {
       async *run() {
         yield { type: "text", delta: "Partial " };
         yield { type: "text", delta: "reply" };
+        yield { type: "step.finished" };
         yield { type: "tool.called", name: "spaces_list", callId: "activity-1" };
         yield {
           type: "tool.completed",
@@ -817,44 +866,107 @@ describe("rpc", () => {
         };
         ready.open();
         await finish.opened;
+        yield { type: "text", delta: "Final reply" };
+        yield { type: "step.finished" };
         yield { type: "done", text: "Final reply" };
       },
     };
-    const repos = createMemoryRepos();
-    const written: BotEvent[] = [];
-    const append = repos.events.append.bind(repos.events);
-    vi.spyOn(repos.events, "append").mockImplementation(async (botId, build) => {
-      const event = await append(botId, build);
-      written.push(event);
-      return event;
-    });
-    const { client } = createHarness({ runtime, repos, computerIdleMs: 0 });
+    const { client } = createHarness({ runtime, computerIdleMs: 0 });
     await signIn(client);
     const { bot } = await client.bots.create({ name: "Scout" });
+    const { cursor } = await client.chat.get({ botId: bot.id });
+    // Open before sending, and send only once the stream is tailing. The
+    // subscription exists before `connected`, and a `bot` frame reaches the
+    // stream from the tail alone: after one, the replay (whose `run.live`
+    // snapshot would absorb the first blocks) is behind us.
+    const connected = gate();
+    const tailing = gate();
+    const reading = consumeStream(client, { [bot.id]: cursor }, (frame) => {
+      if (frame.kind === "connected") connected.open();
+      if (frame.kind === "bot" && frame.bot.name === "Marker") tailing.open();
+      return settles(bot.id)(frame);
+    });
+    await connected.opened;
+    await client.bots.create({ name: "Marker" });
+    await tailing.opened;
     await client.chat.send({ botId: bot.id, text: "Look around.", clientNonce: "atomic-reply" });
     await ready.opened;
-    expect(written.some((event) => event.type === "progress")).toBe(false);
-    expect((await client.chat.get({ botId: bot.id })).run?.status).toBe("running");
-    const reading = consumeRun(client, bot.id);
+
+    // Mid-run, chat.get hands out the running reply and the cursor to resume from.
+    const during = await client.chat.get({ botId: bot.id });
+    expect(during.run?.status).toBe("running");
+    expect(during.live).toMatchObject({
+      message: {
+        role: "bot",
+        blocks: [
+          { kind: "text", text: "Partial reply", status: "done" },
+          { kind: "tool", name: "spaces_list", callId: "activity-1", status: "complete" },
+        ],
+      },
+    });
+    expect(during.messages.at(-1)?.id).toBe(during.live?.message.id);
+    expect(during.cursor).toBeGreaterThan(cursor);
+    // A subscriber arriving now is handed the whole reply so far.
+    const joined = await consumeStream(client, {}, (frame) => frame.kind === "live");
+    expect(joined.at(-1)).toMatchObject({
+      kind: "live",
+      botId: bot.id,
+      event: { type: "run.live", message: { id: during.live?.message.id } },
+    });
+
     finish.open();
-    const events = await reading;
-    expect(
-      events
-        .filter((event) => event.type === "tool.called" || event.type === "tool.completed")
-        .map((event) => event.callId),
-    ).toEqual(["activity-1", "activity-1"]);
-    expect(events.slice(-2).map((event) => event.type)).toEqual([
+    const frames = await reading;
+    const own = frames.filter((frame) => frame.kind !== "connected" && frame.kind !== "bot");
+    // The owner's message, the reply shell, the run; then the reply live; then it settles.
+    const kinds = own.map((frame) => (frame.kind === "event" ? frame.event.type : frame.kind));
+    expect(kinds.slice(0, 3)).toEqual(["message.created", "message.created", "run.started"]);
+    expect(kinds.slice(3, -2).every((kind) => kind === "live")).toBe(true);
+    expect(kinds.slice(-2)).toEqual(["message.updated", "run.completed"]);
+    // Every block as it opened and closed; deltas in between are best effort,
+    // batched and superseded by the closed block's full text.
+    const live = own.flatMap((frame) => (frame.kind === "live" ? [frame.event] : []));
+    expect(live.flatMap((event) => (event.type === "block.updated" ? [event.block] : []))).toEqual([
+      { kind: "text", id: expect.any(String), text: "", status: "streaming" },
+      { kind: "text", id: expect.any(String), text: "Partial reply", status: "done" },
+      expect.objectContaining({ kind: "tool", name: "spaces_list", status: "running" }),
+      expect.objectContaining({ kind: "tool", name: "spaces_list", status: "complete" }),
+      { kind: "text", id: expect.any(String), text: "", status: "streaming" },
+      { kind: "text", id: expect.any(String), text: "Final reply", status: "done" },
+    ]);
+    const deltas = live.flatMap((event) => (event.type === "block.delta" ? [event.delta] : []));
+    expect(deltas[0]).toBe("Partial ");
+    expect("Partial replyFinal reply").toContain(deltas.join(""));
+    const durable = own.flatMap((frame) => (frame.kind === "event" ? [frame.event] : []));
+    expect(durable.map((event) => event.type)).toEqual([
       "message.created",
+      "message.created",
+      "run.started",
+      "message.updated",
       "run.completed",
     ]);
-    expect(written.some((event) => event.type === "progress")).toBe(false);
-    const replies = (await client.chat.get({ botId: bot.id })).messages.filter(
-      (message) => message.role === "bot",
+    expect(JSON.stringify(durable)).not.toContain("delta");
+    const settled = durable.find((event) => event.type === "message.updated");
+    expect(settled).toMatchObject({
+      message: {
+        blocks: [
+          { kind: "text", text: "Partial reply" },
+          { kind: "tool", name: "spaces_list", callId: "activity-1", status: "complete" },
+          { kind: "text", text: "Final reply" },
+        ],
+      },
+    });
+    const after = await client.chat.get({ botId: bot.id });
+    expect(after.live).toBeNull();
+    expect(after.messages.filter((message) => message.role === "bot")).toHaveLength(1);
+    expect(after.messages.at(-1)?.blocks).toEqual(
+      settled?.type === "message.updated" ? settled.message.blocks : undefined,
     );
-    expect(replies).toHaveLength(1);
-    expect(replies[0]?.blocks).toContainEqual({ kind: "text", text: "Final reply" });
-    const replayed = await consumeRun(client, bot.id);
-    expect(replayed).toEqual(events);
+    // Resuming from the cursor replays only what came after it, nothing live.
+    const resumed = await consumeStream(client, { [bot.id]: during.cursor }, settles(bot.id));
+    expect(
+      resumed.map((frame) => (frame.kind === "event" ? frame.event.type : frame.kind)),
+    ).toEqual(["connected", "message.updated", "run.completed"]);
+    expect(await consumeRun(client, bot.id)).toEqual(durable);
   });
 
   it("runs chat with a computer end to end", async () => {
@@ -872,6 +984,7 @@ describe("rpc", () => {
       messages: [],
       cursor: 2,
       run: null,
+      live: null,
     });
 
     const { runId } = await client.chat.send({
@@ -884,8 +997,7 @@ describe("rpc", () => {
     const events = await consumeRun(client, bot.id);
     const types = events.map((event) => event.type);
     expect(types).toContain("run.started");
-    expect(types).toContain("tool.called");
-    expect(types).toContain("tool.completed");
+    expect(types).toContain("message.updated");
     expect(types.at(-1)).toBe("run.completed");
     expect(types).not.toContain("run.failed");
     expect(events.filter((event) => event.type === "message.created")).toHaveLength(2);
@@ -899,10 +1011,7 @@ describe("rpc", () => {
     });
     expect(after.messages[1]?.role).toBe("bot");
     expect(after.messages[1]?.inference).toBe("standard");
-    expect(after.messages[1]?.blocks).toMatchObject([
-      { kind: "steps", steps: [{ label: "Shell", count: 1 }] },
-      { kind: "text", text: TEST_REPLY },
-    ]);
+    expect(after.messages[1]?.blocks).toMatchObject(TEST_REPLY_BLOCKS);
 
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "running" },
@@ -1187,7 +1296,9 @@ describe("rpc", () => {
       { holder: "bot", request: null },
     ]);
     const after = await client.chat.get({ botId: bot.id });
-    expect(after.messages.at(-1)?.blocks).toContainEqual({ kind: "text", text: "Looked around." });
+    expect(after.messages.at(-1)?.blocks).toContainEqual(
+      expect.objectContaining({ kind: "text", text: "Looked around." }),
+    );
 
     // Back with the bot: the owner's input is refused again.
     await expect(client.computer.input(escapeKey)).rejects.toMatchObject({ code: "CONFLICT" });
@@ -1320,7 +1431,10 @@ describe("rpc", () => {
 
     // The boot holds no bot lock: a send lands while it is still in flight.
     await client.chat.send({ botId: bot.id, text: "Hello.", clientNonce: "nonce-boot" });
-    expect((await client.chat.get({ botId: bot.id })).messages).toHaveLength(1);
+    expect((await client.chat.get({ botId: bot.id })).messages[0]).toMatchObject({
+      role: "user",
+      blocks: [{ kind: "text", text: "Hello." }],
+    });
 
     // A second start joins the in-flight boot instead of booting again.
     const secondStart = client.computer.start({ botId: bot.id });
@@ -2518,12 +2632,12 @@ describe("sessions", () => {
       (await repos.sessions.findByTokenHash(hashSessionToken(sessionTokenFrom(jar))))?.expiresAt;
     const issued = await stored();
     const controller = new AbortController();
-    const stream = await client.chat.subscribe(
-      { botId: bot.id, cursor: 0 },
+    const stream = await client.events.subscribe(
+      { cursors: { [bot.id]: 0 } },
       { signal: controller.signal },
     );
     const drained = (async () => {
-      for await (const _event of stream) {
+      for await (const _frame of stream) {
         // Keep the stream open while its session is re-checked.
       }
     })().catch(() => {});
@@ -2567,9 +2681,9 @@ describe("sessions", () => {
     const { client } = createHarness({ sessionRecheckMs: 5 });
     await signIn(client);
     const { bot } = await client.bots.create({ name: "Scout" });
-    const stream = await client.chat.subscribe({ botId: bot.id, cursor: 0 });
+    const stream = await client.events.subscribe({ cursors: { [bot.id]: 0 } });
     const drained = (async () => {
-      for await (const _event of stream) {
+      for await (const _frame of stream) {
         // Keep reading until the server ends the stream.
       }
     })();
@@ -3664,8 +3778,9 @@ describe("skills", () => {
     ]);
     const { messages } = await client.chat.get({ botId: bot.id });
     expect(messages.at(-1)?.blocks[0]).toMatchObject({
-      kind: "steps",
-      steps: [{ label: "Read skill", count: 1 }],
+      kind: "tool",
+      name: "skill_read",
+      status: "complete",
     });
 
     await client.skills.update({ botId: bot.id, skillId: "researcher", enabled: false });
@@ -3990,16 +4105,38 @@ describe("request guard", () => {
       await signIn(client);
       const { bot } = await client.bots.create({ name: "Scout" });
       const controller = new AbortController();
-      const stream = await client.chat.subscribe(
-        { botId: bot.id, cursor: 0 },
+      const stream = await client.events.subscribe(
+        { cursors: { [bot.id]: 0 } },
         { signal: controller.signal },
       );
       await client.chat.send({ botId: bot.id, text: "Hello there.", clientNonce: "nonce-1" });
-      for await (const event of stream) {
-        if (event.type === "message.created") break;
+      for await (const frame of stream) {
+        if (frame.kind === "event" && frame.event.type === "message.created") break;
       }
       controller.abort();
     }
+  });
+
+  it("keeps the event stream unbuffered and untransformed on the way to the browser", async () => {
+    const { app, client, jar } = createHarness();
+    await signIn(client);
+    const response = await app.request("/rpc/events/subscribe", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: jar.cookie ?? "" },
+      body: JSON.stringify({ json: { cursors: {} } }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    expect(response.headers.get("cache-control")).toBe("no-cache, no-transform");
+    expect(response.headers.get("x-accel-buffering")).toBe("no");
+    expect(await untilText(response, "connected")).toContain("connected");
+    // A plain call gets neither.
+    const plain = await app.request("/rpc/health/ping", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(plain.headers.get("x-accel-buffering")).toBeNull();
   });
 
   it("follows the configured origins", async () => {

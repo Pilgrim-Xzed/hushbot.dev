@@ -1,7 +1,7 @@
 import type { AddSkillResult, Bot, BotSkill } from "@hush/contracts";
 import type { SkillId } from "@hush/contracts/skills";
 import { findSkill, SKILLS } from "@hush/contracts/skills";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { deviceTimeZone, recurrenceLabel } from "./lib/schedule-format";
 import { SkillsView } from "./SkillsView";
@@ -62,7 +62,7 @@ function renderView(overrides: Partial<Parameters<typeof SkillsView>[0]> = {}) {
     onOpenView: vi.fn(),
     ...overrides,
   };
-  render(<SkillsView {...props} />);
+  render(() => <SkillsView {...props} />);
   return props;
 }
 
@@ -91,7 +91,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
 });
 
@@ -202,15 +201,15 @@ test("library search matches names, descriptions, and capabilities locally witho
   const { onCount } = renderView();
   const search = await screen.findByRole("searchbox", { name: "Search skills" });
 
-  fireEvent.change(search, { target: { value: "  RESEARCHER  " } });
+  fireEvent.input(search, { target: { value: "  RESEARCHER  " } });
   expect(region("Library").getAllByRole("button", { name: /^Add / })).toHaveLength(1);
   expect(region("Library").getByRole("button", { name: "Add Researcher" })).toBeTruthy();
   expect(region("On Archive").getByRole("switch", { name: "Use Chief of staff" })).toBeTruthy();
 
-  fireEvent.change(search, { target: { value: catalog("researcher").description } });
+  fireEvent.input(search, { target: { value: catalog("researcher").description } });
   expect(region("Library").getByRole("button", { name: "Add Researcher" })).toBeTruthy();
 
-  fireEvent.change(search, { target: { value: "computer" } });
+  fireEvent.input(search, { target: { value: "computer" } });
   expect(
     region("Library")
       .getAllByRole("button", { name: /^Add / })
@@ -228,7 +227,7 @@ test("library search matches names, descriptions, and capabilities locally witho
 test("an empty search result can be cleared without losing keyboard focus", async () => {
   renderView();
   const search = await screen.findByRole("searchbox", { name: "Search skills" });
-  fireEvent.change(search, { target: { value: "no matching specialty" } });
+  fireEvent.input(search, { target: { value: "no matching specialty" } });
   expect(region("Library").queryByRole("button", { name: /^Add / })).toBeNull();
   expect(region("Library").getByText("No skills match that search.")).toBeTruthy();
   const clear = region("Library").getByRole("button", { name: "Clear search" });
@@ -259,12 +258,12 @@ test("capability filters intersect search while installed skills stay available"
   ).toEqual(
     SKILLS.filter((skill) => skill.uses.includes("computer")).map((skill) => `Add ${skill.name}`),
   );
-  fireEvent.change(search, { target: { value: "researcher" } });
+  fireEvent.input(search, { target: { value: "researcher" } });
   expect(region("Library").getAllByRole("button", { name: /^Add / })).toHaveLength(1);
   expect(region("Library").getByRole("button", { name: "Add Researcher" })).toBeTruthy();
   expect(region("On Archive").getByRole("switch", { name: "Use Chief of staff" })).toBeTruthy();
 
-  fireEvent.change(search, { target: { value: "no matching skill" } });
+  fireEvent.input(search, { target: { value: "no matching skill" } });
   fireEvent.click(region("Library").getByRole("button", { name: "Reset filters" }));
   expect(document.activeElement).toBe(search);
   expect((search as HTMLInputElement).value).toBe("");
@@ -287,7 +286,7 @@ test("removing an installed skill reveals and focuses its Add button when the li
       name: "Computer",
     }),
   );
-  fireEvent.change(search, { target: { value: "researcher" } });
+  fireEvent.input(search, { target: { value: "researcher" } });
   fireEvent.click(
     (await openMenu("Chief of staff")).getByRole("menuitem", { name: "Remove skill" }),
   );
@@ -533,6 +532,34 @@ test("Cancel, the close button and Escape leave the library as it was", async ()
     await waitFor(() => expect(document.activeElement).toBe(opener));
   }
   expect(skills.add).not.toHaveBeenCalled();
+});
+
+test("while an add is in flight Escape waits, but a dialog the browser closed still goes", async () => {
+  const pending = deferred<AddSkillResult>();
+  skills.add.mockReturnValue(pending.promise);
+  renderView();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Add Note keeper" }));
+  const dialog = screen.getByRole("dialog", { name: "Note keeper" });
+  const submit = within(dialog).getByRole("button", { name: "Add skill" });
+  fireEvent.click(submit);
+  expect(submit.textContent).toBe("Adding…");
+
+  // Escape asks politely and is told to wait.
+  fireEvent(dialog, new Event("cancel", { cancelable: true }));
+  expect(screen.getByRole("dialog", { name: "Note keeper" })).toBe(dialog);
+
+  // The browser closed it on its own (a repeated Escape): the view follows along.
+  dialog.removeAttribute("open");
+  fireEvent(dialog, new Event("close"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  // The add still lands.
+  pending.resolve(added("note_keeper"));
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toContain("Note keeper added."),
+  );
+  expect(region("On Archive").getByRole("switch", { name: "Use Note keeper" })).toBeTruthy();
 });
 
 test("the switch turns a skill off and on, and the count follows", async () => {

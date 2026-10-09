@@ -7,6 +7,7 @@ import { createApp } from "./app.js";
 import {
   clientAddressBehind,
   keepAliveBehind,
+  resolveDesktopUpdatesUpstream,
   resolveListenHost,
   resolveTrustedProxy,
   resolveWebDist,
@@ -135,5 +136,22 @@ describe("web app on the API origin", () => {
   it("stays out of the way without HUSH_WEB_DIST", async () => {
     const app = createApp({ repos: createMemoryRepos(), scheduleTickMs: 0 });
     expect((await app.request("/")).status).toBe(404);
+  });
+});
+
+describe("resolveDesktopUpdatesUpstream", () => {
+  it("is off by default and accepts only a plain https directory", () => {
+    expect(resolveDesktopUpdatesUpstream({})).toBeNull();
+    expect(resolveDesktopUpdatesUpstream({ HUSH_DESKTOP_UPDATES_UPSTREAM: "  " })).toBeNull();
+    expect(
+      resolveDesktopUpdatesUpstream({
+        HUSH_DESKTOP_UPDATES_UPSTREAM: "https://releases.example.com/latest/download",
+      }),
+    ).toBe("https://releases.example.com/latest/download/");
+    for (const bad of ["http://releases.example.com/", "https://x.example.com/?a=1", "not a url"]) {
+      expect(() => resolveDesktopUpdatesUpstream({ HUSH_DESKTOP_UPDATES_UPSTREAM: bad })).toThrow(
+        /HUSH_DESKTOP_UPDATES_UPSTREAM/,
+      );
+    }
   });
 });

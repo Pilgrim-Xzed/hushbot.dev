@@ -1,8 +1,9 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
 import { BotChatItem } from "./BotChatItem";
+import { flush } from "./test-solid";
 
 const BOT: Bot = {
   id: "menu-bot",
@@ -26,7 +27,7 @@ const PREVIEW: ChatPreview = {
 };
 
 const renderRow = (props: Partial<Parameters<typeof BotChatItem>[0]> = {}) =>
-  render(
+  render(() => (
     <BotChatItem
       bot={BOT}
       selected={false}
@@ -37,16 +38,13 @@ const renderRow = (props: Partial<Parameters<typeof BotChatItem>[0]> = {}) =>
       onSelect={() => {}}
       onOpenStatus={() => {}}
       {...props}
-    />,
-  );
+    />
+  ));
 
 const trigger = () => screen.getByRole("button", { name: "Options for Scout" });
 const openMenu = () => fireEvent.click(trigger());
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -88,6 +86,27 @@ test("drafts and active runs keep readable descriptions without exposing a suppr
   expect(screen.getByRole("img", { name: "Sent" })).toBeTruthy();
 });
 
+test("a streaming reply reads as working before the run reports it, and waits while queued", () => {
+  const queued = {
+    ...PREVIEW,
+    message: { ...PREVIEW.message!, role: "user" as const, runId: "queued-run" },
+    run: { id: "queued-run", status: "queued" as const, createdAt: BOT.createdAt },
+  };
+  const view = renderRow({ unread: 0, preview: queued });
+  expect(screen.getByRole("button", { name: "Scout", description: /Waiting…/ })).toBeTruthy();
+  view.unmount();
+  renderRow({
+    unread: 0,
+    preview: queued,
+    live: {
+      runId: "queued-run",
+      message: { ...PREVIEW.message!, id: "live-reply", seq: 6, blocks: [] },
+    },
+  });
+  expect(screen.getByRole("button", { name: "Scout", description: /Working…/ })).toBeTruthy();
+  expect(screen.queryByText(/Waiting…/)).toBeNull();
+});
+
 test("the menu pins without selecting the chat and returns focus to its trigger", () => {
   const onTogglePin = vi.fn();
   const onSelect = vi.fn();
@@ -95,7 +114,9 @@ test("the menu pins without selecting the chat and returns focus to its trigger"
   openMenu();
   expect(trigger().getAttribute("aria-expanded")).toBe("true");
   const menu = screen.getByRole("menu", { name: "Options for Scout" });
-  expect(menu.parentElement).toBe(document.body);
+  // The portal mounts the menu under the body, outside its row.
+  expect(menu.closest(".bot-chat-item")).toBeNull();
+  expect(menu.parentElement?.parentElement).toBe(document.body);
   const pin = screen.getByRole("menuitem", { name: "Pin" });
   expect(document.activeElement).toBe(pin);
   fireEvent.click(pin);
@@ -188,17 +209,15 @@ test("copy writes only the opaque conversation ID and reports clipboard failure 
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
   renderRow();
   openMenu();
-  await act(async () =>
-    fireEvent.click(screen.getByRole("menuitem", { name: "Copy conversation ID" })),
-  );
+  fireEvent.click(screen.getByRole("menuitem", { name: "Copy conversation ID" }));
+  await flush(2);
   expect(writeText).toHaveBeenCalledExactlyOnceWith(BOT.id);
   expect(screen.getByRole("status").textContent).toBe("Conversation ID copied");
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
   writeText.mockRejectedValueOnce(new Error("Unavailable"));
   openMenu();
-  await act(async () =>
-    fireEvent.click(screen.getByRole("menuitem", { name: "Copy conversation ID" })),
-  );
+  fireEvent.click(screen.getByRole("menuitem", { name: "Copy conversation ID" }));
+  await flush(2);
   expect(screen.getByRole("status").textContent).toBe("Couldn’t copy ID");
   expect(screen.queryByRole("menuitem", { name: "Copied" })).toBeNull();
 });

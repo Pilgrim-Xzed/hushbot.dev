@@ -17,7 +17,7 @@ and report any deviation.
 ## Stack
 
 pnpm workspaces + turbo · TypeScript strict ESM (`"type": "module"`) · Biome · Vitest ·
-Hono + oRPC + zod · Prisma + PostgreSQL · React 19 + Vite + Tailwind CSS v4 · graphile-worker.
+Hono + oRPC + zod · Prisma + PostgreSQL · SolidJS 1.9 + Vite + Tailwind CSS v4 · graphile-worker.
 
 Take dependency **versions** and config idioms from a local Rakazo checkout
 (Apache-2.0) — read its package.json files and configs.
@@ -133,7 +133,7 @@ line ever contains the account number or token.
 
 ## `apps/web`
 
-Vite + React 19 + Tailwind v4. Dev server on 5175 (strictPort), proxies `/rpc` and
+Vite + SolidJS 1.9 + Tailwind v4 (see `docs/solid-desktop-plan.md`). Dev server on 5175 (strictPort), proxies `/rpc` and
 `/healthz` to `http://127.0.0.1:3102`. Typed oRPC client from `@hush/contracts`.
 
 Monochrome tokens in `src/tokens.css` (CSS variables: `--background --foreground --muted

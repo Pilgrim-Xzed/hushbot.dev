@@ -1,15 +1,29 @@
 import type { Bot } from "@hush/contracts";
-import { useEffect, useId, useRef, useState } from "react";
+import { toolLabel } from "@hush/contracts";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  Index,
+  mergeProps,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
+import { ComputerGlyph } from "./icons";
 import { botArt } from "./lib/bot-identity";
-import type { ChatState } from "./lib/chat-store";
-import { isRunActive } from "./lib/chat-store";
+import { isRunActive } from "./lib/chat-state";
 import { computerStateLabel } from "./lib/computer-labels";
+import { createEventListener, createModalDialog } from "./lib/solid";
+import type { BotChat } from "./lib/workspace-store";
 import { ResourceIcon } from "./resource-ui";
 
 type AgentPanelProps = {
   id?: string;
   bot: Bot;
-  chat: ChatState | null;
+  chat: BotChat | null;
   modelConnected: boolean;
   voiceConnected?: boolean;
   slackConnected?: boolean;
@@ -32,97 +46,115 @@ type AgentPanelProps = {
   onClose: () => void;
 };
 
-export function AgentPanel({
-  id,
-  bot,
-  chat,
-  modelConnected,
-  voiceConnected = false,
-  slackConnected = false,
-  hostAvailable = false,
-  localLabel = "This computer",
-  onCall,
-  onSlack,
-  onComputer,
-  onResources,
-  onOpenLocalComputer,
-  onAllowLocal,
-  onRevokeLocal,
-  onScreenError,
-  onClose,
-}: AgentPanelProps) {
-  const panel = useRef<HTMLElement>(null);
-  const close = useRef<HTMLButtonElement>(null);
-  // Null is a state not known yet: it reads as connecting, never "Not connected".
-  const computer = chat?.computer ?? null;
-  const local = chat?.local ?? null;
-  const localConnected = local?.grant?.connected ?? false;
-  const localSubtext = !localConnected
-    ? "Your computer"
-    : local?.computer === "running"
-      ? "Connected"
-      : local?.computer === "error"
-        ? "Something went wrong."
-        : "Connecting…";
-  // A preview that failed to load falls back to the glyph until the state moves on.
-  const [previewFailed, setPreviewFailed] = useState(false);
-  useEffect(() => {
-    if (computer !== "running") setPreviewFailed(false);
-  }, [computer]);
-  const active = chat !== null && isRunActive(chat);
-  const currentOnClose = useRef(onClose);
-  currentOnClose.current = onClose;
+/** One line of the activity list: a tool call, a stored step or a message. */
+type ActivityStep = {
+  key: string;
+  label: string;
+  count: number;
+  status?: string;
+  durationMs?: number;
+};
 
-  useEffect(() => {
+export function AgentPanel(rawProps: AgentPanelProps) {
+  const props = mergeProps(
+    {
+      voiceConnected: false,
+      slackConnected: false,
+      hostAvailable: false,
+      localLabel: "This computer",
+    },
+    rawProps,
+  );
+  let panel!: HTMLElement;
+  let close!: HTMLButtonElement;
+  // Null is a state not known yet: it reads as connecting, never "Not connected".
+  const computer = () => props.chat?.computer ?? null;
+  const local = () => props.chat?.local ?? null;
+  const localConnected = () => local()?.grant?.connected ?? false;
+  const localSubtext = () =>
+    !localConnected()
+      ? "Your computer"
+      : local()?.computer === "running"
+        ? "Connected"
+        : local()?.computer === "error"
+          ? "Something went wrong."
+          : "Connecting…";
+  // A preview that failed to load falls back to the glyph until the state moves on.
+  const [previewFailed, setPreviewFailed] = createSignal(false);
+  createEffect(
+    on(computer, (state) => {
+      if (state !== "running") setPreviewFailed(false);
+    }),
+  );
+  const active = () => props.chat !== null && isRunActive(props.chat);
+
+  onMount(() => {
     const previous = document.activeElement;
-    const node = panel.current;
-    close.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !document.querySelector("dialog[open]")) {
-        currentOnClose.current();
-      }
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      const anchor = node?.closest(".agent-menu-anchor") ?? node;
-      if (event.target instanceof Node && !anchor?.contains(event.target)) {
-        // Modal dialogs own their pointer interactions while above the popover.
-        if (!document.querySelector("dialog[open]")) currentOnClose.current();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.removeEventListener("pointerdown", onPointerDown);
+    close.focus();
+    onCleanup(() => {
       if (
         previous instanceof HTMLElement &&
         previous.isConnected &&
-        (document.activeElement === document.body || node?.contains(document.activeElement))
+        (document.activeElement === document.body || panel.contains(document.activeElement))
       ) {
         previous.focus();
       }
-    };
-  }, []);
+    });
+  });
+  createEventListener(document, "keydown", (event) => {
+    if (event.key === "Escape" && !document.querySelector("dialog[open]")) props.onClose();
+  });
+  createEventListener(document, "pointerdown", (event) => {
+    const anchor = panel.closest(".agent-menu-anchor") ?? panel;
+    if (event.target instanceof Node && !anchor.contains(event.target)) {
+      // Modal dialogs own their pointer interactions while above the popover.
+      if (!document.querySelector("dialog[open]")) props.onClose();
+    }
+  });
 
-  const storedSteps =
-    chat?.messages.flatMap((message) =>
-      message.blocks.flatMap((block, blockIndex) =>
-        block.kind === "steps"
-          ? block.steps.map((step, stepIndex) => ({
-              ...step,
-              key: `${message.id}-${blockIndex}-${stepIndex}`,
-            }))
-          : [],
-      ),
-    ) ?? [];
-  const hasLiveSteps = active && chat !== null && chat.liveSteps.length > 0;
-  const steps = hasLiveSteps
-    ? chat.liveSteps.map((step, index) => ({ ...step, key: `live-${index}` }))
-    : storedSteps;
-  const activity =
-    steps.length > 0
-      ? steps.slice(-3)
-      : (chat?.messages.slice(-3).map((message) => ({
+  const storedSteps = createMemo<ActivityStep[]>(
+    () =>
+      props.chat?.messages.flatMap((message) =>
+        message.blocks.flatMap((block, blockIndex) =>
+          block.kind === "steps"
+            ? block.steps.map((step, stepIndex) => ({
+                ...step,
+                key: `${message.id}-${blockIndex}-${stepIndex}`,
+              }))
+            : [],
+        ),
+      ) ?? [],
+  );
+  // The running reply's tool calls in order; a tool called again straight away
+  // folds into one row with a count, the shape stored `steps` blocks already have.
+  const liveSteps = createMemo<ActivityStep[]>(() => {
+    const steps: ActivityStep[] = [];
+    for (const block of props.chat?.live?.message.blocks ?? []) {
+      if (block.kind !== "tool") continue;
+      const label = toolLabel(block.name);
+      const last = steps[steps.length - 1];
+      if (last && last.label === label) {
+        last.count += 1;
+        last.status = block.status;
+        last.durationMs = block.durationMs;
+      } else {
+        steps.push({
+          key: `live-${block.id}`,
+          label,
+          count: 1,
+          status: block.status,
+          durationMs: block.durationMs,
+        });
+      }
+    }
+    return steps;
+  });
+  const hasLiveSteps = () => active() && liveSteps().length > 0;
+  const steps = () => (hasLiveSteps() ? liveSteps() : storedSteps());
+  const activity = createMemo<ActivityStep[]>(() =>
+    steps().length > 0
+      ? steps().slice(-3)
+      : (props.chat?.messages.slice(-3).map((message) => ({
           key: message.id,
           // A schedule posts its instruction on the owner's behalf; the owner sent nothing.
           label:
@@ -132,138 +164,143 @@ export function AgentPanel({
                 ? "Scheduled"
                 : "Message sent",
           count: 1,
-        })) ?? []);
+        })) ?? []),
+  );
 
   return (
-    <aside id={id} ref={panel} className="agent-panel" aria-label="Chat options">
-      <div className="agent-profile">
-        <div className="agent-profile-avatar">
-          <img src={botArt(bot)} alt="" />
+    <aside id={props.id} ref={panel} class="agent-panel" aria-label="Chat options">
+      <div class="agent-profile">
+        <div class="agent-profile-avatar">
+          <img src={botArt(props.bot)} alt="" />
         </div>
-        <div className="agent-profile-copy">
-          <h2>{bot.name}</h2>
-          <span className="agent-model-state" data-connected={modelConnected}>
+        <div class="agent-profile-copy">
+          <h2>{props.bot.name}</h2>
+          <span class="agent-model-state" data-connected={props.modelConnected}>
             <span aria-hidden="true" />
-            {active ? "Working" : modelConnected ? "Ready" : "No model connected"}
+            {active() ? "Working" : props.modelConnected ? "Ready" : "No model connected"}
           </span>
         </div>
         <button
           ref={close}
           type="button"
-          className="icon-btn agent-profile-close"
+          class="icon-btn agent-profile-close"
           aria-label="Close chat options"
-          onClick={onClose}
+          onClick={() => props.onClose()}
         >
           <CloseGlyph />
         </button>
       </div>
-      {bot.description ? <p className="agent-description">{bot.description}</p> : null}
+      <Show when={props.bot.description}>
+        <p class="agent-description">{props.bot.description}</p>
+      </Show>
 
-      <section className="agent-computers" aria-label="Computers">
-        <div className="agent-section-heading">
+      <section class="agent-computers" aria-label="Computers">
+        <div class="agent-section-heading">
           <h3>Computers</h3>
         </div>
         <button
           type="button"
-          className="agent-computer-preview"
-          onClick={onComputer}
+          class="agent-computer-preview"
+          onClick={() => props.onComputer()}
           aria-label="Open computer"
         >
-          <span className="agent-computer-thumbnail">
-            {computer === "running" && !previewFailed ? (
+          <span class="agent-computer-thumbnail">
+            <Show when={computer() === "running" && !previewFailed()} fallback={<ComputerGlyph />}>
               <img
-                src={`/computers/${bot.id}/screen.png`}
+                src={`/computers/${props.bot.id}/screen.png`}
                 alt="Computer preview"
                 onError={() => {
                   setPreviewFailed(true);
-                  onScreenError?.();
+                  props.onScreenError?.();
                 }}
               />
-            ) : (
-              <ComputerGlyph />
-            )}
+            </Show>
           </span>
-          <span className="agent-computer-copy">
+          <span class="agent-computer-copy">
             <strong>Computer</strong>
-            <span className="agent-section-state" data-state={computer ?? undefined}>
-              {chat ? computerStateLabel(computer) : "Loading…"}
+            <span class="agent-section-state" data-state={computer() ?? undefined}>
+              {props.chat ? computerStateLabel(computer()) : "Loading…"}
             </span>
           </span>
-          <span className="agent-computer-expand" aria-hidden="true">
+          <span class="agent-computer-expand" aria-hidden="true">
             <ExpandGlyph />
           </span>
         </button>
-        {hostAvailable ? (
-          <div className="agent-computer-row">
+        <Show when={props.hostAvailable}>
+          <div class="agent-computer-row">
             <button
               type="button"
-              className="agent-computer-preview"
-              onClick={localConnected ? onOpenLocalComputer : onAllowLocal}
-              aria-label={localConnected ? `Open ${localLabel}` : `Allow ${localLabel}`}
+              class="agent-computer-preview"
+              onClick={() =>
+                localConnected() ? props.onOpenLocalComputer?.() : props.onAllowLocal?.()
+              }
+              aria-label={
+                localConnected() ? `Open ${props.localLabel}` : `Allow ${props.localLabel}`
+              }
             >
-              <span className="agent-computer-thumbnail">
+              <span class="agent-computer-thumbnail">
                 <LaptopGlyph />
               </span>
-              <span className="agent-computer-copy">
-                <strong>{localLabel}</strong>
+              <span class="agent-computer-copy">
+                <strong>{props.localLabel}</strong>
                 <span
-                  className="agent-section-state"
-                  data-state={localConnected ? (local?.computer ?? undefined) : undefined}
+                  class="agent-section-state"
+                  data-state={localConnected() ? (local()?.computer ?? undefined) : undefined}
                 >
-                  {localSubtext}
+                  {localSubtext()}
                 </span>
               </span>
-              {localConnected ? (
-                <span className="agent-computer-expand" aria-hidden="true">
+              <Show when={localConnected()}>
+                <span class="agent-computer-expand" aria-hidden="true">
                   <ExpandGlyph />
                 </span>
-              ) : null}
+              </Show>
             </button>
             <button
               type="button"
-              className="agent-computer-allow"
-              onClick={localConnected ? onRevokeLocal : onAllowLocal}
+              class="agent-computer-allow"
+              onClick={() => (localConnected() ? props.onRevokeLocal?.() : props.onAllowLocal?.())}
             >
-              {localConnected ? "Disconnect" : "Allow"}
+              {localConnected() ? "Disconnect" : "Allow"}
             </button>
           </div>
-        ) : null}
+        </Show>
       </section>
 
-      <div className="agent-contact-actions">
+      <div class="agent-contact-actions">
         <button
           type="button"
-          onClick={onCall}
+          onClick={() => props.onCall()}
           aria-label="Call"
-          aria-description={voiceConnected ? "Connected" : "Not connected"}
+          aria-description={props.voiceConnected ? "Connected" : "Not connected"}
         >
           <CallGlyph />
-          <span className="agent-contact-copy">
+          <span class="agent-contact-copy">
             <strong>Call</strong>
-            <small>{voiceConnected ? "Connected" : "Not connected"}</small>
+            <small>{props.voiceConnected ? "Connected" : "Not connected"}</small>
           </span>
         </button>
         <button
           type="button"
-          onClick={onSlack}
+          onClick={() => props.onSlack()}
           aria-label="Slack"
-          aria-description={slackConnected ? "Connected" : "Not connected"}
+          aria-description={props.slackConnected ? "Connected" : "Not connected"}
         >
           <SlackGlyph />
-          <span className="agent-contact-copy">
+          <span class="agent-contact-copy">
             <strong>Slack</strong>
-            <small>{slackConnected ? "Connected" : "Not connected"}</small>
+            <small>{props.slackConnected ? "Connected" : "Not connected"}</small>
           </span>
         </button>
       </div>
 
-      {onResources ? (
+      <Show when={props.onResources}>
         <button
           type="button"
-          className="agent-resources-entry"
+          class="agent-resources-entry"
           aria-label="Open workspace mailbox"
           aria-description="Shared workspace inbox"
-          onClick={onResources}
+          onClick={() => props.onResources?.()}
         >
           <ResourceIcon kind="mailbox" />
           <span>
@@ -271,28 +308,37 @@ export function AgentPanel({
           </span>
           <ResourceIcon kind="arrow" />
         </button>
-      ) : null}
-      <details className="agent-activity">
+      </Show>
+      <details class="agent-activity">
         <summary>
           <span>Recent activity</span>
-          {hasLiveSteps ? <span className="agent-section-state">Live</span> : null}
-          <svg className="agent-activity-chevron" viewBox="0 0 24 24" aria-hidden="true">
+          <Show when={hasLiveSteps()}>
+            <span class="agent-section-state">Live</span>
+          </Show>
+          <svg class="agent-activity-chevron" viewBox="0 0 24 24" aria-hidden="true">
             <path d="m9 5 7 7-7 7" />
           </svg>
         </summary>
-        {activity.length > 0 ? (
+        <Show
+          when={activity().length > 0}
+          fallback={
+            <p class="agent-activity-empty">{props.chat ? "No activity yet." : "Loading…"}</p>
+          }
+        >
           <ul>
-            {activity.map((step) => (
-              <li key={step.key}>
-                <span className="agent-activity-mark" aria-hidden="true" />
-                <span>{step.label}</span>
-                {step.count > 1 ? <small>×{step.count}</small> : null}
-              </li>
-            ))}
+            <Index each={activity()}>
+              {(step) => (
+                <li>
+                  <span class="agent-activity-mark" aria-hidden="true" />
+                  <span>{step().label}</span>
+                  <Show when={step().count > 1}>
+                    <small>×{step().count}</small>
+                  </Show>
+                </li>
+              )}
+            </Index>
           </ul>
-        ) : (
-          <p className="agent-activity-empty">{chat ? "No activity yet." : "Loading…"}</p>
-        )}
+        </Show>
       </details>
     </aside>
   );
@@ -304,59 +350,53 @@ type WorkspaceConnectionDialogProps = {
   onClose: () => void;
 };
 
-export function WorkspaceConnectionDialog({ kind, bot, onClose }: WorkspaceConnectionDialogProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  const descriptionId = useId();
+export function WorkspaceConnectionDialog(props: WorkspaceConnectionDialogProps) {
+  // A signal, not a plain ref: the <dialog> mounts after `kind` is set, so the
+  // modal effect must re-run once the node exists.
+  const [dialog, setDialog] = createSignal<HTMLDialogElement>();
+  const titleId = createUniqueId();
+  const descriptionId = createUniqueId();
+  const call = () => props.kind === "call";
 
-  useEffect(() => {
-    if (!kind) return;
-    const node = dialog.current;
-    if (!node) return;
-    const previous = document.activeElement;
-    // Native modal dialogs contain focus and make the workspace behind them inert.
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-    return () => {
-      if (typeof node.close === "function") node.close();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
-  }, [kind]);
-
-  if (!kind) return null;
-  const call = kind === "call";
+  // Native modal dialogs contain focus and make the workspace behind them inert.
+  createModalDialog(dialog, {
+    open: () => props.kind !== null,
+    onRequestClose: () => props.onClose(),
+  });
 
   return (
-    <dialog
-      ref={dialog}
-      className="workspace-connection-dialog"
-      aria-labelledby={titleId}
-      aria-describedby={descriptionId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
-      <button
-        type="button"
-        className="icon-btn connection-dialog-close"
-        aria-label="Close connection details"
-        onClick={onClose}
+    <Show when={props.kind}>
+      <dialog
+        ref={setDialog}
+        class="workspace-connection-dialog"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
       >
-        <CloseGlyph />
-      </button>
-      <div className="connection-dialog-icon">{call ? <CallGlyph /> : <SlackGlyph />}</div>
-      <h2 id={titleId}>{call ? `Call ${bot.name}` : "Slack"}</h2>
-      <span className="connection-dialog-state">Not connected</span>
-      <p id={descriptionId}>
-        {call
-          ? "Voice calling isn’t connected to this workspace yet."
-          : "Slack isn’t connected to this workspace yet."}
-      </p>
-      <button type="button" className="btn connection-dialog-done" onClick={onClose}>
-        Done
-      </button>
-    </dialog>
+        <button
+          type="button"
+          class="icon-btn connection-dialog-close"
+          aria-label="Close connection details"
+          onClick={() => props.onClose()}
+        >
+          <CloseGlyph />
+        </button>
+        <div class="connection-dialog-icon">
+          <Show when={call()} fallback={<SlackGlyph />}>
+            <CallGlyph />
+          </Show>
+        </div>
+        <h2 id={titleId}>{call() ? `Call ${props.bot.name}` : "Slack"}</h2>
+        <span class="connection-dialog-state">Not connected</span>
+        <p id={descriptionId}>
+          {call()
+            ? "Voice calling isn’t connected to this workspace yet."
+            : "Slack isn’t connected to this workspace yet."}
+        </p>
+        <button type="button" class="btn connection-dialog-done" onClick={() => props.onClose()}>
+          Done
+        </button>
+      </dialog>
+    </Show>
   );
 }
 
@@ -368,63 +408,45 @@ type LocalComputerDialogProps = {
   onClose: () => void;
 };
 
-export function LocalComputerDialog({
-  open,
-  bot,
-  label,
-  onAllow,
-  onClose,
-}: LocalComputerDialogProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  const descriptionId = useId();
+export function LocalComputerDialog(props: LocalComputerDialogProps) {
+  const [dialog, setDialog] = createSignal<HTMLDialogElement>();
+  const titleId = createUniqueId();
+  const descriptionId = createUniqueId();
 
-  useEffect(() => {
-    if (!open) return;
-    const node = dialog.current;
-    if (!node) return;
-    const previous = document.activeElement;
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-    return () => {
-      if (typeof node.close === "function") node.close();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
-  }, [open]);
-
-  if (!open) return null;
+  createModalDialog(dialog, {
+    open: () => props.open,
+    onRequestClose: () => props.onClose(),
+  });
 
   return (
-    <dialog
-      ref={dialog}
-      className="workspace-connection-dialog"
-      aria-labelledby={titleId}
-      aria-describedby={descriptionId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
-      <button
-        type="button"
-        className="icon-btn connection-dialog-close"
-        aria-label="Close"
-        onClick={onClose}
+    <Show when={props.open}>
+      <dialog
+        ref={setDialog}
+        class="workspace-connection-dialog"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
       >
-        <CloseGlyph />
-      </button>
-      <div className="connection-dialog-icon">
-        <LaptopGlyph />
-      </div>
-      <h2 id={titleId}>Allow {label}</h2>
-      <p id={descriptionId}>
-        {bot.name} can see and control this computer while you work together. You hold it by
-        default; hand it over when you want, take back control anytime, and disconnect whenever.
-      </p>
-      <button type="button" className="btn connection-dialog-done" onClick={onAllow}>
-        Allow
-      </button>
-    </dialog>
+        <button
+          type="button"
+          class="icon-btn connection-dialog-close"
+          aria-label="Close"
+          onClick={() => props.onClose()}
+        >
+          <CloseGlyph />
+        </button>
+        <div class="connection-dialog-icon">
+          <LaptopGlyph />
+        </div>
+        <h2 id={titleId}>Allow {props.label}</h2>
+        <p id={descriptionId}>
+          {props.bot.name} can see and control this computer while you work together. You hold it by
+          default; hand it over when you want, take back control anytime, and disconnect whenever.
+        </p>
+        <button type="button" class="btn connection-dialog-done" onClick={() => props.onAllow()}>
+          Allow
+        </button>
+      </dialog>
+    </Show>
   );
 }
 
@@ -440,15 +462,6 @@ function SlackGlyph() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M9 3v11m0 4v3M15 3v3m0 4v11M3 9h3m4 0h11M3 15h11m4 0h3" />
-    </svg>
-  );
-}
-
-function ComputerGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="3" y="4" width="18" height="13" rx="2" />
-      <path d="M9 21h6m-3-4v4" />
     </svg>
   );
 }

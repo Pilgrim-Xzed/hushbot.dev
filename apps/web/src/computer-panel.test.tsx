@@ -1,14 +1,16 @@
 import type { BootProgress, ComputerControl, ComputerState } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { createSignal, mergeProps, untrack } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ComputerChip, ComputerResizeHandle, ComputerSidePanel } from "./ComputerPanel";
-import type { ComputerPointer } from "./lib/chat-store";
+import { ComputerResizeHandle, ComputerSidePanel } from "./ComputerPanel";
+import type { ComputerPointer } from "./lib/chat-state";
 import { HOVER_INTERVAL_MS } from "./lib/computer-input";
 import { COMPUTER_SHARE_DEFAULT } from "./lib/computer-share";
 import { FRAME_INTERVAL_MS, RECONNECT_MIN_MS } from "./lib/computer-stream";
+import { Keyed } from "./lib/solid";
+import { renderWithProps } from "./test-solid";
 
 const OWNER_CONTROL: ComputerControl = { holder: "owner", request: null };
 
@@ -36,35 +38,39 @@ type HarnessProps = {
 };
 
 /** Stands in for Home: the control state follows the handoff calls like the server would. */
-function Harness({
-  state = "running",
-  progress = null,
-  open = true,
-  runActive = false,
-  control: initial = BOT_CONTROL,
-  pointer = null,
-  locked = false,
-  callbacks,
-}: HarnessProps) {
-  const [control, setControl] = useState(initial);
+function Harness(rawProps: HarnessProps) {
+  const props = mergeProps(
+    {
+      state: "running" as ComputerState | null,
+      progress: null,
+      open: true,
+      runActive: false,
+      control: BOT_CONTROL,
+      pointer: null,
+      locked: false,
+    },
+    rawProps,
+  );
+  // The initial control only; from then on the handoffs drive it.
+  const [control, setControl] = createSignal(untrack(() => props.control));
   return (
     <ComputerSidePanel
       botId="test-bot"
       botName="Archive"
-      state={state}
-      progress={progress}
-      control={control}
-      pointer={pointer}
-      open={open}
-      locked={locked}
-      runActive={runActive}
-      {...callbacks}
+      state={props.state}
+      progress={props.progress}
+      control={control()}
+      pointer={props.pointer}
+      open={props.open}
+      locked={props.locked}
+      runActive={props.runActive}
+      {...props.callbacks}
       onTakeOver={async () => {
-        await callbacks.onTakeOver();
+        await props.callbacks.onTakeOver();
         setControl(OWNER_CONTROL);
       }}
       onReturnControl={async () => {
-        await callbacks.onReturnControl();
+        await props.callbacks.onReturnControl();
         setControl(BOT_CONTROL);
       }}
     />
@@ -139,17 +145,13 @@ function stubScreen() {
 
 let stream: ReturnType<typeof stubScreen>;
 
-/** Lets the stream reader, the decode and React's updates run. */
+/** Lets the stream reader, the decode and Solid's updates run. */
 async function settle() {
-  await act(async () => {
-    for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
-  });
+  for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
 }
 
 async function advance(ms: number) {
-  await act(async () => {
-    vi.advanceTimersByTime(ms);
-  });
+  vi.advanceTimersByTime(ms);
   await settle();
 }
 
@@ -173,26 +175,15 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 test("an unavailable computer remains discoverable without offering fake start or control actions", () => {
-  const onToggle = vi.fn();
   const callbacks = handlers();
-  render(
-    <>
-      <ComputerChip state="unavailable" panelOpen onToggle={onToggle} />
-      <Harness state="unavailable" callbacks={callbacks} />
-    </>,
-  );
+  render(() => <Harness state="unavailable" callbacks={callbacks} />);
 
-  // The hidden prefix keeps the state inside the chip's accessible name.
-  const chip = screen.getByRole("button", { name: "Computer Not connected" });
-  fireEvent.click(chip);
-  expect(onToggle).toHaveBeenCalledOnce();
   expect(screen.getByText("No computer connected")).toBeTruthy();
   expect(screen.queryByText("This workspace has no computer provider.")).toBeNull();
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
@@ -209,16 +200,14 @@ test("start failures distinguish subscription refusal from a retryable startup f
       new ORPCError("SUBSCRIPTION_REQUIRED", { status: 402, data: { reason: "no_subscription" } }),
     )
     .mockRejectedValueOnce(new Error("Offline start failure"));
-  render(<Harness state="off" callbacks={callbacks} />);
+  render(() => <Harness state="off" callbacks={callbacks} />);
 
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  await settle();
   expect(screen.getByRole("alert").textContent).toBe("Subscribe to start the computer.See plans");
 
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  await settle();
   expect(callbacks.onStart).toHaveBeenCalledTimes(2);
   expect(screen.queryByText("Subscribe to start the computer.")).toBeNull();
   expect(screen.getByRole("alert").textContent).toBe("Couldn’t start the computer. Try again.");
@@ -233,13 +222,14 @@ test("a pending start is visible and cannot be submitted again before it settles
         finish = resolve;
       }),
   );
-  render(<Harness state="off" callbacks={callbacks} />);
+  render(() => <Harness state="off" callbacks={callbacks} />);
   fireEvent.click(screen.getByRole("button", { name: "Start" }));
   const pending = screen.getByRole<HTMLButtonElement>("button", { name: "Starting…" });
   expect(pending.disabled).toBe(true);
   fireEvent.click(pending);
   expect(callbacks.onStart).toHaveBeenCalledOnce();
-  await act(async () => finish());
+  finish();
+  await settle();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Start" }).disabled).toBe(false);
 });
 
@@ -247,7 +237,7 @@ test.each(["off", "error"] as const)(
   "a locked %s computer cannot start and offers plans",
   async (state) => {
     const callbacks = handlers();
-    render(<Harness state={state} locked callbacks={callbacks} />);
+    render(() => <Harness state={state} locked callbacks={callbacks} />);
     const start = screen.getByRole<HTMLButtonElement>("button", { name: "Start" });
     expect(start.disabled).toBe(true);
     fireEvent.click(start);
@@ -262,7 +252,7 @@ test.each(["off", "error"] as const)(
 
 test("a locked running computer remains readable but cannot take over or receive input", async () => {
   const callbacks = handlers();
-  render(<Harness locked callbacks={callbacks} />);
+  render(() => <Harness locked callbacks={callbacks} />);
   await sendFrame();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Take over" }).disabled).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Take over" }));
@@ -273,10 +263,11 @@ test("a locked running computer remains readable but cannot take over or receive
 
 test("losing coverage still allows returning already-held computer control", async () => {
   const callbacks = handlers();
-  render(<Harness locked control={OWNER_CONTROL} callbacks={callbacks} />);
+  render(() => <Harness locked control={OWNER_CONTROL} callbacks={callbacks} />);
   const release = screen.getByRole<HTMLButtonElement>("button", { name: "Return control" });
   expect(release.disabled).toBe(false);
-  await act(async () => fireEvent.click(release));
+  fireEvent.click(release);
+  await settle();
   expect(callbacks.onReturnControl).toHaveBeenCalledOnce();
   expect(callbacks.onTakeOver).not.toHaveBeenCalled();
 });
@@ -289,8 +280,9 @@ const BOOT_STEPS: BootProgress["steps"] = [
   { id: "verify", weight: 6, expectedMs: 4_000 },
 ];
 const BOOT_STARTED_AT = "2026-01-01T00:00:00.000Z";
+// Each report is a fresh object graph, as parsing a server event yields.
 const bootAt = (active: number, stepStartedAt: string): BootProgress => ({
-  steps: BOOT_STEPS,
+  steps: BOOT_STEPS.map((step) => ({ ...step })),
   active,
   stepStartedAt,
   startedAt: BOOT_STARTED_AT,
@@ -305,13 +297,11 @@ test("a starting computer shows its boot: the bar, the step and its timer, the s
   // The image pull began 23s into the boot; 20s later the bar is at 51%.
   vi.setSystemTime(Date.parse("2026-01-01T00:00:43.000Z"));
   const callbacks = handlers();
-  const { rerender } = render(
-    <Harness
-      state="starting"
-      progress={bootAt(2, "2026-01-01T00:00:23.000Z")}
-      callbacks={callbacks}
-    />,
-  );
+  const { setProps } = renderWithProps(Harness, {
+    state: "starting",
+    progress: bootAt(2, "2026-01-01T00:00:23.000Z"),
+    callbacks,
+  });
 
   expect(screen.getByText("Starting your computer")).toBeTruthy();
   expect(screen.getByText("Startup details").closest("details")?.open).toBe(false);
@@ -339,50 +329,36 @@ test("a starting computer shows its boot: the bar, the step and its timer, the s
   expect(screen.queryByRole("img", { name: "Computer screen" })).toBeNull();
 
   // The timer and the in-step easing tick every second.
-  await act(async () => {
-    vi.advanceTimersByTime(1_000);
-  });
+  vi.advanceTimersByTime(1_000);
   expect(screen.getByText("0:44")).toBeTruthy();
   expect(bar.getAttribute("aria-valuenow")).toBe("52");
 
   // A report that would draw less for the same boot never moves the bar back.
-  rerender(
-    <Harness
-      state="starting"
-      progress={bootAt(1, "2026-01-01T00:00:44.000Z")}
-      callbacks={callbacks}
-    />,
-  );
-  await act(async () => {
-    vi.advanceTimersByTime(1_000);
-  });
+  setProps({ progress: bootAt(1, "2026-01-01T00:00:44.000Z") });
+  vi.advanceTimersByTime(1_000);
   expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("52");
 
   // The next step moves it on; an index past the list is held to its last step.
-  rerender(
-    <Harness
-      state="starting"
-      progress={bootAt(3, "2026-01-01T00:00:45.000Z")}
-      callbacks={callbacks}
-    />,
-  );
-  await act(async () => {});
+  // The step rows update in place: a fresh report never replaces the list items.
+  const stepItems = within(screen.getByRole("list")).getAllByRole("listitem");
+  setProps({ progress: bootAt(3, "2026-01-01T00:00:45.000Z") });
   expect(
     screen.getByRole("progressbar", { name: "Starting desktop" }).getAttribute("aria-valuenow"),
   ).toBe("76");
-  rerender(
-    <Harness
-      state="starting"
-      progress={bootAt(99, "2026-01-01T00:00:45.000Z")}
-      callbacks={callbacks}
-    />,
-  );
-  await act(async () => {});
+  expect(within(screen.getByRole("list")).getAllByRole("listitem")).toEqual(stepItems);
+  expect(stepItems.map((step) => step.getAttribute("aria-current"))).toEqual([
+    null,
+    null,
+    null,
+    "step",
+    null,
+  ]);
+  setProps({ progress: bootAt(99, "2026-01-01T00:00:45.000Z") });
   expect(screen.getByRole("progressbar", { name: "Checking the connection" })).toBeTruthy();
   expect(bootSteps().at(-1)).toBe("•Checking the connection");
 
   // Running replaces the boot with the screen.
-  rerender(<Harness state="running" callbacks={callbacks} />);
+  setProps({ state: "running", progress: null });
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(canvas()).toBeTruthy();
 });
@@ -390,7 +366,9 @@ test("a starting computer shows its boot: the bar, the step and its timer, the s
 test("the boot timer never runs negative on a device clock behind the server", () => {
   vi.useFakeTimers();
   vi.setSystemTime(Date.parse(BOOT_STARTED_AT) - 5_000);
-  render(<Harness state="starting" progress={bootAt(0, BOOT_STARTED_AT)} callbacks={handlers()} />);
+  render(() => (
+    <Harness state="starting" progress={bootAt(0, BOOT_STARTED_AT)} callbacks={handlers()} />
+  ));
   fireEvent.click(screen.getByText("Startup details"));
   expect(screen.getByText("0:00")).toBeTruthy();
   expect(
@@ -399,7 +377,7 @@ test("the boot timer never runs negative on a device clock behind the server", (
 });
 
 test("a provider that reports no steps gets a moving bar and the state word alone", () => {
-  render(<Harness state="starting" callbacks={handlers()} />);
+  render(() => <Harness state="starting" callbacks={handlers()} />);
   fireEvent.click(screen.getByText("Startup details"));
   const bar = screen.getByRole("progressbar", { name: "Starting…" });
   expect(bar.getAttribute("data-indeterminate")).toBe("true");
@@ -410,19 +388,17 @@ test("a provider that reports no steps gets a moving bar and the state word alon
 });
 
 test("the compact profile shows bot artwork beside the live screen without adding another stream", async () => {
-  const { container, rerender } = render(
-    <ComputerSidePanel
-      botId="test-bot"
-      botName="Archive"
-      botAvatar={<img src="/test-avatar.svg" alt="" />}
-      state="running"
-      control={BOT_CONTROL}
-      pointer={null}
-      open
-      runActive={false}
-      {...handlers()}
-    />,
-  );
+  const { container, setProps } = renderWithProps(ComputerSidePanel, {
+    botId: "test-bot",
+    botName: "Archive",
+    botAvatar: <img src="/test-avatar.svg" alt="" />,
+    state: "running",
+    control: BOT_CONTROL,
+    pointer: null,
+    open: true,
+    runActive: false,
+    ...handlers(),
+  });
   await settle();
   const original = canvas();
   const header = container.querySelector<HTMLElement>(".computer-side-head");
@@ -435,18 +411,7 @@ test("the compact profile shows bot artwork beside the live screen without addin
   expect(header.querySelector("img")?.getAttribute("src")).toBe("/test-avatar.svg");
   fireEvent.click(screen.getByRole("button", { name: "Expand computer" }));
   expect(canvas()).toBe(original);
-  rerender(
-    <ComputerSidePanel
-      botId="test-bot"
-      botName="Archive"
-      state="running"
-      control={OWNER_CONTROL}
-      pointer={null}
-      open
-      runActive={false}
-      {...handlers()}
-    />,
-  );
+  setProps({ botAvatar: undefined, control: OWNER_CONTROL });
   expect(canvas()).toBe(original);
   expect(screen.getByRole("button", { name: "Return control" })).toBeTruthy();
   expect(screen.getByText("Shift Esc")).toBeTruthy();
@@ -454,12 +419,12 @@ test("the compact profile shows bot artwork beside the live screen without addin
 
 test("the local computer tabs support roving keyboard focus", async () => {
   function LocalHarness() {
-    const [surface, setSurface] = useState<"own" | "local">("own");
+    const [surface, setSurface] = createSignal<"own" | "local">("own");
     return (
       <ComputerSidePanel
         botId="test-bot"
         botName="Archive"
-        surface={surface}
+        surface={surface()}
         localAvailable
         localLabel="This device"
         onSurfaceChange={setSurface}
@@ -472,7 +437,7 @@ test("the local computer tabs support roving keyboard focus", async () => {
       />
     );
   }
-  render(<LocalHarness />);
+  render(() => <LocalHarness />);
   const own = screen.getByRole("tab", { name: "Archive’s computer" });
   const local = screen.getByRole("tab", { name: "This device" });
   own.focus();
@@ -487,13 +452,7 @@ test("the local computer tabs support roving keyboard focus", async () => {
 });
 
 test("no computer carries a shield: it marks private inference in the chat alone", () => {
-  const { container } = render(
-    <>
-      <ComputerChip state="running" panelOpen onToggle={() => {}} />
-      <Harness callbacks={handlers()} />
-    </>,
-  );
-  expect(screen.getByRole("button", { name: "Computer Running" })).toBeTruthy();
+  const { container } = render(() => <Harness callbacks={handlers()} />);
   fireEvent.click(screen.getByRole("button", { name: "Expand computer" }));
   expect(container.querySelector(".shield")).toBeNull();
   expect(screen.queryByRole("img", { name: /Confidential/ })).toBeNull();
@@ -508,12 +467,12 @@ test("the control bar names the holder, relays the bot's request, and waits on a
         finishTakeOver = resolve;
       }),
   );
-  const { rerender } = render(
+  render(() => (
     <Harness
       control={{ holder: "bot", request: { reason: "Sign in to the mail account." } }}
       callbacks={callbacks}
-    />,
-  );
+    />
+  ));
 
   expect(barText()).toBe("Archive needs you");
   expect(screen.getByText("Sign in to the mail account.")).toBeTruthy();
@@ -526,9 +485,8 @@ test("the control bar names the holder, relays the bot's request, and waits on a
   fireEvent.click(takeOver);
   expect(callbacks.onTakeOver).toHaveBeenCalledOnce();
 
-  await act(async () => {
-    finishTakeOver?.();
-  });
+  finishTakeOver?.();
+  await settle();
   expect(barText()).toBe("You have control");
   expect(screen.queryByText("Sign in to the mail account.")).toBeNull();
   const returnControl = screen.getByRole<HTMLButtonElement>("button", { name: "Return control" });
@@ -545,7 +503,6 @@ test("the control bar names the holder, relays the bot's request, and waits on a
 
   // A refused handoff leaves the bar as the server last reported it.
   callbacks.onTakeOver.mockRejectedValueOnce(new Error("Offline test failure"));
-  rerender(<Harness callbacks={callbacks} />);
   fireEvent.click(screen.getByRole("button", { name: "Take over" }));
   await waitFor(() =>
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Take over" }).disabled).toBe(
@@ -557,7 +514,7 @@ test("the control bar names the holder, relays the bot's request, and waits on a
 
 test("inline expansion preserves one canvas and stream, restores focus, and respects owner control", async () => {
   const callbacks = handlers();
-  render(<Harness callbacks={callbacks} />);
+  render(() => <Harness callbacks={callbacks} />);
   await sendFrame();
   const originalCanvas = canvas();
   const pane = screen.getByRole("complementary", { name: "Computer" });
@@ -606,14 +563,9 @@ test("inline expansion preserves one canvas and stream, restores focus, and resp
 test("controlled workspace expansion preserves focus and resets when closed or unavailable", async () => {
   const callbacks = handlers();
   const changed = vi.fn();
-  function Controlled({
-    open = true,
-    state = "running",
-  }: {
-    open?: boolean;
-    state?: ComputerState;
-  }) {
-    const [expanded, setExpanded] = useState(false);
+  function Controlled(rawProps: { open?: boolean; state?: ComputerState }) {
+    const props = mergeProps({ open: true, state: "running" as ComputerState }, rawProps);
+    const [expanded, setExpanded] = createSignal(false);
     return (
       <>
         <button type="button" onClick={() => setExpanded(true)}>
@@ -622,11 +574,11 @@ test("controlled workspace expansion preserves focus and resets when closed or u
         <ComputerSidePanel
           botId="test-bot"
           botName="Archive"
-          state={state}
+          state={props.state}
           control={BOT_CONTROL}
           pointer={null}
-          open={open}
-          expanded={expanded}
+          open={props.open}
+          expanded={expanded()}
           onExpandedChange={(next) => {
             changed(next);
             setExpanded(next);
@@ -638,7 +590,7 @@ test("controlled workspace expansion preserves focus and resets when closed or u
       </>
     );
   }
-  const { rerender } = render(<Controlled />);
+  const { setProps } = renderWithProps(Controlled, {});
   await sendFrame();
   const originalCanvas = canvas();
   const navigation = screen.getByRole("button", { name: "Workspace computer view" });
@@ -665,20 +617,20 @@ test("controlled workspace expansion preserves focus and resets when closed or u
   expect(changed).toHaveBeenLastCalledWith(false);
 
   fireEvent.click(screen.getByRole("button", { name: "Expand computer" }));
-  rerender(<Controlled open={false} />);
+  setProps({ open: false });
   expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
   expect(changed).toHaveBeenLastCalledWith(false);
-  rerender(<Controlled />);
+  setProps({ open: undefined });
   expect(screen.getByRole("button", { name: "Expand computer" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Expand computer" }));
-  rerender(<Controlled state="unavailable" />);
+  setProps({ state: "unavailable" });
   expect(changed).toHaveBeenLastCalledWith(false);
   expect(screen.queryByRole("button", { name: "Restore split view" })).toBeNull();
 });
 
 test("the owner can resize the workspace without releasing control or restarting the screen", async () => {
   const callbacks = handlers();
-  render(<Harness control={OWNER_CONTROL} callbacks={callbacks} />);
+  render(() => <Harness control={OWNER_CONTROL} callbacks={callbacks} />);
   await sendFrame();
   const originalCanvas = canvas();
   const desktop = screen.getByRole("application", { name: "Desktop" });
@@ -696,7 +648,7 @@ test("the owner can resize the workspace without releasing control or restarting
 test("refused input hands the desktop back", async () => {
   const callbacks = handlers();
   callbacks.onInput.mockRejectedValueOnce(new ORPCError("CONFLICT"));
-  render(<Harness control={OWNER_CONTROL} callbacks={callbacks} />);
+  render(() => <Harness control={OWNER_CONTROL} callbacks={callbacks} />);
 
   const desktop = screen.getByRole("application", { name: "Desktop" });
   fireEvent.keyDown(desktop, { key: "Enter" });
@@ -711,7 +663,7 @@ test("a non-CONFLICT input failure drops the batch but keeps the owner in contro
   callbacks.onInput
     .mockRejectedValueOnce(new ORPCError("INTERNAL_SERVER_ERROR"))
     .mockRejectedValueOnce(new Error("Offline test failure"));
-  render(
+  render(() => (
     <ComputerSidePanel
       botId="test-bot"
       botName="Archive"
@@ -722,8 +674,8 @@ test("a non-CONFLICT input failure drops the batch but keeps the owner in contro
       runActive={false}
       {...callbacks}
       onScreenError={onScreenError}
-    />,
-  );
+    />
+  ));
 
   const desktop = screen.getByRole("application", { name: "Desktop" });
   fireEvent.keyDown(desktop, { key: "Enter" });
@@ -744,12 +696,12 @@ test("a non-CONFLICT input failure drops the batch but keeps the owner in contro
 
 test("the bot's reason stays visible while the owner holds the desktop", () => {
   const callbacks = handlers();
-  render(
+  render(() => (
     <Harness
       control={{ holder: "owner", request: { reason: "Enter the code from your phone." } }}
       callbacks={callbacks}
-    />,
-  );
+    />
+  ));
 
   expect(barText()).toBe("You have control");
   expect(screen.getByText("Enter the code from your phone.")).toBeTruthy();
@@ -761,7 +713,7 @@ test("the live screen streams over fetch, asks for a status re-check when refuse
   const callbacks = handlers();
   const onScreenError = vi.fn();
   stream.refusals.push(404, 404);
-  render(
+  render(() => (
     <ComputerSidePanel
       botId="test-bot"
       botName="Archive"
@@ -772,8 +724,8 @@ test("the live screen streams over fetch, asks for a status re-check when refuse
       runActive={false}
       {...callbacks}
       onScreenError={onScreenError}
-    />,
-  );
+    />
+  ));
   await settle();
   expect(stream.fetch).toHaveBeenCalledExactlyOnceWith(
     "/computers/test-bot/stream",
@@ -813,7 +765,7 @@ test("the live screen streams over fetch, asks for a status re-check when refuse
 
 test("a connecting screen says so only after 300ms, and a fast first frame never shows it", async () => {
   vi.useFakeTimers();
-  render(<Harness callbacks={handlers()} />);
+  render(() => <Harness callbacks={handlers()} />);
   await advance(299);
   expect(pill().textContent).toBe("");
   await advance(1);
@@ -825,7 +777,7 @@ test("a connecting screen says so only after 300ms, and a fast first frame never
 
   // A first frame inside the delay: the pill never says anything.
   cleanup();
-  render(<Harness callbacks={handlers()} />);
+  render(() => <Harness callbacks={handlers()} />);
   await advance(199);
   expect(pill().textContent).toBe("");
   await sendFrame();
@@ -837,13 +789,13 @@ test("a connecting screen says so only after 300ms, and a fast first frame never
 test("an unknown state that resolves running keeps one pill and its clock", async () => {
   vi.useFakeTimers();
   const callbacks = handlers();
-  const { rerender } = render(<Harness state={null} callbacks={callbacks} />);
+  const { setProps } = renderWithProps<HarnessProps>(Harness, { state: null, callbacks });
   await advance(400);
   const waiting = pill();
   expect(waiting.textContent).toBe("Connecting…");
 
   // The answer mounts no new screen: the same pill keeps saying it, at once.
-  rerender(<Harness state="running" callbacks={callbacks} />);
+  setProps({ state: "running" });
   await settle();
   expect(pill()).toBe(waiting);
   expect(pill().textContent).toBe("Connecting…");
@@ -852,7 +804,7 @@ test("an unknown state that resolves running keeps one pill and its clock", asyn
 });
 
 test("an unknown state keeps the control bar's room so the screen never resizes", () => {
-  const { container } = render(<Harness state={null} callbacks={handlers()} />);
+  const { container } = render(() => <Harness state={null} callbacks={handlers()} />);
   const spacer = container.querySelector<HTMLElement>(".computer-bar");
   expect(spacer?.getAttribute("data-placeholder")).toBe("true");
   expect(spacer?.getAttribute("aria-hidden")).toBe("true");
@@ -860,7 +812,7 @@ test("an unknown state keeps the control bar's room so the screen never resizes"
 });
 
 test("a screen hint connects the screen while the panel still waits for the state", async () => {
-  render(
+  render(() => (
     <ComputerSidePanel
       botId="test-bot"
       botName="Archive"
@@ -871,8 +823,8 @@ test("a screen hint connects the screen while the panel still waits for the stat
       open
       runActive={false}
       {...handlers()}
-    />,
-  );
+    />
+  ));
   await settle();
   expect(canvas()).toBeTruthy();
   expect(stream.fetch).toHaveBeenCalledOnce();
@@ -890,9 +842,9 @@ test("a screen hint connects the screen while the panel still waits for the stat
 
 test("a dropped stream keeps this bot's last frame, dimmed, while it reconnects", async () => {
   vi.useFakeTimers();
-  const { container } = render(
-    <Harness pointer={{ x: 640, y: 400, kind: "move", seq: 1 }} callbacks={handlers()} />,
-  );
+  const { container } = render(() => (
+    <Harness pointer={{ x: 640, y: 400, kind: "move", seq: 1 }} callbacks={handlers()} />
+  ));
   const cursorOf = () => container.querySelector(".computer-cursor");
   layOut(canvas());
   await sendFrame();
@@ -917,7 +869,10 @@ test("a dropped stream keeps this bot's last frame, dimmed, while it reconnects"
 test("the bot's cursor follows its actions over the live frame and hides under owner control", async () => {
   const callbacks = handlers();
   const move: ComputerPointer = { x: 640, y: 400, kind: "move", seq: 1 };
-  const { container, rerender } = render(<Harness pointer={move} callbacks={callbacks} />);
+  const { container, setProps } = renderWithProps<HarnessProps>(Harness, {
+    pointer: move,
+    callbacks,
+  });
   const cursorOf = () => container.querySelector<HTMLElement>(".computer-cursor");
 
   // Nothing is placed before the first frame gives the screen a size.
@@ -930,24 +885,24 @@ test("the bot's cursor follows its actions over the live frame and hides under o
   expect(cursorOf()?.getAttribute("data-kind")).toBe("move");
   expect(container.querySelector(".computer-cursor-ripple")).toBeNull();
 
-  rerender(<Harness pointer={{ x: 1280, y: 0, kind: "click", seq: 2 }} callbacks={callbacks} />);
+  setProps({ pointer: { x: 1280, y: 0, kind: "click", seq: 2 } });
   expect(cursorOf()).toBeNull();
-  rerender(<Harness pointer={{ x: 0, y: 799, kind: "click", seq: 3 }} callbacks={callbacks} />);
+  setProps({ pointer: { x: 0, y: 799, kind: "click", seq: 3 } });
   expect(cursorOf()?.style.transform).toBe("translate(0px, 199.75px)");
   expect(container.querySelector(".computer-cursor-ripple")).toBeTruthy();
-  rerender(<Harness pointer={{ x: 0, y: 799, kind: "type", seq: 4 }} callbacks={callbacks} />);
+  setProps({ pointer: { x: 0, y: 799, kind: "type", seq: 4 } });
   expect(cursorOf()?.getAttribute("data-kind")).toBe("type");
   expect(container.querySelector(".computer-cursor-ripple")).toBeNull();
 
-  rerender(<Harness pointer={null} callbacks={callbacks} />);
+  setProps({ pointer: null });
   expect(cursorOf()).toBeNull();
 
   // The owner's own pointer is the cursor while they hold the desktop, and
   // their clicks land through the canvas's letterbox.
   cleanup();
-  const owned = render(
-    <Harness pointer={move} control={OWNER_CONTROL} callbacks={callbacks} />,
-  ).container;
+  const owned = render(() => (
+    <Harness pointer={move} control={OWNER_CONTROL} callbacks={callbacks} />
+  )).container;
   const desktop = screen.getByRole("application", { name: "Desktop" });
   layOut(canvas());
   // No frame yet: the blank canvas maps no desktop pixel.
@@ -964,14 +919,8 @@ test("the bot's cursor follows its actions over the live frame and hides under o
 test("a state not known yet reads Connecting, never Not connected", async () => {
   vi.useFakeTimers();
   const callbacks = handlers();
-  render(
-    <>
-      <ComputerChip state={null} panelOpen onToggle={() => {}} />
-      <Harness state={null} callbacks={callbacks} />
-    </>,
-  );
+  render(() => <Harness state={null} callbacks={callbacks} />);
 
-  expect(screen.getByRole("button", { name: "Computer Connecting…" })).toBeTruthy();
   const panel = screen.getByRole("complementary", { name: "Computer" });
   expect(within(panel).getByText("Connecting…")).toBeTruthy();
   expect(screen.queryByText(/Not connected/)).toBeNull();
@@ -990,25 +939,28 @@ test("a state not known yet reads Connecting, never Not connected", async () => 
 test("each bot's screen is a fresh canvas: a switch never shows the previous bot's frame", async () => {
   const callbacks = handlers();
   // Home keys the panel by bot id.
-  const panel = (botId: string) => (
-    <ComputerSidePanel
-      key={botId}
-      botId={botId}
-      botName="Archive"
-      state="running"
-      control={BOT_CONTROL}
-      pointer={null}
-      open
-      runActive={false}
-      {...callbacks}
-    />
-  );
-  const { rerender } = render(panel("bot-a"));
+  const [botId, setBotId] = createSignal("bot-a");
+  render(() => (
+    <Keyed by={botId}>
+      {(id) => (
+        <ComputerSidePanel
+          botId={id}
+          botName="Archive"
+          state="running"
+          control={BOT_CONTROL}
+          pointer={null}
+          open
+          runActive={false}
+          {...callbacks}
+        />
+      )}
+    </Keyed>
+  ));
   await sendFrame();
   const first = canvas();
   expect(first.width).toBe(1280);
 
-  rerender(panel("bot-b"));
+  setBotId("bot-b");
   await settle();
   const second = canvas();
   expect(second).not.toBe(first);
@@ -1022,22 +974,23 @@ test("each bot's screen is a fresh canvas: a switch never shows the previous bot
 
 test("a closed panel renders nothing and reopens as the control state says", () => {
   const callbacks = handlers();
-  const props = {
+  const { setProps } = renderWithProps(ComputerSidePanel, {
     botId: "test-bot",
     botName: "Archive",
     state: "running" as const,
     pointer: null,
     runActive: false,
     ...callbacks,
-  };
-  const { rerender } = render(<ComputerSidePanel {...props} control={OWNER_CONTROL} open />);
+    control: OWNER_CONTROL,
+    open: true,
+  });
   expect(screen.getByRole("button", { name: "Return control" })).toBeTruthy();
 
-  rerender(<ComputerSidePanel {...props} control={OWNER_CONTROL} open={false} />);
+  setProps({ open: false });
   expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
   expect(screen.queryByRole("img", { name: "Computer screen" })).toBeNull();
   // Home hands the desktop back on close; the panel simply follows the new holder.
-  rerender(<ComputerSidePanel {...props} control={BOT_CONTROL} open />);
+  setProps({ control: BOT_CONTROL, open: true });
   expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Return control" })).toBeNull();
   expect(
@@ -1050,7 +1003,7 @@ test("the resize handle grows the computer with the keyboard and resets on doubl
   const onShare = vi.fn();
   const onShareCommit = vi.fn();
   const onResizing = vi.fn();
-  render(
+  render(() => (
     <div style={{ position: "relative" }}>
       <ComputerResizeHandle
         share={60}
@@ -1058,8 +1011,8 @@ test("the resize handle grows the computer with the keyboard and resets on doubl
         onShareCommit={onShareCommit}
         onResizing={onResizing}
       />
-    </div>,
-  );
+    </div>
+  ));
   const handle = screen.getByRole("separator", { name: "Resize computer" });
   expect(handle.getAttribute("aria-valuenow")).toBe("60");
   fireEvent.keyDown(handle, { key: "ArrowLeft" });
@@ -1078,7 +1031,7 @@ test("the resize handle clamps to the chat's floor and persists only when a gest
   const onShare = vi.fn();
   const onShareCommit = vi.fn();
   const onResizing = vi.fn();
-  const { container } = render(
+  const { container } = render(() => (
     <div style={{ position: "relative" }}>
       <ComputerResizeHandle
         share={60}
@@ -1086,8 +1039,8 @@ test("the resize handle clamps to the chat's floor and persists only when a gest
         onShareCommit={onShareCommit}
         onResizing={onResizing}
       />
-    </div>,
-  );
+    </div>
+  ));
   const workspace = container.firstElementChild as HTMLElement;
   // An 800px workspace keeps 420px of chat: the share caps at 48.
   workspace.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600 }) as DOMRect;
@@ -1118,7 +1071,7 @@ test("the resize handle clamps to the chat's floor and persists only when a gest
 test("owner hover forwards the latest position at a bounded rate and ignores pressed-button moves", async () => {
   vi.useFakeTimers();
   const callbacks = handlers();
-  render(<Harness control={OWNER_CONTROL} callbacks={callbacks} />);
+  render(() => <Harness control={OWNER_CONTROL} callbacks={callbacks} />);
   await sendFrame();
   layOut(canvas());
   const desktop = screen.getByRole("application", { name: "Desktop" });
@@ -1156,7 +1109,7 @@ test("slow input stays serialized while hover coalesces around ordered typing an
         finishInput = resolve;
       }),
   );
-  render(<Harness control={OWNER_CONTROL} callbacks={callbacks} />);
+  render(() => <Harness control={OWNER_CONTROL} callbacks={callbacks} />);
   await sendFrame();
   layOut(canvas());
   const desktop = screen.getByRole("application", { name: "Desktop" });
@@ -1175,7 +1128,8 @@ test("slow input stays serialized while hover coalesces around ordered typing an
   await advance(HOVER_INTERVAL_MS);
   expect(callbacks.onInput).toHaveBeenCalledOnce();
 
-  await act(async () => finishInput?.());
+  finishInput?.();
+  await settle();
   expect(callbacks.onInput).toHaveBeenCalledTimes(2);
   expect(callbacks.onInput).toHaveBeenLastCalledWith([
     { type: "move", x: 120, y: 120 },
@@ -1195,7 +1149,7 @@ test("unmounting a screen drops queued and throttled input after an in-flight re
         finishInput = resolve;
       }),
   );
-  const { unmount } = render(<Harness control={OWNER_CONTROL} callbacks={callbacks} />);
+  const { unmount } = render(() => <Harness control={OWNER_CONTROL} callbacks={callbacks} />);
   await sendFrame();
   layOut(canvas());
   const desktop = screen.getByRole("application", { name: "Desktop" });
@@ -1205,7 +1159,8 @@ test("unmounting a screen drops queued and throttled input after an in-flight re
   fireEvent.keyDown(desktop, { key: "a" });
   fireEvent.mouseMove(desktop, { clientX: 30, clientY: 30, buttons: 0 });
   unmount();
-  await act(async () => finishInput?.());
+  finishInput?.();
+  await settle();
   await advance(HOVER_INTERVAL_MS * 2);
   expect(callbacks.onInput).toHaveBeenCalledOnce();
 });
@@ -1241,7 +1196,7 @@ test.each([true, false])(
           finish = () => (accepted ? resolve() : reject(new Error("Offline input refusal")));
         }),
     );
-    render(<Harness control={OWNER_CONTROL} callbacks={callbacks} />);
+    render(() => <Harness control={OWNER_CONTROL} callbacks={callbacks} />);
     await settle();
     await advance(FRAME_INTERVAL_MS);
     expect(fetchFrame).toHaveBeenCalledTimes(2);

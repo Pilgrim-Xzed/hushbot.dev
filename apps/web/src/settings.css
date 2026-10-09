@@ -518,6 +518,7 @@
 }
 .settings-row-icon svg,
 .settings-plan-inclusions svg,
+.settings-whats-new svg,
 .settings-renewal-note > svg {
   inline-size: 19px;
   block-size: 19px;
@@ -808,6 +809,36 @@
   color: var(--muted);
   font-size: var(--text-xs);
   line-height: 18px;
+}
+/* Updates: the updater row and the "what's new" switch, then the list for the version just installed. */
+.settings-updates {
+  display: grid;
+  gap: 20px;
+  padding-block: 20px;
+  border-block: 1px solid var(--line);
+}
+.settings-whats-new h3 {
+  font: 500 13px / 20px var(--font);
+}
+.settings-whats-new ul {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.settings-whats-new li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 20px;
+}
+.settings-whats-new svg {
+  flex-shrink: 0;
+  inline-size: 15px;
+  block-size: 15px;
+  color: var(--primary);
 }
 @container settings (max-width: 460px) {
   .settings-head,

@@ -406,6 +406,7 @@ const TOOL_LABELS: Record<string, string> = {
   page_write: "Write page",
   space_create: "Create space",
   skill_read: "Read skill",
+  delegate: "Delegate",
 };
 
 /** Human label for a tool name, shared by server (steps blocks) and UI. */

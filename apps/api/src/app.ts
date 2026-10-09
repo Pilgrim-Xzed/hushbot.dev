@@ -27,6 +27,7 @@ import {
   createBotLocks,
   createComputerBoots,
   createComputerControl,
+  createLiveRuns,
   createLocalBillingProvider,
   createRunExecutor,
   fireDueSchedules,
@@ -49,6 +50,8 @@ import {
   sessionCookie,
   sessionCookieName,
 } from "./cookies.js";
+import { createDesktopDownloadApp, DESKTOP_DOWNLOAD_PREFIX } from "./desktop-download.js";
+import { createDesktopUpdatesApp, DESKTOP_UPDATES_PREFIX } from "./desktop-updates.js";
 import type { TrustedProxy } from "./hosting.js";
 import { clientAddressBehind } from "./hosting.js";
 import { requestGuard, resolveWebOrigins } from "./request-guard.js";
@@ -103,6 +106,11 @@ export interface AppOptions {
   trustedProxy?: TrustedProxy;
   /** Required to create an account when set (HUSH_ACCESS_CODE); defaults to open sign-up. */
   accessCode?: string | null;
+  /**
+   * Where the desktop update feed reads its files (HUSH_DESKTOP_UPDATES_UPSTREAM);
+   * null answers 404 under /desktop/updates.
+   */
+  desktopUpdatesUpstream?: string | null;
 }
 
 /** Stands in when no model is configured: sends succeed, runs fail fast. */
@@ -183,7 +191,14 @@ function clientAddressOf(c: Context): string | undefined {
   return bindings?.incoming?.socket?.remoteAddress;
 }
 
-const API_PREFIXES = ["/rpc", "/computers", "/chat-images", "/healthz"];
+const API_PREFIXES = [
+  "/rpc",
+  "/computers",
+  "/chat-images",
+  "/healthz",
+  DESKTOP_UPDATES_PREFIX,
+  DESKTOP_DOWNLOAD_PREFIX,
+];
 
 /** True for paths the API owns; the web app never answers for them. */
 function isApiPath(requestPath: string): boolean {
@@ -240,7 +255,8 @@ export function createApp(options: AppOptions): Hono {
   const runtime = options.runtime ?? null;
   const computers = options.computers ?? null;
   const localComputers = options.localComputers ?? null;
-  const events = createBotEvents(options.repos.events);
+  const events = createBotEvents(options.repos.events, options.repos.bots);
+  const liveRuns = createLiveRuns();
   const locks = createBotLocks();
   const control = createComputerControl({ events });
   const idleMs = options.computerIdleMs ?? COMPUTER_IDLE_MS;
@@ -268,6 +284,7 @@ export function createApp(options: AppOptions): Hono {
   const executor = createRunExecutor({
     repos: options.repos,
     events,
+    liveRuns,
     runtime: runtime ?? disconnectedRuntime,
     privateRuntime: options.privateRuntime ?? disconnectedPrivateRuntime,
     computers,
@@ -279,9 +296,6 @@ export function createApp(options: AppOptions): Hono {
     secrets: options.secrets,
     images: options.images,
     mailProvider: options.mailProvider,
-    // The desktop presents one atomic reply with live tool activity. Avoid
-    // persisting and broadcasting prose fragments it never displays.
-    emitTextProgress: false,
   });
   // Close out runs stranded by a previous process so bots accept sends again.
   const reconciled = reconcileStaleRuns({ repos: options.repos, events, now, locks }).catch(
@@ -303,6 +317,7 @@ export function createApp(options: AppOptions): Hono {
       cardReturnUrl: options.cardReturnUrl,
       now,
       events,
+      liveRuns,
       executor,
       computers,
       localComputers,
@@ -395,6 +410,16 @@ export function createApp(options: AppOptions): Hono {
   // the error (and its driver details) to the console.
   app.onError((_error, c) => c.json({ error: "internal" }, 500));
   app.get("/healthz", (c) => c.json({ ok: true }));
+  // The desktop updater's feed: no session, no guard, no cookies (see desktop-updates.ts).
+  app.route(
+    DESKTOP_UPDATES_PREFIX,
+    createDesktopUpdatesApp({ upstream: options.desktopUpdatesUpstream ?? null }),
+  );
+  // The landing page's "Download for Mac": always the newest published build.
+  app.route(
+    DESKTOP_DOWNLOAD_PREFIX,
+    createDesktopDownloadApp({ upstream: options.desktopUpdatesUpstream ?? null }),
+  );
   // Everything that acts on the session cookie refuses cross-site callers.
   const guard = requestGuard(allowedOrigins);
   app.use("/rpc/*", guard);
@@ -559,6 +584,12 @@ export function createApp(options: AppOptions): Hono {
     if (matched) {
       const out = c.newResponse(response.body, response);
       for (const cookie of pending) out.headers.append("set-cookie", cookie);
+      if (out.headers.get("content-type")?.startsWith("text/event-stream")) {
+        // A live stream must reach the browser frame by frame: no proxy or
+        // CDN may buffer or transform it on the way.
+        out.headers.set("cache-control", "no-cache, no-transform");
+        out.headers.set("x-accel-buffering", "no");
+      }
       return out;
     }
     await next();

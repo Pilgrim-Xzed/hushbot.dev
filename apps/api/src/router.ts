@@ -3,7 +3,6 @@ import type {
   ComputerState,
   ComputerStatus,
   SystemStatus,
-  Bot as WireBot,
   BotSkill as WireBotSkill,
   Page as WirePage,
   PageSummary as WirePageSummary,
@@ -25,6 +24,7 @@ import type {
   ComputerControl,
   ComputerProvider,
   ComputerProviders,
+  LiveRuns,
   LocalComputerGrant,
   Page,
   Repos,
@@ -50,7 +50,7 @@ import {
   deleteSchedule,
   deleteSpace,
   ensureWorkspaceAssistant,
-  followBotEvents,
+  followAccountEvents,
   getChat,
   getEntitlement,
   getPage,
@@ -58,7 +58,6 @@ import {
   isComputerGone,
   isLocalGrantActive,
   isSessionValid,
-  isWorkspaceAssistant,
   joinTeam,
   LimitReachedError,
   leaveTeam,
@@ -103,6 +102,7 @@ import {
   toWireSubscription,
   updatePage,
   updateSchedule,
+  wireBot,
   wireMessage,
   wireRun,
 } from "@hush/core";
@@ -144,6 +144,8 @@ export interface RouterDeps {
   repos: Repos;
   now: () => Date;
   events: BotEvents;
+  /** The replies in flight, handed to `chat.get` and to new stream subscribers. */
+  liveRuns: LiveRuns;
   executor: RunExecutor;
   computers: ComputerProviders | null;
   /** The owner's own machine, additive to and independent of computerType. */
@@ -161,20 +163,6 @@ export interface RouterDeps {
   sessionRecheckMs: number;
   /** Required to create an account when set; null leaves sign-up open. */
   accessCode?: string | null;
-}
-
-function wireBot(bot: Bot): WireBot {
-  return {
-    id: bot.id,
-    name: bot.name,
-    description: bot.description,
-    character: bot.character,
-    computerType: bot.computerType,
-    ...(bot.parentBotId ? { parentBotId: bot.parentBotId } : {}),
-    ...(bot.task !== undefined ? { task: bot.task } : {}),
-    createdAt: bot.createdAt.toISOString(),
-    ...(isWorkspaceAssistant(bot) ? { isWorkspaceAssistant: true } : {}),
-  };
 }
 
 function wireTeam(team: Team): WireTeam {
@@ -291,6 +279,7 @@ export function createRouter({
   repos,
   now,
   events,
+  liveRuns,
   executor,
   computers,
   localComputers,
@@ -313,7 +302,7 @@ export function createRouter({
   const throttle = (limiter: RateLimiter, context: RequestContext): void => {
     if (!limiter.take(context.clientAddress)) throw new ORPCError("TOO_MANY_REQUESTS");
   };
-  const chat = { repos, events, now, locks };
+  const chat = { repos, events, now, locks, liveRuns };
   /** The owner's own machine for a bot, or null when the host is off or there is no active grant. */
   const localComputerForBot = async (botId: string): Promise<Computer | null> => {
     const grant = await repos.localGrants.findByBot(botId).catch(() => null);
@@ -497,17 +486,19 @@ export function createRouter({
       list: authed.bots.list.handler(async ({ context }) => ({
         bots: (await listBots(services, context.user.id)).map(wireBot),
       })),
-      workspaceAssistant: authed.bots.workspaceAssistant.handler(async ({ context }) => ({
-        bot: wireBot(
-          await serviceCall(() =>
-            ensureWorkspaceAssistant({ ...services, locks }, context.user.id),
-          ),
-        ),
-      })),
+      workspaceAssistant: authed.bots.workspaceAssistant.handler(async ({ context }) => {
+        const bot = await serviceCall(() =>
+          ensureWorkspaceAssistant({ ...services, locks }, context.user.id),
+        );
+        events.publishBot(bot);
+        return { bot: wireBot(bot) };
+      }),
       create: authed.bots.create.handler(async ({ context, input }) => {
         const bot = await serviceCall(() =>
           createBot({ ...services, locks }, { ...input, userId: context.user.id }),
         );
+        // Announced before its computer boots, so the boot's events find it known.
+        events.publishBot(bot);
         autoStart(bot);
         return { bot: wireBot(bot) };
       }),
@@ -515,6 +506,7 @@ export function createRouter({
         const bot = await serviceCall(() =>
           createBotSession({ ...services, locks }, { ...input, userId: context.user.id }),
         );
+        events.publishBot(bot);
         autoStart(bot);
         return { bot: wireBot(bot) };
       }),
@@ -537,6 +529,7 @@ export function createRouter({
           messages: snapshot.messages.map(wireMessage),
           cursor: snapshot.cursor,
           run: snapshot.run ? wireRun(snapshot.run) : null,
+          live: snapshot.live,
         };
       }),
       send: authed.chat.send.handler(async ({ context, input }) => {
@@ -552,6 +545,8 @@ export function createRouter({
         // whose run already finished (or is running) is a no-op, while one
         // whose driver died gets a new driver.
         executor.start(runId);
+        // A sub task's first message names it; every open client hears.
+        if (bot) events.publishBot(bot);
         return { runId, ...(bot ? { bot: wireBot(bot) } : {}) };
       }),
       stop: authed.chat.stop.handler(async ({ context, input }) => {
@@ -559,8 +554,9 @@ export function createRouter({
         await executor.stop(input.botId);
         return { ok: true as const };
       }),
-      subscribe: authed.chat.subscribe.handler(async function* ({ context, input, signal }) {
-        await serviceCall(() => requireBot(chat, context.user.id, input.botId));
+    },
+    events: {
+      subscribe: authed.events.subscribe.handler(async function* ({ context, input, signal }) {
         // The fetch adapter aborts this signal when the client disconnects; a
         // session that ends meanwhile (logout, expiry) ends the stream too.
         const watch = watchSession(
@@ -569,7 +565,14 @@ export function createRouter({
           sessionRecheckMs,
         );
         try {
-          yield* followBotEvents(events, input.botId, input.cursor, watch.signal);
+          yield* followAccountEvents(
+            events,
+            liveRuns,
+            repos,
+            context.user.id,
+            input.cursors,
+            watch.signal,
+          );
         } finally {
           watch.stop();
         }

@@ -1,6 +1,6 @@
 import type { Me, TeamSummary } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { disarmSignedOut } from "./lib/auth-events";
@@ -18,20 +18,12 @@ const bots = vi.hoisted(() => ({ list: vi.fn(), workspaceAssistant: vi.fn() }));
 const billing = vi.hoisted(() => ({ subscribe: vi.fn() }));
 vi.mock("./lib/rpc", () => ({ rpc: { auth, teams, bots, billing } }));
 vi.mock("./screens/Home", () => ({
-  Home: ({
-    me,
-    initialArea,
-    onSignOut,
-  }: {
-    me: Me;
-    initialArea?: string;
-    onSignOut: () => void;
-  }) => (
+  Home: (props: { me: Me; initialArea?: string; onSignOut: () => void }) => (
     <main aria-label="Test home">
-      <p>{me.userId}</p>
-      <p>{initialArea === "team" ? "Team area" : "Bots area"}</p>
+      <p>{props.me.userId}</p>
+      <p>{props.initialArea === "team" ? "Team area" : "Bots area"}</p>
       <input aria-label="Draft" />
-      <button type="button" onClick={onSignOut}>
+      <button type="button" onClick={() => props.onSignOut()}>
         Sign out
       </button>
     </main>
@@ -39,9 +31,9 @@ vi.mock("./screens/Home", () => ({
 }));
 
 vi.mock("./screens/QuickSetup", () => ({
-  QuickSetup: ({ me }: { me: Me }) => (
+  QuickSetup: (props: { me: Me }) => (
     <main aria-label="Test quick setup">
-      <p>{me.team?.name}</p>
+      <p>{props.me.team?.name}</p>
     </main>
   ),
 }));
@@ -71,6 +63,11 @@ const JOINED_TEAM: TeamSummary = {
   memberCount: 2,
 };
 
+/** Lets every pending promise settle, as React's async `act` did. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 function deferred<T>() {
   let resolve: (value: T) => void = () => {};
   const promise = new Promise<T>((done) => {
@@ -81,7 +78,7 @@ function deferred<T>() {
 
 function startWithInvite(token = TOKEN) {
   window.history.replaceState(null, "", `/#invite=${token}`);
-  render(<App />);
+  render(() => <App />);
 }
 
 function navigateToInvite(token = TOKEN) {
@@ -93,9 +90,8 @@ function navigateToInvite(token = TOKEN) {
 async function switchAccount(me: Me) {
   auth.me.mockResolvedValue(me);
   const otherTab = new BroadcastChannel("hush-auth");
-  await act(async () => {
-    otherTab.postMessage("changed");
-  });
+  otherTab.postMessage("changed");
+  await settle();
   otherTab.close();
 }
 
@@ -160,7 +156,7 @@ test("a guest invitation survives login without storing the token or joining aut
   startWithInvite();
   fireEvent.click(await screen.findByRole("button", { name: "I have a number" }));
   expect(window.location.hash).toBe("");
-  fireEvent.change(screen.getByLabelText("Account number"), { target: { value: ACCOUNT_NUMBER } });
+  fireEvent.input(screen.getByLabelText("Account number"), { target: { value: ACCOUNT_NUMBER } });
   fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
   const join = await screen.findByRole("button", { name: "Join team" });
   expect(auth.login).toHaveBeenCalledExactlyOnceWith({ accountNumber: ACCOUNT_NUMBER });
@@ -178,7 +174,7 @@ test("an account without a confirmed backup must unlock before accepting", async
   const number = await screen.findByLabelText("Account number");
   expect(screen.queryByRole("button", { name: "Join team" })).toBeNull();
   expect(teams.join).not.toHaveBeenCalled();
-  fireEvent.change(number, { target: { value: ACCOUNT_NUMBER } });
+  fireEvent.input(number, { target: { value: ACCOUNT_NUMBER } });
   fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
   expect(await screen.findByRole("button", { name: "Join team" })).toBeTruthy();
   expect(teams.join).not.toHaveBeenCalled();
@@ -241,11 +237,13 @@ test("a new invitation cannot be dismissed by an earlier preparation response", 
   const pending = deferred<{ team: Me["team"] }>();
   auth.me.mockResolvedValue({ ...ME, team: null });
   teams.create.mockReturnValueOnce(pending.promise);
-  render(<App />);
+  render(() => <App />);
   await screen.findByText("Preparing your workspace…");
-  await act(async () => navigateToInvite());
+  navigateToInvite();
+  await settle();
   await screen.findByRole("button", { name: "Join team" });
-  await act(async () => pending.resolve({ team: ME.team }));
+  pending.resolve({ team: ME.team });
+  await settle();
   expect(screen.getByRole("button", { name: "Join team" })).toBeTruthy();
   expect(bots.workspaceAssistant).not.toHaveBeenCalled();
   expect(teams.join).not.toHaveBeenCalled();
@@ -253,7 +251,7 @@ test("a new invitation cannot be dismissed by an earlier preparation response", 
 
 test("query parameters never become invitation credentials", async () => {
   window.history.replaceState(null, "", `/?invite=${TOKEN}`);
-  render(<App />);
+  render(() => <App />);
   expect(await screen.findByRole("main", { name: "Test home" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Join team" })).toBeNull();
   expect(teams.join).not.toHaveBeenCalled();
@@ -297,19 +295,17 @@ test("a pending join blocks duplicate requests and cannot be dismissed", async (
   expect(teams.join).toHaveBeenCalledOnce();
   expect(join.disabled).toBe(true);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Not now" }).disabled).toBe(true);
-  await act(async () => {
-    pending.resolve({ team: JOINED_TEAM });
-  });
+  pending.resolve({ team: JOINED_TEAM });
+  await settle();
   expect(await screen.findByRole("heading", { name: "You’re in." })).toBeTruthy();
 });
 
 test("a same-page invitation is captured after mount and keeps the existing draft on cancel", async () => {
-  render(<App />);
+  render(() => <App />);
   const draft = await screen.findByRole<HTMLInputElement>("textbox", { name: "Draft" });
-  fireEvent.change(draft, { target: { value: "Unsent private thought" } });
-  await act(async () => {
-    navigateToInvite();
-  });
+  fireEvent.input(draft, { target: { value: "Unsent private thought" } });
+  navigateToInvite();
+  await settle();
   expect(await screen.findByRole("button", { name: "Join team" })).toBeTruthy();
   expect(window.location.hash).toBe("");
   expect(teams.join).not.toHaveBeenCalled();
@@ -324,9 +320,8 @@ test("a new invitation in the same tab resets old success and submits the new to
   startWithInvite();
   fireEvent.click(await screen.findByRole("button", { name: "Join team" }));
   await screen.findByRole("heading", { name: "You’re in." });
-  await act(async () => {
-    navigateToInvite(NEXT_TOKEN);
-  });
+  navigateToInvite(NEXT_TOKEN);
+  await settle();
   expect(await screen.findByRole("button", { name: "Join team" })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "You’re in." })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Join team" }));
@@ -353,17 +348,16 @@ test("a join response from the previous account cannot mark the new account as j
   fireEvent.click(await screen.findByRole("button", { name: "Join team" }));
   await switchAccount(OTHER_ME);
   expect(await screen.findByRole("button", { name: "Join team" })).toBeTruthy();
-  await act(async () => {
-    pending.resolve({ team: JOINED_TEAM });
-  });
+  pending.resolve({ team: JOINED_TEAM });
+  await settle();
   expect(screen.queryByRole("heading", { name: "You’re in." })).toBeNull();
   expect(document.body.textContent).not.toContain(JOINED_TEAM.name);
 });
 
 test("a cross-account change discards the previous account's draft", async () => {
-  render(<App />);
+  render(() => <App />);
   const oldDraft = await screen.findByRole<HTMLInputElement>("textbox", { name: "Draft" });
-  fireEvent.change(oldDraft, { target: { value: "Only account A can see this" } });
+  fireEvent.input(oldDraft, { target: { value: "Only account A can see this" } });
   await switchAccount(OTHER_ME);
   await waitFor(() => expect(screen.getByText(OTHER_ME.userId)).toBeTruthy());
   const newDraft = screen.getByRole<HTMLInputElement>("textbox", { name: "Draft" });

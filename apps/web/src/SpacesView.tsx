@@ -10,12 +10,27 @@ import {
   SPACES_PER_WORKSPACE_MAX,
 } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import { useEffect, useId, useRef, useState } from "react";
+import type { JSX } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Index,
+  Match,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+  untrack,
+} from "solid-js";
 import { Markdown } from "./lib/markdown";
 import type { PageTemplate, PageTemplateId } from "./lib/page-templates";
 import { PAGE_TEMPLATES } from "./lib/page-templates";
 import { rpc } from "./lib/rpc";
+import { createModalDialog, createOutsidePointer, Keyed } from "./lib/solid";
 import {
   ancestorIds,
   byRecent,
@@ -69,6 +84,11 @@ const LIMIT_COPY: Record<SpacesLimit, string> = {
   depth: `Pages nest ${PAGE_DEPTH_MAX} deep.`,
   sessions: "This bot has reached its task limit.",
 };
+const FILTERS: readonly { value: Filter; label: string }[] = [
+  { value: "anyone", label: "Edited by anyone" },
+  { value: "owner", label: "Edited by you" },
+  { value: "bot", label: "Edited by bots" },
+];
 const LAYOUT_KEY = "hush-pages-layout";
 const TEMPLATES_KEY = "hush-page-templates-hidden";
 
@@ -118,6 +138,10 @@ function isCode(error: unknown, code: string): boolean {
   return error instanceof ORPCError && error.code === code;
 }
 
+function noticeCopy(notice: Notice): string {
+  return notice === "failed" ? "Something went wrong." : LIMIT_COPY[notice];
+}
+
 function toSummary({ body: _body, ...summary }: Page): PageSummary {
   return summary;
 }
@@ -141,6 +165,19 @@ function snapshotOf(draft: Draft): Snapshot {
     title: draft.title,
     body: draft.body,
   };
+}
+
+/** Two rows that would show the same thing: the one on screen is kept. */
+function sameRow(shown: Row, next: Row): boolean {
+  return (
+    shown.page.id === next.page.id &&
+    shown.page.title === next.page.title &&
+    shown.page.updatedAt === next.page.updatedAt &&
+    shown.space === next.space &&
+    shown.parent === next.parent &&
+    shown.editor === next.editor &&
+    shown.age === next.age
+  );
 }
 
 const RELATIVE_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
@@ -168,86 +205,55 @@ function relativeTime(value: string, now = Date.now()): string {
  * autosave against the page's revision, so an owner save never overwrites what the
  * bot wrote meanwhile; the conflict is shown instead. Unsaved text lives in memory only.
  */
-export function SpacesView({ changes, onCount }: SpacesViewProps) {
-  const templatesId = useId();
-  const subpagesId = useId();
-  const [spaces, setSpaces] = useState<Space[] | null>(null);
-  const [pages, setPages] = useState<PageSummary[] | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const [tab, setTab] = useState<string | null>(null);
-  const [filter, setFilter] = useState<Filter>("anyone");
-  const [layout, setLayout] = useState<Layout>(storedLayout);
-  const [templatesShown, setTemplatesShown] = useState(() => !storedTemplatesHidden());
-  const [templatesExpanded, setTemplatesExpanded] = useState(false);
-  const [query, setQuery] = useState("");
+export function SpacesView(props: SpacesViewProps) {
+  const templatesId = createUniqueId();
+  const subpagesId = createUniqueId();
+  const [spaces, setSpaces] = createSignal<Space[] | null>(null);
+  const [pages, setPages] = createSignal<PageSummary[] | null>(null);
+  const [loadFailed, setLoadFailed] = createSignal(false);
+  const [attempt, setAttempt] = createSignal(0);
+  const [tab, setTab] = createSignal<string | null>(null);
+  const [filter, setFilter] = createSignal<Filter>("anyone");
+  const [layout, setLayout] = createSignal<Layout>(storedLayout());
+  const [templatesShown, setTemplatesShown] = createSignal(!storedTemplatesHidden());
+  const [templatesExpanded, setTemplatesExpanded] = createSignal(false);
+  const [query, setQuery] = createSignal("");
   /** The last search answer; it stays up while the next one is on its way. */
-  const [found, setFound] = useState<PageSummary[] | "failed" | null>(null);
-  const [namingSpace, setNamingSpace] = useState(false);
-  const [renaming, setRenaming] = useState(false);
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const [opened, setOpenedState] = useState<Opened | null>(null);
-  const [draft, setDraftState] = useState<Draft | null>(null);
-  const [pageFailed, setPageFailed] = useState(false);
-  const [saveState, setSaveState] = useState<"idle" | "saved" | "failed">("idle");
-  const [conflict, setConflictState] = useState<Page | null>(null);
-  const [mode, setMode] = useState<"edit" | "preview">("edit");
-  const [paneFailed, setPaneFailed] = useState(false);
-  const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [found, setFound] = createSignal<PageSummary[] | "failed" | null>(null);
+  const [namingSpace, setNamingSpace] = createSignal(false);
+  const [renaming, setRenaming] = createSignal(false);
+  const [notice, setNotice] = createSignal<Notice | null>(null);
+  const [opened, setOpened] = createSignal<Opened | null>(null);
+  const [draft, setDraft] = createSignal<Draft | null>(null);
+  const [pageFailed, setPageFailed] = createSignal(false);
+  const [saveState, setSaveState] = createSignal<"idle" | "saved" | "failed">("idle");
+  const [conflict, setConflict] = createSignal<Page | null>(null);
+  const [mode, setMode] = createSignal<"edit" | "preview">("edit");
+  const [paneFailed, setPaneFailed] = createSignal(false);
+  const [confirm, setConfirm] = createSignal<Confirm | null>(null);
 
-  // Async work reads the latest state through these, never through a stale closure.
-  const draftRef = useRef<Draft | null>(null);
-  const conflictRef = useRef<Page | null>(null);
-  const openedRef = useRef<Opened | null>(null);
-  const spacesRef = useRef(spaces);
-  spacesRef.current = spaces;
-  const pagesRef = useRef(pages);
-  pagesRef.current = pages;
-  const tabRef = useRef(tab);
-  tabRef.current = tab;
-  const queryRef = useRef(query);
-  queryRef.current = query;
-  const report = useRef(onCount);
-  report.current = onCount;
+  const spaceList = () => spaces() ?? [];
+  const pageList = () => pages() ?? [];
   /** The server's last copy of every page this view has seen: saves send its revision. */
-  const known = useRef(new Map<string, Page>());
+  const known = new Map<string, Page>();
   /** Text of pages left while their save was refused; it comes back when the page reopens. */
-  const stash = useRef(new Map<string, { title: string; body: string; revision: number }>());
+  const stash = new Map<string, { title: string; body: string; revision: number }>();
   /** Saves run one at a time, so each one sends the revision the previous one returned. */
-  const chain = useRef<Promise<void>>(Promise.resolve());
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const searchToken = useRef(0);
-  const libraryToken = useRef(0);
-  const openToken = useRef(0);
-  const seenChanges = useRef(changes);
+  let chain: Promise<void> = Promise.resolve();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  let searchToken = 0;
+  let libraryToken = 0;
+  let openToken = 0;
   /** One page or space is made at a time, so a double click never makes two. */
-  const creating = useRef(false);
-  const focusNext = useRef<FocusTarget | null>(null);
-  const root = useRef<HTMLDivElement>(null);
-  const titleInput = useRef<HTMLInputElement>(null);
-  const bodyInput = useRef<HTMLTextAreaElement>(null);
-  const searchInput = useRef<HTMLInputElement>(null);
-  const backButton = useRef<HTMLButtonElement>(null);
-
-  function setDraft(next: Draft | null) {
-    draftRef.current = next;
-    setDraftState(next);
-  }
-
-  function setConflict(next: Page | null) {
-    conflictRef.current = next;
-    setConflictState(next);
-  }
-
-  function setOpened(next: Opened | null) {
-    openedRef.current = next;
-    setOpenedState(next);
-  }
+  let creating = false;
+  let focusNext: FocusTarget | null = null;
+  let root!: HTMLDivElement;
+  let searchInput: HTMLInputElement | undefined;
 
   function clearTimer() {
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = null;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
   }
 
   /** The server's copy of a page replaces the listed one, or joins the library when new. */
@@ -281,10 +287,10 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
   }
 
   async function persist(snapshot: Snapshot): Promise<void> {
-    const base = known.current.get(snapshot.pageId);
+    const base = known.get(snapshot.pageId);
     const patch = base ? changesOf(snapshot, base) : null;
     if (!base || !patch) return;
-    const isOpen = () => draftRef.current?.page.id === snapshot.pageId;
+    const isOpen = () => draft()?.page.id === snapshot.pageId;
     try {
       const { page } = await rpc.pages.update({
         spaceId: snapshot.spaceId,
@@ -292,9 +298,9 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
         revision: base.revision,
         ...patch,
       });
-      known.current.set(page.id, page);
+      known.set(page.id, page);
       listPage(toSummary(page));
-      const open = draftRef.current;
+      const open = draft();
       if (open && isOpen()) {
         const next = { ...open, page };
         setDraft(next);
@@ -311,7 +317,7 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
         }
       }
       if (!isOpen()) {
-        stash.current.set(snapshot.pageId, {
+        stash.set(snapshot.pageId, {
           title: snapshot.title,
           body: snapshot.body,
           revision: base.revision,
@@ -323,30 +329,29 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
   }
 
   function queueSave(snapshot: Snapshot): Promise<void> {
-    const next = chain.current.then(() => persist(snapshot));
-    chain.current = next;
+    const next = chain.then(() => persist(snapshot));
+    chain = next;
     return next;
   }
 
   /** Saves the open page now if it has unsaved text and no conflict is waiting. */
   function flush() {
     clearTimer();
-    const open = draftRef.current;
-    if (open && !conflictRef.current && changesOf(open, open.page))
-      void queueSave(snapshotOf(open));
+    const open = draft();
+    if (open && !conflict() && changesOf(open, open.page)) void queueSave(snapshotOf(open));
   }
 
   function scheduleSave() {
     clearTimer();
-    if (conflictRef.current) return;
-    timer.current = setTimeout(() => {
-      timer.current = null;
+    if (conflict()) return;
+    timer = setTimeout(() => {
+      timer = null;
       flush();
     }, AUTOSAVE_DELAY_MS);
   }
 
   function edit(text: { title?: string; body?: string }) {
-    const open = draftRef.current;
+    const open = draft();
     if (!open) return;
     setDraft({ ...open, ...text });
     setSaveState((state) => (state === "failed" ? "idle" : state));
@@ -357,16 +362,16 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
   /** Leaves the open page: its text saves, or waits in the stash while a conflict is open. */
   function leavePage() {
     clearTimer();
-    const open = draftRef.current;
-    const theirs = conflictRef.current;
+    const open = draft();
+    const theirs = conflict();
     if (open && theirs && changesOf(open, theirs)) {
-      stash.current.set(open.page.id, {
+      stash.set(open.page.id, {
         title: open.title,
         body: open.body,
         revision: open.page.revision,
       });
     } else flush();
-    openToken.current += 1;
+    openToken += 1;
     setDraft(null);
     setConflict(null);
     setSaveState("idle");
@@ -377,7 +382,7 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
   /** Forgets the open page without saving it: it was deleted. */
   function dropPage() {
     clearTimer();
-    openToken.current += 1;
+    openToken += 1;
     setDraft(null);
     setConflict(null);
     setSaveState("idle");
@@ -402,19 +407,19 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
     setNotice(null);
     setRenaming(false);
     setNamingSpace(false);
-    focusNext.current = { kind: options.focus ?? "back" };
-    const token = openToken.current;
+    focusSoon({ kind: options.focus ?? "back" });
+    const token = openToken;
     // Saves already queued land first, so the copy read below includes them.
-    await chain.current;
+    await chain;
     const page = options.created ?? (await fetchPage(spaceId, pageId));
-    if (token !== openToken.current) return;
+    if (token !== openToken) return;
     if (!page) {
       setPageFailed(true);
       return;
     }
-    known.current.set(page.id, page);
-    const mine = stash.current.get(page.id);
-    stash.current.delete(page.id);
+    known.set(page.id, page);
+    const mine = stash.get(page.id);
+    stash.delete(page.id);
     if (!mine) {
       setDraft({ page, title: page.title, body: page.body });
       return;
@@ -426,12 +431,12 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
 
   /** Back to the library on `nextTab` (All when null); focus returns to the page's row. */
   function closePage(nextTab: string | null) {
-    const open = openedRef.current;
+    const open = opened();
     leavePage();
     setOpened(null);
     setTab(nextTab);
     setNotice(null);
-    focusNext.current = open ? { kind: "row", pageId: open.pageId } : null;
+    focusSoon(open ? { kind: "row", pageId: open.pageId } : null);
   }
 
   function chooseTab(spaceId: string | null) {
@@ -448,14 +453,14 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
   function hideTemplates() {
     setTemplatesShown(false);
     storeTemplatesHidden();
-    focusNext.current = { kind: "folder" };
+    focusSoon({ kind: "folder" });
   }
 
   function showTemplates() {
     search("");
     setTemplatesShown(true);
     setTemplatesExpanded(true);
-    focusNext.current = { kind: "templates" };
+    focusSoon({ kind: "templates" });
   }
 
   async function showCreated(page: Page, nextMode: "edit" | "preview") {
@@ -470,8 +475,8 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
 
   /** The space a new page goes in: the open tab's, else the first, else a new `Notes`. */
   async function spaceForNewPage(): Promise<Space> {
-    const list = spacesRef.current ?? [];
-    const chosen = list.find((space) => space.id === tabRef.current) ?? list[0];
+    const list = spaceList();
+    const chosen = list.find((space) => space.id === tab()) ?? list[0];
     if (chosen) return chosen;
     const { space } = await rpc.spaces.create({ name: DEFAULT_SPACE_NAME });
     setSpaces((current) => [...(current ?? []), space]);
@@ -480,8 +485,8 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
 
   /** A blank page (its title ready to type over), or one from a template, opened at once. */
   async function newPage(template: PageTemplate | null) {
-    if (creating.current) return;
-    creating.current = true;
+    if (creating) return;
+    creating = true;
     setNotice(null);
     try {
       const space = await spaceForNewPage();
@@ -500,24 +505,24 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
     } catch (error) {
       setNotice(limitOf(error) ?? "failed");
     } finally {
-      creating.current = false;
+      creating = false;
     }
   }
 
   async function addSubpage() {
-    const parent = draftRef.current?.page;
-    if (!parent || creating.current) return;
+    const parent = draft()?.page;
+    if (!parent || creating) return;
     setNotice(null);
-    const space = spacesRef.current?.find((entry) => entry.id === parent.spaceId);
+    const space = spaces()?.find((entry) => entry.id === parent.spaceId);
     if (space && space.pageCount >= PAGES_PER_SPACE_MAX) {
       setNotice("pages");
       return;
     }
-    if (pageDepth(pagesRef.current ?? [], parent.id) >= PAGE_DEPTH_MAX) {
+    if (pageDepth(pageList(), parent.id) >= PAGE_DEPTH_MAX) {
       setNotice("depth");
       return;
     }
-    creating.current = true;
+    creating = true;
     try {
       const { page } = await rpc.pages.create({
         spaceId: parent.spaceId,
@@ -528,13 +533,13 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
     } catch (error) {
       setNotice(limitOf(error) ?? "failed");
     } finally {
-      creating.current = false;
+      creating = false;
     }
   }
 
   function startSpace() {
     setNotice(null);
-    if ((spacesRef.current?.length ?? 0) >= SPACES_PER_WORKSPACE_MAX) setNotice("spaces");
+    if (spaceList().length >= SPACES_PER_WORKSPACE_MAX) setNotice("spaces");
     else setNamingSpace(true);
   }
 
@@ -551,13 +556,13 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
       }
     }
     // Focus lands on the new space's tab, or back on the tab that was open.
-    focusNext.current = { kind: "folder" };
+    focusSoon({ kind: "folder" });
   }
 
   /** Renames in place at once; a refused name goes back. */
   async function renameSpace(spaceId: string, name: string) {
     setRenaming(false);
-    const before = spacesRef.current?.find((space) => space.id === spaceId);
+    const before = spaces()?.find((space) => space.id === spaceId);
     const trimmed = name.trim();
     if (!before || trimmed === "" || trimmed === before.name) return;
     const named = (value: string) =>
@@ -577,7 +582,7 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
 
   async function deletePage(target: { spaceId: string; pageId: string }) {
     clearTimer();
-    const list = pagesRef.current ?? [];
+    const list = pageList();
     const removed = new Set([target.pageId, ...descendantIds(list, target.pageId)]);
     const parentId = list.find((page) => page.id === target.pageId)?.parentId ?? null;
     try {
@@ -588,12 +593,12 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
       return;
     }
     for (const id of removed) {
-      known.current.delete(id);
-      stash.current.delete(id);
+      known.delete(id);
+      stash.delete(id);
     }
     unlistPages((page) => removed.has(page.id));
     countPages(target.spaceId, -removed.size);
-    const open = openedRef.current;
+    const open = opened();
     if (!open || !removed.has(open.pageId)) return;
     dropPage();
     if (parentId !== null && !removed.has(parentId) && list.some((page) => page.id === parentId)) {
@@ -601,7 +606,7 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
       return;
     }
     setOpened(null);
-    focusNext.current = { kind: "folder" };
+    focusSoon({ kind: "folder" });
   }
 
   async function deleteSpace(spaceId: string) {
@@ -611,15 +616,15 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
       setNotice("failed");
       return;
     }
-    for (const page of pagesRef.current ?? []) {
+    for (const page of pageList()) {
       if (page.spaceId !== spaceId) continue;
-      known.current.delete(page.id);
-      stash.current.delete(page.id);
+      known.delete(page.id);
+      stash.delete(page.id);
     }
     setSpaces((list) => list?.filter((space) => space.id !== spaceId) ?? null);
     unlistPages((page) => page.spaceId === spaceId);
-    if (tabRef.current === spaceId) setTab(null);
-    focusNext.current = { kind: "folder" };
+    if (tab() === spaceId) setTab(null);
+    focusSoon({ kind: "folder" });
   }
 
   function deleteTarget(target: Confirm) {
@@ -631,10 +636,10 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
   }
 
   function loadTheirs() {
-    const open = draftRef.current;
-    const theirs = conflictRef.current;
+    const open = draft();
+    const theirs = conflict();
     if (!open || !theirs) return;
-    known.current.set(theirs.id, theirs);
+    known.set(theirs.id, theirs);
     listPage(toSummary(theirs));
     setConflict(null);
     setDraft({ page: theirs, title: theirs.title, body: theirs.body });
@@ -642,11 +647,11 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
   }
 
   function keepMine() {
-    const open = draftRef.current;
-    const theirs = conflictRef.current;
+    const open = draft();
+    const theirs = conflict();
     if (!open || !theirs) return;
     // Mine goes on top of theirs: the save sends their revision.
-    known.current.set(theirs.id, theirs);
+    known.set(theirs.id, theirs);
     listPage(toSummary(theirs));
     setConflict(null);
     setDraft({ ...open, page: theirs });
@@ -655,38 +660,38 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
 
   function search(value: string) {
     setQuery(value);
-    if (searchTimer.current !== null) clearTimeout(searchTimer.current);
-    searchTimer.current = null;
+    if (searchTimer !== null) clearTimeout(searchTimer);
+    searchTimer = null;
     const text = value.trim();
     if (text === "") {
-      searchToken.current += 1;
+      searchToken += 1;
       setFound(null);
       return;
     }
-    searchTimer.current = setTimeout(() => {
-      searchTimer.current = null;
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
       void runSearch(text);
     }, SEARCH_DELAY_MS);
   }
 
   async function runSearch(text: string) {
-    const token = ++searchToken.current;
+    const token = ++searchToken;
     try {
       const { pages: matches } = await rpc.pages.search({ query: text });
-      if (token === searchToken.current) setFound(byRecent(matches));
+      if (token === searchToken) setFound(byRecent(matches));
     } catch {
-      if (token === searchToken.current) setFound("failed");
+      if (token === searchToken) setFound("failed");
     }
   }
 
   /** Reads the spaces and every page; a part that fails keeps the copy it had. */
   async function readLibrary(): Promise<Space[] | null> {
-    const token = ++libraryToken.current;
+    const token = ++libraryToken;
     const [spacesRead, pagesRead] = await Promise.allSettled([
       (async () => (await rpc.spaces.list({})).spaces)(),
       (async () => (await rpc.pages.all({})).pages)(),
     ]);
-    if (token !== libraryToken.current) return null;
+    if (token !== libraryToken) return null;
     if (spacesRead.status === "fulfilled") setSpaces(spacesRead.value);
     if (pagesRead.status === "fulfilled") setPages(byRecent(pagesRead.value));
     setLoadFailed(spacesRead.status === "rejected" || pagesRead.status === "rejected");
@@ -697,82 +702,56 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
   async function refresh() {
     const list = await readLibrary();
     if (list === null) return;
-    const open = openedRef.current;
+    const open = opened();
     if (open && !list.some((space) => space.id === open.spaceId)) {
       dropPage();
       setOpened(null);
-      focusNext.current = { kind: "folder" };
+      focusSoon({ kind: "folder" });
     }
-    const text = queryRef.current.trim();
+    const text = query().trim();
     if (text !== "") void runSearch(text);
     await reloadOpenPage();
   }
 
   async function reloadOpenPage() {
-    const open = draftRef.current;
+    const open = draft();
     if (!open) return;
-    const token = openToken.current;
-    await chain.current;
+    const token = openToken;
+    await chain;
     let page: Page;
     try {
       page = (await rpc.pages.get({ spaceId: open.page.spaceId, pageId: open.page.id })).page;
     } catch (error) {
-      if (isCode(error, "NOT_FOUND") && token === openToken.current) {
+      if (isCode(error, "NOT_FOUND") && token === openToken) {
         dropPage();
         setOpened(null);
-        focusNext.current = { kind: "folder" };
+        focusSoon({ kind: "folder" });
       }
       return;
     }
-    const current = draftRef.current;
-    if (token !== openToken.current || !current || page.revision <= current.page.revision) return;
+    const current = draft();
+    if (token !== openToken || !current || page.revision <= current.page.revision) return;
     listPage(toSummary(page));
-    if (conflictRef.current || changesOf(current, current.page)) {
+    if (conflict() || changesOf(current, current.page)) {
       // The owner has unsaved text: never replace it, show the conflict instead.
       clearTimer();
       setConflict(page);
       return;
     }
-    known.current.set(page.id, page);
+    known.set(page.id, page);
     setDraft({ page, title: page.title, body: page.body });
     setSaveState("idle");
   }
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: read once for the workspace and per Try again
-  useEffect(() => {
-    void readLibrary();
-  }, [attempt]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refetch only when a workspace change is reported
-  useEffect(() => {
-    if (seenChanges.current === changes) return;
-    seenChanges.current = changes;
-    void refresh();
-  }, [changes]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: save what is unsaved on unmount only
-  useEffect(
-    () => () => {
-      flush();
-      if (searchTimer.current !== null) clearTimeout(searchTimer.current);
-    },
-    [],
-  );
-
-  const count = spaces?.length ?? null;
-  useEffect(() => {
-    if (count !== null) report.current?.(count);
-  }, [count]);
-
   // Focus follows a page opening or closing when it was lost on the way, so whatever
   // the owner moved focus to meanwhile keeps it. A page the owner just made always
   // takes it, at its title.
-  useEffect(() => {
-    const target = focusNext.current;
-    if (!target) return;
-    const element = focusElement(root.current, target, titleInput.current, backButton.current);
+  function applyFocus() {
+    const target = focusNext;
+    if (!target || !root) return;
+    const element = focusElement(root, target);
     if (!element) return;
-    focusNext.current = null;
+    focusNext = null;
     const active = document.activeElement;
     if (
       target.kind !== "title" &&
@@ -783,119 +762,179 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
       return;
     element.focus();
     if (target.kind === "title" && element instanceof HTMLInputElement) element.select();
+  }
+
+  /** Focus goes to `target` now if it is on screen, else as soon as it appears. */
+  function focusSoon(target: FocusTarget | null) {
+    focusNext = target;
+    applyFocus();
+  }
+
+  // Read once for the workspace and per Try again.
+  createEffect(on(attempt, () => void readLibrary()));
+
+  // Refetch only when a workspace change is reported.
+  createEffect(
+    on(
+      () => props.changes,
+      () => void refresh(),
+      { defer: true },
+    ),
+  );
+
+  // Save what is unsaved on unmount only.
+  onCleanup(() => {
+    flush();
+    if (searchTimer !== null) clearTimeout(searchTimer);
   });
 
-  const noticeLine = notice ? (
-    <p
-      className="spaces-notice"
-      data-tone={notice === "failed" ? "failed" : undefined}
-      role={notice === "failed" ? "alert" : "status"}
-    >
-      {notice === "failed" ? "Something went wrong." : LIMIT_COPY[notice]}
-    </p>
-  ) : null;
+  const count = createMemo(() => spaces()?.length ?? null);
+  createEffect(
+    on(count, (value) => {
+      if (value !== null) props.onCount?.(value);
+    }),
+  );
 
-  function renderRows(rows: readonly Row[]) {
-    const open = (page: PageSummary) => void openPage(page.spaceId, page.id);
-    if (layout === "grid") {
-      return (
-        <ul className="spaces-grid">
-          {rows.map((row) => (
-            <li key={row.page.id}>
-              <PageCard row={row} onOpen={() => open(row.page)} />
-            </li>
-          ))}
-        </ul>
-      );
-    }
+  // A target that was not yet on screen (a page's title while it loads, the folder
+  // selector while a name is typed) is tried again once what is shown changes.
+  createEffect(
+    on([opened, draft, namingSpace, renaming, templatesShown, tab, spaces, pages], applyFocus, {
+      defer: true,
+    }),
+  );
+
+  function NoticeLine() {
     return (
-      <table className="spaces-table">
-        <thead>
-          <tr>
-            <th scope="col">Name</th>
-            <th scope="col" className="spaces-col-space">
-              Space
-            </th>
-            <th scope="col" className="spaces-col-editor">
-              Edited by
-            </th>
-            <th scope="col" className="spaces-col-age">
-              Last activity
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.page.id}>
-              <td>
-                <span className="spaces-name">
-                  <button
-                    type="button"
-                    className="spaces-open"
-                    data-page={row.page.id}
-                    onClick={() => open(row.page)}
-                  >
-                    <PageIcon />
-                    <span className="spaces-open-title">{row.page.title}</span>
-                  </button>
-                  {row.parent === null ? null : <span className="spaces-parent">{row.parent}</span>}
-                </span>
-              </td>
-              <td className="spaces-col-space">{row.space}</td>
-              <td className="spaces-col-editor">{row.editor}</td>
-              <td className="spaces-col-age">
-                <time dateTime={row.page.updatedAt}>{row.age}</time>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <Show when={notice()}>
+        {(current) => (
+          <p
+            class="spaces-notice"
+            data-tone={current() === "failed" ? "failed" : undefined}
+            role={current() === "failed" ? "alert" : "status"}
+          >
+            {noticeCopy(current())}
+          </p>
+        )}
+      </Show>
     );
   }
 
-  function renderLibrary(spaceList: Space[], pageList: PageSummary[]) {
-    const activeSpace = spaceList.find((space) => space.id === tab) ?? null;
-    const searching = query.trim() !== "";
-    const names = new Map(spaceList.map((space) => [space.id, space.name]));
-    const titles = new Map(pageList.map((page) => [page.id, page.title]));
-    const source = searching ? (Array.isArray(found) ? found : null) : pageList;
-    const now = Date.now();
-    const rows = source
-      ?.filter(
-        (page) =>
-          (activeSpace === null || page.spaceId === activeSpace.id) &&
-          (filter === "anyone" || page.updatedBy === filter),
-      )
-      .map(
-        (page): Row => ({
-          page,
-          space: names.get(page.spaceId) ?? "",
-          parent: page.parentId === null ? null : (titles.get(page.parentId) ?? null),
-          editor: page.updatedBy === "bot" ? "Bot" : "You",
-          age: pageAge(page.updatedAt, now),
-        }),
-      );
-    const filters: { value: Filter; label: string }[] = [
-      { value: "anyone", label: "Edited by anyone" },
-      { value: "owner", label: "Edited by you" },
-      { value: "bot", label: "Edited by bots" },
-    ];
+  function Rows(props: { rows: readonly Row[] }) {
+    const open = (page: PageSummary) => void openPage(page.spaceId, page.id);
+    return (
+      <Show
+        when={layout() === "grid"}
+        fallback={
+          <table class="spaces-table">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col" class="spaces-col-space">
+                  Space
+                </th>
+                <th scope="col" class="spaces-col-editor">
+                  Edited by
+                </th>
+                <th scope="col" class="spaces-col-age">
+                  Last activity
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={props.rows}>
+                {(row) => (
+                  <tr>
+                    <td>
+                      <span class="spaces-name">
+                        <button
+                          type="button"
+                          class="spaces-open"
+                          data-page={row.page.id}
+                          onClick={() => open(row.page)}
+                        >
+                          <PageIcon />
+                          <span class="spaces-open-title">{row.page.title}</span>
+                        </button>
+                        <Show when={row.parent !== null}>
+                          <span class="spaces-parent">{row.parent}</span>
+                        </Show>
+                      </span>
+                    </td>
+                    <td class="spaces-col-space">{row.space}</td>
+                    <td class="spaces-col-editor">{row.editor}</td>
+                    <td class="spaces-col-age">
+                      <time datetime={row.page.updatedAt}>{row.age}</time>
+                    </td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        }
+      >
+        <ul class="spaces-grid">
+          <For each={props.rows}>
+            {(row) => (
+              <li>
+                <PageCard row={row} onOpen={() => open(row.page)} />
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+    );
+  }
+
+  function Library() {
+    const activeSpace = createMemo(() => spaceList().find((space) => space.id === tab()) ?? null);
+    const searching = createMemo(() => query().trim() !== "");
+    /** The rows to show; a row whose content is unchanged keeps its element. */
+    const rows = createMemo<Row[] | undefined>((previous) => {
+      const active = activeSpace();
+      const who = filter();
+      const names = new Map(spaceList().map((space) => [space.id, space.name]));
+      const titles = new Map(pageList().map((page) => [page.id, page.title]));
+      const matches = found();
+      const source = searching() ? (Array.isArray(matches) ? matches : null) : pageList();
+      if (!source) return undefined;
+      const now = Date.now();
+      const shown = new Map(previous?.map((row) => [row.page.id, row]));
+      return source
+        .filter(
+          (page) =>
+            (active === null || page.spaceId === active.id) &&
+            (who === "anyone" || page.updatedBy === who),
+        )
+        .map((page): Row => {
+          const row: Row = {
+            page,
+            space: names.get(page.spaceId) ?? "",
+            parent: page.parentId === null ? null : (titles.get(page.parentId) ?? null),
+            editor: page.updatedBy === "bot" ? "Bot" : "You",
+            age: pageAge(page.updatedAt, now),
+          };
+          const before = shown.get(page.id);
+          return before && sameRow(before, row) ? before : row;
+        });
+    });
 
     return (
-      <div className="spaces-library">
-        <div className="spaces-content-heading">
-          <div className="spaces-heading">
+      <div class="spaces-library">
+        <div class="spaces-content-heading">
+          <div class="spaces-heading">
             <h1>Spaces</h1>
-            {rows ? (
-              <span className="spaces-total">
-                {rows.length} {rows.length === 1 ? "page" : "pages"}
-              </span>
-            ) : null}
+            <Show when={rows()}>
+              {(list) => (
+                <span class="spaces-total">
+                  {list().length} {list().length === 1 ? "page" : "pages"}
+                </span>
+              )}
+            </Show>
           </div>
           <Menu
             label="New"
             text="New"
-            className="spaces-new"
+            class="spaces-new"
             icon={<ChevronGlyph />}
             entries={[
               { label: "New page", onSelect: () => void newPage(null) },
@@ -904,118 +943,135 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
             ]}
           />
         </div>
-        <div className="spaces-toolbar">
-          <div className="spaces-folder">
-            {renaming && activeSpace ? (
-              <InlineInput
-                key={activeSpace.id}
-                className="spaces-heading-input"
-                label="Space name"
-                defaultValue={activeSpace.name}
-                maxLength={SPACE_NAME_MAX_LENGTH}
-                onCommit={(name) => void renameSpace(activeSpace.id, name)}
-                onCancel={() => setRenaming(false)}
-              />
-            ) : (
-              <label className="spaces-folder-control">
-                <FolderGlyph />
-                <select
-                  className="spaces-folder-select"
-                  aria-label="Space"
-                  value={activeSpace?.id ?? ""}
-                  onChange={(event) => chooseTab(event.target.value || null)}
-                >
-                  <option value="">All spaces ({pageList.length})</option>
-                  {spaceList.map((space) => (
-                    <option key={space.id} value={space.id}>
-                      {space.name} ({space.pageCount})
+        <div class="spaces-toolbar">
+          <div class="spaces-folder">
+            <Show
+              when={renaming() && activeSpace()}
+              fallback={
+                <label class="spaces-folder-control">
+                  <FolderGlyph />
+                  <select
+                    class="spaces-folder-select"
+                    aria-label="Space"
+                    value={activeSpace()?.id ?? ""}
+                    onChange={(event) => chooseTab(event.currentTarget.value || null)}
+                  >
+                    {/* Each option carries its own selectedness: the list is positional, so a
+                        refresh that reorders or drops spaces moves the chosen id without the
+                        select's value binding re-running. The property leaves no attribute. */}
+                    <option value="" selected={activeSpace() === null}>
+                      All spaces ({pageList().length})
                     </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {activeSpace && !renaming ? (
-              <Menu
-                label="Space options"
-                className="spaces-icon-btn"
-                icon={<MoreGlyph />}
-                align="start"
-                entries={[
-                  {
-                    label: "Rename space",
-                    onSelect: () => {
-                      setNotice(null);
-                      setRenaming(true);
+                    <Index each={spaceList()}>
+                      {(space) => (
+                        <option value={space().id} selected={space().id === activeSpace()?.id}>
+                          {space().name} ({space().pageCount})
+                        </option>
+                      )}
+                    </Index>
+                  </select>
+                </label>
+              }
+            >
+              {(space) => (
+                <Keyed by={() => space().id}>
+                  {() => (
+                    <InlineInput
+                      class="spaces-heading-input"
+                      label="Space name"
+                      defaultValue={space().name}
+                      maxLength={SPACE_NAME_MAX_LENGTH}
+                      onCommit={(name) => void renameSpace(space().id, name)}
+                      onCancel={() => setRenaming(false)}
+                    />
+                  )}
+                </Keyed>
+              )}
+            </Show>
+            <Show when={!renaming() && activeSpace()}>
+              {(space) => (
+                <Menu
+                  label="Space options"
+                  class="spaces-icon-btn"
+                  icon={<MoreGlyph />}
+                  align="start"
+                  entries={[
+                    {
+                      label: "Rename space",
+                      onSelect: () => {
+                        setNotice(null);
+                        setRenaming(true);
+                      },
                     },
-                  },
-                  {
-                    label: "Delete space",
-                    danger: true,
-                    onSelect: () => setConfirm({ kind: "space", spaceId: activeSpace.id }),
-                  },
-                ]}
-              />
-            ) : null}
-            {namingSpace ? (
+                    {
+                      label: "Delete space",
+                      danger: true,
+                      onSelect: () => setConfirm({ kind: "space", spaceId: space().id }),
+                    },
+                  ]}
+                />
+              )}
+            </Show>
+            <Show when={namingSpace()}>
               <InlineInput
-                className="spaces-heading-input"
+                class="spaces-heading-input"
                 label="Space name"
                 defaultValue={DEFAULT_SPACE_NAME}
                 maxLength={SPACE_NAME_MAX_LENGTH}
                 onCommit={(name) => void createSpace(name)}
                 onCancel={() => {
                   setNamingSpace(false);
-                  focusNext.current = { kind: "folder" };
+                  focusSoon({ kind: "folder" });
                 }}
               />
-            ) : null}
+            </Show>
           </div>
-          <div className="spaces-head-actions">
-            <label className="spaces-search" data-filled={query === "" ? undefined : true}>
+          <div class="spaces-head-actions">
+            <label class="spaces-search" data-filled={query() === "" ? undefined : true}>
               <SearchGlyph />
               <input
                 ref={searchInput}
                 type="search"
                 aria-label="Search pages"
                 placeholder="Search pages…"
-                value={query}
-                maxLength={PAGE_SEARCH_QUERY_MAX_LENGTH}
-                onChange={(event) => search(event.target.value)}
+                value={query()}
+                maxlength={PAGE_SEARCH_QUERY_MAX_LENGTH}
+                onInput={(event) => search(event.currentTarget.value)}
                 onKeyDown={(event) => {
-                  if (event.key !== "Escape" || query === "") return;
+                  if (event.key !== "Escape" || query() === "") return;
                   event.preventDefault();
                   search("");
                 }}
               />
             </label>
-            <div className="spaces-tools">
+            <div class="spaces-tools">
               <Menu
                 label="Filter"
-                className="spaces-tool"
+                class="spaces-tool"
                 icon={<FilterGlyph />}
-                marked={filter !== "anyone"}
-                entries={filters.map((option) => ({
+                marked={filter() !== "anyone"}
+                entries={FILTERS.map((option) => ({
                   id: option.value,
                   label: option.label,
-                  checked: filter === option.value,
+                  checked: filter() === option.value,
                   onSelect: () => setFilter(option.value),
                 }))}
               />
-              <span className="spaces-tools-rule" aria-hidden="true" />
+              <span class="spaces-tools-rule" aria-hidden="true" />
               <button
                 type="button"
-                className="spaces-tool"
+                class="spaces-tool"
                 aria-label="Grid view"
-                aria-pressed={layout === "grid"}
+                aria-pressed={layout() === "grid"}
                 onClick={() => chooseLayout("grid")}
               >
                 <GridGlyph />
               </button>
               <button
                 type="button"
-                className="spaces-tool"
+                class="spaces-tool"
                 aria-label="List view"
-                aria-pressed={layout === "list"}
+                aria-pressed={layout() === "list"}
                 onClick={() => chooseLayout("list")}
               >
                 <ListGlyph />
@@ -1023,59 +1079,65 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
             </div>
           </div>
         </div>
-        <div className="spaces-scroll">
-          {noticeLine}
-          {searching && found === "failed" ? (
-            <p className="spaces-notice" data-tone="failed" role="alert">
-              Couldn’t search pages.
-              <button
-                type="button"
-                className={textButton}
-                onClick={() => void runSearch(query.trim())}
-              >
-                Try again
-              </button>
-            </p>
-          ) : rows === undefined ? (
-            <LoadingState copy="Searching pages…" />
-          ) : rows.length === 0 ? (
-            <div className="spaces-empty">
-              <PageIcon />
-              <p>{searching || filter !== "anyone" ? "No pages match." : "No pages yet."}</p>
-              {!searching && filter === "anyone" ? (
+        <div class="spaces-scroll">
+          <NoticeLine />
+          <Switch>
+            <Match when={searching() && found() === "failed"}>
+              <p class="spaces-notice" data-tone="failed" role="alert">
+                Couldn’t search pages.
                 <button
                   type="button"
-                  className="spaces-empty-action"
-                  onClick={() => void newPage(null)}
+                  class={textButton}
+                  onClick={() => void runSearch(query().trim())}
                 >
-                  <PlusGlyph />
-                  Create a page
+                  Try again
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  className={buttonQuiet}
-                  onClick={() => {
-                    if (searching) search("");
-                    else setFilter("anyone");
-                    searchInput.current?.focus();
-                  }}
+              </p>
+            </Match>
+            <Match when={rows() === undefined}>
+              <LoadingState copy="Searching pages…" />
+            </Match>
+            <Match when={rows()?.length === 0}>
+              <div class="spaces-empty">
+                <PageIcon />
+                <p>{searching() || filter() !== "anyone" ? "No pages match." : "No pages yet."}</p>
+                <Show
+                  when={!searching() && filter() === "anyone"}
+                  fallback={
+                    <button
+                      type="button"
+                      class={buttonQuiet}
+                      onClick={() => {
+                        if (searching()) search("");
+                        else setFilter("anyone");
+                        searchInput?.focus();
+                      }}
+                    >
+                      {searching() ? "Clear search" : "Clear filter"}
+                    </button>
+                  }
                 >
-                  {searching ? "Clear search" : "Clear filter"}
-                </button>
-              )}
-            </div>
-          ) : (
-            renderRows(rows)
-          )}
-          {templatesShown && !searching ? (
-            <section className="spaces-templates" aria-labelledby={templatesId}>
-              <div className="spaces-section-head">
+                  <button
+                    type="button"
+                    class="spaces-empty-action"
+                    onClick={() => void newPage(null)}
+                  >
+                    <PlusGlyph />
+                    Create a page
+                  </button>
+                </Show>
+              </div>
+            </Match>
+            <Match when={rows()}>{(list) => <Rows rows={list()} />}</Match>
+          </Switch>
+          <Show when={templatesShown() && !searching()}>
+            <section class="spaces-templates" aria-labelledby={templatesId}>
+              <div class="spaces-section-head">
                 <h3 id={templatesId}>
                   <button
                     type="button"
-                    className="spaces-template-toggle"
-                    aria-expanded={templatesExpanded}
+                    class="spaces-template-toggle"
+                    aria-expanded={templatesExpanded()}
                     aria-controls={`${templatesId}-list`}
                     onClick={() => setTemplatesExpanded((value) => !value)}
                   >
@@ -1086,7 +1148,7 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
                 </h3>
                 <button
                   type="button"
-                  className="spaces-icon-btn spaces-hide"
+                  class="spaces-icon-btn spaces-hide"
                   aria-label="Hide templates"
                   onClick={hideTemplates}
                 >
@@ -1094,126 +1156,141 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
                 </button>
               </div>
               <ul
-                className="spaces-template-row"
+                class="spaces-template-row"
                 id={`${templatesId}-list`}
-                hidden={!templatesExpanded}
+                hidden={!templatesExpanded()}
               >
-                {PAGE_TEMPLATES.map((template) => (
-                  <li key={template.id}>
-                    <button
-                      type="button"
-                      className="spaces-template"
-                      onClick={() => void newPage(template)}
-                    >
-                      <TemplateGlyph id={template.id} />
-                      <span>{template.name}</span>
-                    </button>
-                  </li>
-                ))}
+                <For each={PAGE_TEMPLATES}>
+                  {(template) => (
+                    <li>
+                      <button
+                        type="button"
+                        class="spaces-template"
+                        onClick={() => void newPage(template)}
+                      >
+                        <TemplateGlyph id={template.id} />
+                        <span>{template.name}</span>
+                      </button>
+                    </li>
+                  )}
+                </For>
               </ul>
             </section>
-          ) : null}
+          </Show>
         </div>
       </div>
     );
   }
 
-  function renderDoc(current: Draft, children: readonly PageSummary[]) {
-    const failed = saveState === "failed" || paneFailed;
-    const status = failed
-      ? "Something went wrong."
-      : changesOf(current, current.page)
-        ? "Saving…"
-        : saveState === "saved"
-          ? "Saved"
-          : `Edited by ${current.page.updatedBy === "bot" ? "a bot" : "you"} · ${relativeTime(current.page.updatedAt)}`;
-    const now = Date.now();
+  function Doc(props: { current: Draft; subpages: readonly PageSummary[] }) {
+    let bodyInput: HTMLTextAreaElement | undefined;
+    const failed = () => saveState() === "failed" || paneFailed();
+    const status = () => {
+      const current = props.current;
+      return failed()
+        ? "Something went wrong."
+        : changesOf(current, current.page)
+          ? "Saving…"
+          : saveState() === "saved"
+            ? "Saved"
+            : `Edited by ${current.page.updatedBy === "bot" ? "a bot" : "you"} · ${relativeTime(current.page.updatedAt)}`;
+    };
     return (
-      <div className="spaces-doc">
+      <div class="spaces-doc">
         <input
-          ref={titleInput}
-          className="spaces-title"
+          class="spaces-title"
           aria-label="Page title"
-          value={current.title}
-          maxLength={PAGE_TITLE_MAX_LENGTH}
-          onChange={(event) => edit({ title: event.target.value })}
+          value={props.current.title}
+          maxlength={PAGE_TITLE_MAX_LENGTH}
+          onInput={(event) => edit({ title: event.currentTarget.value })}
           onKeyDown={(event) => {
-            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+            if (event.key !== "Enter" || event.isComposing) return;
             event.preventDefault();
-            if (bodyInput.current) bodyInput.current.focus();
+            if (bodyInput?.isConnected) bodyInput.focus();
             else event.currentTarget.blur();
           }}
           onBlur={() => {
-            const open = draftRef.current;
+            const open = draft();
             if (open && open.title.trim() === "") setDraft({ ...open, title: open.page.title });
             flush();
           }}
         />
-        {conflict ? (
-          <div className="spaces-conflict" role="alert">
-            <span>
-              {conflict.updatedBy === "bot"
-                ? "A bot changed this page."
-                : "This page changed elsewhere."}
-            </span>
-            <span className="spaces-conflict-actions">
-              <button type="button" className={buttonQuiet} onClick={loadTheirs}>
-                Load theirs
-              </button>
-              <button type="button" className={buttonQuiet} onClick={keepMine}>
-                Keep mine
-              </button>
-            </span>
-          </div>
-        ) : (
-          <p className="spaces-status" data-tone={failed ? "failed" : undefined} role="status">
-            {status}
-          </p>
-        )}
-        {mode === "edit" ? (
+        <Show
+          when={conflict()}
+          fallback={
+            <p class="spaces-status" data-tone={failed() ? "failed" : undefined} role="status">
+              {status()}
+            </p>
+          }
+        >
+          {(theirs) => (
+            <div class="spaces-conflict" role="alert">
+              <span>
+                {theirs().updatedBy === "bot"
+                  ? "A bot changed this page."
+                  : "This page changed elsewhere."}
+              </span>
+              <span class="spaces-conflict-actions">
+                <button type="button" class={buttonQuiet} onClick={loadTheirs}>
+                  Load theirs
+                </button>
+                <button type="button" class={buttonQuiet} onClick={keepMine}>
+                  Keep mine
+                </button>
+              </span>
+            </div>
+          )}
+        </Show>
+        <Show
+          when={mode() === "edit"}
+          fallback={
+            <div class="spaces-preview">
+              <Show
+                when={props.current.body.trim() === ""}
+                fallback={<Markdown source={props.current.body} />}
+              >
+                <p class="spaces-muted">Nothing here yet.</p>
+              </Show>
+            </div>
+          }
+        >
           <textarea
             ref={bodyInput}
-            className="spaces-body"
+            class="spaces-body"
             aria-label="Page"
             placeholder="Write something worth keeping…"
-            value={current.body}
-            maxLength={PAGE_BODY_MAX_LENGTH}
-            onChange={(event) => edit({ body: event.target.value })}
+            value={props.current.body}
+            maxlength={PAGE_BODY_MAX_LENGTH}
+            onInput={(event) => edit({ body: event.currentTarget.value })}
             onBlur={flush}
           />
-        ) : (
-          <div className="spaces-preview">
-            {current.body.trim() === "" ? (
-              <p className="spaces-muted">Nothing here yet.</p>
-            ) : (
-              <Markdown source={current.body} />
-            )}
-          </div>
-        )}
-        <section className="spaces-subpages" aria-labelledby={subpagesId}>
+        </Show>
+        <section class="spaces-subpages" aria-labelledby={subpagesId}>
           <h3 id={subpagesId}>Subpages</h3>
-          {children.length > 0 ? (
-            <ul className="spaces-sublist">
-              {children.map((page) => (
-                <li key={page.id}>
-                  <button
-                    type="button"
-                    className="spaces-open"
-                    data-page={page.id}
-                    onClick={() => void openPage(page.spaceId, page.id)}
-                  >
-                    <PageIcon />
-                    <span className="spaces-open-title">{page.title}</span>
-                  </button>
-                  <time dateTime={page.updatedAt}>{pageAge(page.updatedAt, now)}</time>
-                </li>
-              ))}
+          <Show when={props.subpages.length > 0}>
+            <ul class="spaces-sublist">
+              <For each={props.subpages}>
+                {(page) => (
+                  <li>
+                    <button
+                      type="button"
+                      class="spaces-open"
+                      data-page={page.id}
+                      onClick={() => void openPage(page.spaceId, page.id)}
+                    >
+                      <PageIcon />
+                      <span class="spaces-open-title">{page.title}</span>
+                    </button>
+                    <time datetime={page.updatedAt}>{pageAge(page.updatedAt, Date.now())}</time>
+                  </li>
+                )}
+              </For>
             </ul>
-          ) : null}
-          {noticeLine}
+          </Show>
+          <NoticeLine />
           <button
             type="button"
-            className={`${textButton} spaces-add`}
+            class={`${textButton} spaces-add`}
             onClick={() => void addSubpage()}
           >
             <PlusGlyph />
@@ -1224,64 +1301,79 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
     );
   }
 
-  function renderPage(open: Opened, spaceList: Space[], pageList: PageSummary[]) {
-    const space = spaceList.find((entry) => entry.id === open.spaceId) ?? null;
-    const byId = new Map(pageList.map((page) => [page.id, page]));
-    const trail = ancestorIds(pageList, open.pageId).flatMap((id) => byId.get(id) ?? []);
-    const current = draft?.page.id === open.pageId ? draft : null;
-    const title =
-      (current ? current.title.trim() || current.page.title : byId.get(open.pageId)?.title) ?? "";
+  function PageView(props: { open: Opened }) {
+    const space = createMemo(
+      () => spaceList().find((entry) => entry.id === props.open.spaceId) ?? null,
+    );
+    const byId = createMemo(() => new Map(pageList().map((page) => [page.id, page])));
+    const trail = createMemo(() =>
+      ancestorIds(pageList(), props.open.pageId).flatMap((id) => byId().get(id) ?? []),
+    );
+    const subpages = createMemo(() => childPages(pageList(), props.open.pageId));
+    const current = createMemo(() => {
+      const open = draft();
+      return open?.page.id === props.open.pageId ? open : null;
+    });
+    const title = () => {
+      const open = current();
+      return (
+        (open ? open.title.trim() || open.page.title : byId().get(props.open.pageId)?.title) ?? ""
+      );
+    };
     return (
-      <div className="spaces-page">
-        <div className="spaces-page-bar">
+      <div class="spaces-page">
+        <div class="spaces-page-bar">
           <button
-            ref={backButton}
             type="button"
-            className="spaces-icon-btn spaces-back"
+            class="spaces-icon-btn spaces-back"
             aria-label="Back to pages"
-            onClick={() => closePage(tabRef.current)}
+            onClick={() => closePage(tab())}
           >
             <BackGlyph />
           </button>
-          <nav className="spaces-crumbs" aria-label="Breadcrumb">
+          <nav class="spaces-crumbs" aria-label="Breadcrumb">
             <ol>
               <li>
                 <button type="button" onClick={() => closePage(null)}>
                   All
                 </button>
               </li>
-              {space ? (
-                <li>
-                  <button type="button" onClick={() => closePage(space.id)}>
-                    {space.name}
-                  </button>
-                </li>
-              ) : null}
-              {trail.map((page) => (
-                <li key={page.id}>
-                  <button type="button" onClick={() => void openPage(page.spaceId, page.id)}>
-                    {page.title}
-                  </button>
-                </li>
-              ))}
+              <Show when={space()}>
+                {(entry) => (
+                  <li>
+                    <button type="button" onClick={() => closePage(entry().id)}>
+                      {entry().name}
+                    </button>
+                  </li>
+                )}
+              </Show>
+              <For each={trail()}>
+                {(page) => (
+                  <li>
+                    <button type="button" onClick={() => void openPage(page.spaceId, page.id)}>
+                      {page.title}
+                    </button>
+                  </li>
+                )}
+              </For>
               <li>
-                <span aria-current="page">{title}</span>
+                <span aria-current="page">{title()}</span>
               </li>
             </ol>
           </nav>
-          {current ? (
-            <div className="spaces-page-tools">
-              <div className="spaces-mode">
+          <Show when={current()}>
+            <div class="spaces-page-tools">
+              <div class="spaces-mode">
                 <button
                   type="button"
-                  aria-pressed={mode === "edit"}
+                  aria-pressed={mode() === "edit"}
                   onClick={() => setMode("edit")}
                 >
                   Edit
                 </button>
                 <button
                   type="button"
-                  aria-pressed={mode === "preview"}
+                  aria-pressed={mode() === "preview"}
                   onClick={() => setMode("preview")}
                 >
                   Preview
@@ -1289,7 +1381,7 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
               </div>
               <Menu
                 label="Page options"
-                className="spaces-icon-btn"
+                class="spaces-icon-btn"
                 icon={<MoreGlyph />}
                 entries={[
                   { label: "Add subpage", onSelect: () => void addSubpage() },
@@ -1297,82 +1389,84 @@ export function SpacesView({ changes, onCount }: SpacesViewProps) {
                     label: "Delete page",
                     danger: true,
                     onSelect: () =>
-                      setConfirm({ kind: "page", spaceId: open.spaceId, pageId: open.pageId }),
+                      setConfirm({
+                        kind: "page",
+                        spaceId: props.open.spaceId,
+                        pageId: props.open.pageId,
+                      }),
                   },
                 ]}
               />
             </div>
-          ) : null}
+          </Show>
         </div>
-        <div className="spaces-page-scroll" aria-busy={!current && !pageFailed ? true : undefined}>
-          {pageFailed ? (
-            <LoadFailure
-              copy="Couldn’t load this page."
-              onRetry={() => void openPage(open.spaceId, open.pageId)}
-            />
-          ) : current ? (
-            renderDoc(current, childPages(pageList, open.pageId))
-          ) : (
-            <LoadingState copy="Opening page…" />
-          )}
+        <div class="spaces-page-scroll" aria-busy={!current() && !pageFailed() ? true : undefined}>
+          <Switch fallback={<LoadingState copy="Opening page…" />}>
+            <Match when={pageFailed()}>
+              <LoadFailure
+                copy="Couldn’t load this page."
+                onRetry={() => void openPage(props.open.spaceId, props.open.pageId)}
+              />
+            </Match>
+            <Match when={current()}>
+              {(open) => <Doc current={open()} subpages={subpages()} />}
+            </Match>
+          </Switch>
         </div>
       </div>
     );
   }
 
-  const confirmQuestion =
-    confirm?.kind === "page"
-      ? "Delete this page and its subpages?"
-      : "Delete this space and all its pages?";
-
   return (
     <div
       ref={root}
-      className="spaces-view"
-      aria-busy={(spaces === null || pages === null) && !loadFailed ? true : undefined}
+      class="spaces-view"
+      aria-busy={(spaces() === null || pages() === null) && !loadFailed() ? true : undefined}
     >
-      {spaces === null || pages === null ? (
-        loadFailed ? (
-          <LoadFailure
-            copy="Couldn’t load pages."
-            onRetry={() => {
-              setLoadFailed(false);
-              setAttempt((value) => value + 1);
-            }}
+      <Show
+        when={spaces() !== null && pages() !== null}
+        fallback={
+          <Show when={loadFailed()} fallback={<LoadingState copy="Loading pages…" />}>
+            <LoadFailure
+              copy="Couldn’t load pages."
+              onRetry={() => {
+                setLoadFailed(false);
+                setAttempt((value) => value + 1);
+              }}
+            />
+          </Show>
+        }
+      >
+        <Show when={opened()} fallback={<Library />}>
+          {(open) => <PageView open={open()} />}
+        </Show>
+      </Show>
+      <Show when={confirm()}>
+        {(target) => (
+          <ConfirmDialog
+            question={
+              target().kind === "page"
+                ? "Delete this page and its subpages?"
+                : "Delete this space and all its pages?"
+            }
+            onConfirm={() => deleteTarget(target())}
+            onClose={() => setConfirm(null)}
           />
-        ) : (
-          <LoadingState copy="Loading pages…" />
-        )
-      ) : opened ? (
-        renderPage(opened, spaces, pages)
-      ) : (
-        renderLibrary(spaces, pages)
-      )}
-      {confirm ? (
-        <ConfirmDialog
-          question={confirmQuestion}
-          onConfirm={() => deleteTarget(confirm)}
-          onClose={() => setConfirm(null)}
-        />
-      ) : null}
+        )}
+      </Show>
     </div>
   );
 }
 
 /** The element a focus target names, once it is on screen; a row gone from view falls back to the folder selector. */
-function focusElement(
-  root: HTMLElement | null,
-  target: FocusTarget,
-  title: HTMLInputElement | null,
-  back: HTMLButtonElement | null,
-): HTMLElement | null {
-  if (target.kind === "title") return title;
-  if (target.kind === "back") return back;
-  const folder = root?.querySelector<HTMLSelectElement>(".spaces-folder-select") ?? null;
+function focusElement(root: HTMLElement, target: FocusTarget): HTMLElement | null {
+  if (target.kind === "title") return root.querySelector<HTMLInputElement>(".spaces-title");
+  if (target.kind === "back") return root.querySelector<HTMLButtonElement>(".spaces-back");
+  const folder = root.querySelector<HTMLSelectElement>(".spaces-folder-select");
   if (target.kind === "folder") return folder;
   if (target.kind === "templates")
-    return root?.querySelector<HTMLElement>(".spaces-template") ?? folder;
-  const rows = root?.querySelectorAll<HTMLElement>(".spaces-library [data-page]") ?? [];
+    return root.querySelector<HTMLElement>(".spaces-template") ?? folder;
+  const rows = root.querySelectorAll<HTMLElement>(".spaces-library [data-page]");
   return [...rows].find((row) => row.dataset.page === target.pageId) ?? folder;
 }
 
@@ -1391,8 +1485,8 @@ type MenuProps = {
   label: string;
   /** Visible words on the button; without them it is an icon button named by `label`. */
   text?: string;
-  icon: ReactNode;
-  className: string;
+  icon: JSX.Element;
+  class: string;
   entries: readonly MenuEntry[];
   /** Which edge of the button the menu lines up with. */
   align?: "start" | "end";
@@ -1400,7 +1494,7 @@ type MenuProps = {
   marked?: boolean;
 };
 
-function menuItems(menu: HTMLElement | null): HTMLElement[] {
+function menuItems(menu: HTMLElement | undefined): HTMLElement[] {
   return [...(menu?.querySelectorAll<HTMLElement>("[role^='menuitem']") ?? [])];
 }
 
@@ -1409,31 +1503,33 @@ function menuItems(menu: HTMLElement | null): HTMLElement[] {
  * the items; choosing one or Escape closes it and returns focus to the button; Tab
  * or a press outside closes it.
  */
-function Menu({ label, text, icon, className, entries, align = "end", marked = false }: MenuProps) {
-  const [open, setOpen] = useState(false);
-  const menuId = useId();
-  const anchor = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const list = useRef<HTMLDivElement>(null);
+function Menu(props: MenuProps) {
+  const [open, setOpen] = createSignal(false);
+  const menuId = createUniqueId();
+  let anchor!: HTMLDivElement;
+  let trigger!: HTMLButtonElement;
+  let list: HTMLDivElement | undefined;
 
-  useEffect(() => {
-    if (!open) return;
-    const items = menuItems(list.current);
-    (items.find((item) => item.getAttribute("aria-checked") === "true") ?? items[0])?.focus();
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !anchor.current?.contains(event.target)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open]);
+  createEffect(
+    on(open, (shown) => {
+      if (!shown) return;
+      const items = menuItems(list);
+      (items.find((item) => item.getAttribute("aria-checked") === "true") ?? items[0])?.focus();
+    }),
+  );
+  createOutsidePointer(
+    () => anchor,
+    () => setOpen(false),
+    open,
+  );
 
   function close() {
     setOpen(false);
-    trigger.current?.focus();
+    trigger.focus();
   }
 
-  function onKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    const items = menuItems(list.current);
+  function onKeyDown(event: KeyboardEvent) {
+    const items = menuItems(list);
     const active = document.activeElement;
     const index = active instanceof HTMLElement ? items.indexOf(active) : -1;
     const move = (next: number) => {
@@ -1452,88 +1548,93 @@ function Menu({ label, text, icon, className, entries, align = "end", marked = f
   }
 
   return (
-    <div ref={anchor} className="spaces-menu-anchor">
+    <div ref={anchor} class="spaces-menu-anchor">
       <button
         ref={trigger}
         type="button"
-        className={className}
-        aria-label={text === undefined ? label : undefined}
+        class={props.class}
+        aria-label={props.text === undefined ? props.label : undefined}
         aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        data-marked={marked ? true : undefined}
+        aria-expanded={open()}
+        aria-controls={open() ? menuId : undefined}
+        data-marked={props.marked ? true : undefined}
         onClick={() => setOpen((value) => !value)}
       >
-        {text}
-        {icon}
+        {props.text}
+        {props.icon}
       </button>
-      {open ? (
+      <Show when={open()}>
         <div
           ref={list}
           id={menuId}
           role="menu"
-          aria-label={label}
-          tabIndex={-1}
-          className="spaces-menu"
-          data-align={align}
+          aria-label={props.label}
+          tabindex={-1}
+          class="spaces-menu"
+          data-align={props.align ?? "end"}
           onKeyDown={onKeyDown}
         >
-          {entries.map((entry) => {
-            const choose = () => {
-              close();
-              entry.onSelect();
-            };
-            return entry.checked === undefined ? (
-              <button
-                key={entry.id ?? entry.label}
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                data-danger={entry.danger ? true : undefined}
-                onClick={choose}
-              >
-                <span>{entry.label}</span>
-              </button>
-            ) : (
-              <button
-                key={entry.id ?? entry.label}
-                type="button"
-                role="menuitemradio"
-                aria-checked={entry.checked}
-                tabIndex={-1}
-                onClick={choose}
-              >
-                <CheckGlyph />
-                <span>{entry.label}</span>
-              </button>
-            );
-          })}
+          <For each={props.entries}>
+            {(entry) => {
+              const choose = () => {
+                close();
+                entry.onSelect();
+              };
+              return (
+                <Show
+                  when={entry.checked === undefined}
+                  fallback={
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={entry.checked}
+                      tabindex={-1}
+                      onClick={choose}
+                    >
+                      <CheckGlyph />
+                      <span>{entry.label}</span>
+                    </button>
+                  }
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabindex={-1}
+                    data-danger={entry.danger ? true : undefined}
+                    onClick={choose}
+                  >
+                    <span>{entry.label}</span>
+                  </button>
+                </Show>
+              );
+            }}
+          </For>
         </div>
-      ) : null}
+      </Show>
     </div>
   );
 }
 
 /** A library card: the title names it, its space and age describe it. */
-function PageCard({ row, onOpen }: { row: Row; onOpen: () => void }) {
-  const titleId = useId();
-  const metaId = useId();
+function PageCard(props: { row: Row; onOpen: () => void }) {
+  const titleId = createUniqueId();
+  const metaId = createUniqueId();
   return (
     <button
       type="button"
-      className="spaces-card"
-      data-page={row.page.id}
+      class="spaces-card"
+      data-page={props.row.page.id}
       aria-labelledby={titleId}
       aria-describedby={metaId}
-      onClick={onOpen}
+      onClick={() => props.onOpen()}
     >
       <PageIcon />
-      <span className="spaces-card-text">
-        <span id={titleId} className="spaces-card-title">
-          {row.page.title}
+      <span class="spaces-card-text">
+        <span id={titleId} class="spaces-card-title">
+          {props.row.page.title}
         </span>
-        <span id={metaId} className="spaces-card-meta">
-          {row.space} · {row.age}
+        <span id={metaId} class="spaces-card-meta">
+          {props.row.space} · {props.row.age}
         </span>
       </span>
     </button>
@@ -1542,7 +1643,7 @@ function PageCard({ row, onOpen }: { row: Row; onOpen: () => void }) {
 
 type InlineInputProps = {
   label: string;
-  className: string;
+  class: string;
   defaultValue?: string;
   maxLength: number;
   onCommit: (value: string) => void;
@@ -1550,62 +1651,59 @@ type InlineInputProps = {
 };
 
 /** A name typed in place: Enter or leaving commits, Escape cancels. */
-function InlineInput({
-  label,
-  className,
-  defaultValue = "",
-  maxLength,
-  onCommit,
-  onCancel,
-}: InlineInputProps) {
-  const input = useRef<HTMLInputElement>(null);
-  const cancelled = useRef(false);
+function InlineInput(props: InlineInputProps) {
+  let input!: HTMLInputElement;
+  let cancelled = false;
+  // Uncontrolled: the starting text is read once, when the input is made.
+  const initial = untrack(() => props.defaultValue ?? "");
 
-  useEffect(() => {
-    input.current?.focus();
-    input.current?.select();
-  }, []);
+  onMount(() => {
+    input.focus();
+    input.select();
+  });
 
   return (
     <input
-      ref={input}
-      className={className}
-      aria-label={label}
-      defaultValue={defaultValue}
-      maxLength={maxLength}
+      ref={(element) => {
+        input = element;
+        element.defaultValue = initial;
+      }}
+      class={props.class}
+      aria-label={props.label}
+      maxlength={props.maxLength}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
+        if (event.isComposing) return;
         if (event.key === "Enter") {
           event.preventDefault();
           event.currentTarget.blur();
         } else if (event.key === "Escape") {
           event.preventDefault();
-          cancelled.current = true;
-          onCancel();
+          cancelled = true;
+          props.onCancel();
         }
       }}
       onBlur={(event) => {
-        if (!cancelled.current) onCommit(event.currentTarget.value);
+        if (!cancelled) props.onCommit(event.currentTarget.value);
       }}
     />
   );
 }
 
-function LoadingState({ copy }: { copy: string }) {
+function LoadingState(props: { copy: string }) {
   return (
-    <div className="spaces-loading" role="status">
+    <div class="spaces-loading" role="status">
       <PageIcon />
-      <span>{copy}</span>
+      <span>{props.copy}</span>
     </div>
   );
 }
 
-function LoadFailure({ copy, onRetry }: { copy: string; onRetry: () => void }) {
+function LoadFailure(props: { copy: string; onRetry: () => void }) {
   return (
-    <div className="spaces-failure" role="alert">
+    <div class="spaces-failure" role="alert">
       <PageIcon />
-      <p>{copy}</p>
-      <button type="button" className={buttonQuiet} onClick={onRetry}>
+      <p>{props.copy}</p>
+      <button type="button" class={buttonQuiet} onClick={() => props.onRetry()}>
         Try again
       </button>
     </div>
@@ -1615,38 +1713,24 @@ function LoadFailure({ copy, onRetry }: { copy: string; onRetry: () => void }) {
 type ConfirmDialogProps = { question: string; onConfirm: () => void; onClose: () => void };
 
 /** A native modal: focus stays inside, the view behind it is inert, Escape cancels. */
-function ConfirmDialog({ question, onConfirm, onClose }: ConfirmDialogProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
+function ConfirmDialog(props: ConfirmDialogProps) {
+  let dialog!: HTMLDialogElement;
+  const titleId = createUniqueId();
 
-  useEffect(() => {
-    const node = dialog.current;
-    if (!node) return;
-    const previous = document.activeElement;
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-    return () => {
-      if (typeof node.close === "function") node.close();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
-  }, []);
+  createModalDialog(() => dialog, { open: () => true, onRequestClose: () => props.onClose() });
 
   return (
-    <dialog
-      ref={dialog}
-      className="spaces-dialog"
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
-      <h2 id={titleId}>{question}</h2>
-      <div className="spaces-dialog-actions">
-        <button type="button" className={buttonQuiet} onClick={onClose}>
+    <dialog ref={dialog} class="spaces-dialog" aria-labelledby={titleId}>
+      <h2 id={titleId}>{props.question}</h2>
+      <div class="spaces-dialog-actions">
+        <button type="button" class={buttonQuiet} onClick={() => props.onClose()}>
           Cancel
         </button>
-        <button type="button" className={`${buttonPrimary} spaces-danger`} onClick={onConfirm}>
+        <button
+          type="button"
+          class={`${buttonPrimary} spaces-danger`}
+          onClick={() => props.onConfirm()}
+        >
           Delete
         </button>
       </div>
@@ -1656,57 +1740,53 @@ function ConfirmDialog({ question, onConfirm, onClose }: ConfirmDialogProps) {
 
 function PageIcon() {
   return (
-    <span className="spaces-page-icon">
+    <span class="spaces-page-icon">
       <PageGlyph />
     </span>
   );
 }
 
-function TemplateGlyph({ id }: { id: PageTemplateId }) {
-  switch (id) {
-    case "guide":
-      return (
+function TemplateGlyph(props: { id: PageTemplateId }) {
+  return (
+    <Switch>
+      <Match when={props.id === "guide"}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="m2 9 10-5 10 5-10 5L2 9Z" />
           <path d="M6 11v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5M22 9v6" />
         </svg>
-      );
-    case "todo":
-      return (
+      </Match>
+      <Match when={props.id === "todo"}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="m4 7 2 2 3-4M4 16l2 2 3-4M13 7h7M13 16h7" />
         </svg>
-      );
-    case "tracker":
-      return (
+      </Match>
+      <Match when={props.id === "tracker"}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M3 20h18M6 20v-8M12 20V5M18 20v-5" />
         </svg>
-      );
-    case "weekly":
-      return (
+      </Match>
+      <Match when={props.id === "weekly"}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M5 5h14v15H5V5ZM5 10h14M9 3v4M15 3v4" />
         </svg>
-      );
-    case "meeting":
-      return (
+      </Match>
+      <Match when={props.id === "meeting"}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M4 5h16v11H9l-5 4V5ZM8 9h8M8 12h5" />
         </svg>
-      );
-    case "reading":
-      return (
+      </Match>
+      <Match when={props.id === "reading"}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M3 5c3-1 6-1 9 1 3-2 6-2 9-1v14c-3-1-6-1-9 1-3-2-6-2-9-1V5ZM12 6v14" />
         </svg>
-      );
-  }
+      </Match>
+    </Switch>
+  );
 }
 
 function ChevronGlyph() {
   return (
-    <svg className="spaces-chevron" viewBox="0 0 24 24" aria-hidden="true">
+    <svg class="spaces-chevron" viewBox="0 0 24 24" aria-hidden="true">
       <path d="m8 10 4 4 4-4" />
     </svg>
   );
@@ -1722,7 +1802,7 @@ function SearchGlyph() {
 
 function MoreGlyph() {
   return (
-    <svg className="spaces-more" viewBox="0 0 24 24" aria-hidden="true">
+    <svg class="spaces-more" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M6 12h.01M12 12h.01M18 12h.01" />
     </svg>
   );
@@ -1762,7 +1842,7 @@ function CloseGlyph() {
 
 function BackGlyph() {
   return (
-    <svg className="spaces-back-glyph" viewBox="0 0 24 24" aria-hidden="true">
+    <svg class="spaces-back-glyph" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M19 12H5M11 6l-6 6 6 6" />
     </svg>
   );
@@ -1770,7 +1850,7 @@ function BackGlyph() {
 
 function CheckGlyph() {
   return (
-    <svg className="spaces-check" viewBox="0 0 24 24" aria-hidden="true">
+    <svg class="spaces-check" viewBox="0 0 24 24" aria-hidden="true">
       <path d="m5 12 5 5 9-10" />
     </svg>
   );

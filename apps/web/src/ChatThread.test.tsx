@@ -1,9 +1,10 @@
 import type { Bot, Message } from "@hush/contracts";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
 import { ChatThread } from "./ChatThread";
-import type { ChatState } from "./lib/chat-store";
-import { initialChatState } from "./lib/chat-store";
+import type { BotChat } from "./lib/workspace-store";
+import { emptyBotChat } from "./lib/workspace-store";
+import { flush, renderWithProps } from "./test-solid";
 
 const bot: Bot = {
   id: "sample-bot",
@@ -30,9 +31,11 @@ const reply: Message = {
   createdAt: "2026-10-03T12:00:10.000Z",
 };
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const chatWith = (fields: Partial<BotChat>): BotChat => ({ ...emptyBotChat(), ...fields });
+/** Past the gesture gate: scroll events now count as the reader's own. */
+const settle = () => vi.advanceTimersByTime(300);
+
 afterEach(() => {
-  cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -49,47 +52,43 @@ test("copy is explicit, preserves source text, and confirms success without copy
       { kind: "text", text: "```ts\nconst sorted = true;\n```" },
     ],
   };
-  render(
-    <ChatThread
-      bot={bot}
-      chat={initialChatState({ messages: [user, formatted], run: null, cursor: 0 })}
-    />,
-  );
+  render(() => <ChatThread bot={bot} chat={chatWith({ messages: [user, formatted] })} />);
   expect(writeText).not.toHaveBeenCalled();
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy response" })));
+  fireEvent.click(screen.getByRole("button", { name: "Copy response" }));
+  await flush(2);
   expect(writeText).toHaveBeenCalledExactlyOnceWith(
     "**Sample result**\n```ts\nconst sorted = true;\n```",
   );
   expect(screen.getByRole("status").textContent).toBe("Copied");
-  act(() => vi.advanceTimersByTime(2_000));
+  vi.advanceTimersByTime(2_000);
   expect(screen.queryByRole("status")).toBeNull();
 
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy message" })));
+  fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+  await flush(2);
   expect(writeText).toHaveBeenLastCalledWith("Sort these sample notes.");
 });
 
 test("clipboard denial shows safe feedback and allows a retry", async () => {
   const writeText = vi.fn().mockRejectedValueOnce(new Error("Sample browser denial"));
   vi.stubGlobal("navigator", { clipboard: { writeText } });
-  render(
-    <ChatThread bot={bot} chat={initialChatState({ messages: [reply], run: null, cursor: 0 })} />,
-  );
+  render(() => <ChatThread bot={bot} chat={chatWith({ messages: [reply] })} />);
   const copy = screen.getByRole("button", { name: "Copy response" });
-  await act(async () => fireEvent.click(copy));
+  fireEvent.click(copy);
+  await flush(2);
   expect(screen.getByRole("status").textContent).toBe("Couldn’t copy. Select the text to copy it.");
   expect(screen.queryByText("Sample browser denial")).toBeNull();
   writeText.mockResolvedValueOnce(undefined);
-  await act(async () => fireEvent.click(copy));
+  fireEvent.click(copy);
+  await flush(2);
   expect(screen.getByRole("status").textContent).toBe("Copied");
   expect(writeText).toHaveBeenCalledTimes(2);
 });
 
 test("an unavailable clipboard gives selectable-text guidance", async () => {
   vi.stubGlobal("navigator", {});
-  render(
-    <ChatThread bot={bot} chat={initialChatState({ messages: [reply], run: null, cursor: 0 })} />,
-  );
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy response" })));
+  render(() => <ChatThread bot={bot} chat={chatWith({ messages: [reply] })} />);
+  fireEvent.click(screen.getByRole("button", { name: "Copy response" }));
+  await flush(2);
   expect(screen.getByRole("status").textContent).toBe("Couldn’t copy. Select the text to copy it.");
 });
 
@@ -102,7 +101,7 @@ test("stored bubbles include server timestamps, day separators, and factual deli
     createdAt: "2026-10-05T12:00:00.000Z",
   };
   const messages = [user, reply, nextDay];
-  render(<ChatThread bot={bot} chat={initialChatState({ messages, run: null, cursor: 0 })} />);
+  render(() => <ChatThread bot={bot} chat={chatWith({ messages })} />);
   const thread = screen.getByRole("log", { name: "Conversation with Archive" });
 
   expect(thread.querySelectorAll(".thread-day")).toHaveLength(2);
@@ -129,16 +128,15 @@ test("only bot replies recorded as privately inferred carry the shield", () => {
     seq: 5,
     inference: "confidential",
   };
-  render(
+  render(() => (
     <ChatThread
       bot={bot}
-      chat={initialChatState({
+      chat={chatWith({
         messages: [user, confidential, standard, unrecorded, userFlagged],
         run: { id: "another-run", status: "running", createdAt: user.createdAt },
-        cursor: 0,
       })}
-    />,
-  );
+    />
+  ));
 
   expect(screen.getAllByRole("img", { name: "Private inference" })).toHaveLength(1);
   const [marked, ...plain] = screen.getAllByRole("article", { name: "Archive's message" });
@@ -172,12 +170,10 @@ test("assistant replies render safe markdown while user text stays literal", () 
       },
     ],
   };
-  const { rerender } = render(
-    <ChatThread
-      bot={bot}
-      chat={initialChatState({ messages: [instruction, formatted], run: null, cursor: 0 })}
-    />,
-  );
+  const { setProps } = renderWithProps(ChatThread, {
+    bot,
+    chat: chatWith({ messages: [instruction, formatted] }),
+  });
   const assistant = screen.getByRole("article", { name: "Archive's message" });
   expect(within(assistant).getByRole("heading", { name: "The plan" })).toBeTruthy();
   expect(within(assistant).getAllByRole("listitem")).toHaveLength(2);
@@ -186,68 +182,102 @@ test("assistant replies render safe markdown while user text stays literal", () 
   expect(within(assistant).getByText("A diagram")).toBeTruthy();
   expect(screen.getByText("Keep **this** exactly as written.")).toBeTruthy();
 
-  rerender(
-    <ChatThread
-      bot={bot}
-      chat={{
-        ...initialChatState({ messages: [instruction], run: null, cursor: 0 }),
-        liveRunId: "sample-run",
-        liveText: "A **clear** reply.\n\n```ts\nconst pending = 2;",
-      }}
-    />,
-  );
-  const streaming = screen.getByRole("article", { name: "Archive's response" });
-  expect(within(streaming).getByRole("status").textContent).toBe("Thinking");
-  expect(streaming.querySelector(".msg-bubble")).toBeNull();
-  expect(streaming.querySelector(".markdown")).toBeNull();
-  expect(screen.queryByText("clear")).toBeNull();
+  // A reply still streaming renders the same safe markdown as it arrives.
+  const shell: Message = { ...reply, blocks: [] };
+  setProps({
+    chat: chatWith({
+      messages: [instruction, shell],
+      run: { id: "sample-run", status: "running", createdAt: user.createdAt },
+      live: {
+        runId: "sample-run",
+        message: {
+          ...shell,
+          blocks: [
+            {
+              kind: "text",
+              id: "t1",
+              text: "A **clear** reply.\n\n```ts\nconst pending = 2;",
+              status: "streaming",
+            },
+          ],
+        },
+      },
+    }),
+  });
+  const streaming = screen.getByRole("article", { name: "Archive's message" });
+  expect(screen.queryByRole("article", { name: "Archive's response" })).toBeNull();
+  expect(within(streaming).queryByRole("status")).toBeNull();
+  expect(streaming.querySelector(".msg-bubble .markdown strong")?.textContent).toBe("clear");
+  expect(streaming.querySelector("pre code")?.textContent).toBe("const pending = 2;");
+  expect(streaming.querySelector(".msg-bubble img")).toBeNull();
 });
 
 test("queued and active work use only a compact accessible indicator until a reply arrives", () => {
-  const queued = initialChatState({
+  const queued = chatWith({
     messages: [user],
     run: { id: "sample-run", status: "queued", createdAt: user.createdAt },
-    cursor: 0,
   });
-  const { rerender } = render(<ChatThread bot={bot} chat={queued} />);
+  const { setProps } = renderWithProps(ChatThread, { bot, chat: queued });
   expect(screen.getByRole("status").textContent).toBe("Queued");
   expect(screen.getAllByText("Queued")).toHaveLength(2);
   expect(screen.queryByText("Read")).toBeNull();
 
-  const active: ChatState = {
+  const shell: Message = { ...reply, blocks: [] };
+  const active: BotChat = {
     ...queued,
     run: { ...queued.run!, status: "running" },
-    liveRunId: "sample-run",
-    liveSteps: Array.from({ length: 8 }, (_, index) => ({
-      label: `Sample step ${index}`,
-      count: 1,
-    })),
+    live: {
+      runId: "sample-run",
+      message: {
+        ...shell,
+        blocks: Array.from({ length: 8 }, (_, index) => ({
+          kind: "tool" as const,
+          id: `tool-${index}`,
+          name: `sample_step_${index}`,
+          callId: `call-${index}`,
+          status: "complete" as const,
+        })),
+      },
+    },
   };
-  rerender(<ChatThread bot={bot} chat={active} />);
+  // Before `message.created` delivers the reply, only the indicator shows.
+  setProps({ chat: active });
 
   expect(screen.getByRole("status").textContent).toBe("Thinking");
-  expect(screen.queryByText("Sample step 7")).toBeNull();
+  expect(screen.queryByText(/sample step 7/)).toBeNull();
   expect(screen.queryByText("8 steps")).toBeNull();
   expect(screen.queryByRole("listitem")).toBeNull();
+  expect(screen.getByRole("article", { name: "Archive's response" })).toBeTruthy();
 
-  rerender(<ChatThread bot={bot} chat={{ ...active, liveText: "Sorting the sample notes…" }} />);
-
-  expect(screen.queryByText("Sorting the sample notes…")).toBeNull();
-  expect(screen.getByRole("status").textContent).toBe("Thinking");
+  setProps({
+    chat: {
+      ...active,
+      live: {
+        runId: "sample-run",
+        message: {
+          ...shell,
+          blocks: [
+            { kind: "tool", id: "tool-1", name: "shell", callId: "call-1", status: "running" },
+          ],
+        },
+      },
+    },
+  });
+  expect(screen.getByRole("status").textContent).toBe("Running a command");
+  expect(screen.queryByText("shell")).toBeNull();
   expect(screen.queryByText("Read")).toBeNull();
 });
 
 test("a cancelled run shows Stopped without implying an unread message was read", () => {
-  render(
+  render(() => (
     <ChatThread
       bot={bot}
-      chat={initialChatState({
+      chat={chatWith({
         messages: [user],
         run: { id: "sample-run", status: "cancelled", createdAt: user.createdAt },
-        cursor: 0,
       })}
-    />,
-  );
+    />
+  ));
 
   expect(screen.getByText("Sent")).toBeTruthy();
   expect(screen.getByText("Stopped")).toBeTruthy();
@@ -256,18 +286,32 @@ test("a cancelled run shows Stopped without implying an unread message was read"
   expect(screen.queryByRole("article", { name: "Archive's response" })).toBeNull();
 });
 
-test("a schedule's instruction reads Scheduled with its time, never as sent or read by the owner", () => {
-  const scheduled: Message = { ...user, scheduleId: "sample-schedule" };
-  render(
+test("a failed run says so once it has settled", () => {
+  render(() => (
     <ChatThread
       bot={bot}
-      chat={initialChatState({
+      chat={chatWith({
+        messages: [user],
+        run: { id: "sample-run", status: "failed", error: "Sample", createdAt: user.createdAt },
+      })}
+    />
+  ));
+  expect(screen.getByRole("status").textContent).toBe("Something went wrong.");
+  expect(screen.getByText("Reply failed")).toBeTruthy();
+  expect(screen.queryByText("Sample")).toBeNull();
+});
+
+test("a schedule's instruction reads Scheduled with its time, never as sent or read by the owner", () => {
+  const scheduled: Message = { ...user, scheduleId: "sample-schedule" };
+  render(() => (
+    <ChatThread
+      bot={bot}
+      chat={chatWith({
         messages: [scheduled, reply],
         run: { id: "sample-run", status: "cancelled", createdAt: user.createdAt },
-        cursor: 0,
       })}
-    />,
-  );
+    />
+  ));
 
   expect(screen.queryByRole("article", { name: "Your message" })).toBeNull();
   const instruction = screen.getByRole("article", { name: "Scheduled message" });
@@ -287,8 +331,9 @@ test("a schedule's instruction reads Scheduled with its time, never as sent or r
 });
 
 test("new messages follow the bottom, respect scrolling up, and resume when the reader returns", () => {
-  const chat = initialChatState({ messages: [user], run: null, cursor: 0 });
-  const { rerender } = render(<ChatThread bot={bot} chat={chat} />);
+  vi.useFakeTimers();
+  const chat = chatWith({ messages: [user] });
+  const { setProps } = renderWithProps(ChatThread, { bot, chat });
   const scroller = screen.getByRole("log");
   let height = 1_000;
   Object.defineProperties(scroller, {
@@ -296,47 +341,81 @@ test("new messages follow the bottom, respect scrolling up, and resume when the 
     clientHeight: { value: 400, configurable: true },
   });
 
+  settle();
   scroller.scrollTop = 600;
   fireEvent.scroll(scroller);
   height = 1_200;
-  rerender(<ChatThread bot={bot} chat={{ ...chat, messages: [...chat.messages, reply] }} />);
+  setProps({ chat: { ...chat, messages: [...chat.messages, reply] } });
   expect(scroller.scrollTop).toBe(1_200);
 
+  settle();
   scroller.scrollTop = 200;
   fireEvent.scroll(scroller);
   height = 1_400;
-  rerender(
-    <ChatThread
-      bot={bot}
-      chat={{ ...chat, messages: [...chat.messages, reply, { ...reply, id: "second-reply" }] }}
-    />,
-  );
+  setProps({
+    chat: { ...chat, messages: [...chat.messages, reply, { ...reply, id: "second-reply" }] },
+  });
   expect(scroller.scrollTop).toBe(200);
 
   scroller.scrollTop = 1_000;
   fireEvent.scroll(scroller);
   height = 1_600;
-  rerender(
-    <ChatThread
-      bot={bot}
-      chat={{ ...chat, messages: [...chat.messages, reply, { ...reply, id: "third-reply" }] }}
-    />,
-  );
+  setProps({
+    chat: { ...chat, messages: [...chat.messages, reply, { ...reply, id: "third-reply" }] },
+  });
   expect(scroller.scrollTop).toBe(1_600);
 
+  settle();
   scroller.scrollTop = 200;
   fireEvent.scroll(scroller);
-  rerender(<ChatThread bot={{ ...bot, id: "another-bot" }} chat={chat} />);
+  setProps({ bot: { ...bot, id: "another-bot" }, chat });
   expect(scroller.scrollTop).toBe(1_600);
 });
 
+test("a scroll right after the transcript moved itself is not the reader leaving", () => {
+  vi.useFakeTimers();
+  const chat = chatWith({ messages: [user] });
+  const { setProps } = renderWithProps(ChatThread, { bot, chat });
+  const scroller = screen.getByRole("log");
+  let height = 1_000;
+  Object.defineProperties(scroller, {
+    scrollHeight: { get: () => height, configurable: true },
+    clientHeight: { value: 400, configurable: true },
+  });
+
+  // The browser settles a programmatic scroll with events of its own, within the gate.
+  vi.advanceTimersByTime(100);
+  scroller.scrollTop = 200;
+  fireEvent.scroll(scroller);
+  expect(screen.queryByRole("button", { name: "Return to latest message" })).toBeNull();
+  height = 1_200;
+  setProps({ chat: { ...chat, messages: [...chat.messages, reply] } });
+  expect(scroller.scrollTop).toBe(1_200);
+
+  // Past the gate the same gesture is the reader's.
+  settle();
+  scroller.scrollTop = 200;
+  fireEvent.scroll(scroller);
+  expect(screen.getByRole("button", { name: "Return to latest message" })).toBeTruthy();
+  height = 1_400;
+  setProps({
+    chat: { ...chat, messages: [...chat.messages, reply, { ...reply, id: "second-reply" }] },
+  });
+  expect(scroller.scrollTop).toBe(200);
+
+  // Reaching the end again counts at once, gate or not.
+  scroller.scrollTop = 1_000;
+  fireEvent.scroll(scroller);
+  expect(screen.queryByRole("button", { name: "Return to latest message" })).toBeNull();
+});
+
 test("Latest returns focus to the transcript and resumes following without jumping while reading", () => {
-  const chat: ChatState = {
-    ...initialChatState({ messages: [user], run: null, cursor: 0 }),
-    liveRunId: "sample-run",
-    liveText: "Sample reply",
-  };
-  const { rerender } = render(<ChatThread bot={bot} chat={chat} />);
+  vi.useFakeTimers();
+  const chat = chatWith({
+    messages: [user],
+    run: { id: "sample-run", status: "running", createdAt: user.createdAt },
+  });
+  const { setProps } = renderWithProps(ChatThread, { bot, chat });
   const scroller = screen.getByRole("log");
   let height = 1_000;
   Object.defineProperties(scroller, {
@@ -344,18 +423,20 @@ test("Latest returns focus to the transcript and resumes following without jumpi
     clientHeight: { value: 400, configurable: true },
   });
   expect(screen.queryByRole("button", { name: "Return to latest message" })).toBeNull();
+  settle();
   scroller.scrollTop = 200;
   fireEvent.scroll(scroller);
   const latest = screen.getByRole("button", { name: "Return to latest message" });
   expect(latest.getAttribute("aria-controls")).toBe(scroller.id);
 
   height = 1_200;
-  rerender(
-    <ChatThread
-      bot={bot}
-      chat={{ ...chat, messages: [...chat.messages, reply], liveRunId: null }}
-    />,
-  );
+  setProps({
+    chat: {
+      ...chat,
+      messages: [...chat.messages, reply],
+      run: { ...chat.run!, status: "done" },
+    },
+  });
   expect(scroller.scrollTop).toBe(200);
   latest.focus();
   fireEvent.click(latest);
@@ -364,24 +445,24 @@ test("Latest returns focus to the transcript and resumes following without jumpi
   expect(screen.queryByRole("button", { name: "Return to latest message" })).toBeNull();
 
   height = 1_400;
-  rerender(
-    <ChatThread
-      bot={bot}
-      chat={{
-        ...chat,
-        messages: [...chat.messages, reply, { ...reply, id: "next-reply" }],
-        liveRunId: null,
-      }}
-    />,
-  );
+  setProps({
+    chat: {
+      ...chat,
+      messages: [...chat.messages, reply, { ...reply, id: "next-reply" }],
+      run: { ...chat.run!, status: "done" },
+    },
+  });
   expect(scroller.scrollTop).toBe(1_400);
+  settle();
   scroller.scrollTop = 200;
   fireEvent.scroll(scroller);
-  rerender(<ChatThread bot={{ ...bot, id: "another-bot" }} chat={chat} />);
+  expect(screen.getByRole("button", { name: "Return to latest message" })).toBeTruthy();
+  setProps({ bot: { ...bot, id: "another-bot" }, chat });
   expect(screen.queryByRole("button", { name: "Return to latest message" })).toBeNull();
 });
 
 test("pane resizing and transcript reflow keep the latest message visible unless the reader scrolls up", () => {
+  vi.useFakeTimers();
   const observe = vi.fn();
   const disconnect = vi.fn();
   let resize: (target: Element) => void = () => {};
@@ -397,8 +478,8 @@ test("pane resizing and transcript reflow keep the latest message visible unless
       }
     },
   );
-  const chat = initialChatState({ messages: [user, reply], run: null, cursor: 0 });
-  const { unmount } = render(<ChatThread bot={bot} chat={chat} />);
+  const chat = chatWith({ messages: [user, reply] });
+  const { unmount } = render(() => <ChatThread bot={bot} chat={chat} />);
   const scroller = screen.getByRole("log");
   const content = scroller.querySelector(".thread-content");
   if (!content) throw new Error("The conversation must have a transcript.");
@@ -420,39 +501,98 @@ test("pane resizing and transcript reflow keep the latest message visible unless
   expect(observe).toHaveBeenCalledTimes(2);
   expect(observe).toHaveBeenCalledWith(scroller);
   expect(observe).toHaveBeenCalledWith(content);
-  act(() => resize(scroller));
+  resize(scroller);
   expect(scroller.scrollTop).toBe(0);
 
   // A computer pane narrows the chat; the same messages now wrap below the fold.
   scrollHeight = 734;
-  act(() => resize(scroller));
+  resize(scroller);
   expect(scroller.scrollTop).toBe(171);
 
   // Further content reflow also follows the bottom without a new chat snapshot.
   scrollHeight = 1_100;
-  act(() => resize(content));
+  resize(content);
   expect(scroller.scrollTop).toBe(537);
 
+  settle();
   scroller.scrollTop = 100;
   fireEvent.scroll(scroller);
   scrollHeight = 1_300;
   clientHeight = 480;
-  act(() => {
-    resize(scroller);
-    resize(content);
-  });
+  resize(scroller);
+  resize(content);
   expect(scroller.scrollTop).toBe(100);
 
   // Returning to the end opts back into following future layout changes.
   scroller.scrollTop = 820;
   fireEvent.scroll(scroller);
   scrollHeight = 1_400;
-  act(() => resize(content));
+  resize(content);
   expect(scroller.scrollTop).toBe(920);
   clientHeight = 600;
-  act(() => resize(scroller));
+  resize(scroller);
   expect(scroller.scrollTop).toBe(800);
 
   unmount();
   expect(disconnect).toHaveBeenCalledOnce();
+});
+
+test("the reader's own scroll counts even while streaming re-pins faster than the gate", () => {
+  vi.useFakeTimers();
+  let resize: () => void = () => {};
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+
+      constructor(callback: ResizeObserverCallback) {
+        resize = () => callback([], this);
+      }
+    },
+  );
+  const chat = chatWith({
+    messages: [user, reply],
+    run: { id: "sample-run", status: "running", createdAt: user.createdAt },
+  });
+  render(() => <ChatThread bot={bot} chat={chat} />);
+  const scroller = screen.getByRole("log");
+  let height = 1_000;
+  Object.defineProperties(scroller, {
+    scrollHeight: { get: () => height, configurable: true },
+    clientHeight: { value: 400, configurable: true },
+  });
+
+  // Streamed text grows the transcript every frame; each growth re-pins.
+  height = 1_016;
+  resize();
+  vi.advanceTimersByTime(16);
+  height = 1_032;
+  resize();
+  expect(scroller.scrollTop).toBe(1_032);
+
+  // 16 ms later the reader wheels up: theirs, however fresh the last pin.
+  vi.advanceTimersByTime(16);
+  fireEvent.wheel(scroller, { deltaY: -120 });
+  scroller.scrollTop = 200;
+  fireEvent.scroll(scroller);
+  expect(screen.getByRole("button", { name: "Return to latest message" })).toBeTruthy();
+
+  // The next growth frame leaves them where they are.
+  vi.advanceTimersByTime(16);
+  height = 1_048;
+  resize();
+  expect(scroller.scrollTop).toBe(200);
+
+  // Without a gesture, a scroll inside the gate is still the browser settling.
+  fireEvent.click(screen.getByRole("button", { name: "Return to latest message" }));
+  expect(scroller.scrollTop).toBe(1_048);
+  vi.advanceTimersByTime(16);
+  scroller.scrollTop = 900;
+  fireEvent.scroll(scroller);
+  expect(screen.queryByRole("button", { name: "Return to latest message" })).toBeNull();
+  height = 1_064;
+  resize();
+  expect(scroller.scrollTop).toBe(1_064);
 });

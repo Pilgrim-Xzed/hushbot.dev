@@ -1,11 +1,8 @@
-import type {
-  MouseEvent as ReactMouseEvent,
-  ReactNode,
-  PointerEvent as ReactPointerEvent,
-} from "react";
-import { useEffect, useRef } from "react";
+import type { JSX } from "solid-js";
+import { createMemo, onCleanup, Show } from "solid-js";
 import type { Expression } from "./lib/pet-expression";
 import { DRAG_THRESHOLD_PX, swingAngle } from "./lib/pet-expression";
+import { Keyed } from "./lib/solid";
 
 const STILL = "/assets/hush.png";
 const WORKING = "/assets/hush-working.gif";
@@ -39,47 +36,47 @@ function takeWhole(pending: { dx: number; dy: number }) {
  * The window moves only through its bridge: deltas in screen pixels, at most
  * one message per frame, then one drag end to persist the spot.
  */
-function useMascotDrag(
-  reducedMotion: boolean,
+function createMascotDrag(
+  figure: () => HTMLDivElement | undefined,
+  reducedMotion: () => boolean,
   onDragChange: (dragging: boolean) => void,
   onBoop: () => void,
 ) {
-  const figure = useRef<HTMLDivElement>(null);
-  const press = useRef<Press | null>(null);
-  const pending = useRef({ dx: 0, dy: 0 });
-  const frame = useRef<number | undefined>(undefined);
-  const settle = useRef<number | undefined>(undefined);
-  const flushedAt = useRef(0);
-  const draggedAt = useRef(Number.NEGATIVE_INFINITY);
+  let press: Press | null = null;
+  let pending = { dx: 0, dy: 0 };
+  let frame: number | undefined;
+  let settle: number | undefined;
+  let flushedAt = 0;
+  let draggedAt = Number.NEGATIVE_INFINITY;
 
   const setSwing = (angle: number) => {
-    figure.current?.style.setProperty("--pet-swing", `${angle}deg`);
+    figure()?.style.setProperty("--pet-swing", `${angle}deg`);
   };
 
   const flush = () => {
-    if (frame.current !== undefined) cancelAnimationFrame(frame.current);
-    frame.current = undefined;
-    const { dx, dy } = takeWhole(pending.current);
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    const { dx, dy } = takeWhole(pending);
     if (dx === 0 && dy === 0) return;
     window.hushPet?.dragBy?.(dx, dy);
     const at = performance.now();
-    if (!reducedMotion) setSwing(swingAngle(dx, at - flushedAt.current));
-    flushedAt.current = at;
-    window.clearTimeout(settle.current);
-    settle.current = window.setTimeout(() => setSwing(0), SWING_SETTLE_MS);
+    if (!reducedMotion()) setSwing(swingAngle(dx, at - flushedAt));
+    flushedAt = at;
+    window.clearTimeout(settle);
+    settle = window.setTimeout(() => setSwing(0), SWING_SETTLE_MS);
   };
 
   /** Ends a press; only a release that never moved is a boop. */
-  const release = (event: ReactPointerEvent<HTMLElement>, boop: boolean) => {
-    const current = press.current;
+  const release = (event: PointerEvent, boop: boolean) => {
+    const current = press;
     if (!current || event.pointerId !== current.pointerId) return;
-    press.current = null;
+    press = null;
     if (current.dragging) {
       flush();
-      window.clearTimeout(settle.current);
+      window.clearTimeout(settle);
       setSwing(0);
       window.hushPet?.dragEnd?.();
-      draggedAt.current = performance.now();
+      draggedAt = performance.now();
       onDragChange(false);
     } else if (boop && !current.moved) {
       onBoop();
@@ -87,83 +84,74 @@ function useMascotDrag(
   };
 
   // Unmounting mid-drag still lets the window keep its spot.
-  useEffect(
-    () => () => {
-      if (frame.current !== undefined) cancelAnimationFrame(frame.current);
-      window.clearTimeout(settle.current);
-      if (!press.current?.dragging) return;
-      const { dx, dy } = takeWhole(pending.current);
-      if (dx !== 0 || dy !== 0) window.hushPet?.dragBy?.(dx, dy);
-      window.hushPet?.dragEnd?.();
-    },
-    [],
-  );
+  onCleanup(() => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    window.clearTimeout(settle);
+    if (!press?.dragging) return;
+    const { dx, dy } = takeWhole(pending);
+    if (dx !== 0 || dy !== 0) window.hushPet?.dragBy?.(dx, dy);
+    window.hushPet?.dragEnd?.();
+  });
 
   return {
-    figure,
-    handlers: {
-      onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
-        if (event.button !== 0) return;
-        if (press.current) {
-          // Another finger waits; the same pointer means its release never came.
-          if (press.current.pointerId !== event.pointerId) return;
-          release(event, false);
-        }
-        press.current = {
-          pointerId: event.pointerId,
-          startX: event.screenX,
-          startY: event.screenY,
-          lastX: event.screenX,
-          lastY: event.screenY,
-          moved: false,
-          dragging: false,
-        };
-        pending.current = { dx: 0, dy: 0 };
-        event.currentTarget.setPointerCapture?.(event.pointerId);
-      },
-      onPointerMove: (event: ReactPointerEvent<HTMLElement>) => {
-        const current = press.current;
-        if (!current || event.pointerId !== current.pointerId) return;
-        if (!current.moved) {
-          const distance = Math.hypot(
-            event.screenX - current.startX,
-            event.screenY - current.startY,
-          );
-          if (distance <= DRAG_THRESHOLD_PX) return;
-          current.moved = true;
-          // A plain browser has no window to move.
-          if (!window.hushPet?.dragBy) return;
-          current.dragging = true;
-          flushedAt.current = performance.now();
-          onDragChange(true);
-        }
-        if (!current.dragging) return;
-        // Everything since the press, so the mascot stays under the pointer.
-        pending.current.dx += event.screenX - current.lastX;
-        pending.current.dy += event.screenY - current.lastY;
-        current.lastX = event.screenX;
-        current.lastY = event.screenY;
-        frame.current ??= requestAnimationFrame(flush);
-      },
-      onPointerUp: (event: ReactPointerEvent<HTMLElement>) => release(event, true),
-      onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => release(event, false),
-      onLostPointerCapture: (event: ReactPointerEvent<HTMLElement>) => release(event, false),
-      // Keeps focus where it was, so grabbing the mascot never folds an open input.
-      onMouseDown: (event: ReactMouseEvent<HTMLElement>) => event.preventDefault(),
-      onDoubleClick: () => {
-        if (performance.now() - draggedAt.current < RESET_AFTER_DRAG_MS) return;
-        window.hushPet?.resetPosition?.();
-      },
+    onPointerDown: (event: PointerEvent & { currentTarget: HTMLElement }) => {
+      if (event.button !== 0) return;
+      if (press) {
+        // Another finger waits; the same pointer means its release never came.
+        if (press.pointerId !== event.pointerId) return;
+        release(event, false);
+      }
+      press = {
+        pointerId: event.pointerId,
+        startX: event.screenX,
+        startY: event.screenY,
+        lastX: event.screenX,
+        lastY: event.screenY,
+        moved: false,
+        dragging: false,
+      };
+      pending = { dx: 0, dy: 0 };
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    },
+    onPointerMove: (event: PointerEvent) => {
+      const current = press;
+      if (!current || event.pointerId !== current.pointerId) return;
+      if (!current.moved) {
+        const distance = Math.hypot(event.screenX - current.startX, event.screenY - current.startY);
+        if (distance <= DRAG_THRESHOLD_PX) return;
+        current.moved = true;
+        // A plain browser has no window to move.
+        if (!window.hushPet?.dragBy) return;
+        current.dragging = true;
+        flushedAt = performance.now();
+        onDragChange(true);
+      }
+      if (!current.dragging) return;
+      // Everything since the press, so the mascot stays under the pointer.
+      pending.dx += event.screenX - current.lastX;
+      pending.dy += event.screenY - current.lastY;
+      current.lastX = event.screenX;
+      current.lastY = event.screenY;
+      frame ??= requestAnimationFrame(flush);
+    },
+    onPointerUp: (event: PointerEvent) => release(event, true),
+    onPointerCancel: (event: PointerEvent) => release(event, false),
+    onLostPointerCapture: (event: PointerEvent) => release(event, false),
+    // Keeps focus where it was, so grabbing the mascot never folds an open input.
+    onMouseDown: (event: MouseEvent) => event.preventDefault(),
+    onDblClick: () => {
+      if (performance.now() - draggedAt < RESET_AFTER_DRAG_MS) return;
+      window.hushPet?.resetPosition?.();
     },
   };
 }
 
 /** A line in the mascot's ink: cream over a near-black outline. */
-function Ink({ d }: { d: string }) {
+function Ink(props: { d: string }) {
   return (
     <>
-      <path className="pet-ink-under" d={d} />
-      <path className="pet-ink" d={d} />
+      <path class="pet-ink-under" d={props.d} />
+      <path class="pet-ink" d={props.d} />
     </>
   );
 }
@@ -187,11 +175,11 @@ const zed = (x: number, y: number, size: number) => `M${x} ${y}h${size}l${-size}
  * Overlays drawn on a 120×100 stage whose mascot fills the bottom-center
  * 72×72; the head spans about x 34–83, y 32–70.
  */
-function overlay(expression: Expression): ReactNode {
+function overlay(expression: Expression): JSX.Element {
   switch (expression) {
     case "listening":
       return (
-        <g className="pet-hear">
+        <g class="pet-hear">
           <g>
             <Ink d="M22 46q-3 5 0 10" />
           </g>
@@ -203,25 +191,25 @@ function overlay(expression: Expression): ReactNode {
     case "happy":
       return (
         <>
-          <path className="pet-spark" d={sparkle(25, 34, 6)} />
-          <path className="pet-spark" d={sparkle(96, 25, 5)} />
-          <path className="pet-spark" d={sparkle(100, 51, 3.5)} />
+          <path class="pet-spark" d={sparkle(25, 34, 6)} />
+          <path class="pet-spark" d={sparkle(96, 25, 5)} />
+          <path class="pet-spark" d={sparkle(100, 51, 3.5)} />
         </>
       );
     case "alert":
       return (
-        <g className="pet-bubble">
+        <g class="pet-bubble">
           <path
-            className="pet-paper"
+            class="pet-paper"
             d="M75 3h12a5 5 0 0 1 5 5v8a5 5 0 0 1-5 5h-6l-7 6 1.5-6H75a5 5 0 0 1-5-5V8a5 5 0 0 1 5-5Z"
           />
-          <path className="pet-mark-line" d="M81 7.2v5.8" />
-          <circle className="pet-mark" cx="81" cy="16.8" r="1.4" />
+          <path class="pet-mark-line" d="M81 7.2v5.8" />
+          <circle class="pet-mark" cx="81" cy="16.8" r="1.4" />
         </g>
       );
     case "sending":
       return (
-        <g className="pet-flick">
+        <g class="pet-flick">
           <Ink d="M47 22l-3-6" />
           <Ink d="M58 19v-7" />
           <Ink d="M69 22l3-6" />
@@ -229,31 +217,31 @@ function overlay(expression: Expression): ReactNode {
       );
     case "oops":
       return (
-        <g className="pet-sweat">
+        <g class="pet-sweat">
           <path
-            className="pet-drop"
+            class="pet-drop"
             d="M90 31c2 3.2 4.2 5.6 4.2 8.2a4.2 4.2 0 0 1-8.4 0c0-2.6 2.2-5 4.2-8.2Z"
           />
-          <circle className="pet-glint" cx="88.4" cy="40" r="1" />
+          <circle class="pet-glint" cx="88.4" cy="40" r="1" />
         </g>
       );
     case "sleepy":
       return (
         <>
-          <g className="pet-z">
+          <g class="pet-z">
             <Ink d={zed(84, 24, 4)} />
           </g>
-          <g className="pet-z">
+          <g class="pet-z">
             <Ink d={zed(91, 13.5, 5)} />
           </g>
-          <g className="pet-z">
+          <g class="pet-z">
             <Ink d={zed(99, 2.5, 6.5)} />
           </g>
         </>
       );
     case "dangling":
       return (
-        <g className="pet-sway">
+        <g class="pet-sway">
           <Ink d="M19 38q-3.5 6 0 12" />
           <Ink d="M13 35q-5 9 0 18" />
           <Ink d="M101 38q3.5 6 0 12" />
@@ -280,47 +268,58 @@ interface PetMascotProps {
  * the desktop pet's window; a double-click sends the window home. Under
  * reduced motion nothing moves, but every expression still shows.
  */
-export function PetMascot({
-  expression,
-  reducedMotion,
-  cue,
-  onDragChange,
-  onBoop,
-}: PetMascotProps) {
-  const { figure, handlers } = useMascotDrag(reducedMotion, onDragChange, onBoop);
-  const drawn = overlay(expression);
+export function PetMascot(props: PetMascotProps) {
+  let figure: HTMLDivElement | undefined;
+  const handlers = createMascotDrag(
+    () => figure,
+    () => props.reducedMotion,
+    (dragging) => props.onDragChange(dragging),
+    () => props.onBoop(),
+  );
+
   return (
     <div
-      className="pet-stage"
+      class="pet-stage"
       role="img"
       aria-label="Hush"
-      data-expression={expression}
-      data-still={reducedMotion || undefined}
+      data-expression={props.expression}
+      data-still={props.reducedMotion || undefined}
       data-movable={window.hushPet?.dragBy ? true : undefined}
-      {...handlers}
+      onPointerDown={handlers.onPointerDown}
+      onPointerMove={handlers.onPointerMove}
+      onPointerUp={handlers.onPointerUp}
+      onPointerCancel={handlers.onPointerCancel}
+      onLostPointerCapture={handlers.onLostPointerCapture}
+      onMouseDown={handlers.onMouseDown}
+      onDblClick={handlers.onDblClick}
     >
-      {drawn ? (
-        <svg
-          key={`overlay-${cue}`}
-          className="pet-overlay"
-          viewBox="0 0 120 100"
-          aria-hidden="true"
-        >
-          {drawn}
-        </svg>
-      ) : null}
-      <div key={`figure-${cue}`} ref={figure} className="pet-figure">
-        <div className="pet-swing">
-          <img
-            className="pet-mascot"
-            src={expression === "working" && !reducedMotion ? WORKING : STILL}
-            alt=""
-            width={72}
-            height={72}
-            draggable={false}
-          />
-        </div>
-      </div>
+      {/* A new cue remounts the overlay and the figure, replaying their motion as React's key did. */}
+      <Keyed by={() => props.cue}>
+        {() => {
+          const drawn = createMemo(() => overlay(props.expression));
+          return (
+            <>
+              <Show when={drawn()}>
+                <svg class="pet-overlay" viewBox="0 0 120 100" aria-hidden="true">
+                  {drawn()}
+                </svg>
+              </Show>
+              <div ref={figure} class="pet-figure">
+                <div class="pet-swing">
+                  <img
+                    class="pet-mascot"
+                    src={props.expression === "working" && !props.reducedMotion ? WORKING : STILL}
+                    alt=""
+                    width={72}
+                    height={72}
+                    draggable={false}
+                  />
+                </div>
+              </div>
+            </>
+          );
+        }}
+      </Keyed>
     </div>
   );
 }

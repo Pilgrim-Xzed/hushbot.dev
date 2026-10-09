@@ -1,6 +1,5 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
-import type { Ref } from "react";
-import { useId, useState } from "react";
+import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
 import { botArt, botIdentityLabel } from "./lib/bot-identity";
 
 type DashboardProps = {
@@ -10,7 +9,7 @@ type DashboardProps = {
   failed: boolean;
   modelConnected: boolean;
   workspaceName?: string;
-  headingRef?: Ref<HTMLHeadingElement>;
+  headingRef?: (element: HTMLHeadingElement) => void;
   onOpenBot: (id: string) => void;
   onCreateBot: () => void;
 };
@@ -23,6 +22,8 @@ type BotActivity = {
 };
 
 type ActivityFilter = "all" | "active" | "attention";
+
+type Row = { bot: Bot; activity: BotActivity; at: string };
 
 function botActivity(preview: ChatPreview | undefined): BotActivity {
   if (preview?.control.request)
@@ -82,199 +83,219 @@ function previewText(bot: Bot, preview: ChatPreview | undefined): string {
   return line.length > 180 ? `${line.slice(0, 177)}…` : line;
 }
 
-export function Dashboard({
-  bots,
-  previews,
-  loading,
-  failed,
-  modelConnected,
-  workspaceName,
-  headingRef,
-  onOpenBot,
-  onCreateBot,
-}: DashboardProps) {
-  const id = useId();
-  const [filter, setFilter] = useState<ActivityFilter>("all");
-  const known = !loading && !failed;
-  const rows = bots
-    .map((bot) => ({
-      bot,
-      activity: botActivity(previews[bot.id]),
-      at: recentActivity(bot, previews[bot.id]),
-    }))
-    .sort(
-      (a, b) =>
-        a.activity.rank - b.activity.rank || new Date(b.at).getTime() - new Date(a.at).getTime(),
-    );
-  const working = rows.filter(({ activity }) => activity.tone === "active").length;
-  const attention = rows.filter(
-    ({ activity }) => activity.tone === "attention" || activity.tone === "failed",
-  ).length;
-  const activityKnown = bots.every((bot) => previews[bot.id] !== undefined);
-  const visibleRows = rows.filter(
-    ({ activity }) =>
-      filter === "all" ||
-      (filter === "active"
-        ? activity.tone === "active"
-        : activity.tone === "attention" || activity.tone === "failed"),
+export function Dashboard(props: DashboardProps) {
+  const id = createUniqueId();
+  const [filter, setFilter] = createSignal<ActivityFilter>("all");
+  const known = () => !props.loading && !props.failed;
+  const rows = createMemo<Row[]>(() =>
+    props.bots
+      .map((bot) => ({
+        bot,
+        activity: botActivity(props.previews[bot.id]),
+        at: recentActivity(bot, props.previews[bot.id]),
+      }))
+      .sort(
+        (a, b) =>
+          a.activity.rank - b.activity.rank || new Date(b.at).getTime() - new Date(a.at).getTime(),
+      ),
   );
-  const sectionTitle =
-    filter === "active" ? "Working now" : filter === "attention" ? "Needs attention" : "Your bots";
+  const working = createMemo(
+    () => rows().filter(({ activity }) => activity.tone === "active").length,
+  );
+  const attention = createMemo(
+    () =>
+      rows().filter(({ activity }) => activity.tone === "attention" || activity.tone === "failed")
+        .length,
+  );
+  const activityKnown = createMemo(() =>
+    props.bots.every((bot) => props.previews[bot.id] !== undefined),
+  );
+  const visibleRows = createMemo(() =>
+    rows().filter(
+      ({ activity }) =>
+        filter() === "all" ||
+        (filter() === "active"
+          ? activity.tone === "active"
+          : activity.tone === "attention" || activity.tone === "failed"),
+    ),
+  );
+  // Rows are keyed by the bot itself, so a preview update never remounts a row.
+  const visibleBots = createMemo(() => visibleRows().map((row) => row.bot));
+  const rowOf = (bot: Bot): Row =>
+    rows().find((row) => row.bot.id === bot.id) ?? {
+      bot,
+      activity: botActivity(undefined),
+      at: bot.createdAt,
+    };
+  const sectionTitle = () =>
+    filter() === "active"
+      ? "Working now"
+      : filter() === "attention"
+        ? "Needs attention"
+        : "Your bots";
 
   return (
-    <div className="dashboard">
-      <section className="dashboard-overview" aria-label="Workspace status">
-        <div className="dashboard-intro">
-          <div className="dashboard-identity">
-            <p className="dashboard-eyebrow">Workspace</p>
-            <h1 ref={headingRef} tabIndex={-1}>
-              {workspaceName || "Your workspace."}
+    <div class="dashboard">
+      <section class="dashboard-overview" aria-label="Workspace status">
+        <div class="dashboard-intro">
+          <div class="dashboard-identity">
+            <p class="dashboard-eyebrow">Workspace</p>
+            <h1 ref={(element) => props.headingRef?.(element)} tabindex={-1}>
+              {props.workspaceName || "Your workspace."}
             </h1>
-            <p className="dashboard-connection" data-connected={modelConnected || undefined}>
-              {modelConnected ? "Model connected" : "No model connected"}
+            <p class="dashboard-connection" data-connected={props.modelConnected || undefined}>
+              {props.modelConnected ? "Model connected" : "No model connected"}
             </p>
           </div>
-          {known && bots.length > 0 ? (
-            <button type="button" className="dashboard-create" onClick={onCreateBot}>
+          <Show when={known() && props.bots.length > 0}>
+            <button type="button" class="dashboard-create" onClick={() => props.onCreateBot()}>
               <Plus />
               Create a bot
             </button>
-          ) : null}
+          </Show>
         </div>
-        <div className="dashboard-toolbar">
-          {known && bots.length > 0 ? (
-            <fieldset className="dashboard-filters" aria-label="Filter bots">
+        <div class="dashboard-toolbar">
+          <Show when={known() && props.bots.length > 0}>
+            <fieldset class="dashboard-filters" aria-label="Filter bots">
               <button
                 type="button"
-                className="dashboard-filter"
-                aria-label={`All bots (${bots.length})`}
+                class="dashboard-filter"
+                aria-label={`All bots (${props.bots.length})`}
                 aria-controls={`${id}-bots-region`}
-                aria-pressed={filter === "all"}
+                aria-pressed={filter() === "all"}
                 onClick={() => setFilter("all")}
               >
-                All bots <span>{bots.length}</span>
+                All bots <span>{props.bots.length}</span>
               </button>
               <button
                 type="button"
-                className="dashboard-filter"
-                aria-label={`Working bots (${working || activityKnown ? working : "activity unavailable"})`}
+                class="dashboard-filter"
+                aria-label={`Working bots (${working() || activityKnown() ? working() : "activity unavailable"})`}
                 aria-controls={`${id}-bots-region`}
-                aria-pressed={filter === "active"}
+                aria-pressed={filter() === "active"}
                 onClick={() => setFilter("active")}
               >
-                Working <span>{working || activityKnown ? working : "—"}</span>
+                Working <span>{working() || activityKnown() ? working() : "—"}</span>
               </button>
               <button
                 type="button"
-                className="dashboard-filter"
-                aria-label={`Needs attention (${attention || activityKnown ? attention : "activity unavailable"})`}
+                class="dashboard-filter"
+                aria-label={`Needs attention (${attention() || activityKnown() ? attention() : "activity unavailable"})`}
                 aria-controls={`${id}-bots-region`}
-                aria-pressed={filter === "attention"}
+                aria-pressed={filter() === "attention"}
                 onClick={() => setFilter("attention")}
               >
-                Needs attention <span>{attention || activityKnown ? attention : "—"}</span>
+                Needs attention <span>{attention() || activityKnown() ? attention() : "—"}</span>
               </button>
             </fieldset>
-          ) : null}
+          </Show>
         </div>
-        {known && !activityKnown ? (
-          <p className="dashboard-activity-pending">Activity not available yet</p>
-        ) : null}
+        <Show when={known() && !activityKnown()}>
+          <p class="dashboard-activity-pending">Activity not available yet</p>
+        </Show>
       </section>
-      <section className="dashboard-bots" id={`${id}-bots-region`} aria-labelledby={`${id}-bots`}>
-        <h2 id={`${id}-bots`} className="sr-only">
-          {sectionTitle}
+      <section class="dashboard-bots" id={`${id}-bots-region`} aria-labelledby={`${id}-bots`}>
+        <h2 id={`${id}-bots`} class="sr-only">
+          {sectionTitle()}
         </h2>
-        {failed ? (
-          <p className="dashboard-notice" role="alert">
-            Couldn’t load your bots. Reload to try again.
-          </p>
-        ) : loading ? (
-          <p className="dashboard-notice" role="status">
-            Opening your workspace…
-          </p>
-        ) : bots.length === 0 ? (
-          <div className="dashboard-empty">
-            <BotIcon />
-            <h3>Create your first bot.</h3>
-            <p>Choose a character and give it a task.</p>
-            <button type="button" className="dashboard-create" onClick={onCreateBot}>
-              <Plus />
-              Create a bot
-            </button>
-          </div>
-        ) : visibleRows.length === 0 ? (
-          <div className="dashboard-empty" role="status">
-            {filter === "attention" ? <Check /> : <Activity />}
-            <h3>
-              {!activityKnown
-                ? "Still catching up."
-                : filter === "attention"
-                  ? "You’re all caught up."
-                  : "A quiet moment."}
-            </h3>
-            <p>
-              {!activityKnown
-                ? "Activity is still loading for some bots."
-                : filter === "attention"
-                  ? "Nothing needs your attention right now."
-                  : "Your bots are ready for their next task."}
+        <Switch
+          fallback={
+            <ul class="dashboard-bot-list">
+              <For each={visibleBots()}>
+                {(bot) => {
+                  const row = () => rowOf(bot);
+                  const statusId = `${id}-${bot.id}-status`;
+                  return (
+                    <li>
+                      <button
+                        type="button"
+                        class="dashboard-bot"
+                        data-tone={row().activity.tone}
+                        onClick={() => props.onOpenBot(bot.id)}
+                        aria-label={`Open ${bot.name}`}
+                        aria-describedby={statusId}
+                      >
+                        <span class="dashboard-bot-icon">
+                          <img src={botArt(bot)} alt="" loading="lazy" />
+                        </span>
+                        <span class="dashboard-bot-main">
+                          <span class="dashboard-bot-identity">
+                            <span class="dashboard-bot-name">{bot.name}</span>
+                            <span class="dashboard-bot-kind">{botIdentityLabel(bot)}</span>
+                          </span>
+                          <span class="dashboard-bot-preview">
+                            {previewText(bot, props.previews[bot.id])}
+                          </span>
+                        </span>
+                        <span class="dashboard-bot-meta">
+                          <span class="dashboard-bot-status" id={statusId}>
+                            {row().activity.label}
+                          </span>
+                          <time datetime={row().at}>
+                            {new Intl.DateTimeFormat(undefined, {
+                              month: "short",
+                              day: "numeric",
+                            }).format(new Date(row().at))}
+                          </time>
+                        </span>
+                        <span class="dashboard-bot-action">
+                          <span class="sr-only">{row().activity.action}</span>
+                          <Arrow />
+                        </span>
+                      </button>
+                    </li>
+                  );
+                }}
+              </For>
+            </ul>
+          }
+        >
+          <Match when={props.failed}>
+            <p class="dashboard-notice" role="alert">
+              Couldn’t load your bots. Reload to try again.
             </p>
-            <button
-              type="button"
-              className="dashboard-text-button"
-              onClick={() => setFilter("all")}
-            >
-              View all bots <Arrow />
-            </button>
-          </div>
-        ) : (
-          <ul className="dashboard-bot-list">
-            {visibleRows.map(({ bot, activity, at }) => {
-              const statusId = `${id}-${bot.id}-status`;
-              return (
-                <li key={bot.id}>
-                  <button
-                    type="button"
-                    className="dashboard-bot"
-                    data-tone={activity.tone}
-                    onClick={() => onOpenBot(bot.id)}
-                    aria-label={`Open ${bot.name}`}
-                    aria-describedby={statusId}
-                  >
-                    <span className="dashboard-bot-icon">
-                      <img src={botArt(bot)} alt="" loading="lazy" />
-                    </span>
-                    <span className="dashboard-bot-main">
-                      <span className="dashboard-bot-identity">
-                        <span className="dashboard-bot-name">{bot.name}</span>
-                        <span className="dashboard-bot-kind">{botIdentityLabel(bot)}</span>
-                      </span>
-                      <span className="dashboard-bot-preview">
-                        {previewText(bot, previews[bot.id])}
-                      </span>
-                    </span>
-                    <span className="dashboard-bot-meta">
-                      <span className="dashboard-bot-status" id={statusId}>
-                        {activity.label}
-                      </span>
-                      <time dateTime={at}>
-                        {new Intl.DateTimeFormat(undefined, {
-                          month: "short",
-                          day: "numeric",
-                        }).format(new Date(at))}
-                      </time>
-                    </span>
-                    <span className="dashboard-bot-action">
-                      <span className="sr-only">{activity.action}</span>
-                      <Arrow />
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+          </Match>
+          <Match when={props.loading}>
+            <p class="dashboard-notice" role="status">
+              Opening your workspace…
+            </p>
+          </Match>
+          <Match when={props.bots.length === 0}>
+            <div class="dashboard-empty">
+              <BotIcon />
+              <h3>Create your first bot.</h3>
+              <p>Choose a character and give it a task.</p>
+              <button type="button" class="dashboard-create" onClick={() => props.onCreateBot()}>
+                <Plus />
+                Create a bot
+              </button>
+            </div>
+          </Match>
+          <Match when={visibleRows().length === 0}>
+            <div class="dashboard-empty" role="status">
+              <Show when={filter() === "attention"} fallback={<Activity />}>
+                <Check />
+              </Show>
+              <h3>
+                {!activityKnown()
+                  ? "Still catching up."
+                  : filter() === "attention"
+                    ? "You’re all caught up."
+                    : "A quiet moment."}
+              </h3>
+              <p>
+                {!activityKnown()
+                  ? "Activity is still loading for some bots."
+                  : filter() === "attention"
+                    ? "Nothing needs your attention right now."
+                    : "Your bots are ready for their next task."}
+              </p>
+              <button type="button" class="dashboard-text-button" onClick={() => setFilter("all")}>
+                View all bots <Arrow />
+              </button>
+            </div>
+          </Match>
+        </Switch>
       </section>
     </div>
   );

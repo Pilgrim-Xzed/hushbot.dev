@@ -1,19 +1,20 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
+import { EntranceArtwork } from "./AuthEntrance";
+import type { UpdateState } from "./lib/desktop";
 import type { UnlockOutcome } from "./screens/Login";
 import { Login } from "./screens/Login";
+import { Offline } from "./screens/Offline";
 import { Reveal } from "./screens/Reveal";
 import { Welcome } from "./screens/Welcome";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { renderWithProps } from "./test-solid";
 
 afterEach(() => {
-  cleanup();
   vi.unstubAllGlobals();
 });
 
 test("welcome offers both paths", () => {
-  render(
+  render(() => (
     <Welcome
       onNewAccount={async () => {
         // Smoke test; never invoked.
@@ -21,8 +22,8 @@ test("welcome offers both paths", () => {
       onHaveNumber={() => {
         // Smoke test; never invoked.
       }}
-    />,
-  );
+    />
+  ));
   expect(screen.getByRole("button", { name: "New account" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "I have a number" })).toBeTruthy();
 });
@@ -32,14 +33,14 @@ test("reveal shows a readonly number, the warning, and save and continue actions
     "matchMedia",
     vi.fn(() => ({ matches: true })),
   );
-  render(
+  render(() => (
     <Reveal
       accountNumber="0123-4567-89AB-CDEF-GHJK-MNPQ"
       onContinue={async () => {
         // Smoke test; never invoked.
       }}
-    />,
-  );
+    />
+  ));
   const input = screen.getByLabelText<HTMLInputElement>("Account number");
   expect(input.value).toBe("0123-4567-89AB-CDEF-GHJK-MNPQ");
   expect(input.readOnly).toBe(true);
@@ -51,20 +52,30 @@ test("reveal shows a readonly number, the warning, and save and continue actions
 });
 
 test("the login input formats as you type", () => {
-  render(<Login onUnlock={async () => "unlocked"} />);
+  render(() => <Login onUnlock={async () => "unlocked"} />);
   const input = screen.getByLabelText<HTMLInputElement>("Account number");
-  fireEvent.change(input, { target: { value: "8kfa2z9qm1c4x7e0rvw3thbn" } });
+  fireEvent.input(input, { target: { value: "8kfa2z9qm1c4x7e0rvw3thbn" } });
   expect(input.value).toBe("8KFA-2Z9Q-M1C4-X7E0-RVW3-THBN");
+});
+
+test("the login input drops a stripped character even when the formatted value is unchanged", () => {
+  render(() => <Login onUnlock={async () => "unlocked"} />);
+  const input = screen.getByLabelText<HTMLInputElement>("Account number");
+  fireEvent.input(input, { target: { value: "0123" } });
+  expect(input.value).toBe("0123");
+  // A character the formatter strips leaves the signal where it was: the field must still follow.
+  fireEvent.input(input, { target: { value: "0123 " } });
+  expect(input.value).toBe("0123");
 });
 
 test("login focuses and masks the account number while allowing explicit visibility changes", () => {
   const onUnlock = vi.fn(async () => "unlocked" as const);
-  render(<Login onUnlock={onUnlock} />);
+  render(() => <Login onUnlock={onUnlock} />);
   const input = screen.getByLabelText<HTMLInputElement>("Account number");
 
   expect(document.activeElement).toBe(input);
   expect(input.type).toBe("password");
-  fireEvent.change(input, { target: { value: "0123456789abcdefghjkmnpq" } });
+  fireEvent.input(input, { target: { value: "0123456789abcdefghjkmnpq" } });
   const formattedValue = "0123-4567-89AB-CDEF-GHJK-MNPQ";
   expect(input.value).toBe(formattedValue);
 
@@ -85,19 +96,19 @@ test("login focuses and masks the account number while allowing explicit visibil
 
 test("login rejects incomplete submissions and enables a complete account number", () => {
   const onUnlock = vi.fn(async () => "unlocked" as const);
-  render(<Login onUnlock={onUnlock} />);
+  render(() => <Login onUnlock={onUnlock} />);
   const input = screen.getByLabelText<HTMLInputElement>("Account number");
   const unlock = screen.getByRole<HTMLButtonElement>("button", { name: "Unlock" });
   const form = input.form;
   if (!form) throw new Error("The account input must belong to a form.");
 
   expect(unlock.disabled).toBe(true);
-  fireEvent.change(input, { target: { value: "01234567" } });
+  fireEvent.input(input, { target: { value: "01234567" } });
   fireEvent.submit(form);
   expect(unlock.disabled).toBe(true);
   expect(onUnlock).not.toHaveBeenCalled();
 
-  fireEvent.change(input, { target: { value: "0123456789abcdefghjkmnpqr" } });
+  fireEvent.input(input, { target: { value: "0123456789abcdefghjkmnpqr" } });
   expect(input.value).toBe("0123-4567-89AB-CDEF-GHJK-MNPQ");
   expect(unlock.disabled).toBe(false);
 });
@@ -113,14 +124,14 @@ test.each(["unrecognized", "rejected"] as const)(
       };
     });
     const onUnlock = vi.fn(() => pendingUnlock);
-    render(<Login onUnlock={onUnlock} onBack={() => {}} />);
+    render(() => <Login onUnlock={onUnlock} onBack={() => {}} />);
     const input = screen.getByLabelText<HTMLInputElement>("Account number");
     const unlock = screen.getByRole<HTMLButtonElement>("button", { name: "Unlock" });
     const back = screen.getByRole<HTMLButtonElement>("button", { name: "Back" });
     const form = input.form;
     if (!form) throw new Error("The account input must belong to a form.");
 
-    fireEvent.change(input, { target: { value: "0123456789abcdefghjkmnpq" } });
+    fireEvent.input(input, { target: { value: "0123456789abcdefghjkmnpq" } });
     fireEvent.submit(form);
     fireEvent.submit(form);
     expect(onUnlock).toHaveBeenCalledExactlyOnceWith("0123-4567-89AB-CDEF-GHJK-MNPQ");
@@ -129,11 +140,9 @@ test.each(["unrecognized", "rejected"] as const)(
     expect(input.readOnly).toBe(true);
     expect(form.getAttribute("aria-busy")).toBe("true");
 
-    await act(async () => {
-      finishUnlock();
-    });
+    finishUnlock();
 
-    expect(screen.getByRole("alert").textContent).toBe("Not recognized. Try again.");
+    expect((await screen.findByRole("alert")).textContent).toBe("Not recognized. Try again.");
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(input.getAttribute("aria-describedby")).toBe("login-error");
     expect(unlock.disabled).toBe(false);
@@ -141,7 +150,7 @@ test.each(["unrecognized", "rejected"] as const)(
     expect(input.readOnly).toBe(false);
     expect(form.getAttribute("aria-busy")).toBe("false");
 
-    fireEvent.change(input, { target: { value: "0123" } });
+    fireEvent.input(input, { target: { value: "0123" } });
     expect(screen.queryByRole("alert")).toBeNull();
     expect(input.getAttribute("aria-invalid")).toBe("false");
     expect(input.hasAttribute("aria-describedby")).toBe(false);
@@ -152,10 +161,56 @@ test.each(["unrecognized", "rejected"] as const)(
 test("login back action returns without submitting credentials", () => {
   const onBack = vi.fn();
   const onUnlock = vi.fn(async () => "unlocked" as const);
-  render(<Login onUnlock={onUnlock} onBack={onBack} />);
+  render(() => <Login onUnlock={onUnlock} onBack={onBack} />);
 
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
 
   expect(onBack).toHaveBeenCalledOnce();
   expect(onUnlock).not.toHaveBeenCalled();
+});
+
+test("entrance artwork stays out of the tab order and the accessibility tree", () => {
+  const { container } = render(() => <EntranceArtwork />);
+  const svg = container.querySelector("svg");
+  expect(svg?.getAttribute("focusable")).toBe("false");
+  expect(svg?.getAttribute("aria-hidden")).toBe("true");
+});
+
+test("offline shows no update button outside the desktop", () => {
+  render(() => <Offline onRetry={async () => {}} />);
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Try again"]);
+});
+
+test("offline drives the desktop updater from one quiet button", () => {
+  const onCheckForUpdates = vi.fn();
+  const onInstallUpdate = vi.fn();
+  const { setProps } = renderWithProps(Offline, {
+    onRetry: async () => {},
+    update: { status: "idle" } as UpdateState | null,
+    onCheckForUpdates,
+    onInstallUpdate,
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+  expect(onCheckForUpdates).toHaveBeenCalledOnce();
+  expect(onInstallUpdate).not.toHaveBeenCalled();
+
+  setProps({ update: { status: "checking" } });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Checking…" }).disabled).toBe(true);
+  setProps({ update: { status: "downloading", percent: 40 } });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Checking…" }).disabled).toBe(true);
+  setProps({ update: { status: "error", code: "offline" } });
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Check for updates" }).disabled,
+  ).toBe(false);
+
+  setProps({ update: { status: "ready", version: "1.2.3" } });
+  fireEvent.click(screen.getByRole("button", { name: "Restart to update" }));
+  expect(onInstallUpdate).toHaveBeenCalledOnce();
+  expect(onCheckForUpdates).toHaveBeenCalledOnce();
+
+  setProps({ update: { status: "disabled" } });
+  expect(screen.queryByRole("button", { name: /update/ })).toBeNull();
+  setProps({ update: null });
+  expect(screen.queryByRole("button", { name: /update/ })).toBeNull();
 });

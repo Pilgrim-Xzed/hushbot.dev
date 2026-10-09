@@ -3,6 +3,7 @@ import {
   DEFAULT_WEB_URL,
   isAllowedUrl,
   isSameOrigin,
+  packagedUpdateUrl,
   packagedWebUrl,
   resolveWebUrl,
 } from "./url-policy.js";
@@ -75,5 +76,21 @@ describe("packagedWebUrl", () => {
     expect(packagedWebUrl('{"name":"@hush/desktop"}')).toBeUndefined();
     expect(packagedWebUrl('{"hushWebUrl":42}')).toBeUndefined();
     expect(packagedWebUrl("not json")).toBeUndefined();
+  });
+});
+
+describe("packagedUpdateUrl", () => {
+  it("reads an https hushUpdateUrl from a package.json, and nothing else", () => {
+    expect(packagedUpdateUrl('{"hushUpdateUrl":"https://app.example/desktop/updates"}')).toBe(
+      "https://app.example/desktop/updates",
+    );
+    expect(
+      packagedUpdateUrl('{"hushUpdateUrl":"http://app.example/desktop/updates"}'),
+    ).toBeUndefined();
+    expect(packagedUpdateUrl('{"hushUpdateUrl":"file:///feed"}')).toBeUndefined();
+    expect(packagedUpdateUrl('{"hushUpdateUrl":"not a url"}')).toBeUndefined();
+    expect(packagedUpdateUrl('{"hushUpdateUrl":42}')).toBeUndefined();
+    expect(packagedUpdateUrl('{"hushWebUrl":"https://app.example"}')).toBeUndefined();
+    expect(packagedUpdateUrl("not json")).toBeUndefined();
   });
 });

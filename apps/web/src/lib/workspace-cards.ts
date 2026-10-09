@@ -1,37 +1,63 @@
 import type { AgentCard, AgentCardsStatus } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import type { Accessor } from "solid-js";
+import { createEffect, on, onCleanup, untrack } from "solid-js";
+import { createStore } from "solid-js/store";
 import { rpc } from "./rpc";
 
-/** One account-scoped snapshot shared by the sidebar and card manager. */
-export function useWorkspaceCards(ownerId: string) {
-  const [status, setStatus] = useState<AgentCardsStatus | null>(null);
-  const [cards, setCards] = useState<AgentCard[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [preparing, setPreparing] = useState(false);
-  const [setupPending, setSetupPending] = useState<"verification" | "payment" | null>(null);
-  const [error, setError] = useState("");
-  const generation = useRef(0);
-  const sandboxPrepared = useRef(false);
-  const refresh = useCallback(async (afterSetup = false) => {
-    const request = ++generation.current;
-    setLoading(true);
-    setError("");
-    setSetupPending(null);
+export type WorkspaceCardsState = {
+  ownerId: string;
+  status: AgentCardsStatus | null;
+  cards: AgentCard[] | null;
+  loading: boolean;
+  preparing: boolean;
+  setupPending: "verification" | "payment" | null;
+  error: string;
+};
+
+/**
+ * One account-scoped snapshot shared by the sidebar and card manager. A store:
+ * read `model.cards` and the rest where they are used, never destructured, and
+ * change it only through `refresh` and `setCards`.
+ */
+export type WorkspaceCards = WorkspaceCardsState & {
+  refresh: (afterSetup?: boolean) => Promise<AgentCardsStatus | null>;
+  setCards: (
+    next: AgentCard[] | null | ((current: AgentCard[] | null) => AgentCard[] | null),
+  ) => void;
+};
+
+export function createWorkspaceCards(ownerId: Accessor<string>): WorkspaceCards {
+  let generation = 0;
+  let sandboxPrepared = false;
+  const [state, setState] = createStore<WorkspaceCards>({
+    ownerId: untrack(ownerId),
+    status: null,
+    cards: null,
+    loading: true,
+    preparing: false,
+    setupPending: null,
+    error: "",
+    refresh,
+    setCards,
+  });
+  async function refresh(afterSetup = false): Promise<AgentCardsStatus | null> {
+    const request = ++generation;
+    setState({ loading: true, error: "", setupPending: null });
     try {
       let next = afterSetup ? await rpc.agentCards.refreshSetup() : await rpc.agentCards.status();
-      if (request !== generation.current) return null;
-      setStatus(next);
-      if (next.available && next.mode === "sandbox" && !sandboxPrepared.current) {
-        setPreparing(true);
+      if (request !== generation) return null;
+      setState("status", next);
+      if (next.available && next.mode === "sandbox" && !sandboxPrepared) {
+        setState("preparing", true);
         try {
           await rpc.agentCards.ensureSandbox();
-          if (request !== generation.current) return null;
-          sandboxPrepared.current = true;
+          if (request !== generation) return null;
+          sandboxPrepared = true;
           next = { ...next, connected: true };
-          setStatus(next);
+          setState("status", next);
         } catch (error) {
-          if (request !== generation.current) return null;
+          if (request !== generation) return null;
           const waiting =
             error instanceof ORPCError
               ? error.code === "SANDBOX_VERIFICATION_PENDING"
@@ -40,45 +66,49 @@ export function useWorkspaceCards(ownerId: string) {
                   ? "payment"
                   : null
               : null;
-          setSetupPending(waiting);
-          setError(
-            waiting === "verification"
-              ? "Agentcard hasn’t approved sandbox verification yet. No card has been issued."
-              : waiting === "payment"
-                ? "Agentcard hasn’t completed sandbox payment setup yet. No card has been issued."
-                : "Couldn’t prepare the test card. Try again.",
-          );
+          setState({
+            setupPending: waiting,
+            error:
+              waiting === "verification"
+                ? "Agentcard hasn’t approved sandbox verification yet. No card has been issued."
+                : waiting === "payment"
+                  ? "Agentcard hasn’t completed sandbox payment setup yet. No card has been issued."
+                  : "Couldn’t prepare the test card. Try again.",
+          });
           // Default-card provisioning must not hide existing cards in a connected account.
         }
-        setPreparing(false);
+        setState("preparing", false);
       }
       const result = next.available && next.connected ? await rpc.agentCards.list() : { cards: [] };
-      if (request !== generation.current) return null;
-      setCards(result.cards);
+      if (request !== generation) return null;
+      setState("cards", result.cards);
       return next;
     } catch {
-      if (request === generation.current) {
-        setError("Couldn’t load cards. Try again.");
+      if (request === generation) {
+        setState("error", "Couldn’t load cards. Try again.");
       }
       return null;
     } finally {
-      if (request === generation.current) {
-        setLoading(false);
-        setPreparing(false);
+      if (request === generation) {
+        setState({ loading: false, preparing: false });
       }
     }
-  }, []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: account changes must discard the previous account's snapshot.
-  useEffect(() => {
-    setStatus(null);
-    setCards(null);
-    sandboxPrepared.current = false;
-    void refresh();
-    return () => {
-      generation.current += 1;
-    };
-  }, [ownerId, refresh]);
-  return { ownerId, status, cards, loading, preparing, setupPending, error, refresh, setCards };
+  }
+  function setCards(
+    next: AgentCard[] | null | ((current: AgentCard[] | null) => AgentCard[] | null),
+  ): void {
+    setState("cards", typeof next === "function" ? next(untrack(() => state.cards)) : next);
+  }
+  // An account change discards the previous account's snapshot.
+  createEffect(
+    on(ownerId, (owner) => {
+      setState({ ownerId: owner, status: null, cards: null });
+      sandboxPrepared = false;
+      void refresh();
+      onCleanup(() => {
+        generation += 1;
+      });
+    }),
+  );
+  return state;
 }
-
-export type WorkspaceCards = ReturnType<typeof useWorkspaceCards>;

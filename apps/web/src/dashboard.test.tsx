@@ -1,8 +1,7 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { createRef } from "react";
-import { afterEach, expect, test, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { expect, test, vi } from "vitest";
 import { Dashboard } from "./Dashboard";
 
 const BOT: Bot = {
@@ -43,18 +42,22 @@ function renderDashboard(overrides: Partial<Parameters<typeof Dashboard>[0]> = {
     onCreateBot: vi.fn(),
     ...overrides,
   };
-  render(<Dashboard {...props} />);
+  render(() => <Dashboard {...props} />);
   return props;
 }
 
-afterEach(cleanup);
-
 test("the workspace name is the focusable page heading and keeps model status in context", () => {
-  const heading = createRef<HTMLHeadingElement>();
-  renderDashboard({ workspaceName: "Quiet Harbor", headingRef: heading, modelConnected: false });
-  expect(heading.current).toBe(screen.getByRole("heading", { level: 1, name: "Quiet Harbor" }));
-  heading.current?.focus();
-  expect(document.activeElement).toBe(heading.current);
+  let heading: HTMLHeadingElement | undefined;
+  renderDashboard({
+    workspaceName: "Quiet Harbor",
+    headingRef: (element) => {
+      heading = element;
+    },
+    modelConnected: false,
+  });
+  expect(heading).toBe(screen.getByRole("heading", { level: 1, name: "Quiet Harbor" }));
+  heading?.focus();
+  expect(document.activeElement).toBe(heading);
   expect(
     within(screen.getByRole("region", { name: "Workspace status" })).getByText(
       "No model connected",

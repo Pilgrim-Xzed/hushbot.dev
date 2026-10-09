@@ -1,13 +1,16 @@
 import type { AgentCard, Bot } from "@hush/contracts";
+import { createMemo, For } from "solid-js";
 import { botArt } from "./lib/bot-identity";
 
-export function CardBotAvatars({ card, bots }: { card: AgentCard; bots: readonly Bot[] }) {
-  const assigned = bots.filter((bot) => !bot.parentBotId && card.assignedBotIds.includes(bot.id));
+export function CardBotAvatars(props: { card: AgentCard; bots: readonly Bot[] }) {
+  const assigned = createMemo(() =>
+    props.bots
+      .filter((bot) => !bot.parentBotId && props.card.assignedBotIds.includes(bot.id))
+      .slice(0, 3),
+  );
   return (
-    <span className="card-bot-avatars" aria-hidden="true">
-      {assigned.slice(0, 3).map((bot) => (
-        <img key={bot.id} src={botArt(bot)} alt="" />
-      ))}
+    <span class="card-bot-avatars" aria-hidden="true">
+      <For each={assigned()}>{(bot) => <img src={botArt(bot)} alt="" />}</For>
     </span>
   );
 }
