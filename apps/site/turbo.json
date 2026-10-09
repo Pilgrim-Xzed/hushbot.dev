@@ -1,0 +1,31 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/desktop/CHANGELOG.md",
+        "$TURBO_ROOT$/apps/desktop/scripts/changelog.mjs",
+        "$TURBO_ROOT$/apps/desktop/scripts/changelog.d.mts",
+        "$TURBO_ROOT$/apps/desktop/src/whats-new.ts"
+      ],
+      "env": ["HUSH_APP_ORIGIN", "HUSH_PUBLISHED_VERSION"]
+    },
+    "check": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/desktop/scripts/changelog.d.mts",
+        "$TURBO_ROOT$/apps/desktop/src/whats-new.ts"
+      ]
+    },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/desktop/CHANGELOG.md",
+        "$TURBO_ROOT$/apps/desktop/scripts/changelog.mjs",
+        "$TURBO_ROOT$/apps/desktop/src/whats-new.ts"
+      ]
+    }
+  }
+}

@@ -1,0 +1,230 @@
+/* The changelog: one timeline, newest first. Versions on the left, a hairline rail with a
+   node per release, the changes on the right, and Hush sitting where the rail begins. */
+.changelog-page .changelog-hero {
+  padding-block-end: 44px;
+}
+.changelog-page .changelog-hero .hero-content {
+  padding-block-end: 8px;
+}
+.launch-page .changelog-hero .foundation-strip,
+.launch-page .releases-wrap {
+  inline-size: min(100% - 56px, 860px);
+}
+
+.releases {
+  padding-block: 56px 64px;
+  border-block-start: 1px solid var(--line);
+}
+.release-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.release {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+}
+.release-meta {
+  position: sticky;
+  inset-block-start: 24px;
+  align-self: start;
+  padding-inline-end: 28px;
+}
+.launch-page .release-version {
+  font-size: 29px;
+  font-weight: 450;
+  line-height: 1.1;
+  letter-spacing: -0.045em;
+}
+.release-version a {
+  text-decoration: none;
+}
+.release-hash {
+  margin-inline-start: 8px;
+  color: var(--site-line-strong);
+  opacity: 0;
+  transition: opacity 140ms;
+}
+.release-version a:hover .release-hash,
+.release-version a:focus-visible .release-hash {
+  opacity: 1;
+}
+.release-platform {
+  margin-block-start: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.release-meta .soft-pill {
+  margin-block-start: 12px;
+}
+.release-body {
+  position: relative;
+  padding-block-end: 56px;
+  padding-inline-start: 36px;
+  border-inline-start: 1px solid var(--line);
+}
+.release-body::before {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-start: -5px;
+  inline-size: 9px;
+  block-size: 9px;
+  border: 1px solid var(--site-line-strong);
+  border-radius: 50%;
+  background: var(--site-paper);
+  content: "";
+}
+.is-current .release-body::before {
+  border-color: var(--site-ink);
+  background: var(--site-ink);
+  box-shadow: 0 0 0 4px var(--site-subtle);
+}
+.is-unreleased .release-body::before {
+  border-style: dashed;
+}
+.release:last-child .release-body {
+  padding-block-end: 40px;
+}
+.release-count {
+  color: var(--site-muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 29px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.release-lines {
+  display: grid;
+  gap: 14px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  line-height: 1.6;
+  letter-spacing: -0.01em;
+}
+.release-lines li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+.release-index {
+  color: var(--site-muted);
+  font-size: 10px;
+}
+.release-kept {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-block-start: 28px;
+  padding-block-start: 18px;
+  border-block-start: 1px dashed var(--site-line-strong);
+  color: var(--site-muted);
+  font-size: 10px;
+}
+.release-kept code {
+  padding: 4px 10px;
+  border: 1px solid var(--site-line);
+  border-radius: 999px;
+  background: var(--site-surface);
+  color: var(--site-ink);
+  font: inherit;
+  font-size: 11px;
+}
+
+/* Where the rail begins: the oldest entry is always the start of the file. */
+.release-start {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-inline-start: calc(170px - 22px);
+}
+.release-start img {
+  inline-size: 44px;
+  block-size: 48px;
+  object-fit: contain;
+}
+.release-start p {
+  color: var(--site-muted);
+  font-size: 11px;
+}
+
+@media (max-width: 600px) {
+  .changelog-page .changelog-hero {
+    padding-block-end: 32px;
+  }
+  .launch-page .changelog-hero .foundation-strip,
+  .launch-page .releases-wrap {
+    inline-size: calc(100% - 36px);
+  }
+  .releases {
+    padding-block: 36px 44px;
+  }
+  .release {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+    margin-inline-start: 12px;
+    padding-inline-start: 24px;
+    border-inline-start: 1px solid var(--line);
+  }
+  .release::before {
+    position: absolute;
+    inset-block-start: 10px;
+    inset-inline-start: -5px;
+    inline-size: 9px;
+    block-size: 9px;
+    border: 1px solid var(--site-line-strong);
+    border-radius: 50%;
+    background: var(--site-paper);
+    content: "";
+  }
+  .release.is-current::before {
+    border-color: var(--site-ink);
+    background: var(--site-ink);
+    box-shadow: 0 0 0 4px var(--site-subtle);
+  }
+  .release.is-unreleased::before {
+    border-style: dashed;
+  }
+  .release-meta {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 0;
+  }
+  .launch-page .release-version {
+    font-size: 25px;
+  }
+  .release-platform,
+  .release-meta .soft-pill {
+    margin: 0;
+  }
+  .release-body {
+    padding-block: 10px 40px;
+    padding-inline-start: 0;
+    border: 0;
+  }
+  .release-body::before,
+  .is-current .release-body::before {
+    content: none;
+  }
+  .release-lines {
+    font-size: 13px;
+  }
+  .release-start {
+    margin-inline-start: calc(12px - 18px);
+  }
+  .release-start img {
+    inline-size: 36px;
+    block-size: 40px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .release-hash {
+    transition: none;
+  }
+}

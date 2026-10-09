@@ -1,5 +1,6 @@
 import { mountAsk } from "./ask";
 import { mountLandingPrompts } from "./landing-prompts";
+import { mountVisit } from "./receipt";
 import { mountTerms } from "./terms";
 
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -32,15 +33,24 @@ if (document.querySelector("[data-term]")) mountTerms(document.body);
 for (const preview of document.querySelectorAll<HTMLElement>("[data-landing-prompts]")) {
   mountLandingPrompts(preview);
 }
+for (const visit of document.querySelectorAll<HTMLElement>("[data-visit]"))
+  mountVisit(visit, reduceMotion);
 
-// Deep links to a question open it as well as scrolling to it.
-function openLinkedQuestion(): void {
-  if (["#privacy-answer", "#confidential-answer", "#computer-answer"].includes(location.hash)) {
-    document.querySelector<HTMLDetailsElement>(location.hash)?.setAttribute("open", "");
+// Deep links to a question or a version open it as well as scrolling to it. Ids may hold dots.
+function openLinkedTarget(): void {
+  let id = "";
+  try {
+    id = decodeURIComponent(location.hash.slice(1));
+  } catch {
+    return;
   }
+  if (!id) return;
+  const target = document.getElementById(id);
+  const details = target instanceof HTMLDetailsElement ? target : target?.closest("details");
+  details?.setAttribute("open", "");
 }
-openLinkedQuestion();
-window.addEventListener("hashchange", openLinkedQuestion);
+openLinkedTarget();
+window.addEventListener("hashchange", openLinkedTarget);
 
 // Close the product disclosure when focus or a pointer moves away.
 const productMenu = document.querySelector<HTMLDetailsElement>(".nav-product");

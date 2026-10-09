@@ -1,0 +1,492 @@
+/* Pricing in the landing's system: the plans on its column rhythm, the bill on its banner. */
+
+/* Monthly / Yearly, as a pill pair like the landing's prompt options. */
+.launch-page .term-toggle {
+  display: inline-flex;
+  gap: 3px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 3px;
+  border: 1px solid var(--site-line);
+  border-radius: 999px;
+  background: var(--site-paper);
+}
+.launch-page .term-toggle button {
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--site-muted);
+  font-size: 11px;
+  transition:
+    background 140ms,
+    color 140ms;
+}
+.launch-page .term-toggle button:hover,
+.launch-page .term-toggle button[aria-pressed="true"] {
+  background: var(--site-subtle);
+  color: var(--site-ink);
+}
+.launch-page .term-free {
+  margin-inline-start: 6px;
+  color: var(--site-muted);
+  font-size: 9px;
+}
+html:not(.js) .term-toggle {
+  display: none;
+}
+
+/* Plans: open columns, with the recommended plan on the invitation strip's surface. */
+.plan-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.plan {
+  display: flex;
+  flex-direction: column;
+  padding: 24px 22px 22px;
+  border-radius: 22px;
+}
+.plan:not([data-recommended]) + .plan:not([data-recommended]) {
+  border-inline-start: 1px solid var(--line);
+  border-radius: 0;
+}
+.plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-block-size: 22px;
+}
+.launch-page .plan-name {
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+.plan-tag {
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--site-paper);
+  color: var(--site-ink);
+  font-size: 9px;
+}
+.plan-tagline {
+  margin-block-start: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.plan-price {
+  display: grid;
+  gap: 4px;
+  margin-block-start: 22px;
+}
+.plan-amount {
+  font-size: 42px;
+  font-weight: 450;
+  line-height: 1.1;
+  letter-spacing: -0.055em;
+}
+.plan-unit,
+.plan-term {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.6;
+}
+.plan-features {
+  display: grid;
+  gap: 12px;
+  margin-block-start: 20px;
+  padding-block: 18px;
+  border-block: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.plan-features li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.plan-features .icon {
+  inline-size: 16px;
+  block-size: 16px;
+}
+.plan-locked {
+  color: var(--muted);
+}
+.crew {
+  display: flex;
+}
+.crew > * {
+  inline-size: 30px;
+  block-size: 30px;
+  padding: 2px;
+  border: 2px solid var(--site-paper);
+  border-radius: 50%;
+  background: var(--site-subtle);
+}
+.crew > * + * {
+  margin-inline-start: -8px;
+}
+.crew img {
+  object-fit: contain;
+}
+.crew-more {
+  display: grid;
+  place-items: center;
+  color: var(--site-ink);
+  font-size: 9px;
+}
+.plan-term {
+  margin-block: 14px 18px;
+}
+.plan-cta {
+  inline-size: 100%;
+  margin-block-start: auto;
+}
+.launch-page .plan-cta:disabled {
+  border-color: var(--site-line-strong);
+  background: var(--site-paper);
+  color: var(--site-muted);
+  cursor: default;
+  transform: none;
+}
+.plan[data-recommended] {
+  background: var(--site-button);
+  color: var(--site-paper);
+}
+.plan[data-recommended] :is(.plan-tagline, .plan-unit, .plan-term, .plan-locked) {
+  color: var(--site-banner-muted);
+}
+.plan[data-recommended] .plan-features {
+  border-color: color-mix(in srgb, var(--site-paper) 16%, transparent);
+}
+.plan[data-recommended] .crew > * {
+  border-color: var(--site-button);
+  background: color-mix(in srgb, var(--site-paper) 10%, transparent);
+}
+.plan[data-recommended] .crew-more {
+  color: var(--site-paper);
+}
+.launch-page .plan[data-recommended] .plan-cta:disabled {
+  border-color: color-mix(in srgb, var(--site-paper) 16%, transparent);
+  background: color-mix(in srgb, var(--site-paper) 10%, transparent);
+  color: var(--site-banner-muted);
+}
+.launch-page .plan[data-recommended] a.plan-cta {
+  border-color: var(--site-paper);
+  background: var(--site-paper);
+  color: var(--site-ink);
+}
+.plan[data-recommended] :focus-visible {
+  outline-color: var(--site-paper);
+}
+.plans-note {
+  margin-block-start: 22px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+/* What every plan has, as the landing's foundation strip. */
+.every-plan {
+  padding-block: 40px 0;
+}
+.every-plan .wrap {
+  padding-block-start: 30px;
+  border-block-start: 1px solid var(--line);
+}
+.launch-page .every-label {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.08em;
+  text-align: center;
+}
+.every-plan .foundation-strip {
+  padding-block-start: 22px;
+}
+
+/* The bill: the controls beside a paper receipt, torn off along a perforated edge,
+   with the visit's own tally printed underneath. */
+.bill-section {
+  padding-block: 76px 0;
+}
+.bill-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 400px);
+  gap: 64px;
+  align-items: center;
+}
+.bill-copy > p {
+  margin-block-start: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.bill-controls {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  margin-block-start: 26px;
+}
+.launch-page .bill-controls .prompt-options {
+  flex-wrap: wrap;
+  padding: 3px;
+  border: 1px solid var(--site-line);
+  border-radius: 999px;
+}
+.launch-page .bill-controls .prompt-options button {
+  padding: 8px 14px;
+  font-size: 11px;
+}
+.receipt-wrap {
+  filter: drop-shadow(0 12px 22px var(--site-shadow)) drop-shadow(0 1px 2px var(--site-shadow));
+}
+.receipt {
+  --perforation: 10px;
+  padding: 28px 26px calc(22px + var(--perforation));
+  border-radius: 14px 14px 0 0;
+  background: var(--site-paper);
+  /* The bottom edge is a row of half circles: the mask keeps everything else. */
+  mask:
+    linear-gradient(var(--site-ink) 0 0) top / 100% calc(100% - var(--perforation)) no-repeat,
+    radial-gradient(circle at 50% 100%, transparent 5px, var(--site-ink) 5.5px) bottom /
+    var(--perforation) var(--perforation) repeat-x;
+}
+.receipt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.launch-page .receipt-title {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: -0.02em;
+}
+.receipt-lines {
+  display: grid;
+  gap: 9px;
+  margin-block-start: 14px;
+  padding-block: 14px;
+  border-block: 1px dashed var(--site-line-strong);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.receipt-lines li,
+.receipt-total {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+.receipt-lines i,
+.receipt-total i {
+  flex: 1;
+  border-block-end: 1px dotted var(--site-line-strong);
+}
+.receipt-total {
+  padding-block: 14px;
+  border-block-end: 1px dashed var(--site-line-strong);
+  font-size: 15px;
+  font-weight: 500;
+}
+.receipt-visit {
+  padding-block: 16px 14px;
+  border-block-end: 1px dashed var(--site-line-strong);
+}
+.receipt-visit-label {
+  margin-block-end: 10px;
+  color: var(--site-muted);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+.receipt-visit .receipt-lines {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 11px;
+}
+.receipt-visit .receipt-lines li > span:first-child {
+  color: var(--site-muted);
+}
+.receipt-thanks {
+  padding-block-start: 16px;
+  color: var(--site-muted);
+  font-size: 10px;
+  text-align: center;
+}
+html:not(.js) .bill-controls {
+  display: none;
+}
+
+/* Questions about paying: the landing's prompt card, holding a short chat. */
+.launch-page .ask-section {
+  padding-block: 64px 50px;
+}
+.launch-page .chat-card {
+  inline-size: min(100%, 560px);
+  margin-inline: auto;
+  padding: 14px 16px;
+  border: 1px solid var(--site-line);
+}
+.chat-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 26px;
+  margin-block-end: 12px;
+  padding-inline-start: 62px;
+}
+.chat-head strong {
+  font-size: 12px;
+  font-weight: 500;
+}
+.chat-head [data-chat-state] {
+  color: var(--site-muted);
+  font-size: 10px;
+}
+.chat-head .soft-pill {
+  margin-inline-start: auto;
+  font-size: 9px;
+}
+.chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  block-size: 280px;
+  padding: 16px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 14px;
+  background: var(--site-surface);
+}
+.bubble-row {
+  display: grid;
+  gap: 4px;
+  max-inline-size: 85%;
+}
+.bubble-row.owner {
+  align-self: flex-end;
+  justify-items: end;
+}
+.bubble-row.bot {
+  align-self: flex-start;
+}
+.bubble {
+  padding: 9px 12px;
+  border: 1px solid var(--site-line);
+  border-radius: 14px 14px 14px 4px;
+  background: var(--site-paper);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.owner .bubble {
+  border-color: transparent;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--site-subtle);
+}
+.bubble-meta {
+  padding-inline: 4px;
+  color: var(--site-muted);
+  font-size: 9px;
+}
+.typing {
+  display: flex;
+  gap: 4px;
+  padding-block: 13px;
+}
+.typing i {
+  inline-size: 4px;
+  block-size: 4px;
+  border-radius: 50%;
+  background: var(--site-muted);
+}
+.launch-page .ask-chips {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.launch-page .ask-chips.prompt-options button {
+  padding: 8px 12px;
+  border: 1px solid var(--site-line);
+  color: var(--site-ink);
+}
+.launch-page .ask-chips.prompt-options button[data-asked] {
+  color: var(--site-muted);
+}
+.launch-page .ask-chips.prompt-options button:disabled {
+  cursor: wait;
+}
+
+@media (max-width: 850px) {
+  .bill-split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+    justify-items: center;
+  }
+  .bill-copy {
+    text-align: center;
+  }
+  .bill-controls {
+    justify-items: center;
+  }
+  .receipt-wrap {
+    inline-size: min(100%, 400px);
+  }
+}
+@media (max-width: 760px) {
+  .plan-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    max-inline-size: 440px;
+    margin-inline: auto;
+  }
+  .plan:not([data-recommended]) + .plan:not([data-recommended]) {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--line);
+  }
+}
+@media (max-width: 600px) {
+  .plan {
+    padding: 22px 18px 18px;
+    border-radius: 18px;
+  }
+  .plan-amount {
+    font-size: 36px;
+  }
+  .every-plan {
+    padding-block-start: 28px;
+  }
+  .bill-section {
+    padding-block-start: 43px;
+  }
+  .receipt {
+    padding-inline: 18px;
+  }
+  .receipt-lines {
+    font-size: 11px;
+  }
+  .receipt-total {
+    font-size: 13px;
+  }
+  .launch-page .ask-section {
+    padding-block: 43px 35px;
+  }
+  .chat-log {
+    block-size: 240px;
+  }
+  .launch-page .ask-chips.prompt-options button {
+    padding: 8px 10px;
+  }
+}
+@media print {
+  .plan {
+    break-inside: avoid;
+  }
+}
