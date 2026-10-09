@@ -27,8 +27,10 @@ RELEASES_LATEST="https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/lates
 site_args=()
 if [ "$name" = site ]; then
   app_origin="https://$(config render_values.APP_HOSTNAME)"
-  published="$(curl -fsSL --max-time 20 "$RELEASES_LATEST/latest-mac.yml" 2>/dev/null \
-    | sed -n 's/^version:[[:space:]]*["'"'"']\{0,1\}\([0-9][0-9.]*\)["'"'"']\{0,1\}[[:space:]]*$/\1/p' | head -n 1)"
+  # Before the first release the channel file is a 404, which is not a failure:
+  # the page then builds without a version. Only a published version is stamped.
+  published="$({ curl -fsSL --max-time 20 "$RELEASES_LATEST/latest-mac.yml" 2>/dev/null || true; } \
+    | sed -n 's/^version:[[:space:]]*["'"'"']\{0,1\}\([0-9][0-9.]*\)["'"'"']\{0,1\}[[:space:]]*$/\1/p' | head -n 1 || true)"
   site_args=(--build-arg "HUSH_APP_ORIGIN=$app_origin" --build-arg "HUSH_PUBLISHED_VERSION=$published")
   echo "site: app origin $app_origin, published version ${published:-none}" >&2
 fi
