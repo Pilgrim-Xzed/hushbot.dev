@@ -17,6 +17,7 @@ const CHANNELS = {
   updaterState: "desktop:updater-state",
   updaterCheck: "desktop:updater-check",
   updaterInstall: "desktop:updater-install",
+  updaterMoveToApplications: "desktop:updater-move-to-applications",
   whatsNew: "desktop:whats-new",
   reportTheme: "desktop:report-theme",
 } as const;
@@ -73,6 +74,8 @@ electron.contextBridge.exposeInMainWorld("hushDesktop", {
       electron.ipcRenderer.invoke(CHANNELS.updaterCheck).then(() => undefined),
     install: (): Promise<void> =>
       electron.ipcRenderer.invoke(CHANNELS.updaterInstall).then(() => undefined),
+    moveToApplications: (): Promise<void> =>
+      electron.ipcRenderer.invoke(CHANNELS.updaterMoveToApplications).then(() => undefined),
   },
   whatsNew: (): Promise<WhatsNew | null> =>
     electron.ipcRenderer.invoke(CHANNELS.whatsNew).then((value) => value ?? null),

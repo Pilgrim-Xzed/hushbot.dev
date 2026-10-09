@@ -1,4 +1,4 @@
-import type { UpdateErrorCode, UpdateState } from "./bridge.js";
+import type { UpdateDisabledReason, UpdateErrorCode, UpdateState } from "./bridge.js";
 
 /**
  * The updater as a state machine with an injected backend, so every
@@ -26,6 +26,8 @@ export type UpdaterController = {
   subscribe(listener: (state: UpdateState) => void): () => void;
   /** Coalesced: concurrent calls share one check; a ready or installing update is never re-checked. */
   check(): Promise<UpdateState>;
+  /** When the last check that really ran started; coalesced or ignored calls never move it. */
+  lastCheckStarted(): number | undefined;
   /** Only from `ready`; otherwise a no-op. */
   install(): Promise<UpdateState>;
   /** Download progress in percent, throttled to PROGRESS_INTERVAL_MS. */
@@ -42,13 +44,39 @@ export type UpdaterController = {
 
 /** Progress is reported at most this often (4 Hz). */
 export const PROGRESS_INTERVAL_MS = 250;
-/** Background checks run about every six hours, jittered so installs never line up. */
-export const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
-export const CHECK_JITTER_MS = 30 * 60 * 1000;
+/** Background checks run about every hour, jittered so installs never line up. */
+export const CHECK_INTERVAL_MS = 60 * 60 * 1000;
+export const CHECK_JITTER_MS = 5 * 60 * 1000;
+/** Coming back to the app checks again once the last check is at least this old. */
+export const FOCUS_CHECK_GAP_MS = 15 * 60 * 1000;
 
-/** The delay before the next background check: six hours give or take thirty minutes. */
+/** The delay before the next background check: an hour give or take five minutes. */
 export function nextCheckDelay(random: () => number = Math.random): number {
   return Math.round(CHECK_INTERVAL_MS + (random() * 2 - 1) * CHECK_JITTER_MS);
+}
+
+/**
+ * Whether coming back to the app should check: nothing has been checked yet,
+ * or the last check that ran started at least FOCUS_CHECK_GAP_MS ago.
+ */
+export function focusCheckDue(lastStarted: number | undefined, now: number): boolean {
+  return lastStarted === undefined || now - lastStarted >= FOCUS_CHECK_GAP_MS;
+}
+
+/**
+ * Why this build cannot update, or undefined when it can. Without a feed or
+ * unpackaged it is a development build; on macOS a release must run from an
+ * Applications folder (`inApplications` is asked only there: it is macOS-only).
+ */
+export function disabledReason(input: {
+  feed: boolean;
+  packaged: boolean;
+  platform: string;
+  inApplications: () => boolean;
+}): UpdateDisabledReason | undefined {
+  if (!input.feed || !input.packaged) return "development";
+  if (input.platform === "darwin" && !input.inApplications()) return "location";
+  return undefined;
 }
 
 /** Node and Chromium codes that mean the network, not the feed, is the problem. */
@@ -87,7 +115,8 @@ export function errorCode(
 }
 
 export function createUpdaterController(input: {
-  enabled: boolean;
+  /** Set when this build cannot update: the controller stays `disabled` with this reason. */
+  disabled?: UpdateDisabledReason;
   currentVersion: string;
   backend: UpdaterBackend;
   /** Whether the machine has a network at all; `net.isOnline()` in the shell. */
@@ -96,8 +125,11 @@ export function createUpdaterController(input: {
 }): UpdaterController {
   const online = input.online ?? (() => true);
   const now = input.now ?? (() => Date.now());
-  let state: UpdateState = input.enabled ? { status: "idle" } : { status: "disabled" };
+  const disabled = input.disabled;
+  let state: UpdateState =
+    disabled === undefined ? { status: "idle" } : { status: "disabled", reason: disabled };
   let pending: Promise<UpdateState> | undefined;
+  let lastStarted: number | undefined;
   /** The version the last positive check downloaded; what a stalled install returns to. */
   let readyVersion = "";
   let lastProgress = 0;
@@ -110,6 +142,7 @@ export function createUpdaterController(input: {
   };
 
   const run = async (): Promise<UpdateState> => {
+    lastStarted = now();
     transition({ status: "checking" });
     let found: { version: string } | null;
     try {
@@ -141,7 +174,7 @@ export function createUpdaterController(input: {
       };
     },
     check() {
-      if (!input.enabled) return Promise.resolve(state);
+      if (disabled !== undefined) return Promise.resolve(state);
       if (state.status === "ready" || state.status === "installing") return Promise.resolve(state);
       if (pending) return pending;
       pending = run().finally(() => {
@@ -149,6 +182,7 @@ export function createUpdaterController(input: {
       });
       return pending;
     },
+    lastCheckStarted: () => lastStarted,
     async install() {
       if (state.status !== "ready") return state;
       transition({ status: "installing" });

@@ -4057,6 +4057,9 @@ function installDesktop(overrides: Partial<HushDesktop> = {}): FakeDesktop {
       install: async () => {
         calls.push("install");
       },
+      moveToApplications: async () => {
+        calls.push("move");
+      },
     },
     whatsNew: async () => null,
     reportTheme: (theme) => {
@@ -4108,6 +4111,24 @@ test("the desktop update pill asks once per downloaded version and Later remembe
   expect(screen.queryByRole("dialog", { name: "Update ready" })).toBeNull();
   expect(localStorage.getItem("hush-update-seen")).toBe("0.3.0");
   expect(desktop.calls.filter((call) => call === "install")).toHaveLength(2);
+});
+
+test("Settings checks for updates again after one found nothing and moves a misplaced app", async () => {
+  const desktop = installDesktop();
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  desktop.emit({ status: "up-to-date" });
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await screen.findByRole("heading", { name: "Settings" });
+  fireEvent.click(screen.getByRole("button", { name: "Updates" }));
+  const updates = within(screen.getByRole("region", { name: "Updates" }));
+  fireEvent.click(updates.getByRole("button", { name: "Check for updates" }));
+  expect(desktop.calls).toContain("check");
+
+  desktop.emit({ status: "disabled", reason: "location" });
+  fireEvent.click(updates.getByRole("button", { name: "Move to Applications" }));
+  expect(desktop.calls).toContain("move");
 });
 
 test("What’s new shows once after an update, with Done closing it", async () => {

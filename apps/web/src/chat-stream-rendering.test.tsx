@@ -1,5 +1,5 @@
 import type { Bot, BotEvent, LiveEvent, Message, StreamFrame } from "@hush/contracts";
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
 import { ChatThread } from "./ChatThread";
 import type * as MarkdownModule from "./lib/markdown";
@@ -80,7 +80,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("thinking transitions to actual tool activity and a reply without a working sentence or empty bubble", () => {
+test("thinking names the running tool, then gives way to a reply with no activity or empty bubble", () => {
   const store = createWorkspaceStore();
   store.apply([event({ type: "run.started", seq: 1, runId: "active-run" })]);
   const view = render(() => <ChatThread bot={BOT} chat={store.state.chats[BOT.id] as BotChat} />);
@@ -108,10 +108,7 @@ test("thinking transitions to actual tool activity and a reply without a working
   expect(within(reply).getByRole("status").textContent).toBe("Looking at the screen");
   expect(reply.querySelector(".activity-mark")).toBeTruthy();
   expect(screen.queryByText("computer_observe")).toBeNull();
-  const details = reply.querySelector("details");
-  expect(details).toBeTruthy();
-  expect(within(details!).getByText("Running")).toBeTruthy();
-  expect(within(details!).queryByText("Stopped")).toBeNull();
+  expect(reply.querySelector("details")).toBeNull();
 
   store.apply([
     block({
@@ -124,8 +121,6 @@ test("thinking transitions to actual tool activity and a reply without a working
     }),
   ]);
   expect(within(reply).getByRole("status").textContent).toBe("Thinking");
-  expect(reply.querySelector("details")).toBe(details);
-  expect(within(details!).getByText("Complete")).toBeTruthy();
   expect(reply.querySelector(".msg-bubble")).toBeNull();
 
   // An empty text block is not a bubble yet; its first words are, and the indicator leaves.
@@ -163,7 +158,8 @@ test("thinking transitions to actual tool activity and a reply without a working
   expect(screen.queryByText(/is working/)).toBeNull();
   expect(screen.getByText("Your browser is open.")).toBeTruthy();
   expect(reply.querySelector(".msg-bubble p")).toBe(paragraph);
-  expect(reply.querySelector("details")).toBe(details);
+  expect(reply.querySelector("details")).toBeNull();
+  expect(within(reply).queryByText("Activity")).toBeNull();
   expect(work.markdown).not.toHaveBeenCalled();
 });
 
@@ -190,14 +186,14 @@ test("a durable reply replaces live content before the terminal event without a 
   expect(screen.queryByText("Scout is working")).toBeNull();
 });
 
-test("parallel calls show one live status, then retain matching outcomes in collapsed activity", () => {
+test("parallel calls show one live status, and the finished reply shows no activity", () => {
   const { store, view } = startRun([
     block({ kind: "tool", id: "k1", name: "shell", callId: "first", status: "running" }),
     block({ kind: "tool", id: "k2", name: "shell", callId: "second", status: "running" }),
   ]);
   expect(screen.getByRole("status").textContent).toBe("Running a command");
-  // Two calls in a row are one activity.
-  expect(view.container.querySelectorAll("details")).toHaveLength(1);
+  // Tool calls stay out of the conversation; only the live line names them.
+  expect(view.container.querySelector("details")).toBeNull();
   store.apply([
     block({
       kind: "tool",
@@ -241,23 +237,14 @@ test("parallel calls show one live status, then retain matching outcomes in coll
     event({ type: "message.updated", seq: 3, message }),
     event({ type: "run.completed", seq: 4, runId: "active-run" }),
   ]);
-  const details = screen.getByText("Activity").closest("details")!;
-  expect(details.open).toBe(false);
-  expect(details.closest(".msg-bubble")).toBeNull();
-  expect(details.querySelector("summary")?.textContent).toBe("ActivityFailed");
-  fireEvent.click(details.querySelector("summary")!);
-  const rows = within(details).getAllByRole("listitem");
-  expect(rows).toHaveLength(2);
-  expect(within(rows[0]!).getByText("Complete")).toBeTruthy();
-  expect(within(rows[0]!).getByText("2s")).toBeTruthy();
-  expect(within(rows[1]!).getByText("Failed")).toBeTruthy();
-  expect(within(rows[1]!).getByText("<1s")).toBeTruthy();
-  // Unrelated updates leave the reader's disclosure and recorded rows intact.
-  store.apply([
-    event({ type: "computer.status", seq: 5, surface: "own", status: { state: "running" } }),
+  const reply = screen.getByRole("article", { name: "Scout's message" });
+  expect(reply.querySelector("details")).toBeNull();
+  expect(within(reply).queryByText("Activity")).toBeNull();
+  expect(within(reply).queryByText("Failed")).toBeNull();
+  expect(within(reply).queryByRole("status")).toBeNull();
+  expect([...reply.querySelectorAll(".msg-bubble")].map((bubble) => bubble.textContent)).toEqual([
+    "The result is ready.",
   ]);
-  expect(details.open).toBe(true);
-  expect(within(details).getAllByRole("listitem")[0]).toBe(rows[0]);
 });
 
 test("the thinking line shows while the last block is a running tool", () => {
@@ -271,7 +258,7 @@ test("the thinking line shows while the last block is a running tool", () => {
   // The indicator sits after the blocks, before the footer.
   const body = reply.querySelector(".msg-body")!;
   const order = [...body.children].map((child) => child.className);
-  expect(order.indexOf("chat-activity")).toBeGreaterThan(order.indexOf("steps"));
+  expect(order.indexOf("chat-activity")).toBeGreaterThan(order.indexOf("msg-bubble"));
   expect(order.indexOf("chat-activity")).toBeLessThan(order.indexOf("msg-footer"));
 
   store.apply([
@@ -372,7 +359,7 @@ test("a reply claimed before its run.started arrives still streams in place", ()
   expect(work.markdown).not.toHaveBeenCalled();
 });
 
-test("durable legacy steps stay neutral while recorded failures and interrupted calls stay explicit", () => {
+test("recorded tool calls and legacy activity never show in a stored reply", () => {
   const message: Message = {
     ...REPLY,
     blocks: [
@@ -381,39 +368,21 @@ test("durable legacy steps stay neutral while recorded failures and interrupted 
         steps: [
           { label: "Old activity", count: 4 },
           { label: "Read file", count: 1, callId: "failed", status: "error", durationMs: 1200 },
-          { label: "Use desktop", count: 1, callId: "stopped", status: "stopped" },
         ],
       },
+      { kind: "tool", id: "k1", name: "shell", callId: "c1", status: "running" },
+      { kind: "text", id: "t1", text: "Here is what I found." },
     ],
   };
   render(() => (
     <ChatThread bot={BOT} chat={{ ...emptyBotChat(), messages: [message], cursor: 3 }} />
   ));
-  const details = screen.getByText("Activity").closest("details")!;
-  fireEvent.click(details.querySelector("summary")!);
-  const rows = within(details).getAllByRole("listitem");
-  expect(within(rows[0]!).getByText("Recorded")).toBeTruthy();
-  expect(within(rows[1]!).getByText("Failed")).toBeTruthy();
-  expect(within(rows[2]!).getByText("Stopped")).toBeTruthy();
-  expect(within(details).queryByText("Complete")).toBeNull();
-  expect(screen.getByRole("article").querySelector(".msg-bubble")).toBeNull();
-  expect(details.querySelector("summary")?.textContent).not.toMatch(/steps/);
-});
-
-test("a stored call still running was interrupted and reads Stopped", () => {
-  const message: Message = {
-    ...REPLY,
-    blocks: [{ kind: "tool", id: "k1", name: "shell", callId: "c1", status: "running" }],
-  };
-  render(() => (
-    <ChatThread bot={BOT} chat={{ ...emptyBotChat(), messages: [message], cursor: 3 }} />
-  ));
-  const details = screen.getByText("Activity").closest("details")!;
-  expect(details.querySelector("summary")?.textContent).toBe("ActivityStopped");
-  const [row] = within(details).getAllByRole("listitem");
-  expect(row?.getAttribute("data-status")).toBe("stopped");
-  expect(within(row!).getByText("Stopped")).toBeTruthy();
-  expect(within(details).queryByText("Running")).toBeNull();
+  const reply = screen.getByRole("article");
+  expect(reply.querySelector("details")).toBeNull();
+  for (const word of ["Activity", "Failed", "Stopped", "Running"]) {
+    expect(within(reply).queryByText(word)).toBeNull();
+  }
+  expect(within(reply).getByText("Here is what I found.")).toBeTruthy();
 });
 
 test("25 live deltas do bounded work with 480 stored messages and preserve existing content identity", () => {
@@ -496,7 +465,7 @@ test("25 live deltas do bounded work with 480 stored messages and preserve exist
   expect(document.querySelector("article:last-of-type .msg-bubble p")).toBe(paragraph);
 });
 
-test("final text bubbles and standalone images preserve order with activity outside both", () => {
+test("final text bubbles and standalone images keep their order, without activity", () => {
   const fetchImage = vi.fn();
   vi.stubGlobal("fetch", fetchImage);
   vi.stubGlobal(
@@ -537,10 +506,7 @@ test("final text bubbles and standalone images preserve order with activity outs
   const article = screen.getByRole("article");
   const bubbles = article.querySelectorAll(".msg-bubble");
   expect(bubbles).toHaveLength(2);
-  expect(article.querySelectorAll("details")).toHaveLength(1);
-  // These recorded intervals may overlap, so they cannot establish a total duration.
-  expect(article.querySelector("summary")?.textContent).toBe("Activity");
-  expect(article.querySelector(".msg-bubble details")).toBeNull();
+  expect(article.querySelector("details")).toBeNull();
   expect(article.querySelector(".msg-bubble .chat-image")).toBeNull();
   const content = article.querySelectorAll(".msg-bubble, .chat-image");
   expect([...content].map((child) => child.className)).toEqual([
@@ -554,7 +520,7 @@ test("final text bubbles and standalone images preserve order with activity outs
   expect(fetchImage).not.toHaveBeenCalled();
 });
 
-test("blocks render in order: text, one activity for a tool group, text, image", () => {
+test("blocks render in order: text, text, image, with tool calls left out", () => {
   vi.stubGlobal("fetch", vi.fn());
   vi.stubGlobal(
     "IntersectionObserver",
@@ -600,28 +566,17 @@ test("blocks render in order: text, one activity for a tool group, text, image",
     <ChatThread bot={BOT} chat={{ ...emptyBotChat(), messages: [message], cursor: 3 }} />
   ));
   const article = screen.getByRole("article");
-  const content = article.querySelectorAll(".msg-body > :is(.msg-bubble, .steps, .chat-image)");
+  const content = article.querySelectorAll(".msg-body > :is(.msg-bubble, .chat-image)");
   expect([...content].map((child) => child.className)).toEqual([
     "msg-bubble",
-    "steps",
     "msg-bubble",
     "chat-image",
   ]);
   expect(content[0]?.textContent).toBe("Let me look.");
-  expect(content[2]?.textContent).toBe("Here it is.");
-  const details = article.querySelector("details")!;
-  expect(details.querySelector("summary")?.textContent).toBe("Activity");
-  const rows = within(details).getAllByRole("listitem");
-  expect(rows.map((row) => row.querySelector(".step-label")?.textContent)).toEqual([
-    "Screen capture",
-    "Command",
-  ]);
-  expect(rows.map((row) => row.querySelector(".step-duration")?.textContent)).toEqual([
-    "<1s",
-    "2s",
-  ]);
-  expect(within(details).getAllByText("Complete")).toHaveLength(2);
+  expect(content[1]?.textContent).toBe("Here it is.");
+  expect(article.querySelector("details")).toBeNull();
   expect(screen.queryByText("computer_observe")).toBeNull();
+  expect(screen.queryByText("Command")).toBeNull();
   expect(within(article).getByRole("button", { name: "Copy response" })).toBeTruthy();
 });
 

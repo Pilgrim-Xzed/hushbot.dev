@@ -28,7 +28,7 @@ function actions() {
 describe("menuTemplate", () => {
   it("gives macOS the app menu with About, Check for Updates…, Edit and Window", () => {
     const deps = actions();
-    const template = menuTemplate("darwin", true, deps);
+    const template = menuTemplate("darwin", deps);
     expect(template.map((item) => item.label ?? item.role)).toEqual([
       APP_NAME,
       "editMenu",
@@ -38,14 +38,14 @@ describe("menuTemplate", () => {
     expect(items.some((item) => item.role === "about")).toBe(true);
     expect(items.some((item) => item.role === "quit")).toBe(true);
     const check = items.find((item) => item.label === CHECK_FOR_UPDATES_LABEL);
-    expect(check?.enabled).toBe(true);
+    expect(check?.enabled).not.toBe(false);
     click(check);
     expect(deps.calls).toEqual(["check"]);
   });
 
   it("gives other platforms a File menu with the same actions", () => {
     const deps = actions();
-    const template = menuTemplate("win32", false, deps);
+    const template = menuTemplate("win32", deps);
     expect(template.map((item) => item.label ?? item.role)).toEqual([
       "File",
       "editMenu",
@@ -53,16 +53,19 @@ describe("menuTemplate", () => {
     ]);
     const items = flatten(template);
     const check = items.find((item) => item.label === CHECK_FOR_UPDATES_LABEL);
-    expect(check?.enabled).toBe(false);
+    expect(check?.enabled).not.toBe(false);
     const about = items.find((item) => item.label === `About ${APP_NAME}`);
     click(about);
-    expect(deps.calls).toEqual(["about"]);
+    click(check);
+    expect(deps.calls).toEqual(["about", "check"]);
   });
 
-  it("disables Check for Updates… when the updater is off", () => {
-    const check = flatten(menuTemplate("darwin", false, actions())).find(
-      (item) => item.label === CHECK_FOR_UPDATES_LABEL,
-    );
-    expect(check?.enabled).toBe(false);
+  it("never disables Check for Updates…: when updates are off, the click explains why", () => {
+    for (const platform of ["darwin", "win32", "linux"]) {
+      const items = flatten(menuTemplate(platform, actions()));
+      const checks = items.filter((item) => item.label === CHECK_FOR_UPDATES_LABEL);
+      expect(checks).toHaveLength(1);
+      expect(checks[0]).not.toHaveProperty("enabled");
+    }
   });
 });

@@ -44,6 +44,9 @@ function install(overrides: Partial<HushDesktop> = {}): Fake {
       install: async () => {
         calls.push("install");
       },
+      moveToApplications: async () => {
+        calls.push("move");
+      },
     },
     whatsNew: async () => ({ version: "0.1.0", items: ["One", "Two"] }),
     reportTheme: (theme) => {
@@ -86,6 +89,7 @@ describe("createUpdater", () => {
       expect(updater.state()).toBeNull();
       await expect(updater.check()).resolves.toBeUndefined();
       await expect(updater.install()).resolves.toBeUndefined();
+      await expect(updater.moveToApplications()).resolves.toBeUndefined();
       dispose();
     });
   });
@@ -128,13 +132,56 @@ describe("createUpdater", () => {
       dispose();
     });
   });
+
+  it("forwards the move to Applications, and is a quiet no-op for a shell without it", async () => {
+    const fake = install();
+    await createRoot(async (dispose) => {
+      await createUpdater().moveToApplications();
+      expect(fake.calls).toEqual(["subscribe", "move"]);
+      dispose();
+    });
+    // An older shell's updater has no move; the bridge is still the bridge.
+    const older = install({
+      updater: { subscribe: () => () => {}, check: async () => {}, install: async () => {} },
+    });
+    expect(desktopBridge()).toBe(older);
+    await createRoot(async (dispose) => {
+      await expect(createUpdater().moveToApplications()).resolves.toBeUndefined();
+      dispose();
+    });
+    install({
+      updater: {
+        subscribe: () => () => {},
+        check: async () => {},
+        install: async () => {},
+        moveToApplications: async () => {
+          throw new Error("ipc gone");
+        },
+      },
+    });
+    await createRoot(async (dispose) => {
+      await expect(createUpdater().moveToApplications()).resolves.toBeUndefined();
+      dispose();
+    });
+  });
 });
 
 describe("parseUpdateState", () => {
   it("accepts every state the shell sends and nothing else", () => {
-    for (const status of ["disabled", "idle", "checking", "up-to-date", "installing"]) {
+    for (const status of ["idle", "checking", "up-to-date", "installing"]) {
       expect(parseUpdateState({ status })).toEqual({ status });
     }
+    for (const reason of ["development", "location"]) {
+      expect(parseUpdateState({ status: "disabled", reason })).toEqual({
+        status: "disabled",
+        reason,
+      });
+    }
+    // An older shell's disabled state has no reason: a build that never updates.
+    expect(parseUpdateState({ status: "disabled" })).toEqual({
+      status: "disabled",
+      reason: "development",
+    });
     expect(parseUpdateState({ status: "downloading", percent: 12.5 })).toEqual({
       status: "downloading",
       percent: 12.5,
@@ -157,6 +204,8 @@ describe("parseUpdateState", () => {
       { status: "ready" },
       { status: "error", code: "boom" },
       { status: "error", message: "raw text" },
+      { status: "disabled", reason: "elsewhere" },
+      { status: "disabled", reason: 1 },
     ]) {
       expect(parseUpdateState(raw)).toBeNull();
     }

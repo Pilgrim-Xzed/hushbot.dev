@@ -31,7 +31,6 @@ type ChatThreadProps = {
 
 type TextBlock = Extract<MessageBlock, { kind: "text" }>;
 type ImageBlock = Extract<MessageBlock, { kind: "image" }>;
-type StepItem = Extract<MessageBlock, { kind: "steps" }>["steps"][number];
 
 /** The reader is following the conversation while this close to its end. */
 const STUCK_WITHIN_PX = 48;
@@ -130,7 +129,7 @@ export function ChatThread(props: ChatThreadProps) {
     const running = props.chat.live?.message.blocks.findLast(
       (block): block is ToolBlock => block.kind === "tool" && block.status === "running",
     );
-    return running ? (ACTIVITY_LABELS[toolLabel(running.name)]?.active ?? "Thinking") : "Thinking";
+    return running ? (ACTIVITY_LABELS[toolLabel(running.name)] ?? "Thinking") : "Thinking";
   });
   const receipts = createMemo(() => getMessageReceipts(props.chat.messages, props.chat.run));
   const newDay = (index: number) => {
@@ -228,23 +227,18 @@ export function ChatThread(props: ChatThreadProps) {
   );
 }
 
-/** A block's place in the reply; consecutive tool calls fold into one activity disclosure. */
-type Segment =
-  | { kind: "text"; at: number }
-  | { kind: "image"; at: number }
-  | { kind: "tools"; from: number; to: number };
+/**
+ * A block's place in the reply. Only what the bot says and shows: its tool
+ * calls stay out of the conversation (the live line names the one running, and
+ * chat options keep the full record).
+ */
+type Segment = { kind: "text" | "image"; at: number };
 
 function segmentsOf(blocks: readonly MessageBlock[]): Segment[] {
   const segments: Segment[] = [];
   for (let at = 0; at < blocks.length; at += 1) {
     const kind = blocks[at]?.kind;
-    if (kind === "tool") {
-      const last = segments[segments.length - 1];
-      if (last?.kind === "tools" && last.to === at) last.to = at + 1;
-      else segments.push({ kind: "tools", from: at, to: at + 1 });
-    } else if (kind === "text" || kind === "image") {
-      segments.push({ kind, at });
-    }
+    if (kind === "text" || kind === "image") segments.push({ kind, at });
   }
   return segments;
 }
@@ -281,14 +275,6 @@ function MessageRow(props: {
   const date = () => new Date(props.message.createdAt);
   const text = createMemo(() => messageText(shown()));
   const scheduled = () => props.message.role === "user" && props.message.scheduleId !== undefined;
-  const legacy = createMemo(() => {
-    const activity = shown().blocks.filter((block) => block.kind === "steps");
-    return {
-      steps: activity.flatMap((block) => block.steps),
-      // Separate activity blocks may overlap; only a recorded total can claim elapsed time.
-      durationMs: activity.length === 1 ? activity[0]?.durationMs : undefined,
-    };
-  });
   const segments = createMemo(() => segmentsOf(shown().blocks));
   const working = () => props.active && !hasVisibleTail(shown().blocks);
   return (
@@ -318,9 +304,6 @@ function MessageRow(props: {
           <Show when={props.message.role === "bot"}>
             <span class="msg-author">{props.bot.name}</span>
           </Show>
-          <Show when={props.message.role === "bot" && legacy().steps.length > 0}>
-            <StepsLine steps={legacy().steps} durationMs={legacy().durationMs} />
-          </Show>
           <Switch>
             <Match when={props.message.role === "user" && text().trim()}>
               <div class="msg-bubble">
@@ -333,25 +316,14 @@ function MessageRow(props: {
                   <Switch>
                     <Match when={segment().kind === "text"}>
                       <TextBubble
-                        block={shown().blocks[(segment() as { at: number }).at] as TextBlock}
+                        block={shown().blocks[segment().at] as TextBlock}
                         streamed={streamed()}
-                      />
-                    </Match>
-                    <Match when={segment().kind === "tools"}>
-                      <ToolSteps
-                        blocks={
-                          shown().blocks.slice(
-                            (segment() as { from: number }).from,
-                            (segment() as { to: number }).to,
-                          ) as ToolBlock[]
-                        }
-                        live={props.active}
                       />
                     </Match>
                     <Match when={segment().kind === "image"}>
                       <ChatImage
                         botId={props.bot.id}
-                        image={shown().blocks[(segment() as { at: number }).at] as ImageBlock}
+                        image={shown().blocks[segment().at] as ImageBlock}
                       />
                     </Match>
                   </Switch>
@@ -417,20 +389,6 @@ function TextBubble(props: { block: TextBlock; streamed: boolean }) {
       </div>
     </Show>
   );
-}
-
-/** Consecutive tool calls, shown as one activity. */
-function ToolSteps(props: { blocks: readonly ToolBlock[]; live: boolean }) {
-  const steps = createMemo<StepItem[]>(() =>
-    props.blocks.map((block) => ({
-      label: toolLabel(block.name),
-      count: 1,
-      callId: block.callId,
-      status: block.status,
-      durationMs: block.durationMs,
-    })),
-  );
-  return <StepsLine steps={steps()} live={props.live} />;
 }
 
 function CopyMessage(props: { text: string; response: boolean }) {
@@ -545,88 +503,25 @@ function messageText(message: Message): string {
     .join("\n");
 }
 
-const ACTIVITY_LABELS: Record<string, { active: string; recorded: string }> = {
-  Shell: { active: "Running a command", recorded: "Command" },
-  "Look at screen": { active: "Looking at the screen", recorded: "Screen capture" },
-  "Use desktop": { active: "Using the computer", recorded: "Computer interaction" },
-  "Read file": { active: "Reading a file", recorded: "Read file" },
-  "Write file": { active: "Writing a file", recorded: "Write file" },
-  "List files": { active: "Browsing files", recorded: "Browse files" },
-  "Ask owner": { active: "Waiting for you", recorded: "Request input" },
-  "List spaces": { active: "Reviewing spaces", recorded: "Review spaces" },
-  "Search pages": { active: "Searching pages", recorded: "Search pages" },
-  "Read page": { active: "Reading a page", recorded: "Read page" },
-  "Write page": { active: "Updating a page", recorded: "Update page" },
-  "Create space": { active: "Creating a space", recorded: "Create space" },
-  "Read skill": { active: "Reading instructions", recorded: "Read instructions" },
-  "Check mailbox": { active: "Checking the mailbox", recorded: "Check mailbox" },
-  "Browse mail": { active: "Browsing mail", recorded: "Browse mail" },
-  "Read mail": { active: "Reading a conversation", recorded: "Read mail" },
+/** What the live line says while a tool runs. */
+const ACTIVITY_LABELS: Record<string, string> = {
+  Shell: "Running a command",
+  "Look at screen": "Looking at the screen",
+  "Use desktop": "Using the computer",
+  "Read file": "Reading a file",
+  "Write file": "Writing a file",
+  "List files": "Browsing files",
+  "Ask owner": "Waiting for you",
+  "List spaces": "Reviewing spaces",
+  "Search pages": "Searching pages",
+  "Read page": "Reading a page",
+  "Write page": "Updating a page",
+  "Create space": "Creating a space",
+  "Read skill": "Reading instructions",
+  "Check mailbox": "Checking the mailbox",
+  "Browse mail": "Browsing mail",
+  "Read mail": "Reading a conversation",
 };
-
-/**
- * Activity sits outside the reply and never assumes a legacy call succeeded. A
- * stored call still "running" was interrupted; only while the reply is live
- * is it in progress.
- */
-function StepsLine(props: { steps: readonly StepItem[]; durationMs?: number; live?: boolean }) {
-  const statusOf = (step: StepItem) =>
-    step.status === "running" && !props.live ? "stopped" : step.status;
-  const failed = () => props.steps.some((step) => step.status === "error");
-  const stopped = () => props.steps.some((step) => statusOf(step) === "stopped");
-  return (
-    <details class="steps">
-      <summary>
-        <svg class="steps-chevron" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="m6 4 4 4-4 4" />
-        </svg>
-        <span>Activity</span>
-        <Switch>
-          <Match when={failed()}>
-            <span class="steps-outcome" data-status="error">
-              Failed
-            </span>
-          </Match>
-          <Match when={stopped()}>
-            <span class="steps-outcome">Stopped</span>
-          </Match>
-        </Switch>
-        <Show when={props.durationMs !== undefined}>
-          <span class="steps-duration">{formatDuration(props.durationMs as number)}</span>
-        </Show>
-      </summary>
-      <ol class="steps-list">
-        <Index each={props.steps}>
-          {(step) => {
-            const status = () => statusOf(step());
-            return (
-              <li class="step" data-status={status()}>
-                <span class="step-label">
-                  {ACTIVITY_LABELS[step().label]?.recorded ?? step().label}
-                  {step().count > 1 ? ` ×${step().count}` : ""}
-                </span>
-                <span class="step-status">
-                  {status() === "complete"
-                    ? "Complete"
-                    : status() === "error"
-                      ? "Failed"
-                      : status() === "stopped"
-                        ? "Stopped"
-                        : status() === "running"
-                          ? "Running"
-                          : "Recorded"}
-                </span>
-                <Show when={step().durationMs !== undefined}>
-                  <span class="step-duration">{formatDuration(step().durationMs as number)}</span>
-                </Show>
-              </li>
-            );
-          }}
-        </Index>
-      </ol>
-    </details>
-  );
-}
 
 function ThinkingLine(props: { label: string }) {
   let label!: HTMLSpanElement;
@@ -658,11 +553,4 @@ function ActivityMark() {
       <i />
     </span>
   );
-}
-
-function formatDuration(ms: number): string {
-  if (ms < 1000) return "<1s";
-  const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }

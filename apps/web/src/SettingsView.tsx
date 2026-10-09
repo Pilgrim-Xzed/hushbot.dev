@@ -3,7 +3,7 @@ import { findPlan, PLAN_CURRENCY, PLANS, TERM_DAYS, termPrice } from "@hush/cont
 import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
 import type { Accent } from "./lib/accent";
 import { ACCENTS, accentPreference, setAccentPreference, subscribeAccent } from "./lib/accent";
-import type { UpdateState, WhatsNew } from "./lib/desktop";
+import type { UpdateDisabledReason, UpdateState, WhatsNew } from "./lib/desktop";
 import { createExternalStore } from "./lib/solid";
 import type { ThemePreference } from "./lib/theme";
 import { setThemePreference, subscribeTheme, themePreference } from "./lib/theme";
@@ -24,6 +24,8 @@ type SettingsViewProps = {
   update?: UpdateState | null;
   onCheckForUpdates?: () => void;
   onInstallUpdate?: () => void;
+  /** Moves a release that can't update where it is into Applications. */
+  onMoveToApplications?: () => void;
   whatsNew?: WhatsNew | null;
   releaseNotesEnabled?: boolean;
   onToggleReleaseNotes?: (enabled: boolean) => void;
@@ -80,9 +82,17 @@ export function SettingsView(props: SettingsViewProps) {
   const sections = createMemo<readonly Section[]>(() =>
     props.update == null ? SECTIONS : [...SECTIONS, UPDATES_SECTION],
   );
-  const readyVersion = () => {
+  // The row's second line: the version waiting, the last check's answer, or why updates are off.
+  const updateNote = () => {
     const update = props.update;
-    return update?.status === "ready" ? update.version : null;
+    if (update?.status === "ready") return `Version ${update.version}`;
+    if (update?.status === "up-to-date") return "Up to date";
+    if (update?.status === "disabled") return UPDATE_DISABLED[update.reason];
+    return null;
+  };
+  const disabledReason = () => {
+    const update = props.update;
+    return update?.status === "disabled" ? update.reason : null;
   };
   const updateError = () => {
     const update = props.update;
@@ -447,14 +457,14 @@ export function SettingsView(props: SettingsViewProps) {
                     </span>
                     <div class="settings-row-copy">
                       <h3>Desktop app</h3>
-                      <Show when={readyVersion()}>{(version) => <p>Version {version()}</p>}</Show>
+                      <Show when={updateNote()}>{(note) => <p>{note()}</p>}</Show>
                     </div>
                     <Switch
                       fallback={
                         <button
                           type="button"
                           class="settings-action settings-action-primary"
-                          disabled={update().status !== "idle"}
+                          disabled={UPDATE_BUSY.has(update().status)}
                           onClick={() => props.onCheckForUpdates?.()}
                         >
                           {UPDATE_LABELS[update().status]}
@@ -478,6 +488,17 @@ export function SettingsView(props: SettingsViewProps) {
                         >
                           Try again
                         </button>
+                      </Match>
+                      <Match when={update().status === "disabled"}>
+                        <Show when={disabledReason() === "location"}>
+                          <button
+                            type="button"
+                            class="settings-action settings-action-primary"
+                            onClick={() => props.onMoveToApplications?.()}
+                          >
+                            Move to Applications
+                          </button>
+                        </Show>
                       </Match>
                     </Switch>
                   </div>
@@ -536,16 +557,28 @@ export function SettingsView(props: SettingsViewProps) {
   );
 }
 
-/** The one button's label per updater state; `ready` and `error` have their own buttons. */
+/** The check button's label per updater state; `ready`, `error` and `disabled` have their own. */
 const UPDATE_LABELS: Record<UpdateState["status"], string> = {
   disabled: "Check for updates",
   idle: "Check for updates",
   checking: "Checking…",
   downloading: "Downloading…",
-  "up-to-date": "Up to date",
+  "up-to-date": "Check for updates",
   installing: "Restarting…",
   ready: "Restart to update",
   error: "Try again",
+};
+
+/** States where the check button waits; it works again once a check settles. */
+const UPDATE_BUSY: ReadonlySet<UpdateState["status"]> = new Set([
+  "checking",
+  "downloading",
+  "installing",
+]);
+
+const UPDATE_DISABLED: Record<UpdateDisabledReason, string> = {
+  development: "Updates are off in development builds.",
+  location: "Move Hush bot to Applications to get updates.",
 };
 
 const UPDATE_ERRORS: Record<Extract<UpdateState, { status: "error" }>["code"], string> = {

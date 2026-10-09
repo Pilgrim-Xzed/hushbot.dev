@@ -18,19 +18,23 @@ packaged builds carry the web app and serve it themselves under the real app ori
 - **Permissions** are denied by default; the app origin may write the clipboard, show
   notifications and use the microphone.
 - **Updates.** Release builds check the first-party feed `https://<app host>/desktop/updates/`
-  (`latest-mac.yml`, then `Hush-<version>-universal.zip`) at start, every six hours or so, when
-  the machine wakes, and from the menu; the download starts right after a positive check and the
+  (`latest-mac.yml`, then `Hush-<version>-universal.zip`) at start, about hourly, when the
+  machine wakes, when a window gains focus (at most every fifteen minutes), and from the menu or
+  Settings; the download starts right after a positive check and the
   app asks to restart only once it is ready (`src/updater-controller.ts`, `src/updater.ts`).
   electron-updater logs nothing, sends a constant in place of its per-install staging id (checked
   on the wire against a local feed in `src/updater-config.test.ts`), never downgrades and never
   installs on its own. An install that stays silent for thirty seconds goes back to "ready" with
   the download kept; the quit stays flagged, since Squirrel may still finish. Development builds
-  and anything not in an Applications folder have the updater off.
+  and anything not in an Applications folder have the updater off; "Check for Updates…" then
+  says why, and a release outside Applications offers to move itself there (once per run). Unpackaged
+  builds use their own profile, `Hush Dev`, so they never take the single-instance lock from an
+  installed copy.
 - **What's new.** After an update, the first launch returns the lines from `CHANGELOG.md` for the
   versions in between (at most five), once; `whats-new.json` in the profile remembers the last
   version seen.
 - **The bridge.** The main window's preload exposes `window.hushDesktop` (`version`, `platform`,
-  `updater.subscribe/check/install`, `whatsNew`, `reportTheme`); the web app reads it through
+  `updater.subscribe/check/install/moveToApplications`, `whatsNew`, `reportTheme`); the web app reads it through
   `apps/web/src/lib/desktop.ts`. Every IPC handler accepts only the main window's own top frame on
   the app origin; the pet's preload is separate and exposes `window.hushPet` only.
 

@@ -380,36 +380,68 @@ test("the update button follows the updater state and drives check and install",
   expect(onInstallUpdate).not.toHaveBeenCalled();
   expect(updates.queryByText(/^Version /)).toBeNull();
 
-  const disabledStates: [UpdateState, string][] = [
+  const busyStates: [UpdateState, string][] = [
     [{ status: "checking" }, "Checking…"],
     [{ status: "downloading", percent: 40 }, "Downloading…"],
-    [{ status: "up-to-date" }, "Up to date"],
     [{ status: "installing" }, "Restarting…"],
-    [{ status: "disabled" }, "Check for updates"],
   ];
-  for (const [update, label] of disabledStates) {
+  for (const [update, label] of busyStates) {
     setProps({ update });
     expect(button().textContent).toBe(label);
     expect(button().disabled).toBe(true);
     expect(updates.queryByRole("alert")).toBeNull();
   }
 
+  // A check that found nothing says so and can run again.
+  setProps({ update: { status: "up-to-date" } });
+  expect(updates.getByText("Up to date")).toBeTruthy();
+  expect(button().textContent).toBe("Check for updates");
+  expect(button().disabled).toBe(false);
+  fireEvent.click(button());
+  expect(onCheckForUpdates).toHaveBeenCalledTimes(2);
+
   setProps({ update: { status: "ready", version: "1.4.0" } });
   expect(button().textContent).toBe("Restart to update");
   expect(button().disabled).toBe(false);
   expect(updates.getByText("Version 1.4.0")).toBeTruthy();
+  expect(updates.queryByText("Up to date")).toBeNull();
   fireEvent.click(button());
   expect(onInstallUpdate).toHaveBeenCalledOnce();
-  expect(onCheckForUpdates).toHaveBeenCalledOnce();
+  expect(onCheckForUpdates).toHaveBeenCalledTimes(2);
 
   setProps({ update: { status: "error", code: "offline" } });
   expect(updates.getByRole("alert").textContent).toBe("Couldn’t check for updates.");
   expect(updates.queryByText(/^Version /)).toBeNull();
   fireEvent.click(updates.getByRole("button", { name: "Try again" }));
-  expect(onCheckForUpdates).toHaveBeenCalledTimes(2);
+  expect(onCheckForUpdates).toHaveBeenCalledTimes(3);
   setProps({ update: { status: "error", code: "download" } });
   expect(updates.getByRole("alert").textContent).toBe("Couldn’t download the update.");
   setProps({ update: { status: "idle" } });
+  expect(updates.queryByRole("alert")).toBeNull();
+});
+
+test("a build that can't update says why, and one outside Applications offers the move", () => {
+  const onCheckForUpdates = vi.fn();
+  const onMoveToApplications = vi.fn();
+  const { setProps } = renderSettings(ME, {
+    update: { status: "disabled", reason: "development" },
+    onCheckForUpdates,
+    onMoveToApplications,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Updates" }));
+  const updates = within(screen.getByRole("region", { name: "Updates" }));
+  expect(updates.getByText("Updates are off in development builds.")).toBeTruthy();
+  expect(updates.queryByRole("button")).toBeNull();
+
+  setProps({ update: { status: "disabled", reason: "location" } });
+  expect(updates.queryByText("Updates are off in development builds.")).toBeNull();
+  expect(updates.getByText("Move Hush bot to Applications to get updates.")).toBeTruthy();
+  const move = updates.getByRole<HTMLButtonElement>("button");
+  expect(move.textContent).toBe("Move to Applications");
+  expect(move.disabled).toBe(false);
+  fireEvent.click(move);
+  expect(onMoveToApplications).toHaveBeenCalledOnce();
+  expect(onCheckForUpdates).not.toHaveBeenCalled();
   expect(updates.queryByRole("alert")).toBeNull();
 });
 

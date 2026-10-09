@@ -44,7 +44,12 @@ import { createRendererHandler } from "./renderer-bundle.js";
 import { rendererBundled } from "./renderer-policy.js";
 import { readSmallFile, writeSmallFile } from "./small-file.js";
 import { createSubscriptions } from "./subscriptions.js";
-import { checkFromMenu, createDesktopUpdater, startUpdateChecks } from "./updater.js";
+import {
+  checkFromMenu,
+  createDesktopUpdater,
+  moveToApplications,
+  startUpdateChecks,
+} from "./updater.js";
 import type { UpdaterController } from "./updater-controller.js";
 import {
   isAllowedUrl,
@@ -86,10 +91,12 @@ const paper = {
   dark: readWindowPaper(tokens, true),
 };
 /**
- * The profile folder is an identifier, not UI: it stays "Hush" so renaming the
- * product never strands cookies, storage, or the pet position.
+ * The profile folder is an identifier, not UI: a packaged app's stays "Hush"
+ * so renaming the product never strands cookies, storage, or the pet position.
+ * An unpackaged build (`electron .` from a checkout) uses "Hush Dev", so it
+ * never shares the single-instance lock or storage with the installed app.
  */
-const PROFILE_DIR = "Hush";
+const PROFILE_DIR = app.isPackaged ? "Hush" : "Hush Dev";
 const PET_RETRY_MS = 3000;
 const PET_SAVE_DELAY_MS = 300;
 const MAX_POSITION_BYTES = 256;
@@ -418,6 +425,11 @@ async function onUpdaterInstall(event: Sender): Promise<void> {
   if (isMainSender(event)) await updater.install();
 }
 
+/** Only while a macOS release sits outside Applications; on success the app relaunches from there. */
+function onUpdaterMoveToApplications(event: Sender): void {
+  if (isMainSender(event)) moveToApplications(updater);
+}
+
 /** dist/changelog.json, built from CHANGELOG.md; read once, inside the asar when packaged. */
 function releases(): Release[] {
   if (changelog === undefined) {
@@ -489,7 +501,7 @@ function restrictPermissions() {
 
 function installMenu() {
   app.setAboutPanelOptions({ applicationName: APP_NAME, applicationVersion: app.getVersion() });
-  const template = menuTemplate(process.platform, updater.state().status !== "disabled", {
+  const template = menuTemplate(process.platform, {
     checkForUpdates: () => void checkFromMenu(updater),
     showAbout: () => app.showAboutPanel(),
   });
@@ -532,6 +544,7 @@ function start() {
   ipcMain.handle(BRIDGE_CHANNELS.updaterUnsubscribe, onUpdaterUnsubscribe);
   ipcMain.handle(BRIDGE_CHANNELS.updaterCheck, onUpdaterCheck);
   ipcMain.handle(BRIDGE_CHANNELS.updaterInstall, onUpdaterInstall);
+  ipcMain.handle(BRIDGE_CHANNELS.updaterMoveToApplications, onUpdaterMoveToApplications);
   ipcMain.handle(BRIDGE_CHANNELS.whatsNew, onWhatsNew);
   powerMonitor.on("resume", retryMain);
   // A Dock click must reopen a closed main window even though the pet is still open.

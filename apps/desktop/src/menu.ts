@@ -2,9 +2,10 @@ import type { MenuItemConstructorOptions } from "electron";
 import { APP_NAME } from "./window-options.js";
 
 /**
- * The application menu: About, "Check for Updates…" (enabled only while the
- * updater is on), and the standard Edit and Window items so copy, paste and
- * the window shortcuts work. Pure: main.ts builds it with Menu.buildFromTemplate.
+ * The application menu: About, "Check for Updates…" (always enabled: when
+ * updates are off it says why), and the standard Edit and Window items so
+ * copy, paste and the window shortcuts work. Pure: main.ts builds it with
+ * Menu.buildFromTemplate.
  */
 export const CHECK_FOR_UPDATES_LABEL = "Check for Updates…";
 
@@ -13,14 +14,9 @@ export type MenuActions = {
   showAbout: () => void;
 };
 
-export function menuTemplate(
-  platform: string,
-  updaterEnabled: boolean,
-  actions: MenuActions,
-): MenuItemConstructorOptions[] {
+export function menuTemplate(platform: string, actions: MenuActions): MenuItemConstructorOptions[] {
   const check: MenuItemConstructorOptions = {
     label: CHECK_FOR_UPDATES_LABEL,
-    enabled: updaterEnabled,
     click: () => actions.checkForUpdates(),
   };
   const first: MenuItemConstructorOptions =

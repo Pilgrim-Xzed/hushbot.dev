@@ -23,7 +23,8 @@ test("the update pill stays hidden until a version is ready", () => {
   const view = bar(null);
   expect(pill()).toBeNull();
   const quiet: UpdateState[] = [
-    { status: "disabled" },
+    { status: "disabled", reason: "development" },
+    { status: "disabled", reason: "location" },
     { status: "idle" },
     { status: "checking" },
     { status: "up-to-date" },

@@ -344,8 +344,7 @@
 }
 
 .thread-latest:focus-visible,
-.msg-copy:focus-visible,
-.steps summary:focus-visible {
+.msg-copy:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
@@ -387,91 +386,6 @@
   color: var(--danger);
 }
 
-/* Recorded activity is separate from the reply, with a compact history on demand. */
-.steps {
-  min-inline-size: 0;
-  max-inline-size: 100%;
-  color: var(--muted);
-  font-size: var(--type-caption-size);
-  line-height: var(--type-caption-leading);
-}
-.steps summary {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  inline-size: fit-content;
-  max-inline-size: 100%;
-  min-block-size: 26px;
-  padding-block: 3px;
-  cursor: pointer;
-  list-style: none;
-  transition: color var(--duration);
-}
-.steps summary::-webkit-details-marker {
-  display: none;
-}
-.steps summary:hover {
-  color: var(--ink);
-}
-.steps-outcome,
-.steps-duration,
-.step-status,
-.step-duration {
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
-}
-.steps-outcome::before,
-.steps-duration::before {
-  content: "·";
-  margin-inline-end: 7px;
-  color: var(--muted);
-}
-.steps-outcome[data-status="error"],
-.step[data-status="error"] .step-status {
-  color: var(--danger);
-}
-.steps-chevron {
-  inline-size: 12px;
-  block-size: 12px;
-  transition: transform var(--duration);
-}
-.steps[open] .steps-chevron {
-  transform: rotate(90deg);
-}
-.steps-list {
-  display: grid;
-  inline-size: 360px;
-  max-inline-size: 100%;
-  max-block-size: 180px;
-  overflow-y: auto;
-  margin: 2px 0 7px;
-  padding: 0;
-  list-style: none;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
-}
-.step {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-inline-size: 0;
-  padding-block: 4px;
-}
-.step + .step {
-  border-block-start: 1px solid var(--line);
-}
-.step-label {
-  flex: 1;
-  min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink-muted);
-}
-.step-duration {
-  min-inline-size: 28px;
-  text-align: end;
-}
 .chat-image {
   position: relative;
   inline-size: 320px;
@@ -623,8 +537,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .thread-latest,
-  .msg-copy,
-  .steps summary {
+  .msg-copy {
     transition: none;
   }
 }

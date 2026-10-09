@@ -14,14 +14,23 @@ export const BRIDGE_CHANNELS = {
   updaterState: "desktop:updater-state",
   updaterCheck: "desktop:updater-check",
   updaterInstall: "desktop:updater-install",
+  updaterMoveToApplications: "desktop:updater-move-to-applications",
   whatsNew: "desktop:whats-new",
   reportTheme: "desktop:report-theme",
 } as const;
 
 export type UpdateErrorCode = "offline" | "feed" | "download" | "install";
 
+/**
+ * Why updates are off: "development" builds (unpackaged, or without a feed)
+ * never update; a "location" build is a macOS release outside an Applications
+ * folder, which Squirrel.Mac cannot replace until it is moved there.
+ */
+export type UpdateDisabledReason = "development" | "location";
+
 export type UpdateState =
-  | { status: "disabled" | "idle" | "checking" | "up-to-date" | "installing" }
+  | { status: "idle" | "checking" | "up-to-date" | "installing" }
+  | { status: "disabled"; reason: UpdateDisabledReason }
   | { status: "downloading"; percent: number }
   | { status: "ready"; version: string }
   | { status: "error"; code: UpdateErrorCode };
