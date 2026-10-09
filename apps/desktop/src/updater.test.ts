@@ -50,4 +50,53 @@ describe("updater wiring", () => {
     );
     expect(body(main, "function onUpdaterSubscribe(")).not.toContain('destroyed"');
   });
+
+  it("checks when the app gets focus, throttled, and stops listening with the rest", () => {
+    const start = body(updater, "export function startUpdateChecks(");
+    expect(start).toContain(
+      "if (focusCheckDue(controller.lastCheckStarted(), Date.now())) check();",
+    );
+    expect(start).toContain('app.on("browser-window-focus", checkOnFocus)');
+    expect(start).toContain('app.off("browser-window-focus", checkOnFocus)');
+    expect(start).toContain('powerMonitor.on("resume", check)');
+    expect(start).toContain('powerMonitor.off("resume", check)');
+  });
+
+  it("explains disabled updates from the menu instead of checking", () => {
+    const menu = body(updater, "export async function checkFromMenu(");
+    const disabled = menu.indexOf('if (current.status === "disabled")');
+    expect(disabled).toBeGreaterThan(-1);
+    expect(disabled).toBeLessThan(menu.indexOf("controller.check()"));
+    const explain = body(updater, "async function explainDisabled(");
+    expect(explain).toContain('"Updates are off in development builds."');
+    expect(explain).toMatch(/`Move \$\{APP_NAME\} to Applications to get updates\.`/);
+    expect(explain).toContain('buttons: ["Move to Applications", "Not now"]');
+    expect(explain).toContain("if (response === 0) moveToApplications(controller)");
+  });
+
+  it("moves to Applications only for a release outside it, and swallows the throw", () => {
+    const move = body(updater, "export function moveToApplications(");
+    expect(move).toContain(
+      'if (moved || state.status !== "disabled" || state.reason !== "location") return;',
+    );
+    // Once a move has copied the app it never runs again in this process.
+    expect(move).toMatch(/try \{\s*moved = app\.moveToApplicationsFolder\(\);\s*\} catch \{/);
+    expect(updater.match(/moveToApplicationsFolder\(/g)).toHaveLength(1);
+    expect(main).not.toContain("moveToApplicationsFolder");
+    expect(body(main, "function onUpdaterMoveToApplications(")).toContain(
+      "if (isMainSender(event)) moveToApplications(updater);",
+    );
+    expect(main).toContain(
+      "ipcMain.handle(BRIDGE_CHANNELS.updaterMoveToApplications, onUpdaterMoveToApplications)",
+    );
+  });
+
+  it("gives unpackaged builds their own profile, set before the single-instance lock", () => {
+    expect(main).toContain('const PROFILE_DIR = app.isPackaged ? "Hush" : "Hush Dev";');
+    const setPath = main.indexOf(
+      'app.setPath("userData", join(app.getPath("appData"), PROFILE_DIR))',
+    );
+    expect(setPath).toBeGreaterThan(-1);
+    expect(setPath).toBeLessThan(main.indexOf("app.requestSingleInstanceLock()"));
+  });
 });

@@ -21,6 +21,7 @@ describe("main preload", () => {
       updaterState: "desktop:updater-state",
       updaterCheck: "desktop:updater-check",
       updaterInstall: "desktop:updater-install",
+      updaterMoveToApplications: "desktop:updater-move-to-applications",
       whatsNew: "desktop:whats-new",
       reportTheme: "desktop:report-theme",
     });
@@ -52,7 +53,7 @@ describe("main preload", () => {
     const keys = [...exposed.matchAll(/^ {2}(\w+)[:,]/gm)].map((match) => match[1]);
     expect(keys).toEqual(["version", "platform", "updater", "whatsNew", "reportTheme"]);
     const updater = [...exposed.matchAll(/^ {4}(\w+)[:,]/gm)].map((match) => match[1]);
-    expect(updater).toEqual(["subscribe", "check", "install"]);
+    expect(updater).toEqual(["subscribe", "check", "install", "moveToApplications"]);
   });
 
   it("attaches the state listener before asking main to subscribe", () => {

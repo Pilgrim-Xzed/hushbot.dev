@@ -209,7 +209,9 @@ test("offline drives the desktop updater from one quiet button", () => {
   expect(onInstallUpdate).toHaveBeenCalledOnce();
   expect(onCheckForUpdates).toHaveBeenCalledOnce();
 
-  setProps({ update: { status: "disabled" } });
+  setProps({ update: { status: "disabled", reason: "development" } });
+  expect(screen.queryByRole("button", { name: /update/ })).toBeNull();
+  setProps({ update: { status: "disabled", reason: "location" } });
   expect(screen.queryByRole("button", { name: /update/ })).toBeNull();
   setProps({ update: null });
   expect(screen.queryByRole("button", { name: /update/ })).toBeNull();

@@ -11,7 +11,7 @@ and report any deviation.
 ## Naming
 
 - Repo folder: `hush`. Product name: **Hush**; the desktop app is **Hush bot**. Package scope:
-  `@hush/*`. Database: `hush`. Electron's profile folder stays `Hush`.
+  `@hush/*`. Database: `hush`. Electron's profile folder stays `Hush` (`Hush Dev` for unpackaged builds).
 - License: Apache-2.0, "Copyright 2026 Hush contributors".
 
 ## Stack

@@ -1425,6 +1425,7 @@ export function Home(rawProps: HomeProps) {
               update={updater.state()}
               onCheckForUpdates={() => void updater.check()}
               onInstallUpdate={() => void updater.install()}
+              onMoveToApplications={() => void updater.moveToApplications()}
               whatsNew={notes()}
               releaseNotesEnabled={releaseNotes()}
               onToggleReleaseNotes={(enabled) => {

@@ -8,8 +8,16 @@ import { createSignal, onCleanup } from "solid-js";
  * is a no-op in a plain browser, so callers never branch on the platform.
  */
 
+/**
+ * Why this build never updates: "development" is an unpackaged or feedless
+ * build; "location" is a release on macOS outside an Applications folder,
+ * which the shell can move there.
+ */
+export type UpdateDisabledReason = "development" | "location";
+
 export type UpdateState =
-  | { status: "disabled" | "idle" | "checking" | "up-to-date" | "installing" }
+  | { status: "idle" | "checking" | "up-to-date" | "installing" }
+  | { status: "disabled"; reason: UpdateDisabledReason }
   | { status: "downloading"; percent: number }
   | { status: "ready"; version: string }
   | { status: "error"; code: "offline" | "feed" | "download" | "install" };
@@ -27,6 +35,11 @@ export type HushDesktop = {
     subscribe(callback: (state: UpdateState) => void): () => void;
     check(): Promise<void>;
     install(): Promise<void>;
+    /**
+     * Moves the app into Applications and relaunches it; only acts while
+     * disabled for "location". Absent in an older shell.
+     */
+    moveToApplications?(): Promise<void>;
   };
   /**
    * The release notes since the version this install last ran, once per
@@ -39,7 +52,8 @@ export type HushDesktop = {
   reportTheme(theme: "light" | "dark"): void;
 };
 
-const STATUSES = new Set(["disabled", "idle", "checking", "up-to-date", "installing"]);
+const STATUSES = new Set(["idle", "checking", "up-to-date", "installing"]);
+const DISABLED_REASONS = new Set(["development", "location"]);
 const ERROR_CODES = new Set(["offline", "feed", "download", "install"]);
 const PLATFORMS = new Set(["darwin", "win32", "linux"]);
 
@@ -52,6 +66,14 @@ export function parseUpdateState(raw: unknown): UpdateState | null {
   if (!isRecord(raw) || typeof raw.status !== "string") return null;
   const { status } = raw;
   if (STATUSES.has(status)) return { status } as UpdateState;
+  if (status === "disabled") {
+    // An older shell sends no reason; it never offers a move, so treat it as development.
+    if (raw.reason === undefined) return { status, reason: "development" };
+    if (typeof raw.reason === "string" && DISABLED_REASONS.has(raw.reason)) {
+      return { status, reason: raw.reason as UpdateDisabledReason };
+    }
+    return null;
+  }
   if (status === "downloading" && typeof raw.percent === "number" && Number.isFinite(raw.percent)) {
     return { status, percent: raw.percent };
   }
@@ -116,6 +138,8 @@ export type Updater = {
   state: Accessor<UpdateState | null>;
   check(): Promise<void>;
   install(): Promise<void>;
+  /** Asks the shell to move the app into Applications; a no-op where it can't. */
+  moveToApplications(): Promise<void>;
 };
 
 /**
@@ -137,5 +161,9 @@ export function createUpdater(): Updater {
     state,
     check: () => (bridge ? quiet(() => bridge.updater.check()) : Promise.resolve()),
     install: () => (bridge ? quiet(() => bridge.updater.install()) : Promise.resolve()),
+    moveToApplications: () =>
+      quiet(async () => {
+        await bridge?.updater.moveToApplications?.();
+      }),
   };
 }

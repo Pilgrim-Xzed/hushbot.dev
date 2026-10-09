@@ -1,17 +1,20 @@
 import { describe, expect, it } from "vitest";
-import type { UpdateState } from "./bridge.js";
+import type { UpdateDisabledReason, UpdateState } from "./bridge.js";
 import type { UpdaterBackend } from "./updater-controller.js";
 import {
   CHECK_INTERVAL_MS,
   CHECK_JITTER_MS,
   createUpdaterController,
+  disabledReason,
   errorCode,
+  FOCUS_CHECK_GAP_MS,
+  focusCheckDue,
   nextCheckDelay,
   PROGRESS_INTERVAL_MS,
 } from "./updater-controller.js";
 
 type Setup = {
-  enabled?: boolean;
+  disabled?: UpdateDisabledReason;
   currentVersion?: string;
   found?: { version: string } | null;
   check?: () => Promise<{ version: string } | null>;
@@ -43,7 +46,7 @@ function setup(input: Setup = {}) {
       }),
   };
   const controller = createUpdaterController({
-    enabled: input.enabled ?? true,
+    disabled: input.disabled,
     currentVersion: input.currentVersion ?? "1.0.0",
     backend,
     online: () => input.online ?? true,
@@ -55,6 +58,7 @@ function setup(input: Setup = {}) {
     calls,
     states,
     statuses: () => states.map((state) => state.status),
+    now: () => clock,
     tick: (ms: number) => {
       clock += ms;
     },
@@ -91,12 +95,44 @@ describe("updater controller", () => {
     expect(app.controller.state()).toEqual({ status: "ready", version: "2.0.0" });
   });
 
-  it("stays disabled and never touches the backend", async () => {
-    const app = setup({ enabled: false });
-    expect(await app.controller.check()).toEqual({ status: "disabled" });
-    expect(await app.controller.install()).toEqual({ status: "disabled" });
-    expect(app.calls).toEqual([]);
-    expect(app.statuses()).toEqual(["disabled"]);
+  it("stays disabled with its reason and never touches the backend", async () => {
+    for (const reason of ["development", "location"] as const) {
+      const app = setup({ disabled: reason });
+      expect(await app.controller.check()).toEqual({ status: "disabled", reason });
+      expect(await app.controller.install()).toEqual({ status: "disabled", reason });
+      expect(app.controller.lastCheckStarted()).toBeUndefined();
+      expect(app.calls).toEqual([]);
+      expect(app.states).toEqual([{ status: "disabled", reason }]);
+    }
+  });
+
+  it("records when a check really starts, never when a call is coalesced or ignored", async () => {
+    let resolveCheck = (_found: { version: string } | null) => {};
+    const app = setup({
+      check: () =>
+        new Promise((resolve) => {
+          resolveCheck = resolve;
+        }),
+    });
+    expect(app.controller.lastCheckStarted()).toBeUndefined();
+    app.tick(1000);
+    const first = app.controller.check();
+    expect(app.controller.lastCheckStarted()).toBe(1000);
+    app.tick(FOCUS_CHECK_GAP_MS);
+    // Coalesced into the running check: the start time stays.
+    void app.controller.check();
+    expect(app.controller.lastCheckStarted()).toBe(1000);
+    resolveCheck(null);
+    expect(await first).toEqual({ status: "up-to-date" });
+    app.tick(1);
+    const second = app.controller.check();
+    expect(app.controller.lastCheckStarted()).toBe(1001 + FOCUS_CHECK_GAP_MS);
+    resolveCheck({ version: "2.0.0" });
+    expect(await second).toEqual({ status: "ready", version: "2.0.0" });
+    // A ready update is never re-checked, so its start time stays too.
+    app.tick(FOCUS_CHECK_GAP_MS);
+    await app.controller.check();
+    expect(app.controller.lastCheckStarted()).toBe(1001 + FOCUS_CHECK_GAP_MS);
   });
 
   it("reports a failed check as a feed error, or offline without a network, never a message", async () => {
@@ -256,7 +292,9 @@ describe("errorCode", () => {
 });
 
 describe("nextCheckDelay", () => {
-  it("stays within six hours give or take the jitter", () => {
+  it("stays within an hour give or take five minutes", () => {
+    expect(CHECK_INTERVAL_MS).toBe(60 * 60 * 1000);
+    expect(CHECK_JITTER_MS).toBe(5 * 60 * 1000);
     expect(nextCheckDelay(() => 0)).toBe(CHECK_INTERVAL_MS - CHECK_JITTER_MS);
     expect(nextCheckDelay(() => 0.5)).toBe(CHECK_INTERVAL_MS);
     expect(nextCheckDelay(() => 1)).toBe(CHECK_INTERVAL_MS + CHECK_JITTER_MS);
@@ -265,5 +303,60 @@ describe("nextCheckDelay", () => {
       expect(delay).toBeGreaterThanOrEqual(CHECK_INTERVAL_MS - CHECK_JITTER_MS);
       expect(delay).toBeLessThanOrEqual(CHECK_INTERVAL_MS + CHECK_JITTER_MS);
     }
+  });
+});
+
+describe("focusCheckDue", () => {
+  it("checks on focus only when nothing has run for fifteen minutes", () => {
+    expect(FOCUS_CHECK_GAP_MS).toBe(15 * 60 * 1000);
+    expect(focusCheckDue(undefined, 0)).toBe(true);
+    expect(focusCheckDue(1000, 1000)).toBe(false);
+    expect(focusCheckDue(1000, 1000 + FOCUS_CHECK_GAP_MS - 1)).toBe(false);
+    expect(focusCheckDue(1000, 1000 + FOCUS_CHECK_GAP_MS)).toBe(true);
+  });
+
+  it("never resets on calls the controller ignores", async () => {
+    const app = setup();
+    const due = () => focusCheckDue(app.controller.lastCheckStarted(), app.now());
+    expect(due()).toBe(true);
+    await app.controller.check();
+    expect(app.controller.state()).toEqual({ status: "ready", version: "2.0.0" });
+    expect(due()).toBe(false);
+    // A call while ready is ignored by the controller and leaves the gap where it was.
+    app.tick(FOCUS_CHECK_GAP_MS - 1);
+    await app.controller.check();
+    app.tick(1);
+    expect(due()).toBe(true);
+    expect(app.calls).toEqual(["check", "download"]);
+  });
+});
+
+describe("disabledReason", () => {
+  const release = { feed: true, packaged: true, platform: "darwin", inApplications: () => true };
+
+  it("is undefined for a packaged release with a feed in Applications, or off macOS", () => {
+    expect(disabledReason(release)).toBeUndefined();
+    expect(
+      disabledReason({
+        ...release,
+        platform: "win32",
+        inApplications: () => {
+          throw new Error("macOS only");
+        },
+      }),
+    ).toBeUndefined();
+  });
+
+  it("calls an unpackaged build or one without a feed development, before asking about Applications", () => {
+    const outside = { ...release, inApplications: () => false };
+    expect(disabledReason({ ...outside, packaged: false })).toBe("development");
+    expect(disabledReason({ ...outside, feed: false })).toBe("development");
+  });
+
+  it("calls a macOS release outside Applications location", () => {
+    expect(disabledReason({ ...release, inApplications: () => false })).toBe("location");
+    expect(disabledReason({ ...release, platform: "linux", inApplications: () => false })).toBe(
+      undefined,
+    );
   });
 });
