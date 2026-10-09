@@ -1,14 +1,29 @@
 import type * as Adapters from "@hush/adapters";
-import { createNearRuntime, NEAR_AI_BASE_URL } from "@hush/adapters";
+import {
+  createDaytonaComputerProvider,
+  createE2bComputerProvider,
+  createNearRuntime,
+  NEAR_AI_BASE_URL,
+} from "@hush/adapters";
 import type { AgentRunRequest, AgentRuntimeEvent } from "@hush/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveAgentRuntime, resolveComputerIdleMs, resolveComputerProvider } from "./runtime.js";
+import {
+  resolveAgentRuntime,
+  resolveComputerEgress,
+  resolveComputerIdleMs,
+  resolveComputerProvider,
+} from "./runtime.js";
 
-// Records what the composition root hands the NEAR adapter; the real one
-// still runs (it fetches nothing at construction).
+// Records what the composition root hands the adapters; the real ones still
+// run (they fetch nothing at construction).
 vi.mock("@hush/adapters", async (importOriginal) => {
   const actual = await importOriginal<typeof Adapters>();
-  return { ...actual, createNearRuntime: vi.fn(actual.createNearRuntime) };
+  return {
+    ...actual,
+    createNearRuntime: vi.fn(actual.createNearRuntime),
+    createE2bComputerProvider: vi.fn(actual.createE2bComputerProvider),
+    createDaytonaComputerProvider: vi.fn(actual.createDaytonaComputerProvider),
+  };
 });
 
 const DAYTONA_ENV = {
@@ -62,6 +77,31 @@ describe("resolveComputerProvider", () => {
     expect(resolved.secrets).toEqual(["test-e2b-key", "test-control-secret"]);
   });
 
+  it.each(["America/Los_Angeles", "UTC", "America/Argentina/Buenos_Aires", "Etc/GMT+5"])(
+    "accepts HUSH_COMPUTER_TIMEZONE=%s",
+    (zone) => {
+      const e2b = { HUSH_COMPUTER_CLOUD: "e2b", E2B_API_KEY: "k", E2B_CONTROL_SECRET: "s" };
+      for (const env of [e2b, DAYTONA_ENV]) {
+        expect(
+          resolveComputerProvider({ ...env, HUSH_COMPUTER_TIMEZONE: zone }).provider,
+        ).not.toBeNull();
+      }
+    },
+  );
+
+  // Offsets and POSIX rules are TZ syntax too, but not a zone a site could place.
+  it.each([
+    "Mars/Olympus",
+    "+05:00",
+    "PST8PDT,M3.2.0,M11.1.0",
+    "../../etc/passwd",
+    "America/Los Angeles",
+  ])("rejects HUSH_COMPUTER_TIMEZONE=%s", (zone) => {
+    expect(() => resolveComputerProvider({ ...DAYTONA_ENV, HUSH_COMPUTER_TIMEZONE: zone })).toThrow(
+      "HUSH_COMPUTER_TIMEZONE must be an IANA time zone",
+    );
+  });
+
   it.each(["", "none"])("leaves them off for HUSH_COMPUTER_CLOUD=%j", (mode) => {
     expect(resolveComputerProvider({ HUSH_COMPUTER_CLOUD: mode })).toEqual({
       provider: null,
@@ -73,6 +113,201 @@ describe("resolveComputerProvider", () => {
     const retired = { HUSH_COMPUTER: "microsandbox", HUSH_COMPUTER_CONFIDENTIAL: "tinfoil" };
     expect(resolveComputerProvider(retired).provider).toBeNull();
     expect(resolveComputerProvider({ ...DAYTONA_ENV, ...retired }).provider?.kind).toBe("daytona");
+  });
+});
+
+describe("resolveComputerEgress", () => {
+  const CONTROL_SECRET = "test-control-secret";
+  const SECRET = "test-egress-secret-0123456789abcdef";
+  const FINGERPRINT = "0123456789abcdef".repeat(4);
+  const EGRESS_ENV = {
+    HUSH_EGRESS_ADDRESS: "203.0.113.10:443",
+    HUSH_EGRESS_FINGERPRINT: FINGERPRINT,
+    HUSH_EGRESS_SECRET: SECRET,
+  } satisfies NodeJS.ProcessEnv;
+  const E2B_ENV = {
+    HUSH_COMPUTER_CLOUD: "e2b",
+    E2B_API_KEY: "test-e2b-key",
+    E2B_CONTROL_SECRET: CONTROL_SECRET,
+  } satisfies NodeJS.ProcessEnv;
+
+  beforeEach(() => {
+    vi.mocked(createE2bComputerProvider).mockClear();
+    vi.mocked(createDaytonaComputerProvider).mockClear();
+  });
+
+  /** The error a configuration throws, checked to name no configured value. */
+  function failure(env: NodeJS.ProcessEnv): string {
+    let message = "";
+    try {
+      resolveComputerEgress(env, CONTROL_SECRET);
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    for (const value of Object.values(env)) {
+      if (value && value.length > 4) expect(message).not.toContain(value);
+    }
+    return message;
+  }
+
+  it.each([
+    {},
+    { HUSH_EGRESS_ADDRESS: "", HUSH_EGRESS_FINGERPRINT: "", HUSH_EGRESS_SECRET: "" },
+    { HUSH_EGRESS_ADDRESS: "  " },
+  ])("is off when none is set (%j)", (env) => {
+    expect(resolveComputerEgress(env, CONTROL_SECRET)).toBeUndefined();
+  });
+
+  it("reads the proxy's address, pinned certificate and secret", () => {
+    expect(resolveComputerEgress(EGRESS_ENV, CONTROL_SECRET)).toEqual({
+      host: "203.0.113.10",
+      port: 443,
+      fingerprint: FINGERPRINT,
+      secret: SECRET,
+    });
+    expect(
+      resolveComputerEgress(
+        { ...EGRESS_ENV, HUSH_EGRESS_ADDRESS: " egress.example.test:8443 " },
+        CONTROL_SECRET,
+      ),
+    ).toMatchObject({ host: "egress.example.test", port: 8443 });
+  });
+
+  it.each([
+    "egress-1.example.test",
+    "123.example.test",
+    "203.0.113.10.example.test",
+    "egress.example.1a",
+  ])("takes the name %s, as the sandbox does", (host) => {
+    expect(
+      resolveComputerEgress({ ...EGRESS_ENV, HUSH_EGRESS_ADDRESS: `${host}:443` }, CONTROL_SECRET),
+    ).toMatchObject({ host, port: 443 });
+  });
+
+  it("trims the secret the way the proxy does", () => {
+    const egress = resolveComputerEgress(
+      { ...EGRESS_ENV, HUSH_EGRESS_SECRET: ` \t${SECRET}\r\n` },
+      CONTROL_SECRET,
+    );
+    expect(egress?.secret).toBe(SECRET);
+    const e2b = resolveComputerProvider({
+      ...E2B_ENV,
+      ...EGRESS_ENV,
+      HUSH_EGRESS_SECRET: `${SECRET}\r`,
+    });
+    expect(e2b.secrets).toEqual(["test-e2b-key", CONTROL_SECRET, SECRET]);
+    expect(vi.mocked(createE2bComputerProvider).mock.calls[0]?.[0].egress?.secret).toBe(SECRET);
+  });
+
+  it("normalizes a fingerprint written with colons or in uppercase", () => {
+    const colons = FINGERPRINT.toUpperCase().match(/../g)?.join(":");
+    expect(
+      resolveComputerEgress({ ...EGRESS_ENV, HUSH_EGRESS_FINGERPRINT: colons }, CONTROL_SECRET)
+        ?.fingerprint,
+    ).toBe(FINGERPRINT);
+  });
+
+  it.each(["HUSH_EGRESS_ADDRESS", "HUSH_EGRESS_FINGERPRINT", "HUSH_EGRESS_SECRET"] as const)(
+    "names a missing %s when the others are set",
+    (name) => {
+      expect(failure({ ...EGRESS_ENV, [name]: "" })).toMatch(
+        new RegExp(`^HUSH_EGRESS_\\w+ requires ${name} to be set$`),
+      );
+    },
+  );
+
+  it.each([
+    "203.0.113.10",
+    "203.0.113.10:",
+    ":443",
+    "203.0.113.10:0",
+    "203.0.113.10:65536",
+    "203.0.113.10:44x",
+    "203.0.113.10:+443",
+    "999.1.1.1:443",
+    "203.0.113:443",
+    "[2001:db8::1]:443",
+    "egress_proxy.example.test:443",
+    "-egress.example.test:443",
+    "egress..example.test:443",
+    "egress.123:443",
+    "egress.example.0:443",
+    "1.2.3.4.5:443",
+    `${"a".repeat(64)}.example.test:443`,
+    "https://203.0.113.10:443",
+  ])("rejects HUSH_EGRESS_ADDRESS=%s", (address) => {
+    expect(failure({ ...EGRESS_ENV, HUSH_EGRESS_ADDRESS: address })).toBe(
+      "HUSH_EGRESS_ADDRESS must be host:port, an IPv4 address or DNS name and a port from 1 to 65535",
+    );
+  });
+
+  it.each(["abc123", FINGERPRINT.slice(1), `${FINGERPRINT}00`, `g${FINGERPRINT.slice(1)}`])(
+    "rejects HUSH_EGRESS_FINGERPRINT=%s",
+    (fingerprint) => {
+      expect(failure({ ...EGRESS_ENV, HUSH_EGRESS_FINGERPRINT: fingerprint })).toBe(
+        "HUSH_EGRESS_FINGERPRINT must be the SHA-256 of the egress proxy's certificate, 64 hex characters",
+      );
+    },
+  );
+
+  it("refuses a short secret, or the control secret", () => {
+    expect(failure({ ...EGRESS_ENV, HUSH_EGRESS_SECRET: "too-short-secret" })).toBe(
+      "HUSH_EGRESS_SECRET must be at least 32 characters",
+    );
+    const shared = "test-control-secret-shared-with-egress";
+    expect(() =>
+      resolveComputerEgress({ ...EGRESS_ENV, HUSH_EGRESS_SECRET: shared }, shared),
+    ).toThrow(/^HUSH_EGRESS_SECRET must differ from the computers' control secret$/);
+  });
+
+  it("measures and compares the secret after trimming it", () => {
+    for (const padded of [" ".repeat(40), `${"s".repeat(30)}\r\n  `]) {
+      expect(failure({ ...EGRESS_ENV, HUSH_EGRESS_SECRET: padded })).toBe(
+        "HUSH_EGRESS_SECRET must be at least 32 characters",
+      );
+    }
+    const shared = "test-control-secret-shared-with-egress";
+    for (const [secret, controlSecret] of [
+      [`${shared} `, shared],
+      [`\t${shared}\r`, shared],
+      [shared, `${shared}\n`],
+    ] as const) {
+      expect(() =>
+        resolveComputerEgress({ ...EGRESS_ENV, HUSH_EGRESS_SECRET: secret }, controlSecret),
+      ).toThrow(/^HUSH_EGRESS_SECRET must differ from the computers' control secret$/);
+    }
+  });
+
+  it("hands both clouds the egress and marks its secret", () => {
+    const egress = { host: "203.0.113.10", port: 443, fingerprint: FINGERPRINT, secret: SECRET };
+    const e2b = resolveComputerProvider({ ...E2B_ENV, ...EGRESS_ENV });
+    expect(e2b.secrets).toEqual(["test-e2b-key", CONTROL_SECRET, SECRET]);
+    expect(vi.mocked(createE2bComputerProvider).mock.calls[0]?.[0]).toMatchObject({ egress });
+
+    const daytona = resolveComputerProvider({ ...DAYTONA_ENV, ...EGRESS_ENV });
+    expect(daytona.secrets).toEqual(["test-daytona-key", "test-control-secret", SECRET]);
+    expect(vi.mocked(createDaytonaComputerProvider).mock.calls[0]?.[0]).toMatchObject({ egress });
+  });
+
+  it("refuses the cloud's own control secret as the egress secret", () => {
+    const shared = "test-control-secret-shared-with-egress";
+    expect(() =>
+      resolveComputerProvider({
+        ...DAYTONA_ENV,
+        ...EGRESS_ENV,
+        DAYTONA_CONTROL_SECRET: shared,
+        HUSH_EGRESS_SECRET: shared,
+      }),
+    ).toThrow("HUSH_EGRESS_SECRET must differ from the computers' control secret");
+  });
+
+  it("hands neither cloud an egress when it is off", () => {
+    resolveComputerProvider(E2B_ENV);
+    resolveComputerProvider(DAYTONA_ENV);
+    expect(vi.mocked(createE2bComputerProvider).mock.calls[0]?.[0]).not.toHaveProperty("egress");
+    expect(vi.mocked(createDaytonaComputerProvider).mock.calls[0]?.[0]).not.toHaveProperty(
+      "egress",
+    );
   });
 });
 

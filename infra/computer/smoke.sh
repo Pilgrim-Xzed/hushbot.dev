@@ -229,6 +229,50 @@ for _ in $(seq 1 60); do
 done
 report "sign-in reaches another screen" "$ok"
 
+# Egress: the first login turns it on (this container booted without
+# HUSH_EGRESS). Open browsers close; then a browser started on a screen
+# carries its display's proxy flag however it was started, even with none of
+# the screen's environment; and with nothing at the login's address the
+# listener refuses rather than connecting directly. The login is synthetic
+# and goes nowhere.
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -X POST --data '{"host":"127.0.0.1"}' "$BASE/v1/egress" 2>/dev/null)
+[[ "$code" == "400" ]]; report "egress login validated" $?
+HEX64=$(printf '0%.0s' $(seq 1 64))
+out=$(req /v1/egress '{"host":"127.0.0.1","port":9,"fingerprint":"'"$HEX64"'","username":"smoke-machine","password":"'"$HEX64"'"}' 2>/dev/null)
+echo "$out" | grep -q '"ok":true'; report "egress turns on" $?
+ok=1
+for _ in $(seq 1 20); do
+  out=$(req /v1/shell '{"command":"! pgrep -x chromium"}' 2>/dev/null)
+  if echo "$out" | grep -q '"exitCode":0'; then
+    ok=0
+    break
+  fi
+  sleep 0.5
+done
+report "egress closes open browsers" "$ok"
+# proxy_flag <port>: a pgrep pattern for it; the bracket keeps pgrep from
+# matching this shell's own command line.
+proxy_flag() { printf -- '--proxy-server=socks5://127.0.0.1:%s[%s] ' "${1%?}" "${1: -1}"; }
+await_flag() { # await_flag <port>
+  for _ in $(seq 1 60); do
+    out=$(req /v1/shell '{"command":"pgrep -f -- \"'"$(proxy_flag "$1")"'\""}' 2>/dev/null)
+    if echo "$out" | grep -q '"exitCode":0'; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+display_a=$(req /v1/shell '{"screen":"smoke-a","command":"printf %s \"$DISPLAY\""}' 2>/dev/null | stdout_of)
+req /v1/shell '{"screen":"smoke-a","command":"setsid chromium >/dev/null 2>&1 &"}' >/dev/null 2>&1
+[[ "$display_a" =~ ^:([2-9]|1[0-9]|2[01])$ ]] && await_flag "$((30080 + ${display_a#:}))"
+report "relaunched browser carries its proxy flag" $?
+req /v1/shell '{"command":"env -i DISPLAY=:1 HOME=/home/hush PATH=/usr/bin:/bin setsid chromium >/dev/null 2>&1 &"}' >/dev/null 2>&1
+await_flag 30081; report "browser started without the screen's env carries its proxy flag" $?
+out=$(req /v1/shell '{"command":"curl -s -o /dev/null --max-time 5 --socks5-hostname 127.0.0.1:30081 http://example.invalid/; echo \"exit $?\""}' 2>/dev/null)
+echo "$out" | grep -q 'exit 97'; report "egress fails closed" $?
+
 if [[ "$FAILED" -eq 0 ]]; then
   echo "smoke: all steps passed"
 else

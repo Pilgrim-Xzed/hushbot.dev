@@ -12,13 +12,15 @@ import type {
 } from "@hush/core";
 import type * as E2bSdk from "e2b";
 import type * as z from "zod";
-import type { ComputerControlClient } from "./computer-control-client.js";
+import type { ComputerControlClient, ComputerEgress } from "./computer-control-client.js";
 import {
   ACT_REQUEST_TIMEOUT_MS,
+  configureEgress,
   controlTokenFor,
   createComputerControlClient,
   DEFAULT_EXEC_TIMEOUT_MS,
   EXEC_REQUEST_SLACK_MS,
+  egressPasswordFor,
   ListFilesResponseSchema,
   LooseResponseSchema,
   MAX_FILE_RESPONSE_BYTES,
@@ -44,8 +46,9 @@ import {
  * machine included: only that bot's model is private.
  *
  * This module must never log: the API key, the control secret, the derived
- * control tokens, and the sandbox traffic tokens are credentials; sandbox ids
- * appear in every control URL; and error bodies may describe user activity.
+ * control tokens, the egress secret and passwords, and the sandbox traffic
+ * tokens are credentials; sandbox ids appear in every control URL; and error
+ * bodies may describe user activity.
  */
 export interface E2bComputerProviderOptions {
   /** E2B API key; the SDK sends it only to the E2B API. */
@@ -58,6 +61,14 @@ export interface E2bComputerProviderOptions {
   timeoutMs?: number;
   /** E2B domain override; the SDK default otherwise. */
   domain?: string;
+  /** IANA zone of the region sandboxes egress from, set as the desktop's TZ. Default: UTC. */
+  timezone?: string;
+  /**
+   * The static egress proxy every browser leaves through, never directly. Each
+   * sandbox gets its own login after every boot; the secret never enters one.
+   * Default: browsers use the sandbox's own network.
+   */
+  egress?: ComputerEgress;
   /** Test seam: the E2B control plane. The default wraps the "e2b" SDK, loaded lazily. */
   sandboxApi?: E2bSandboxApi;
   /** Test seam: fetch for control requests to sandboxes. Default: globalThis.fetch. */
@@ -243,18 +254,29 @@ function createSdkSandboxApi(options: E2bComputerProviderOptions): E2bSandboxApi
 
 export function createE2bComputerProvider(options: E2bComputerProviderOptions): ComputerProvider {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const egress = options.egress;
+  // Read once by the control server, which hands it to every screen it starts.
+  // HUSH_EGRESS keeps its browsers offline until the egress login arrives.
+  const desktopEnv: Record<string, string> = {
+    ...(options.timezone ? { TZ: options.timezone } : {}),
+    ...(egress ? { HUSH_EGRESS: "1" } : {}),
+  };
   const sandboxApi = options.sandboxApi ?? createSdkSandboxApi(options);
   const controlFetch = options.controlFetch ?? fetch;
   // Keyed by machine id: every screen handle on a machine shares its sandbox and boot.
   const sandboxes = new Map<string, E2bSandboxHandle>();
   const boots = new Map<string, Promise<void>>();
+  // Keyed by machine id: the sandbox whose control server got (or is getting)
+  // this process's egress login. A boot always sends it; after an API restart,
+  // the first request to a running sandbox does.
+  const egressed = new Map<string, { sandboxId: string; sent: Promise<void> }>();
   // Every sandbox id and traffic token seen, so failures are redacted even
   // after the cache entry that held them was dropped.
   const learned = new Set<string>();
 
-  function redact(text: string, token: string): string {
+  function redact(text: string, machineSecrets: readonly string[]): string {
     let safe = text;
-    for (const secret of [options.apiKey, options.controlSecret, token, ...learned]) {
+    for (const secret of [options.apiKey, options.controlSecret, ...machineSecrets, ...learned]) {
       if (secret) safe = safe.split(secret).join("[redacted]");
     }
     return safe.slice(0, 500);
@@ -265,6 +287,10 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
     const { machineId, screenId } = screen;
     const metadata = { hushMachineId: machineId };
     const token = controlTokenFor(options.controlSecret, machineId);
+    // Credentials like the token: the egress secret and this machine's password.
+    const egressSecrets = egress
+      ? [egress.secret, egressPasswordFor(egress.secret, machineId)]
+      : [];
 
     /** Runs a control-plane call, redacting every credential from its failure. */
     async function vendor<T>(call: () => Promise<T>): Promise<T> {
@@ -272,7 +298,7 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
         return await call();
       } catch (error) {
         const message = error instanceof Error ? error.message : "E2B request failed.";
-        throw new Error(redact(message, token));
+        throw new Error(redact(message, [token, ...egressSecrets]));
       }
     }
 
@@ -306,13 +332,37 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
 
     /** Resolves the control endpoint; a paused or missing sandbox is off, never resumed here. */
     async function resolveSandbox(): Promise<E2bSandboxHandle> {
-      const cached = sandboxes.get(machineId);
-      if (cached) return cached;
+      const handle = sandboxes.get(machineId) ?? (await findRunning());
+      await sendEgress(handle, false);
+      return handle;
+    }
+
+    async function findRunning(): Promise<E2bSandboxHandle> {
       const row = await findSandbox();
       if (row?.state !== "running") {
         throw new Error("The computer is off. Boot it before sending commands.");
       }
       return connectRunning(row.sandboxId);
+    }
+
+    /**
+     * Sends the machine's egress login to the sandbox's control server, once
+     * per sandbox unless `always` (a boot, whose control server may be new).
+     * Concurrent callers share one attempt; a failed one is retried by the
+     * next caller, so nothing reaches a browser before its egress is set.
+     */
+    function sendEgress(handle: E2bSandboxHandle, always: boolean): Promise<void> {
+      if (!egress) return Promise.resolve();
+      const memo = egressed.get(machineId);
+      if (!always && memo?.sandboxId === handle.sandboxId) return memo.sent;
+      const sent: Promise<void> = configureEgress(clientFor(handle), egress, machineId).catch(
+        (error: unknown) => {
+          if (egressed.get(machineId)?.sent === sent) egressed.delete(machineId);
+          throw error;
+        },
+      );
+      egressed.set(machineId, { sandboxId: handle.sandboxId, sent });
+      return sent;
     }
 
     function clientFor(handle: E2bSandboxHandle): ComputerControlClient {
@@ -331,6 +381,7 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
         alsoRedact: [
           options.apiKey,
           options.controlSecret,
+          ...egressSecrets,
           handle.sandboxId,
           ...(trafficToken ? [trafficToken] : []),
         ],
@@ -354,7 +405,9 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
     async function startDesktop(handle: E2bSandboxHandle): Promise<void> {
       // The template has no start command, so no token is baked into a
       // snapshot; each sandbox boots its desktop with its own machine's token.
-      await vendor(() => handle.runBackground(START_COMMAND, { HUSH_CONTROL_TOKEN: token }));
+      await vendor(() =>
+        handle.runBackground(START_COMMAND, { ...desktopEnv, HUSH_CONTROL_TOKEN: token }),
+      );
     }
 
     async function waitForHealthy(handle: E2bSandboxHandle, restartable: boolean): Promise<void> {
@@ -368,6 +421,8 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
         if (mayRestart && Date.now() - startedAt >= DESKTOP_RESTART_GRACE_MS) {
           mayRestart = false;
           await startDesktop(handle);
+          // A request racing the grace may have logged in the old server.
+          egressed.delete(machineId);
         }
         if (Date.now() >= deadline) {
           throw new Error(
@@ -380,6 +435,16 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
 
     async function bootOnce(): Promise<void> {
       sandboxes.delete(machineId);
+      // A desktop restart keeps the sandbox id: until this boot's login lands,
+      // a racing request must send its own rather than trust the old server's.
+      egressed.delete(machineId);
+      const handle = await bootSandbox();
+      // Sent on every boot: a new or restarted desktop's control server holds
+      // the login in memory only.
+      await sendEgress(handle, true);
+    }
+
+    async function bootSandbox(): Promise<E2bSandboxHandle> {
       const row = await findSandbox();
       if (row) {
         // Resumes a paused sandbox (~1s) with its desktop still running, and
@@ -388,13 +453,14 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
           await vendor(() => sandboxApi.connect(row.sandboxId, { timeoutMs })),
         );
         await waitForHealthy(handle, true);
-        return;
+        return handle;
       }
       const handle = remember(
         await vendor(() => sandboxApi.create({ template: options.template, metadata, timeoutMs })),
       );
       await startDesktop(handle);
       await waitForHealthy(handle, false);
+      return handle;
     }
 
     return {

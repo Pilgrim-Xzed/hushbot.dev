@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Builds one image (api: the app and API; site: the landing page) for
-# linux/amd64 from infra/<name>/Dockerfile and pushes it to Artifact Registry.
-# Prints its digest reference (repo/<name>@sha256:...) for deploy.sh, so what
-# runs is exactly what was built even though tags can move.
-# Usage: build-push.sh <api|site> [tag]
+# Builds one image (api: the app and API; site: the landing page; egress: the
+# browser egress proxy) for linux/amd64 from infra/<name>/Dockerfile and pushes
+# it to Artifact Registry. Prints its digest reference (repo/<name>@sha256:...)
+# for deploy.sh (or, for egress, terraform's egress_image), so what runs is
+# exactly what was built even though tags can move.
+# Usage: build-push.sh <api|site|egress> [tag]
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need gcloud docker git curl
 load_config
 
 name="${1:-}"
 case "$name" in
-  api | site) ;;
-  *) echo "usage: build-push.sh <api|site> [tag]" >&2; exit 1 ;;
+  api | site | egress) ;;
+  *) echo "usage: build-push.sh <api|site|egress> [tag]" >&2; exit 1 ;;
 esac
 
 repo="$(config image_repository)"

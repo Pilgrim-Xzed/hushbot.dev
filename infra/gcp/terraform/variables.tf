@@ -151,3 +151,37 @@ variable "budget_alert_emails" {
   type        = list(string)
   default     = []
 }
+
+variable "egress_region" {
+  description = "Region of the browser egress proxy: its static address, subnet and VM. The address hush-egress-1 is reserved here."
+  type        = string
+  default     = "us-west1"
+}
+
+variable "egress_zone" {
+  description = "Zone of the egress proxy's VM. Must be in egress_region."
+  type        = string
+  default     = "us-west1-b"
+
+  validation {
+    condition     = startswith(var.egress_zone, "${var.egress_region}-")
+    error_message = "egress_zone must be a zone of egress_region (for example us-west1-b in us-west1)."
+  }
+}
+
+variable "egress_machine_type" {
+  description = "Machine type of the egress proxy's VM."
+  type        = string
+  default     = "e2-small"
+}
+
+variable "egress_image" {
+  description = "Digest reference of the egress proxy image (scripts/build-push.sh egress prints it). Empty: no VM yet; set it once the egress secrets have versions."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.egress_image == "" || can(regex("^[a-z0-9.-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$", var.egress_image))
+    error_message = "egress_image must be a digest reference (REGISTRY/PATH@sha256:...), not a tag."
+  }
+}

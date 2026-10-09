@@ -97,6 +97,10 @@ spec:
               value: e2b
             - name: E2B_TEMPLATE
               value: hush-computer
+            # E2B's default region is us-west1 (Oregon): the browser's clock
+            # matches the address sites see.
+            - name: HUSH_COMPUTER_TIMEZONE
+              value: America/Los_Angeles
             - name: HUSH_COMPUTER_IDLE_MINUTES
               value: "30"
             - name: NODE_OPTIONS

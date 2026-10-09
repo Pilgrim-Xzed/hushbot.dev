@@ -3,8 +3,10 @@ import { ComputerFrameUnsupportedError } from "@hush/core";
 import { describe, expect, it, vi } from "vitest";
 import type { ComputerControlClientOptions } from "./computer-control-client.js";
 import {
+  configureEgress,
   controlTokenFor,
   createComputerControlClient,
+  egressPasswordFor,
   ListFilesResponseSchema,
   LooseResponseSchema,
   ObserveResponseSchema,
@@ -197,6 +199,94 @@ describe("controlTokenFor", () => {
     expect(controlTokenFor("secret", "m0123")).toBe(token);
     expect(controlTokenFor("secret", "m4567")).not.toBe(token);
     expect(controlTokenFor("other-secret", "m0123")).not.toBe(token);
+  });
+});
+
+describe("egressPasswordFor", () => {
+  it("matches the egress proxy's test vector", () => {
+    expect(egressPasswordFor("test-egress-secret", "machine-1")).toBe(
+      "bbde7fe8acb9b2f98ced9a745db7c32c8eb2c96ffffa173696e02a74fa75068a",
+    );
+  });
+
+  it("is distinct across machines and secrets, and from the control token", () => {
+    const password = egressPasswordFor("secret", "m0123");
+    expect(password).toMatch(/^[0-9a-f]{64}$/);
+    expect(egressPasswordFor("secret", "m4567")).not.toBe(password);
+    expect(egressPasswordFor("other-secret", "m0123")).not.toBe(password);
+    expect(controlTokenFor("secret", "m0123")).not.toBe(password);
+  });
+});
+
+describe("configureEgress", () => {
+  const egress = {
+    host: "203.0.113.10",
+    port: 443,
+    fingerprint: "0123456789abcdef".repeat(4),
+    secret: "test-egress-secret",
+  };
+
+  function egressClient(reply: () => Response) {
+    const recorder = recordingFetch(reply);
+    const client = createComputerControlClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetchImpl: recorder.fetchImpl,
+      // Not a screen route: the login is the machine's.
+      screenId: "bot-1",
+    });
+    return { client, sent: recorder.sent };
+  }
+
+  it("sends the machine's own login, never the secret", async () => {
+    const { client, sent } = egressClient(() => Response.json({ ok: true }));
+    await configureEgress(client, egress, "machine-1");
+    expect(sent).toEqual([
+      {
+        url: `${BASE_URL}/v1/egress`,
+        method: "POST",
+        authorization: `Bearer ${TOKEN}`,
+        body: {
+          host: "203.0.113.10",
+          port: 443,
+          fingerprint: egress.fingerprint,
+          username: "machine-1",
+          password: "bbde7fe8acb9b2f98ced9a745db7c32c8eb2c96ffffa173696e02a74fa75068a",
+        },
+      },
+    ]);
+    expect(JSON.stringify(sent)).not.toContain(egress.secret);
+  });
+
+  it("leaves a control server from before egress (404) alone", async () => {
+    const { client, sent } = egressClient(() =>
+      Response.json({ error: "not found" }, { status: 404 }),
+    );
+    await expect(configureEgress(client, egress, "machine-1")).resolves.toBeUndefined();
+    expect(sent).toHaveLength(1);
+  });
+
+  it.each([
+    [400, "Computer control /v1/egress failed (400)"],
+    [401, "Computer control /v1/egress failed (401)"],
+    [500, "Computer control /v1/egress failed (500)"],
+    [502, "Computer control /v1/egress failed (502)"],
+  ])("fails on a %i so the boot fails closed", async (status, message) => {
+    const { client } = egressClient(() => Response.json({ error: "invalid egress" }, { status }));
+    await expect(configureEgress(client, egress, "machine-1")).rejects.toThrow(message);
+  });
+
+  it("fails when the control server is unreachable or answers oddly", async () => {
+    const unreachable = egressClient(() => {
+      throw new TypeError("fetch failed");
+    });
+    await expect(configureEgress(unreachable.client, egress, "machine-1")).rejects.toThrow(
+      "Computer control /v1/egress is unreachable.",
+    );
+    const odd = egressClient(() => new Response("not json", { status: 200 }));
+    await expect(configureEgress(odd.client, egress, "machine-1")).rejects.toThrow(
+      "Computer control /v1/egress returned a malformed response.",
+    );
   });
 });
 
