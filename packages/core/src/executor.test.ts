@@ -1,9 +1,16 @@
-import type { BotEvent, Inference } from "@hush/contracts";
+import type {
+  BotEvent,
+  Inference,
+  LiveEvent,
+  MessageBlock,
+  StreamFrame,
+  ToolStatus,
+} from "@hush/contracts";
 import { BOT_COMPUTER_TYPES, findSkill, SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
-import { enqueueUserMessage, sendMessage } from "./chat.js";
+import { enqueueUserMessage, getChat, sendMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { validateChatImage } from "./chat-images.js";
 import type { Computer, ComputerAction, ComputerProvider, ComputerProviders } from "./computer.js";
@@ -16,8 +23,14 @@ import { computerToolDefs } from "./computer-tools.js";
 import type { Bot, Schedule } from "./domain.js";
 import type { BotEvents } from "./events.js";
 import { createBotEvents } from "./events.js";
-import { createRunExecutor, SCHEDULE_EFFORT_STEPS, SCHEDULED_PROMPT_PREFIX } from "./executor.js";
+import {
+  createRunExecutor,
+  RETRY_ATTEMPTS,
+  SCHEDULE_EFFORT_STEPS,
+  SCHEDULED_PROMPT_PREFIX,
+} from "./executor.js";
 import { agentInstructions } from "./instructions.js";
+import { createLiveRuns } from "./live-runs.js";
 import { createBotLocks } from "./locks.js";
 import { createMemoryRepos } from "./memory.js";
 import type { Repos } from "./repos.js";
@@ -147,15 +160,16 @@ async function setup(
     localComputers?: ComputerProvider | null;
     /** Confidential bots' model; the same runtime as everyone else's unless given. */
     privateRuntime?: AgentRuntime;
-    progressFlushMs?: number;
-    emitTextProgress?: boolean;
+    deltaFlushMs?: number;
+    retryBaseMs?: number;
     images?: ChatImageStore;
     mailProvider?: AgentMailProvider | null;
   } = {},
 ) {
   const repos = createMemoryRepos();
   const bot = await seedBot(repos, options.computerType);
-  const events = createBotEvents(repos.events);
+  const events = createBotEvents(repos.events, repos.bots);
+  const liveRuns = createLiveRuns();
   const locks = createBotLocks();
   const control = createComputerControl({
     events,
@@ -168,6 +182,7 @@ async function setup(
   const executor = createRunExecutor({
     repos,
     events,
+    liveRuns,
     runtime,
     privateRuntime: options.privateRuntime ?? runtime,
     computers,
@@ -177,24 +192,47 @@ async function setup(
     now,
     locks,
     secrets: ["super-secret-key-value"],
-    progressFlushMs: options.progressFlushMs ?? 0,
-    emitTextProgress: options.emitTextProgress,
+    deltaFlushMs: options.deltaFlushMs ?? 0,
+    retryBaseMs: options.retryBaseMs ?? 0,
     images: options.images,
     mailProvider: options.mailProvider,
   });
-  const deps = { repos, events, now, locks };
-  return { repos, bot, events, executor, deps, control, boots };
+  const deps = { repos, events, now, locks, liveRuns };
+  /** Every frame bot-1's owner's stream carries from now on. */
+  const frames: StreamFrame[] = [];
+  events.subscribeAccount("user-1", (frame) => frames.push(frame));
+  const liveEvents = (): LiveEvent[] =>
+    frames.flatMap((frame) =>
+      frame.kind === "live" && frame.botId === "bot-1" ? [frame.event] : [],
+    );
+  return { repos, bot, events, liveRuns, executor, deps, control, boots, frames, liveEvents };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const expectedStep = (label: string, durationMs: number, status = "complete") => ({
-  label,
-  count: 1,
+/** A finished prose block as stored. */
+const textBlock = (text: string) => ({
+  kind: "text",
+  id: expect.any(String),
+  text,
+  status: "done",
+});
+
+/** A tool call block as stored; `durationMs` is absent while it ran. */
+const toolBlock = (name: string, durationMs?: number, status: ToolStatus = "complete") => ({
+  kind: "tool",
+  id: expect.any(String),
+  name,
   callId: expect.any(String),
   status,
-  durationMs,
+  ...(durationMs === undefined ? {} : { durationMs }),
 });
+
+/** The bot's latest reply as stored. */
+async function latestReply(repos: Repos, botId = "bot-1"): Promise<MessageBlock[]> {
+  const reply = (await repos.messages.listByBot(botId)).findLast((m) => m.role === "bot");
+  return reply?.blocks ?? [];
+}
 
 function deferred() {
   let resolve = () => {};
@@ -238,76 +276,437 @@ async function startTestRun(fixture: Awaited<ReturnType<typeof setup>>) {
   return runId;
 }
 
-describe("streaming activity and explicit screenshots", () => {
-  it.each(["done", "cancel"] as const)(
-    "final-only mode retains activity and one %s reply without progress timers or writes",
-    async (ending) => {
-      vi.useFakeTimers({ now: now() });
-      const ready = deferred();
-      const finish = deferred();
-      try {
-        const runtime = scriptedRuntime(async function* (_execute, signal) {
-          signal.addEventListener("abort", finish.resolve, { once: true });
-          yield { type: "text", delta: "Partial " };
-          yield { type: "text", delta: "reply" };
-          yield { type: "tool.called", name: "shell", callId: "final-tool" };
-          yield {
-            type: "tool.completed",
-            name: "shell",
-            callId: "final-tool",
-            outcome: "ok",
-            durationMs: 1,
-          };
+describe("streaming blocks and explicit screenshots", () => {
+  it("writes blocks in the order they happen: text, tool, text, image", async () => {
+    const images = imageStore();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield { type: "text", delta: "Looking " };
+        yield { type: "text", delta: "first." };
+        yield* callTool(execute, results, "computer_observe", { share: true });
+        yield { type: "text", delta: "Here it is." };
+        yield { type: "step.finished" };
+        yield { type: "done", text: "Looking first.\n\nHere it is." };
+      }),
+      fakeSlots(sharedComputer()),
+      { images },
+    );
+    const runId = await startTestRun(fixture);
+    await fixture.executor.wait(runId);
+
+    const [prompt, reply] = await fixture.repos.messages.listByBot("bot-1");
+    expect(prompt?.role).toBe("user");
+    expect(reply).toMatchObject({ role: "bot", runId, inference: "standard" });
+    expect(reply?.blocks).toEqual([
+      textBlock("Looking first."),
+      toolBlock("computer_observe", 1),
+      textBlock("Here it is."),
+      {
+        kind: "image",
+        id: expect.any(String),
+        imageId: "00000000-0000-4000-8000-000000000001",
+        width: 1,
+        height: 1,
+        mediaType: "image/png",
+        alt: "Computer screenshot",
+        surface: "own",
+      },
+    ]);
+    const ids = reply?.blocks.map((block) => (block.kind === "steps" ? undefined : block.id));
+    expect(new Set(ids).size).toBe(4);
+    // The durable log carries the shell at claim, the settled reply, and no prose in between.
+    const stored = await fixture.events.listSince("bot-1", 0);
+    expect(stored.map((event) => event.type)).toEqual([
+      "message.created",
+      "message.created",
+      "run.started",
+      "computer.status",
+      "computer.status",
+      "message.updated",
+      "run.completed",
+    ]);
+    expect(stored[1]).toMatchObject({ message: { role: "bot", blocks: [] } });
+    expect(stored.at(-2)).toMatchObject({ message: { id: reply?.id, blocks: reply?.blocks } });
+    expect(fixture.liveRuns.get("bot-1")).toBeNull();
+    // Live: each block announced as it opens and closes, prose only as deltas.
+    const live = fixture.liveEvents();
+    expect(live.map((event) => (event.type === "block.delta" ? event.delta : event.type))).toEqual([
+      "block.updated",
+      "Looking ",
+      "first.",
+      "block.updated",
+      "block.updated",
+      "block.updated",
+      "block.updated",
+      "Here it is.",
+      "block.updated",
+    ]);
+    expect(live.every((event) => event.runId === runId)).toBe(true);
+    expect(live.flatMap((event) => (event.type === "block.updated" ? [event.block] : []))).toEqual([
+      { kind: "text", id: ids?.[0], text: "", status: "streaming" },
+      textBlock("Looking first."),
+      toolBlock("computer_observe", undefined, "running"),
+      toolBlock("computer_observe", 1),
+      { kind: "text", id: ids?.[2], text: "", status: "streaming" },
+      textBlock("Here it is."),
+    ]);
+  });
+
+  it("keeps a reply's partial blocks when it is stopped, marking a running tool stopped", async () => {
+    const ready = deferred();
+    const finish = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* (_execute, signal) {
+        signal.addEventListener("abort", finish.resolve, { once: true });
+        yield { type: "text", delta: "Partial " };
+        yield { type: "text", delta: "reply" };
+        yield { type: "tool.called", name: "shell", callId: "slow-tool" };
+        ready.resolve();
+        await finish.promise;
+        yield { type: "done", text: "never used" };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await ready.promise;
+    // Mid-run, chat.get hands out the reply so far, closed up to its last boundary.
+    const snapshot = await getChat(fixture.deps, { userId: "user-1", botId: "bot-1" });
+    expect(snapshot.live).toMatchObject({
+      runId,
+      message: { blocks: [textBlock("Partial reply"), toolBlock("shell", undefined, "running")] },
+    });
+    expect(snapshot.cursor).toBe(await fixture.events.latestSeq("bot-1"));
+    expect(snapshot.messages.at(-1)?.blocks).toEqual([
+      textBlock("Partial reply"),
+      toolBlock("shell", undefined, "running"),
+    ]);
+    await fixture.executor.stop("bot-1");
+    await fixture.executor.wait(runId);
+    expect(await latestReply(fixture.repos)).toEqual([
+      textBlock("Partial reply"),
+      toolBlock("shell", undefined, "stopped"),
+    ]);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "cancelled" });
+    const stored = await fixture.events.listSince("bot-1", 0);
+    expect(stored.slice(-2).map((event) => event.type)).toEqual([
+      "message.updated",
+      "run.cancelled",
+    ]);
+    expect(fixture.liveRuns.get("bot-1")).toBeNull();
+    expect(fixture.liveEvents().at(-1)).toMatchObject({
+      type: "block.updated",
+      block: toolBlock("shell", undefined, "stopped"),
+    });
+  });
+
+  it("never writes a prose delta anywhere: live only, coalesced", async () => {
+    vi.useFakeTimers({ now: now() });
+    const ready = deferred();
+    const finish = deferred();
+    try {
+      const fixture = await setup(
+        scriptedRuntime(async function* () {
+          yield { type: "text", delta: "A" };
+          yield { type: "text", delta: "B" };
+          yield { type: "text", delta: "C" };
           ready.resolve();
           await finish.promise;
-          yield { type: "done", text: "Complete reply" };
-        });
-        const fixture = await setup(runtime, null, {
-          progressFlushMs: 50,
-          emitTextProgress: false,
-        });
-        const live: BotEvent[] = [];
-        fixture.events.subscribe("bot-1", (event) => live.push(event));
-        const runId = await startTestRun(fixture);
-        await ready.promise;
-        await vi.advanceTimersByTimeAsync(250);
-        expect(vi.getTimerCount()).toBe(0);
-        expect(live.some((event) => event.type === "progress")).toBe(false);
-        const resumed = await fixture.events.listSince("bot-1", 0);
-        expect(resumed.map((event) => event.type)).toContain("run.started");
-        expect(
-          resumed
-            .filter((event) => event.type === "tool.called" || event.type === "tool.completed")
-            .map((event) => event.callId),
-        ).toEqual(["final-tool", "final-tool"]);
-        if (ending === "cancel") await fixture.executor.stop("bot-1");
-        else finish.resolve();
-        await fixture.executor.wait(runId);
-        const replies = (await fixture.repos.messages.listByBot("bot-1")).filter(
-          (message) => message.role === "bot",
-        );
-        expect(replies).toHaveLength(1);
-        expect(replies[0]?.blocks).toContainEqual({
-          kind: "text",
-          text: ending === "cancel" ? "Partial reply" : "Complete reply",
-        });
-        expect(await fixture.repos.runs.findById(runId)).toMatchObject({
-          status: ending === "cancel" ? "cancelled" : "done",
-        });
-        expect(live.slice(-2).map((event) => event.type)).toEqual([
-          "message.created",
-          ending === "cancel" ? "run.cancelled" : "run.completed",
-        ]);
-        const eventCount = live.length;
-        await vi.advanceTimersByTimeAsync(6000);
-        expect(live).toHaveLength(eventCount);
-        expect(live.some((event) => event.type === "progress")).toBe(false);
-      } finally {
-        finish.resolve();
-        vi.useRealTimers();
-      }
-    },
-  );
+          yield { type: "done", text: "ABC" };
+        }),
+        null,
+        { deltaFlushMs: 50 },
+      );
+      const runId = await startTestRun(fixture);
+      await ready.promise;
+      const streamed = () =>
+        fixture
+          .liveEvents()
+          .flatMap((event) => (event.type === "block.delta" ? [event.delta] : []));
+      // The first delta goes out at once; the next ones wait for the window.
+      expect(streamed()).toEqual(["A"]);
+      await vi.advanceTimersByTimeAsync(49);
+      expect(streamed()).toEqual(["A"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(streamed()).toEqual(["A", "BC"]);
+      expect(fixture.liveRuns.get("bot-1")?.message.blocks).toEqual([
+        { kind: "text", id: expect.any(String), text: "ABC", status: "streaming" },
+      ]);
+      finish.resolve();
+      await fixture.executor.wait(runId);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(await latestReply(fixture.repos)).toEqual([textBlock("ABC")]);
+      const persisted = JSON.stringify(await fixture.events.listSince("bot-1", 0));
+      expect(persisted).not.toContain('"delta"');
+      expect(persisted).not.toContain("block.delta");
+      const frameCount = fixture.frames.length;
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(fixture.frames).toHaveLength(frameCount);
+    } finally {
+      finish.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a pending delta when the run is stopped mid-window", async () => {
+    vi.useFakeTimers({ now: now() });
+    const ready = deferred();
+    const finish = deferred();
+    try {
+      const fixture = await setup(
+        scriptedRuntime(async function* (_execute, signal) {
+          signal.addEventListener("abort", finish.resolve, { once: true });
+          yield { type: "text", delta: "A" };
+          yield { type: "text", delta: "B" };
+          ready.resolve();
+          await finish.promise;
+          yield { type: "done", text: "AB" };
+        }),
+        null,
+        { deltaFlushMs: 50 },
+      );
+      const runId = await startTestRun(fixture);
+      await ready.promise;
+      await fixture.executor.stop("bot-1");
+      await fixture.executor.wait(runId);
+      const frameCount = fixture.frames.length;
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(fixture.frames).toHaveLength(frameCount);
+      // The finished block, carrying all the text, supersedes the delta never sent.
+      expect(fixture.liveEvents().at(-1)).toEqual({
+        type: "block.updated",
+        runId,
+        messageId: expect.any(String),
+        block: textBlock("AB"),
+      });
+      expect(await latestReply(fixture.repos)).toEqual([textBlock("AB")]);
+      expect((await fixture.events.listSince("bot-1", 0)).at(-1)?.type).toBe("run.cancelled");
+    } finally {
+      finish.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands out a live copy that holds only the deltas already sent", async () => {
+    vi.useFakeTimers({ now: now() });
+    const ready = deferred();
+    const more = deferred();
+    const finish = deferred();
+    try {
+      const fixture = await setup(
+        scriptedRuntime(async function* () {
+          yield { type: "text", delta: "A" };
+          yield { type: "text", delta: "B" };
+          ready.resolve();
+          await more.promise;
+          yield { type: "text", delta: "C" };
+          await finish.promise;
+          yield { type: "done", text: "ABC" };
+        }),
+        null,
+        { deltaFlushMs: 50 },
+      );
+      const runId = await startTestRun(fixture);
+      await ready.promise;
+      const streamed = () =>
+        fixture
+          .liveEvents()
+          .flatMap((event) => (event.type === "block.delta" ? [event.delta] : []));
+      const liveText = () => {
+        const block = fixture.liveRuns.get("bot-1")?.message.blocks[0];
+        return block?.kind === "text" ? block.text : null;
+      };
+      // "B" waits for the window: a chat opened now must not already show it.
+      expect(streamed()).toEqual(["A"]);
+      const snapshot = liveText();
+      expect(snapshot).toBe("A");
+      const after = streamed().length;
+      await vi.advanceTimersByTimeAsync(50);
+      more.resolve();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(streamed()).toEqual(["A", "B", "C"]);
+      expect(liveText()).toBe("ABC");
+      // What that client appends afterwards adds up to the block exactly.
+      expect(snapshot + streamed().slice(after).join("")).toBe("ABC");
+      finish.resolve();
+      await fixture.executor.wait(runId);
+      expect(await latestReply(fixture.repos)).toEqual([textBlock("ABC")]);
+    } finally {
+      more.resolve();
+      finish.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens a text block on the first visible character: leading whitespace leaves nothing", async () => {
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield { type: "text", delta: "\n" };
+        yield { type: "text", delta: " \n" };
+        yield* callTool(execute, results, "spaces_list", {});
+        yield { type: "text", delta: "\n\nDone" };
+        yield { type: "text", delta: "." };
+        yield { type: "done", text: "Done." };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await fixture.executor.wait(runId);
+    expect(await latestReply(fixture.repos)).toEqual([
+      toolBlock("spaces_list", 1),
+      textBlock("Done."),
+    ]);
+    // Nothing announced a block before the tool call, and no empty text block was ever live.
+    const announced = fixture
+      .liveEvents()
+      .flatMap((event) =>
+        event.type === "block.updated"
+          ? [
+              event.block.kind === "text"
+                ? `text:${event.block.status}:${event.block.text}`
+                : event.block.kind === "tool"
+                  ? `tool:${event.block.status}`
+                  : event.block.kind,
+            ]
+          : event.type === "block.delta"
+            ? [`delta:${event.delta}`]
+            : [],
+      );
+    expect(announced).toEqual([
+      "tool:running",
+      "tool:complete",
+      "text:streaming:",
+      "delta:Done",
+      "delta:.",
+      "text:done:Done.",
+    ]);
+  });
+
+  it("announces the reply shell with the blocks it had, not the ones the run adds later", async () => {
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "text", delta: "Hello." };
+        yield { type: "done", text: "Hello." };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await fixture.executor.wait(runId);
+    // The frame was built at claim and may be serialized much later by a slow
+    // subscriber: it must not alias the array the run kept writing into.
+    const created = fixture.frames.flatMap((frame) =>
+      frame.kind === "event" &&
+      frame.event.type === "message.created" &&
+      frame.event.message.role === "bot"
+        ? [frame.event.message]
+        : [],
+    );
+    expect(created).toEqual([expect.objectContaining({ runId, blocks: [] })]);
+    expect(await latestReply(fixture.repos)).toEqual([textBlock("Hello.")]);
+  });
+
+  it("retries a model call that failed before any output, announcing each attempt", async () => {
+    let calls = 0;
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        calls += 1;
+        if (calls < 3) {
+          yield { type: "error", message: "rate limited", retryable: true };
+          return;
+        }
+        yield { type: "text", delta: "Third time lucky." };
+        yield { type: "done", text: "Third time lucky." };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await fixture.executor.wait(runId);
+    expect(calls).toBe(3);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "done" });
+    expect(await latestReply(fixture.repos)).toEqual([textBlock("Third time lucky.")]);
+    const retries = fixture
+      .liveEvents()
+      .flatMap((event) => (event.type === "run.retry" ? [event] : []));
+    expect(retries).toEqual([
+      { type: "run.retry", runId, attempt: 1, nextAt: expect.any(String) },
+      { type: "run.retry", runId, attempt: 2, nextAt: expect.any(String) },
+    ]);
+    expect(Date.parse(retries[0]?.nextAt ?? "")).toBeGreaterThanOrEqual(now().getTime());
+    // Nothing of the retries is durable: one shell, one settled reply, one terminal.
+    expect((await fixture.events.listSince("bot-1", 0)).map((event) => event.type)).toEqual([
+      "message.created",
+      "message.created",
+      "run.started",
+      "message.updated",
+      "run.completed",
+    ]);
+  });
+
+  it("fails a retryable error once a block exists, or past the attempt cap", async () => {
+    let calls = 0;
+    const partial = await setup(
+      scriptedRuntime(async function* () {
+        calls += 1;
+        yield { type: "text", delta: "Started " };
+        yield { type: "error", message: "overloaded", retryable: true };
+      }),
+      null,
+    );
+    const first = await startTestRun(partial);
+    await partial.executor.wait(first);
+    expect(calls).toBe(1);
+    expect(await partial.repos.runs.findById(first)).toMatchObject({
+      status: "failed",
+      error: "overloaded",
+    });
+    expect(await latestReply(partial.repos)).toEqual([textBlock("Started")]);
+
+    calls = 0;
+    const exhausted = await setup(
+      scriptedRuntime(async function* () {
+        calls += 1;
+        yield { type: "error", message: "still down", retryable: true };
+      }),
+      null,
+    );
+    const second = await startTestRun(exhausted);
+    await exhausted.executor.wait(second);
+    expect(calls).toBe(RETRY_ATTEMPTS + 1);
+    expect(await exhausted.repos.runs.findById(second)).toMatchObject({
+      status: "failed",
+      error: "still down",
+    });
+    expect(exhausted.liveEvents().filter((event) => event.type === "run.retry")).toHaveLength(
+      RETRY_ATTEMPTS,
+    );
+    expect(await latestReply(exhausted.repos)).toEqual([]);
+  });
+
+  it("stops retrying when the run is stopped while it waits", async () => {
+    vi.useFakeTimers({ now: now() });
+    try {
+      let calls = 0;
+      const fixture = await setup(
+        scriptedRuntime(async function* () {
+          calls += 1;
+          yield { type: "error", message: "rate limited", retryable: true };
+        }),
+        null,
+        { retryBaseMs: 1_000 },
+      );
+      const runId = await startTestRun(fixture);
+      while (fixture.liveEvents().length === 0) await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toBe(1);
+      await fixture.executor.stop("bot-1");
+      await fixture.executor.wait(runId);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(calls).toBe(1);
+      expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "cancelled" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("returns a post-action screenshot in one tool result without storing or publishing the pixels", async () => {
     const computer = sharedComputer();
@@ -389,139 +788,6 @@ describe("streaming activity and explicit screenshots", () => {
     },
   );
 
-  it("flushes a quiet trailing delta at 50ms and closes its timer before terminal events", async () => {
-    vi.useFakeTimers({ now: now() });
-    const ready = deferred();
-    const finish = deferred();
-    try {
-      const runtime = scriptedRuntime(async function* () {
-        yield { type: "text", delta: "A" };
-        yield { type: "text", delta: "B" };
-        ready.resolve();
-        await finish.promise;
-        yield { type: "done", text: "AB" };
-      });
-      const fixture = await setup(runtime, null, { progressFlushMs: 50 });
-      const live: BotEvent[] = [];
-      fixture.events.subscribe("bot-1", (event) => live.push(event));
-      const runId = await startTestRun(fixture);
-      await ready.promise;
-      const text = () =>
-        live.flatMap((event) => (event.type === "progress" ? [event.delta] : [])).join("");
-      expect(text()).toBe("A");
-      await vi.advanceTimersByTimeAsync(49);
-      expect(text()).toBe("A");
-      await vi.advanceTimersByTimeAsync(1);
-      expect(text()).toBe("AB");
-      finish.resolve();
-      await fixture.executor.wait(runId);
-      expect(vi.getTimerCount()).toBe(0);
-      const terminalCount = live.length;
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(live).toHaveLength(terminalCount);
-      expect(live.at(-1)?.type).toBe("run.completed");
-      expect(
-        (await fixture.repos.events.listSince("bot-1", 0)).some(
-          (event) => event.type === "progress",
-        ),
-      ).toBe(false);
-    } finally {
-      finish.resolve();
-      vi.useRealTimers();
-    }
-  });
-
-  it.each(["done", "cancel"] as const)(
-    "clears a pending trailing flush when the run ends with %s",
-    async (ending) => {
-      vi.useFakeTimers({ now: now() });
-      const ready = deferred();
-      const finish = deferred();
-      try {
-        const runtime = scriptedRuntime(async function* (_execute, signal) {
-          signal.addEventListener("abort", finish.resolve, { once: true });
-          yield { type: "text", delta: "A" };
-          yield { type: "text", delta: "B" };
-          ready.resolve();
-          await finish.promise;
-          yield { type: "done", text: "AB" };
-        });
-        const fixture = await setup(runtime, null, { progressFlushMs: 50 });
-        const live: BotEvent[] = [];
-        fixture.events.subscribe("bot-1", (event) => live.push(event));
-        const runId = await startTestRun(fixture);
-        await ready.promise;
-        if (ending === "cancel") await fixture.executor.stop("bot-1");
-        else finish.resolve();
-        await fixture.executor.wait(runId);
-        const eventCount = live.length;
-        await vi.advanceTimersByTimeAsync(6000);
-        expect(live).toHaveLength(eventCount);
-        expect(live.at(-1)?.type).toBe(ending === "done" ? "run.completed" : "run.cancelled");
-        expect(live.filter((event) => event.type === "progress")).toHaveLength(1);
-        expect((await fixture.repos.messages.listByBot("bot-1")).at(-1)?.blocks).toEqual([
-          { kind: "text", text: "AB" },
-        ]);
-      } finally {
-        finish.resolve();
-        vi.useRealTimers();
-      }
-    },
-  );
-
-  it("drains an in-flight timer append before pruning and finalizing", async () => {
-    vi.useFakeTimers({ now: now() });
-    const ready = deferred();
-    const finish = deferred();
-    const writing = deferred();
-    const releaseWrite = deferred();
-    try {
-      const runtime = scriptedRuntime(async function* () {
-        yield { type: "text", delta: "A" };
-        yield { type: "text", delta: "B" };
-        ready.resolve();
-        await finish.promise;
-        yield { type: "done", text: "AB" };
-      });
-      const fixture = await setup(runtime, null, { progressFlushMs: 50 });
-      const append = fixture.repos.events.append.bind(fixture.repos.events);
-      vi.spyOn(fixture.repos.events, "append").mockImplementation(async (botId, build) => {
-        const event = build(1);
-        if (event.type === "progress" && event.delta === "B") {
-          writing.resolve();
-          await releaseWrite.promise;
-        }
-        return append(botId, build);
-      });
-      const live: BotEvent[] = [];
-      fixture.events.subscribe("bot-1", (event) => live.push(event));
-      const runId = await startTestRun(fixture);
-      await ready.promise;
-      await vi.advanceTimersByTimeAsync(50);
-      await writing.promise;
-      finish.resolve();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(live.some((event) => event.type === "run.completed")).toBe(false);
-      releaseWrite.resolve();
-      await fixture.executor.wait(runId);
-      expect(live.slice(-3).map((event) => event.type)).toEqual([
-        "progress",
-        "message.created",
-        "run.completed",
-      ]);
-      expect(
-        (await fixture.repos.events.listSince("bot-1", 0)).some(
-          (event) => event.type === "progress",
-        ),
-      ).toBe(false);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      finish.resolve();
-      releaseWrite.resolve();
-      vi.useRealTimers();
-    }
-  });
-
   it("matches parallel same-name calls by ID and preserves failures and unfinished steps", async () => {
     const fixture = await setup(
       scriptedRuntime(async function* () {
@@ -548,24 +814,28 @@ describe("streaming activity and explicit screenshots", () => {
     );
     const runId = await startTestRun(fixture);
     await fixture.executor.wait(runId);
-    const blocks = (await fixture.repos.messages.listByBot("bot-1")).at(-1)?.blocks;
-    expect(blocks?.[0]).toEqual({
-      kind: "steps",
-      durationMs: 13,
-      steps: [
-        { callId: "first", label: "Shell", count: 1, status: "complete", durationMs: 4 },
-        { callId: "second", label: "Shell", count: 1, status: "error", durationMs: 9 },
-        { callId: "unfinished", label: "Shell", count: 1, status: "stopped" },
-      ],
-    });
-    const events = await fixture.events.listSince("bot-1", 0);
+    expect(await latestReply(fixture.repos)).toEqual([
+      { ...toolBlock("shell", 4), callId: "first" },
+      { ...toolBlock("shell", 9, "error"), callId: "second" },
+      { ...toolBlock("shell", undefined, "stopped"), callId: "unfinished" },
+      textBlock("Finished."),
+    ]);
+    // Every call announced live as it changed, under its own id.
     expect(
-      events
-        .filter((event) => event.type === "tool.completed")
-        .map((event) => [event.callId, event.outcome]),
+      fixture
+        .liveEvents()
+        .flatMap((event) =>
+          event.type === "block.updated" && event.block.kind === "tool"
+            ? [[event.block.callId, event.block.status]]
+            : [],
+        ),
     ).toEqual([
+      ["first", "running"],
+      ["second", "running"],
       ["second", "error"],
-      ["first", "ok"],
+      ["first", "complete"],
+      ["unfinished", "running"],
+      ["unfinished", "stopped"],
     ]);
   });
 
@@ -596,7 +866,7 @@ describe("streaming activity and explicit screenshots", () => {
     expect(results[4]?.isError).toBe(true);
     const messages = await fixture.repos.messages.listByBot("bot-1");
     expect(messages.at(-1)?.blocks.map((block) => block.kind)).toEqual([
-      "steps",
+      ...Array.from({ length: 6 }, () => "tool"),
       "text",
       "image",
       "image",
@@ -606,6 +876,7 @@ describe("streaming activity and explicit screenshots", () => {
     expect(attachments).toHaveLength(3);
     expect(attachments?.[0]).toEqual({
       kind: "image",
+      id: expect.any(String),
       imageId: "00000000-0000-4000-8000-000000000001",
       width: 1,
       height: 1,
@@ -616,14 +887,12 @@ describe("streaming activity and explicit screenshots", () => {
     const persisted = JSON.stringify({
       messages,
       events: await fixture.events.listSince("bot-1", 0),
+      live: fixture.liveEvents(),
     });
     expect(persisted).not.toContain(SHARED_PNG);
     expect(persisted).not.toContain("private-tool-output-fixture");
-    const activity = (await fixture.events.listSince("bot-1", 0)).filter(
-      (event) => event.type === "tool.called" || event.type === "tool.completed",
-    );
-    expect(activity[0]).toMatchObject({ type: "tool.called", callId: expect.any(String) });
-    expect(activity[1]).toMatchObject({ type: "tool.completed", callId: activity[0]?.callId });
+    // Tool blocks carry names only: the shell call's command is nowhere.
+    expect(persisted).not.toContain("echo");
   });
 
   it.each(["absent", "failure", "invalid"] as const)(
@@ -876,7 +1145,8 @@ describe("run executor", () => {
     expect((await repos.events.listSince("bot-1", 0)).map((event) => event.type)).not.toContain(
       "run.started",
     );
-    expect(await repos.messages.listByBot("bot-1")).toHaveLength(1);
+    // The reply shell claimed with the run stays, empty: nothing was said.
+    expect(await latestReply(repos)).toEqual([]);
   });
 
   it("rechecks subscription before a running model can boot a computer", async () => {
@@ -950,24 +1220,22 @@ describe("run executor", () => {
     expect(messages).toHaveLength(2);
     const reply = messages[1];
     expect(reply?.role).toBe("bot");
+    // Streamed prose is the reply; the runtime's closing text only fills a silent one.
     expect(reply?.blocks).toEqual([
-      {
-        kind: "steps",
-        steps: [expectedStep("Shell", 12), expectedStep("Shell", 8)],
-        durationMs: 20,
-      },
-      { kind: "text", text: "All finished." },
+      textBlock("Working"),
+      toolBlock("shell", 12),
+      toolBlock("shell", 8),
+      textBlock("on it."),
     ]);
 
     const events = await repos.events.listSince("bot-1", 0);
     const types = events.map((event) => event.type);
     expect(types).toContain("run.started");
-    expect(types).toContain("tool.called");
     expect(types).toContain("computer.status");
     expect(types.at(-1)).toBe("run.completed");
-    // Progress deltas are pruned once the durable message exists.
-    expect(types).not.toContain("progress");
-    // Tool events carry names only — never arguments or results.
+    // Tool activity lives in the reply's blocks, never as events of its own.
+    expect(types.filter((type) => type.startsWith("tool."))).toEqual([]);
+    // Tool blocks carry names only — never arguments or results.
     for (const event of events) {
       const serialized = JSON.stringify(event);
       expect(serialized).not.toContain("echo hi");
@@ -1172,7 +1440,7 @@ describe("run executor", () => {
 
     // Partial text is preserved as the bot message.
     const messages = await repos.messages.listByBot("bot-1");
-    expect(messages[1]?.blocks).toEqual([{ kind: "text", text: "partial" }]);
+    expect(messages[1]?.blocks).toEqual([textBlock("partial")]);
     const last = (await repos.events.listSince("bot-1", 0)).at(-1);
     expect(last?.type).toBe("run.failed");
   });
@@ -1206,7 +1474,7 @@ describe("run executor", () => {
     const run = await repos.runs.findById(runId);
     expect(run?.status).toBe("cancelled");
     const messages = await repos.messages.listByBot("bot-1");
-    expect(messages[1]?.blocks).toEqual([{ kind: "text", text: "thinking…" }]);
+    expect(messages[1]?.blocks).toEqual([textBlock("thinking…")]);
     const last = (await repos.events.listSince("bot-1", 0)).at(-1);
     expect(last?.type).toBe("run.cancelled");
   });
@@ -1609,10 +1877,7 @@ describe("run executor", () => {
       { holder: "bot", request: null },
     ]);
     const messages = await repos.messages.listByBot("bot-1");
-    expect(messages[1]?.blocks).toEqual([
-      { kind: "steps", steps: [expectedStep("Ask owner", 1)], durationMs: 1 },
-      { kind: "text", text: "Thanks." },
-    ]);
+    expect(messages[1]?.blocks).toEqual([toolBlock("ask_owner", 1), textBlock("Thanks.")]);
   });
 
   it("tells the bot when its owner never came", async () => {
@@ -1856,8 +2121,11 @@ describe("run executor", () => {
       runId,
       error: "No private model connected.",
     });
-    // No reply: only the owner's prompt is in the chat.
-    expect((await repos.messages.listByBot("bot-1")).map((m) => m.role)).toEqual(["user"]);
+    // Nothing was said: the reply claimed with the run stays empty.
+    expect((await repos.messages.listByBot("bot-1")).map((m) => [m.role, m.blocks])).toEqual([
+      ["user", [{ kind: "text", text: "go" }]],
+      ["bot", []],
+    ]);
     expect(privateModel.touched).toContain("run");
     expect(standard.touched).toEqual([]);
   });
@@ -2072,9 +2340,10 @@ describe("run executor — spaces", () => {
     executor.start(runId);
     await executor.wait(runId);
 
-    expect(request?.tools.map((tool) => tool.name)).toEqual(
-      spaceToolDefs().map((tool) => tool.name),
-    );
+    expect(request?.tools.map((tool) => tool.name)).toEqual([
+      ...spaceToolDefs().map((tool) => tool.name),
+      "delegate",
+    ]);
     expect(request?.system).toContain("Your Spaces still work.");
     expect(results.map((result) => result.isError ?? false)).toEqual([
       false,
@@ -2088,18 +2357,12 @@ describe("run executor — spaces", () => {
     expect(toolResultText(results[4])).toContain('Space "Harbour log"');
     expect((await repos.runs.findById(runId))?.status).toBe("done");
     expect((await repos.messages.listByBot("bot-1"))[1]?.blocks).toEqual([
-      {
-        kind: "steps",
-        steps: [
-          expectedStep("Create space", 1),
-          expectedStep("Write page", 1),
-          expectedStep("Read page", 1),
-          expectedStep("Search pages", 1),
-          expectedStep("List spaces", 1),
-        ],
-        durationMs: 5,
-      },
-      { kind: "text", text: "Noted." },
+      toolBlock("space_create", 1),
+      toolBlock("page_write", 1),
+      toolBlock("page_read", 1),
+      toolBlock("pages_search", 1),
+      toolBlock("spaces_list", 1),
+      textBlock("Noted."),
     ]);
 
     const events = await repos.events.listSince("bot-1", 0);
@@ -2142,6 +2405,7 @@ describe("run executor — spaces", () => {
 
     expect(request?.tools.map((tool) => tool.name)).toEqual([
       ...spaceToolDefs().map((tool) => tool.name),
+      "delegate",
       ...computerToolDefs({ local: false }).map((tool) => tool.name),
     ]);
     expect(toolResultText(results[0])).toContain("no spaces yet");
@@ -2159,6 +2423,7 @@ describe("run executor — scheduled runs", () => {
       if (requests.length === 1) {
         results.push(await executeTool("computer_observe", { target: "local" }));
         results.push(await executeTool("ask_owner", { reason: "Sign in to the harbour site." }));
+        results.push(await executeTool("delegate", { task: "Check it for me." }));
       }
       yield { type: "done", text: "ok" };
     });
@@ -2183,13 +2448,18 @@ describe("run executor — scheduled runs", () => {
     const [first] = requests;
     expect(first?.prompt).toBe(`${SCHEDULED_PROMPT_PREFIX}Check the harbour.`);
     // The system instructions stay as stable as any run's, the local paragraph aside.
-    expect(first?.system).toBe(agentInstructions(bot, { computer: true, local: false }));
+    expect(first?.system).toBe(
+      agentInstructions(bot, { computer: true, local: false, delegate: false }),
+    );
     expect(
       first?.tools.find((tool) => tool.name === "computer_observe")?.description,
     ).not.toContain('target "local"');
+    // No sub task either: its run would be attended, outside the schedule's budget.
+    expect(first?.tools.some((tool) => tool.name === "delegate")).toBe(false);
     expect(results.map((result) => [result.isError, toolResultText(result)])).toEqual([
       [true, "Your owner's computer isn't connected."],
       [true, "The owner isn't watching this scheduled run. Decide on your own or stop."],
+      [true, "Unknown tool: delegate"],
     ]);
     expect(hostLog.actions).toEqual([]);
     expect(control.snapshot("bot-1")).toEqual({ holder: "bot", request: null });
@@ -2206,7 +2476,9 @@ describe("run executor — scheduled runs", () => {
     await executor.wait(sent.runId);
     const second = requests[1];
     expect(second?.prompt).toBe("Thanks.");
-    expect(second?.system).toBe(agentInstructions(bot, { computer: true, local: true }));
+    expect(second?.system).toBe(
+      agentInstructions(bot, { computer: true, local: true, delegate: true }),
+    );
     expect(second?.history[0]).toEqual({ role: "user", text: "Check the harbour." });
   });
 
@@ -2276,7 +2548,7 @@ describe("run executor — scheduled runs", () => {
       spaceToolDefs().map((tool) => tool.name),
     );
     expect(scheduled?.system).toBe(
-      agentInstructions(harness.bot, { computer: false, local: false }),
+      agentInstructions(harness.bot, { computer: false, local: false, delegate: false }),
     );
     expect(results.map((result) => [result.isError, toolResultText(result)])).toEqual([
       [true, "Your own computer isn't connected."],
@@ -2430,10 +2702,13 @@ describe("run executor — skills", () => {
     };
 
     await run("n1");
-    expect(requests[0]?.tools.map((tool) => tool.name)).toEqual(
-      spaceToolDefs().map((tool) => tool.name),
+    expect(requests[0]?.tools.map((tool) => tool.name)).toEqual([
+      ...spaceToolDefs().map((tool) => tool.name),
+      "delegate",
+    ]);
+    expect(requests[0]?.system).toBe(
+      agentInstructions(bot, { computer: false, local: false, delegate: true }),
     );
-    expect(requests[0]?.system).toBe(agentInstructions(bot, { computer: false, local: false }));
     expect(requests[0]?.system).not.toContain("skill_read");
 
     const added = { enabled: true, createdAt: now(), updatedAt: now() };
@@ -2446,6 +2721,7 @@ describe("run executor — skills", () => {
     expect(request?.tools.map((tool) => tool.name)).toEqual([
       ...spaceToolDefs().map((tool) => tool.name),
       "skill_read",
+      "delegate",
     ]);
     const researcher = findSkill("researcher");
     expect(request?.system).toContain(
@@ -2458,6 +2734,7 @@ describe("run executor — skills", () => {
         computer: false,
         local: false,
         skills: researcher ? [researcher] : [],
+        delegate: true,
       }),
     );
     expect(results.map((result) => [result.isError ?? false, toolResultText(result)])).toEqual([
@@ -2466,14 +2743,10 @@ describe("run executor — skills", () => {
       [true, "That skill isn't on this bot."],
       [true, expect.stringContaining("Invalid skill_read input")],
     ]);
-    expect((await repos.messages.listByBot("bot-1"))[3]?.blocks[0]).toEqual({
-      kind: "steps",
-      steps: [
-        expectedStep("Read skill", 1),
-        ...Array.from({ length: 3 }, () => expectedStep("Read skill", 1, "error")),
-      ],
-      durationMs: 4,
-    });
+    expect((await repos.messages.listByBot("bot-1"))[3]?.blocks.slice(0, 4)).toEqual([
+      toolBlock("skill_read", 1),
+      ...Array.from({ length: 3 }, () => toolBlock("skill_read", 1, "error")),
+    ]);
     // Tool results reach the model alone: no event carries playbook text.
     const playbookLines = playbookOf("researcher")
       .split("\n")
@@ -2580,7 +2853,7 @@ describe("run executor — transient workspace mail", () => {
         "fake-verification-code",
       ])
         expect(saved).not.toContain(privateValue);
-      expect(saved).toContain("Read mail");
+      expect(saved).toContain("mail_thread");
     }
     expect(toolResultText(results[1])).toContain("PRIVATE_MAIL_BODY");
     expect(

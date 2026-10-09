@@ -1,8 +1,10 @@
-import type { Bot, ComputerState } from "@hush/contracts";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { Bot, ComputerState, Message, Run } from "@hush/contracts";
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
-import { AgentPanel, WorkspaceConnectionDialog } from "./AgentPanel";
-import { initialChatState } from "./lib/chat-store";
+import { AgentPanel, LocalComputerDialog, WorkspaceConnectionDialog } from "./AgentPanel";
+import type { BotChat } from "./lib/workspace-store";
+import { emptyBotChat } from "./lib/workspace-store";
+import { renderWithProps } from "./test-solid";
 
 const BOT: Bot = {
   id: "test-agent",
@@ -13,8 +15,13 @@ const BOT: Bot = {
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 
-function emptyChat(computer: ComputerState = "unavailable") {
-  return { ...initialChatState({ messages: [], cursor: 0, run: null }), computer };
+/** A loaded chat, as `chat.get` leaves it. */
+function loadedChat(snapshot: { messages: Message[]; cursor: number; run: Run | null }): BotChat {
+  return { ...emptyBotChat(), ...snapshot, loaded: true };
+}
+
+function emptyChat(computer: ComputerState = "unavailable"): BotChat {
+  return { ...loadedChat({ messages: [], cursor: 0, run: null }), computer };
 }
 
 function actions() {
@@ -32,14 +39,13 @@ function openActivity() {
 }
 
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 test("chat options expose actual identity and connection actions without invented activity", () => {
   const callbacks = actions();
-  render(<AgentPanel bot={BOT} chat={emptyChat()} modelConnected={false} {...callbacks} />);
+  render(() => <AgentPanel bot={BOT} chat={emptyChat()} modelConnected={false} {...callbacks} />);
 
   const panel = within(screen.getByRole("complementary", { name: "Chat options" }));
   expect(panel.getByRole("heading", { name: BOT.name })).toBeTruthy();
@@ -56,15 +62,26 @@ test("chat options expose actual identity and connection actions without invente
 });
 
 test("agent details show a computer thumbnail and current tool activity without another live screen", () => {
-  const chat = {
+  const chat: BotChat = {
     ...emptyChat("running"),
-    liveRunId: "test-run",
-    liveSteps: [
-      { label: "Look at screen", count: 2 },
-      { label: "Use desktop", count: 1 },
-    ],
+    run: { id: "test-run", status: "running", createdAt: "2026-01-01T00:00:00.000Z" },
+    live: {
+      runId: "test-run",
+      message: {
+        id: "test-live",
+        seq: 2,
+        role: "bot",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        blocks: [
+          { kind: "tool", id: "b1", name: "computer_observe", callId: "c1", status: "complete" },
+          { kind: "tool", id: "b2", name: "computer_observe", callId: "c2", status: "complete" },
+          { kind: "tool", id: "b3", name: "computer_act", callId: "c3", status: "running" },
+          { kind: "text", id: "b4", text: "Looking at the desktop now.", status: "streaming" },
+        ],
+      },
+    },
   };
-  render(<AgentPanel bot={BOT} chat={chat} modelConnected {...actions()} />);
+  render(() => <AgentPanel bot={BOT} chat={chat} modelConnected {...actions()} />);
 
   expect(screen.getByText("Working")).toBeTruthy();
   expect(screen.getByText("Running")).toBeTruthy();
@@ -75,15 +92,50 @@ test("agent details show a computer thumbnail and current tool activity without 
   expect(screen.queryByAltText("Computer screen")).toBeNull();
   const activity = openActivity();
   expect(activity.getByText("Live")).toBeTruthy();
+  // Consecutive calls of one tool fold into a count, as stored steps do.
   expect(activity.getByText("Look at screen")).toBeTruthy();
   expect(activity.getByText("×2")).toBeTruthy();
   expect(activity.getByText("Use desktop")).toBeTruthy();
+  expect(activity.getAllByRole("listitem")).toHaveLength(2);
+  expect(activity.queryByText("Looking at the desktop now.")).toBeNull();
+});
+
+test("live activity rows update in place while the reply streams", () => {
+  const liveChat = (status: "running" | "complete", text: string): BotChat => ({
+    ...emptyChat("running"),
+    run: { id: "test-run", status: "running", createdAt: "2026-01-01T00:00:00.000Z" },
+    live: {
+      runId: "test-run",
+      message: {
+        id: "test-live",
+        seq: 2,
+        role: "bot",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        blocks: [
+          { kind: "tool", id: "b1", name: "computer_observe", callId: "c1", status },
+          { kind: "text", id: "b2", text, status: "streaming" },
+        ],
+      },
+    },
+  });
+  const view = renderWithProps(AgentPanel, {
+    bot: BOT,
+    chat: liveChat("running", "Looking"),
+    modelConnected: true,
+    ...actions(),
+  });
+  const activity = openActivity();
+  const row = activity.getByRole("listitem");
+
+  view.setProps({ chat: liveChat("complete", "Looking at the desktop now.") });
+  expect(activity.getByRole("listitem")).toBe(row);
+  expect(activity.getByText("Look at screen")).toBeTruthy();
 });
 
 test("a computer not known yet reads Connecting, never Not connected", () => {
-  const chat = initialChatState({ messages: [], cursor: 0, run: null });
+  const chat = loadedChat({ messages: [], cursor: 0, run: null });
   expect(chat.computer).toBeNull();
-  render(<AgentPanel bot={BOT} chat={chat} modelConnected {...actions()} />);
+  render(() => <AgentPanel bot={BOT} chat={chat} modelConnected {...actions()} />);
 
   const computer = within(screen.getByRole("region", { name: "Computers" }));
   const state = computer.getByText("Connecting…");
@@ -94,36 +146,26 @@ test("a computer not known yet reads Connecting, never Not connected", () => {
 
 test("a thumbnail that fails to load falls back to the glyph and re-checks the computer", () => {
   const onScreenError = vi.fn();
-  const { rerender } = render(
-    <AgentPanel
-      bot={BOT}
-      chat={emptyChat("running")}
-      modelConnected
-      onScreenError={onScreenError}
-      {...actions()}
-    />,
-  );
+  const view = renderWithProps(AgentPanel, {
+    bot: BOT,
+    chat: emptyChat("running"),
+    modelConnected: true,
+    onScreenError,
+    ...actions(),
+  });
   fireEvent.error(screen.getByAltText("Computer preview"));
   expect(screen.queryByAltText("Computer preview")).toBeNull();
   expect(onScreenError).toHaveBeenCalledOnce();
 
   // Once the state moves on, a later run gets its preview back.
   for (const computer of ["off", "running"] as const) {
-    rerender(
-      <AgentPanel
-        bot={BOT}
-        chat={emptyChat(computer)}
-        modelConnected
-        onScreenError={onScreenError}
-        {...actions()}
-      />,
-    );
+    view.setProps({ chat: emptyChat(computer) });
   }
   expect(screen.getByAltText("Computer preview")).toBeTruthy();
 });
 
 test("recent activity comes from stored tool steps and does not expose message prose", () => {
-  const chat = initialChatState({
+  const chat = loadedChat({
     cursor: 1,
     run: null,
     messages: [
@@ -139,7 +181,7 @@ test("recent activity comes from stored tool steps and does not expose message p
       },
     ],
   });
-  render(<AgentPanel bot={BOT} chat={chat} modelConnected {...actions()} />);
+  render(() => <AgentPanel bot={BOT} chat={chat} modelConnected {...actions()} />);
 
   const activity = openActivity();
   expect(activity.getByText("Read file")).toBeTruthy();
@@ -154,7 +196,7 @@ test("without tool steps, a scheduled instruction reads Scheduled, not Message s
     createdAt: "2026-01-01T00:00:00.000Z",
     blocks: [{ kind: "text" as const, text: "Example instruction stays in the conversation." }],
   };
-  const chat = initialChatState({
+  const chat = loadedChat({
     cursor: 3,
     run: null,
     messages: [
@@ -163,7 +205,7 @@ test("without tool steps, a scheduled instruction reads Scheduled, not Message s
       { ...message, id: "test-sent", role: "user", seq: 3 },
     ],
   });
-  render(<AgentPanel bot={BOT} chat={chat} modelConnected {...actions()} />);
+  render(() => <AgentPanel bot={BOT} chat={chat} modelConnected {...actions()} />);
 
   const activity = openActivity();
   expect(activity.getByText("Scheduled")).toBeTruthy();
@@ -177,9 +219,9 @@ test("details focus their close control and return focus to the trigger on dismi
   document.body.appendChild(trigger);
   trigger.focus();
   const callbacks = actions();
-  const { unmount } = render(
-    <AgentPanel bot={BOT} chat={emptyChat()} modelConnected={false} {...callbacks} />,
-  );
+  const { unmount } = render(() => (
+    <AgentPanel bot={BOT} chat={emptyChat()} modelConnected={false} {...callbacks} />
+  ));
 
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close chat options" }));
   fireEvent.keyDown(document, { key: "Escape" });
@@ -191,15 +233,15 @@ test("details focus their close control and return focus to the trigger on dismi
 
 test("the dropdown dismisses outside its anchor without treating the toggle as an outside click", () => {
   const callbacks = actions();
-  render(
+  render(() => (
     <>
-      <div className="agent-menu-anchor">
+      <div class="agent-menu-anchor">
         <button type="button">Agent trigger</button>
         <AgentPanel bot={BOT} chat={emptyChat()} modelConnected={false} {...callbacks} />
       </div>
       <button type="button">Outside action</button>
-    </>,
-  );
+    </>
+  ));
 
   fireEvent.pointerDown(screen.getByRole("button", { name: "Agent trigger" }));
   fireEvent.pointerDown(screen.getByRole("button", { name: "Call" }));
@@ -211,12 +253,12 @@ test("the dropdown dismisses outside its anchor without treating the toggle as a
 test("a connection dialog keeps its parent dropdown open while it handles dismissal", () => {
   const callbacks = actions();
   const closeDialog = vi.fn();
-  render(
+  render(() => (
     <>
       <AgentPanel bot={BOT} chat={emptyChat()} modelConnected={false} {...callbacks} />
       <WorkspaceConnectionDialog kind="call" bot={BOT} onClose={closeDialog} />
-    </>,
-  );
+    </>
+  ));
   const dialog = screen.getByRole("dialog", { name: `Call ${BOT.name}` });
 
   fireEvent.pointerDown(within(dialog).getByRole("button", { name: "Done" }));
@@ -227,15 +269,62 @@ test("a connection dialog keeps its parent dropdown open while it handles dismis
   expect(closeDialog).toHaveBeenCalledOnce();
 });
 
+test("a connection dialog that starts closed opens as a modal once a kind is chosen", () => {
+  const onClose = vi.fn();
+  const view = renderWithProps(WorkspaceConnectionDialog, {
+    kind: null as "call" | "slack" | null,
+    bot: BOT,
+    onClose,
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  view.setProps({ kind: "call" });
+  const dialog = screen.getByRole("dialog", { name: `Call ${BOT.name}` });
+  expect(dialog.hasAttribute("open")).toBe(true);
+  fireEvent(dialog, new Event("cancel", { cancelable: true }));
+  expect(onClose).toHaveBeenCalledOnce();
+
+  // Closing and choosing again opens a fresh dialog the same way.
+  view.setProps({ kind: null });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  view.setProps({ kind: "slack" });
+  expect(screen.getByRole("dialog", { name: "Slack" }).hasAttribute("open")).toBe(true);
+});
+
+test("the local computer dialog opens as a modal from closed and offers Allow", () => {
+  const onAllow = vi.fn();
+  const onClose = vi.fn();
+  const view = renderWithProps(LocalComputerDialog, {
+    open: false,
+    bot: BOT,
+    label: "This computer",
+    onAllow,
+    onClose,
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  view.setProps({ open: true });
+  const dialog = screen.getByRole("dialog", { name: "Allow This computer" });
+  expect(dialog.hasAttribute("open")).toBe(true);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
+  expect(onAllow).toHaveBeenCalledOnce();
+  fireEvent(dialog, new Event("cancel", { cancelable: true }));
+  expect(onClose).toHaveBeenCalledOnce();
+  view.setProps({ open: false });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 test.each(["call", "slack"] as const)(
   "%s connection details are honest, dismissible, and make no request",
   (kind) => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
     const onClose = vi.fn();
-    const { rerender } = render(
-      <WorkspaceConnectionDialog kind={kind} bot={BOT} onClose={onClose} />,
-    );
+    const view = renderWithProps(WorkspaceConnectionDialog, {
+      kind: kind as "call" | "slack" | null,
+      bot: BOT,
+      onClose,
+    });
     const dialog = screen.getByRole("dialog", {
       name: kind === "call" ? `Call ${BOT.name}` : "Slack",
     });
@@ -248,7 +337,7 @@ test.each(["call", "slack"] as const)(
     fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(onClose).toHaveBeenCalledTimes(2);
     expect(fetch).not.toHaveBeenCalled();
-    rerender(<WorkspaceConnectionDialog kind={null} bot={BOT} onClose={onClose} />);
+    view.setProps({ kind: null });
     expect(screen.queryByRole("dialog")).toBeNull();
   },
 );

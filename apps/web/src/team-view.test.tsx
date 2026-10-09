@@ -1,7 +1,8 @@
 import type { Me, TeamInvite, TeamMember, TeamSummary } from "@hush/contracts";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TeamView } from "./TeamView";
+import { flush, renderWithProps } from "./test-solid";
 
 const teams = vi.hoisted(() => ({
   list: vi.fn(),
@@ -50,7 +51,7 @@ const TOKEN = "a".repeat(43);
 
 function renderView(overrides: Partial<Parameters<typeof TeamView>[0]> = {}) {
   const props = { me: ME, onChanged: vi.fn(), ...overrides };
-  return { ...render(<TeamView {...props} />), ...props };
+  return { ...renderWithProps(TeamView, props), ...props };
 }
 
 async function loadedOwner() {
@@ -87,7 +88,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
 });
 
@@ -153,7 +153,7 @@ test("rename trims the name, keeps an empty name disabled, and updates both view
   expect(input.maxLength).toBe(48);
   expect(rename.getAttribute("aria-expanded")).toBe("true");
   expect(rename.getAttribute("aria-controls")).toBe(input.closest("form")?.id);
-  fireEvent.change(input, { target: { value: "An unsaved name" } });
+  fireEvent.input(input, { target: { value: "An unsaved name" } });
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(rename.getAttribute("aria-expanded")).toBe("false");
   expect(document.activeElement).toBe(rename);
@@ -161,9 +161,9 @@ test("rename trims the name, keeps an empty name disabled, and updates both view
   fireEvent.click(rename);
   input = screen.getByRole<HTMLInputElement>("textbox", { name: "Team name" });
   expect(input.value).toBe(OWNED.name);
-  fireEvent.change(input, { target: { value: "   " } });
+  fireEvent.input(input, { target: { value: "   " } });
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save name" }).disabled).toBe(true);
-  fireEvent.change(input, { target: { value: "  New Studio  " } });
+  fireEvent.input(input, { target: { value: "  New Studio  " } });
   fireEvent.click(screen.getByRole("button", { name: "Save name" }));
   await screen.findByRole("heading", { name: "New Studio" });
   expect(teams.rename).toHaveBeenCalledExactlyOnceWith({ teamId: OWNED.id, name: "New Studio" });
@@ -323,8 +323,8 @@ test("pending mutations disable navigation and repeat submissions", async () => 
     true,
   );
   expect(teams.createInvite).toHaveBeenCalledOnce();
-  await act(async () => resolve({ invite: FRESH, token: TOKEN }));
-  expect(button.disabled).toBe(false);
+  resolve({ invite: FRESH, token: TOKEN });
+  await waitFor(() => expect(button.disabled).toBe(false));
   expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Select team" }).disabled).toBe(
     false,
   );
@@ -338,12 +338,14 @@ test("an invite response for a previous team never appears in a newly selected t
       resolve = done;
     }),
   );
-  const { rerender, onChanged } = renderView();
+  const { setProps } = renderView();
   await loadedOwner();
   fireEvent.click(screen.getByRole("button", { name: "Create invite" }));
-  rerender(<TeamView me={ME} onChanged={onChanged} initialTeamId={JOINED.id} />);
+  setProps({ initialTeamId: JOINED.id });
   await screen.findByText("You’re a member of this team.");
-  await act(async () => resolve({ invite: FRESH, token: TOKEN }));
+  resolve({ invite: FRESH, token: TOKEN });
+  await waitFor(() => expect(teams.createInvite).toHaveBeenCalledOnce());
+  await flush(5);
   expect(screen.queryByLabelText("Invite link")).toBeNull();
   expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
   expect(navigator.clipboard.writeText).not.toHaveBeenCalled();

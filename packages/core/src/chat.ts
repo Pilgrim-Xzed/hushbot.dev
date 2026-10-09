@@ -1,11 +1,19 @@
 import { randomUUID } from "node:crypto";
-import type { Message as WireMessage, Run as WireRun } from "@hush/contracts";
+import type {
+  LiveRun,
+  MessageBlock,
+  Bot as WireBot,
+  Message as WireMessage,
+  Run as WireRun,
+} from "@hush/contracts";
 import { BOT_TASK_MAX_LENGTH, DEFAULT_TASK_SESSION_NAME } from "@hush/contracts";
 import type { Bot, Message, Run } from "./domain.js";
 import { requireEntitlement } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
+import type { LiveRuns } from "./live-runs.js";
 import type { BotLocks } from "./locks.js";
 import type { Repos } from "./repos.js";
+import { isWorkspaceAssistant } from "./workspace-assistant-identity.js";
 
 export interface ChatDeps {
   repos: Repos;
@@ -31,12 +39,13 @@ export class RunActiveError extends Error {
   }
 }
 
+/** A copy: a wire message never aliases the blocks a run is still writing. */
 export function wireMessage(message: Message): WireMessage {
   return {
     id: message.id,
     seq: message.seq,
     role: message.role,
-    blocks: message.blocks,
+    blocks: structuredClone(message.blocks),
     ...(message.runId ? { runId: message.runId } : {}),
     ...(message.scheduleId ? { scheduleId: message.scheduleId } : {}),
     ...(message.inference ? { inference: message.inference } : {}),
@@ -51,6 +60,30 @@ export function wireRun(run: Run): WireRun {
     ...(run.error ? { error: run.error } : {}),
     createdAt: run.createdAt.toISOString(),
   };
+}
+
+/** Wire bot — never carries userId. */
+export function wireBot(bot: Bot): WireBot {
+  return {
+    id: bot.id,
+    name: bot.name,
+    description: bot.description,
+    character: bot.character,
+    computerType: bot.computerType,
+    ...(bot.parentBotId ? { parentBotId: bot.parentBotId } : {}),
+    ...(bot.task !== undefined ? { task: bot.task } : {}),
+    createdAt: bot.createdAt.toISOString(),
+    ...(isWorkspaceAssistant(bot) ? { isWorkspaceAssistant: true } : {}),
+  };
+}
+
+/** A message's prose: its text blocks in order, as the model and a parent task read it. */
+export function messageText(message: Pick<Message, "blocks">): string {
+  return message.blocks
+    .filter((block): block is Extract<MessageBlock, { kind: "text" }> => block.kind === "text")
+    .map((block) => block.text)
+    .join("\n\n")
+    .trim();
 }
 
 export async function requireBot(
@@ -85,22 +118,23 @@ export interface ChatSnapshot {
   messages: Message[];
   cursor: number;
   run: Run | null;
+  /** The reply in flight, so a chat opened mid-run shows it at once. */
+  live: LiveRun | null;
 }
 
 export async function getChat(
-  deps: ChatDeps,
+  deps: ChatDeps & { liveRuns: LiveRuns },
   input: { userId: string; botId: string },
 ): Promise<ChatSnapshot> {
   await requireBot(deps, input.userId, input.botId);
-  // Cursor first: anything appended after this point replays via subscribe,
-  // and clients drop duplicate messages by id. While a run is live, hand out
-  // cursor 0 so its already-streamed progress deltas replay too (finished
-  // runs' deltas are pruned, and terminal events reset any stale live state).
-  const active = await deps.repos.runs.findActiveByBot(input.botId);
-  const cursor = active ? 0 : await deps.events.latestSeq(input.botId);
+  // Cursor first: anything appended after this point replays from it, and
+  // clients upsert messages by id. The running reply is not in the event log
+  // at all; it is handed out whole here and healed live.
+  const cursor = await deps.events.latestSeq(input.botId);
   const messages = await deps.repos.messages.listByBot(input.botId);
+  const active = await deps.repos.runs.findActiveByBot(input.botId);
   const run = active ?? (await deps.repos.runs.findLatestByBot(input.botId));
-  return { messages, cursor, run };
+  return { messages, cursor, run, live: deps.liveRuns.get(input.botId) };
 }
 
 /** Bounded chat data for the current user's bots, without reading their histories. */
@@ -195,9 +229,12 @@ export async function enqueueUserMessage(
     if (existing?.runId) {
       await initializeSessionFromMessage(deps, bot, existing);
       // Heal a send that crashed between message and run creation: recreate
-      // the run the stored message already points at, and let it start.
+      // the run the stored message already points at, and let it start. Never
+      // beside another active run: the claim would refuse the newcomer and
+      // leave it queued, blocking every later send.
       const run = await deps.repos.runs.findById(existing.runId);
       if (!run) {
+        if (await deps.repos.runs.findActiveByBot(bot.id)) throw new RunActiveError();
         await deps.repos.runs.create({
           id: existing.runId,
           botId: bot.id,
@@ -236,8 +273,10 @@ export async function enqueueUserMessage(
 
 /**
  * Closes out runs left queued/running by a previous process (crash or kill):
- * their streamed progress is pruned and a terminal event is appended so
- * clients and the active-run guard recover. Called once at API startup.
+ * their transient events are pruned, a reply left mid-way keeps the blocks it
+ * reached with any running tool marked stopped, and a terminal event is
+ * appended so clients and the active-run guard recover. Called once at API
+ * startup.
  */
 export async function reconcileStaleRuns(deps: ChatDeps): Promise<void> {
   for (const run of await deps.repos.runs.listActive()) {
@@ -245,6 +284,22 @@ export async function reconcileStaleRuns(deps: ChatDeps): Promise<void> {
       const fresh = await deps.repos.runs.findById(run.id);
       if (!fresh || (fresh.status !== "queued" && fresh.status !== "running")) return;
       await deps.events.pruneTransient(run.botId, run.id);
+      const reply = (await deps.repos.messages.listByBot(run.botId)).findLast(
+        (message) => message.role === "bot" && message.runId === run.id,
+      );
+      if (reply?.blocks.some((block) => block.kind === "tool" && block.status === "running")) {
+        reply.blocks = reply.blocks.map((block) =>
+          block.kind === "tool" && block.status === "running"
+            ? { ...block, status: "stopped" }
+            : block,
+        );
+        await deps.repos.messages.update(reply);
+        await deps.events.append(run.botId, (seq) => ({
+          type: "message.updated",
+          seq,
+          message: wireMessage(reply),
+        }));
+      }
       fresh.status = "cancelled";
       fresh.finishedAt = deps.now();
       await deps.repos.runs.update(fresh);

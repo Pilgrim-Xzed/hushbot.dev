@@ -3,17 +3,19 @@ import * as z from "zod";
 import { agentCardsContract } from "./agent-cards.js";
 import { agentMailContract } from "./agent-mail.js";
 import {
-  BotEventSchema,
   ChatPreviewSchema,
   COMPUTER_SURFACE_DEFAULT,
   ComputerControlSchema,
   ComputerInputInput,
   ComputerStatusSchema,
   ComputerSurfaceSchema,
+  LiveRunSchema,
   LocalGrantStateSchema,
   MessageSchema,
   RunSchema,
   SendMessageInput,
+  StreamCursorsInput,
+  StreamFrameSchema,
   SystemStatusSchema,
 } from "./chat.js";
 import { OpenComputerAppInput } from "./computer-apps.js";
@@ -181,12 +183,17 @@ export const appContract = {
   },
   chat: {
     previews: oc.output(z.object({ previews: z.array(ChatPreviewSchema) })),
-    /** Snapshot: read the cursor before the messages so replay never skips. */
+    /**
+     * Snapshot: the cursor is read before the messages, so resuming the
+     * stream from it never skips an event, and `live` is the running reply
+     * as it stands, so a chat opened mid-run shows it at once.
+     */
     get: oc.input(botTarget).output(
       z.object({
         messages: z.array(MessageSchema),
         cursor: z.number().int().min(0),
         run: RunSchema.nullable(),
+        live: LiveRunSchema.nullable(),
       }),
     ),
     send: oc
@@ -194,9 +201,15 @@ export const appContract = {
       .input(SendMessageInput)
       .output(z.object({ runId: Id, bot: BotSchema.optional() })),
     stop: oc.input(botTarget).output(ok),
+  },
+  events: {
+    /**
+     * The account's one event stream: every owned bot, resumed per bot from
+     * `cursors`. Ends with UNAUTHORIZED when the session ends meanwhile.
+     */
     subscribe: oc
-      .input(botTarget.extend({ cursor: z.number().int().min(0) }))
-      .output(eventIterator(BotEventSchema)),
+      .input(z.object({ cursors: StreamCursorsInput }))
+      .output(eventIterator(StreamFrameSchema)),
   },
   computer: {
     status: oc.input(computerTarget).output(

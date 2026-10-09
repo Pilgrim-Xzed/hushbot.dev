@@ -92,6 +92,11 @@ export interface BotRepo {
 export interface MessageRepo {
   /** Allocates the next per-bot seq and stores the built message atomically. */
   append(botId: string, build: (seq: number) => Message): Promise<Message>;
+  /**
+   * Stores a reply's blocks and inference as they stand (a running reply is
+   * written at each block boundary); a no-op when the message is gone.
+   */
+  update(message: Message): Promise<void>;
   findByClientNonce(botId: string, clientNonce: string): Promise<Message | null>;
   /** The highest persisted per-bot sequence, without loading the history. */
   findLatestByBot(botId: string): Promise<Message | null>;
@@ -118,7 +123,7 @@ export interface EventRepo {
   listSince(botId: string, afterSeq: number): Promise<BotEvent[]>;
   /** Latest allocated seq for a bot (0 when none). */
   latestSeq(botId: string): Promise<number>;
-  /** Drops a finished run's transient events (progress deltas, desktop actions). */
+  /** Drops a finished run's transient events (desktop actions). */
   pruneTransient(botId: string, runId: string): Promise<void>;
 }
 

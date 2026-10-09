@@ -2,14 +2,17 @@ import { randomUUID } from "node:crypto";
 import type {
   BotEvent,
   ComputerSurface,
+  LiveRun,
   MessageBlock,
   ScheduleEffort,
   Skill,
+  TextBlock,
+  ToolBlock,
 } from "@hush/contracts";
-import { SCHEDULE_OPTION_DEFAULTS, toolLabel } from "@hush/contracts";
+import { SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
 import type { AgentHistoryMessage, AgentRuntime, AgentToolResult } from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
-import { wireMessage } from "./chat.js";
+import { messageText, wireMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { CHAT_IMAGE_MAX_BYTES } from "./chat-images.js";
 import type {
@@ -32,10 +35,12 @@ import {
   executeComputerTool,
   isComputerToolName,
 } from "./computer-tools.js";
+import { delegateToolDefs, executeDelegateTool, isDelegateToolName } from "./delegate-tool.js";
 import type { Bot, Message, Run } from "./domain.js";
 import { requireEntitlement } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
 import { agentInstructions } from "./instructions.js";
+import type { LiveRuns } from "./live-runs.js";
 import { isLocalGrantActive } from "./local-grant.js";
 import type { BotLocks } from "./locks.js";
 import { executeMailTool, isMailToolName, mailToolDefs } from "./mail-tools.js";
@@ -46,9 +51,13 @@ import { enabledSkills } from "./skills.js";
 import type { SpaceToolRun } from "./space-tools.js";
 import { executeSpaceTool, isSpaceToolName, spaceToolDefs } from "./space-tools.js";
 
-const PROGRESS_FLUSH_MS = 50;
+const DELTA_FLUSH_MS = 50;
 const MAX_SHARED_IMAGES_PER_RUN = 3;
 const STOP_WAIT_MS = 5_000;
+/** Model calls that failed before any output are retried this many times, backing off. */
+export const RETRY_ATTEMPTS = 3;
+const RETRY_BASE_MS = 1_000;
+const RETRY_JITTER = 0.25;
 
 /**
  * Leads a scheduled run's prompt. Volatile, so it sits in the prompt rather
@@ -67,6 +76,8 @@ export const SCHEDULE_EFFORT_STEPS: Readonly<Record<ScheduleEffort, number>> = {
 export interface ExecutorDeps {
   repos: Repos;
   events: BotEvents;
+  /** The reply of every run in flight; shared with `chat.get` and the stream. */
+  liveRuns: LiveRuns;
   /** The model every other bot runs on. */
   runtime: AgentRuntime;
   /** The model Confidential bots run on: private inference only, never `runtime`. */
@@ -86,9 +97,10 @@ export interface ExecutorDeps {
   locks: BotLocks;
   /** Values that must never appear in persisted errors (e.g. the API key). */
   secrets?: readonly string[];
-  progressFlushMs?: number;
-  /** False for atomic-reply clients; the provider stream and final buffer still run normally. */
-  emitTextProgress?: boolean;
+  /** How long streamed text is batched before it goes out live. */
+  deltaFlushMs?: number;
+  /** The first retry's delay; test seam. */
+  retryBaseMs?: number;
   /** Explicit owner-requested captures only; never the routine model observations. */
   images?: ChatImageStore;
   /** Optional read-only shared inbox; provider responses remain transient tool data. */
@@ -98,7 +110,7 @@ export interface ExecutorDeps {
 export interface RunExecutor {
   /** Fire-and-forget; failures end up on the run record, never thrown. */
   start(runId: string): void;
-  /** Aborts the bot's active run. True when there was one. */
+  /** Aborts the bot's active run and the sub tasks it delegated. True when there was one. */
   stop(botId: string): Promise<boolean>;
   /** Resolves when the given run has finished (for tests and shutdown). */
   wait(runId: string): Promise<void>;
@@ -110,19 +122,13 @@ interface ActiveRun {
   finished: Promise<void>;
 }
 
-interface ToolStep {
-  name: string;
-  callId: string;
-  label: string;
-  count: number;
-  status: "running" | "complete" | "error" | "stopped";
-  durationMs?: number;
-}
-
 export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
   const active = new Map<string, ActiveRun>();
   const finishedByRun = new Map<string, Promise<void>>();
-  const flushMs = deps.progressFlushMs ?? PROGRESS_FLUSH_MS;
+  /** Sub tasks each run delegated and still waits on, by run id, so stops cascade. */
+  const children = new Map<string, Set<string>>();
+  const flushMs = deps.deltaFlushMs ?? DELTA_FLUSH_MS;
+  const retryBaseMs = deps.retryBaseMs ?? RETRY_BASE_MS;
 
   const start = (runId: string): void => {
     const finished = execute(runId).catch(() => {
@@ -146,6 +152,26 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       if (!bot) return null;
       run.status = "running";
       await deps.repos.runs.update(run);
+      // Resolved once, so the inference recorded is the model that ran.
+      const runtime = bot.computerType === "confidential" ? deps.privateRuntime : deps.runtime;
+      // The reply shell: written now, filled at each block boundary.
+      const reply = await deps.repos.messages.append(bot.id, (seq) => ({
+        id: randomUUID(),
+        botId: bot.id,
+        seq,
+        role: "bot" as const,
+        blocks: [],
+        runId,
+        inference: runtime.inference,
+        createdAt: deps.now(),
+      }));
+      await deps.events.append(bot.id, (seq) => ({
+        type: "message.created",
+        seq,
+        message: wireMessage(reply),
+      }));
+      const live: LiveRun = { runId, message: wireMessage(reply) };
+      deps.liveRuns.set(bot.id, live);
       const controller = new AbortController();
       const entry: ActiveRun = {
         runId,
@@ -153,22 +179,31 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         finished: finishedByRun.get(runId) ?? Promise.resolve(),
       };
       active.set(run.botId, entry);
-      return { run, bot, entry, controller };
+      return { run, bot, runtime, reply, live, entry, controller };
     });
     if (!claimed) return;
     try {
-      await drive(claimed.run, claimed.bot, claimed.controller.signal);
+      await drive(claimed, claimed.controller.signal);
     } finally {
       if (active.get(claimed.run.botId) === claimed.entry) active.delete(claimed.run.botId);
     }
   };
 
+  /** Stops every sub task `runId` still waits on; each stop is idempotent. */
+  const stopChildren = async (runId: string): Promise<void> => {
+    for (const childBotId of [...(children.get(runId) ?? [])]) {
+      await stop(childBotId).catch(() => {});
+    }
+  };
+
   const appendEvent = deps.events.append.bind(deps.events);
 
-  const drive = async (run: Run, bot: Bot, signal: AbortSignal): Promise<void> => {
+  const drive = async (
+    claimed: { run: Run; bot: Bot; runtime: AgentRuntime; reply: Message; live: LiveRun },
+    signal: AbortSignal,
+  ): Promise<void> => {
+    const { run, bot, runtime, reply, live } = claimed;
     const botId = bot.id;
-    // Resolved once, so the inference recorded below is the model that ran.
-    const runtime = bot.computerType === "confidential" ? deps.privateRuntime : deps.runtime;
 
     const all = await deps.repos.messages.listByBot(botId).catch(() => [] as Message[]);
     const promptIndex = all.findLastIndex((m) => m.role === "user" && m.runId === run.id);
@@ -212,6 +247,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     const spaceRun: SpaceToolRun = { botId, runId: run.id, writes: 0 };
     // Loaded once: a skill turned on or off mid-run takes effect from the next run.
     const skills = await enabledSkills(deps, botId).catch(() => [] as Skill[]);
+    // Only a root bot delegates: a sub task of a sub task is refused anyway.
+    // Never an unattended run: its child would run attended, outside the
+    // schedule's step budget and free to wait on an owner who isn't there.
+    const delegation = !bot.parentBotId && !scheduled;
 
     // Concurrent tool calls share one boot of the bot's own machine, and join a
     // boot another bot on it began. A failed boot is retried once per run;
@@ -330,6 +369,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         }
         imageBlocks.push({
           kind: "image",
+          id: randomUUID(),
           imageId: saved.id,
           width: saved.width,
           height: saved.height,
@@ -398,9 +438,28 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
 
     const executeTool = async (name: string, input: unknown): Promise<AgentToolResult> => {
       if (signal.aborted) return stopped();
-      // Spaces and skills need no computer: no surface, no wait for the desktop, no boot.
+      // Spaces, skills and sub tasks need no computer: no surface, no wait for the desktop, no boot.
       if (isSpaceToolName(name)) return executeSpaceTool(deps, spaceRun, name, input);
       if (isSkillToolName(name)) return executeSkillTool(skills, name, input);
+      if (isDelegateToolName(name)) {
+        if (!delegation) return failure(`Unknown tool: ${name}`);
+        return executeDelegateTool(
+          { ...deps, executor: { start, stop, wait } },
+          {
+            bot,
+            signal,
+            onChild: (childBotId) => {
+              const set = children.get(run.id) ?? new Set<string>();
+              set.add(childBotId);
+              children.set(run.id, set);
+            },
+            onChildDone: (childBotId) => {
+              children.get(run.id)?.delete(childBotId);
+            },
+          },
+          input,
+        );
+      }
       if (isMailToolName(name)) {
         const result = await executeMailTool(
           { repos: deps.repos, mailProvider: deps.mailProvider ?? null },
@@ -492,17 +551,89 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       }
     };
 
-    let buffer = "";
+    // The reply grows in `blocks`, shared by the stored message and the live
+    // copy: prose streams into an open text block, closed at the next tool
+    // call or step; tool calls are blocks of their own. The stored copy is
+    // written at those boundaries only; deltas go out live and are never
+    // written anywhere.
+    const blocks = reply.blocks;
+    live.message.blocks = blocks;
+    const publishBlock = (block: MessageBlock): void => {
+      deps.events.publishLive(botId, {
+        type: "block.updated",
+        runId: run.id,
+        messageId: reply.id,
+        block: structuredClone(block),
+      });
+    };
+    const persist = async (): Promise<void> => {
+      // Recorded as written; never inferred later from current config.
+      reply.inference = runtime.inference;
+      live.message.inference = runtime.inference;
+      await deps.repos.messages.update(reply);
+    };
+
+    let current: (TextBlock & { id: string }) | null = null;
+    // Prose the model sent that nobody has seen yet. The live block holds only
+    // what was fanned out, so any snapshot of it plus the deltas published
+    // after it adds up to the block exactly, never to more.
     let pendingDelta = "";
     let lastFlush = 0;
-    let progressTimer: ReturnType<typeof setTimeout> | undefined;
-    let progressWrites = Promise.resolve();
-    let progressFailure: unknown;
-    let progressClosed = false;
-    const steps: ToolStep[] = [];
-    const runtimeCallIds = new Map<string, string>();
-    let toolMs = 0;
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    const flushDelta = (): void => {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+      if (!current || pendingDelta.length === 0) return;
+      const delta = pendingDelta;
+      pendingDelta = "";
+      lastFlush = Date.now();
+      current.text += delta;
+      deps.events.publishLive(botId, {
+        type: "block.delta",
+        runId: run.id,
+        messageId: reply.id,
+        blockId: current.id,
+        delta,
+      });
+    };
+    const appendText = (delta: string): void => {
+      pendingDelta += delta;
+      if (!current) {
+        // Opened on the first visible character: a newline before a tool
+        // call would otherwise leave an empty block that nothing closes.
+        if (pendingDelta.trim().length === 0) return;
+        pendingDelta = pendingDelta.trimStart();
+        current = { kind: "text", id: randomUUID(), text: "", status: "streaming" };
+        blocks.push(current);
+        publishBlock(current);
+      }
+      const elapsed = Date.now() - lastFlush;
+      if (lastFlush !== 0 && elapsed < flushMs) {
+        flushTimer ??= setTimeout(flushDelta, flushMs - elapsed);
+        return;
+      }
+      flushDelta();
+    };
+    /**
+     * Finishes the open text block, folding in the delta never sent: the
+     * closing `block.updated` carries all of it. True when there was one;
+     * whitespace that opened nothing is dropped.
+     */
+    const closeText = (): boolean => {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+      const block = current;
+      const unsent = pendingDelta;
+      current = null;
+      pendingDelta = "";
+      if (!block) return false;
+      block.text = (block.text + unsent).trim();
+      block.status = "done";
+      publishBlock(block);
+      return true;
+    };
 
+    const runtimeCallIds = new Map<string, string>();
     const callIdFor = (id: string): string => {
       const known = runtimeCallIds.get(id);
       if (known) return known;
@@ -510,81 +641,42 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       runtimeCallIds.set(id, opaque);
       return opaque;
     };
-
-    const enqueueProgress = (): void => {
-      if (progressClosed || signal.aborted || pendingDelta.length === 0) return;
-      const delta = pendingDelta;
-      pendingDelta = "";
-      lastFlush = Date.now();
-      progressWrites = progressWrites
-        .then(async () => {
-          if (progressClosed || signal.aborted || progressFailure) return;
-          await appendEvent(botId, (seq) => ({ type: "progress", seq, runId: run.id, delta }));
-        })
-        .catch((error: unknown) => {
-          progressFailure = error;
-        });
-    };
-
-    const flushProgress = async (force: boolean): Promise<void> => {
-      if (progressFailure) throw progressFailure;
-      if (progressClosed) return;
-      const elapsed = Date.now() - lastFlush;
-      if (!force && lastFlush !== 0 && elapsed < flushMs) {
-        if (pendingDelta.length > 0 && progressTimer === undefined) {
-          progressTimer = setTimeout(() => {
-            progressTimer = undefined;
-            enqueueProgress();
-          }, flushMs - elapsed);
-        }
-        return;
-      }
-      clearTimeout(progressTimer);
-      progressTimer = undefined;
-      enqueueProgress();
-      await progressWrites;
-      if (progressFailure) throw progressFailure;
-    };
-
-    const closeProgress = async (): Promise<void> => {
-      progressClosed = true;
-      clearTimeout(progressTimer);
-      progressTimer = undefined;
-      pendingDelta = "";
-      // An append already in flight finishes before pruning or terminal events.
-      await progressWrites;
-    };
+    const toolBlocks = (): ToolBlock[] =>
+      blocks.filter((block): block is ToolBlock => block.kind === "tool");
 
     // Single-shot: a repo failure during one finalize path must never let the
-    // catch run a second one (duplicate message or contradictory terminals).
+    // catch run a second one (duplicate terminals or contradictory messages).
     let finalized = false;
-    const finalize = async (blocks: MessageBlock[], status: Run["status"], error?: string) => {
+    const finalize = async (status: Run["status"], doneText = "", error?: string) => {
       if (finalized) return;
       finalized = true;
-      await closeProgress();
-      if (progressFailure && status === "done") {
-        status = "failed";
-        error = errorText(progressFailure);
+      closeText();
+      for (const block of toolBlocks()) {
+        if (block.status !== "running") continue;
+        block.status = "stopped";
+        publishBlock(block);
       }
+      if (status === "done" && !blocks.some((block) => block.kind === "text")) {
+        // A runtime that streamed nothing hands its reply over whole.
+        const text = doneText.trim();
+        if (text.length > 0) blocks.push({ kind: "text", id: randomUUID(), text, status: "done" });
+      }
+      blocks.push(...imageBlocks);
+      if (status === "done" && blocks.length === 0) {
+        blocks.push({ kind: "text", id: randomUUID(), text: "Done.", status: "done" });
+      }
+      // A sub task still working for a run that is over has nobody to report to.
+      await stopChildren(run.id);
+      children.delete(run.id);
+      // Transient events go before the terminal event, so a client resuming
+      // after it never replays a settled run's desktop actions.
       await deps.events.pruneTransient(botId, run.id);
-      if (blocks.length > 0) {
-        const message = await deps.repos.messages.append(botId, (seq) => ({
-          id: randomUUID(),
-          botId,
-          seq,
-          role: "bot" as const,
-          blocks,
-          runId: run.id,
-          // Recorded as written; never inferred later from current config.
-          inference: runtime.inference,
-          createdAt: deps.now(),
-        }));
-        await appendEvent(botId, (seq) => ({
-          type: "message.created",
-          seq,
-          message: wireMessage(message),
-        }));
-      }
+      await persist();
+      await appendEvent(botId, (seq) => ({
+        type: "message.updated",
+        seq,
+        message: wireMessage(reply),
+      }));
       run.status = status;
       run.finishedAt = deps.now();
       if (error) run.error = error;
@@ -598,22 +690,28 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       );
     };
 
-    const builtBlocks = (finalText: string): MessageBlock[] => {
-      const blocks: MessageBlock[] = [];
-      if (steps.length > 0) {
-        blocks.push({
-          kind: "steps",
-          steps: steps.map(({ name: _name, ...step }) => ({
-            ...step,
-            status: step.status === "running" ? "stopped" : step.status,
-          })),
-          ...(toolMs > 0 ? { durationMs: toolMs } : {}),
-        });
-      }
-      const text = finalText.trim();
-      if (text.length > 0) blocks.push({ kind: "text", text });
-      blocks.push(...imageBlocks);
-      return blocks;
+    /** Waits the retry delay, or until the run is stopped. */
+    const backOff = (attempt: number): Promise<void> => {
+      const base = retryBaseMs * 2 ** (attempt - 1);
+      const delay = Math.ceil(base + base * RETRY_JITTER * Math.random());
+      deps.events.publishLive(botId, {
+        type: "run.retry",
+        runId: run.id,
+        attempt,
+        nextAt: new Date(deps.now().getTime() + delay).toISOString(),
+      });
+      return new Promise((resolve) => {
+        if (signal.aborted) return resolve();
+        const timer = setTimeout(() => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, delay);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
     };
 
     // A live run is using its own computer: it is never stopped as idle
@@ -623,14 +721,14 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       // A queued run can outlive its plan before an executor claims it.
       await requireEntitlement(deps, bot.userId, { kind: "send", computerType: bot.computerType });
       await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
-      let finalText = "";
-      for await (const event of runtime.run({
+      const request = {
         runId: run.id,
         system: agentInstructions(bot, {
           computer: ownComputer !== null,
           local: localComputer !== null,
           skills,
           mail: Boolean(deps.mailProvider),
+          delegate: delegation,
         }),
         history,
         prompt,
@@ -638,6 +736,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           ...spaceToolDefs(),
           ...skillToolDefs(skills),
           ...(deps.mailProvider ? mailToolDefs() : []),
+          ...(delegation ? delegateToolDefs(bot) : []),
           ...(ownComputer || localComputer
             ? computerToolDefs({ local: localComputer !== null })
             : []),
@@ -645,127 +744,134 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         ...(options ? { maxSteps: SCHEDULE_EFFORT_STEPS[options.effort] } : {}),
         executeTool,
         signal,
-      })) {
-        if (signal.aborted) break;
-        if (progressFailure) throw progressFailure;
-        switch (event.type) {
-          case "text":
-            buffer += event.delta;
-            if (deps.emitTextProgress !== false) {
-              pendingDelta += event.delta;
-              await flushProgress(false);
-            }
-            break;
-          case "tool.called": {
-            await flushProgress(true);
-            const label = toolLabel(event.name);
-            const callId = event.callId ? callIdFor(event.callId) : randomUUID();
-            steps.push({ name: event.name, label, count: 1, callId, status: "running" });
-            await appendEvent(botId, (seq) => ({
-              type: "tool.called",
-              seq,
-              runId: run.id,
-              name: event.name,
-              callId,
-            }));
-            break;
-          }
-          case "tool.completed": {
-            await flushProgress(true);
-            const suppliedId = event.callId ? callIdFor(event.callId) : undefined;
-            const step = steps.find(
-              (candidate) =>
-                candidate.status === "running" &&
-                (suppliedId ? candidate.callId === suppliedId : candidate.name === event.name),
-            );
-            const callId = suppliedId ?? step?.callId ?? randomUUID();
-            const status = event.outcome === "error" ? "error" : "complete";
-            if (step) {
-              step.status = status;
-              step.durationMs = event.durationMs;
-            } else {
-              steps.push({
+      };
+      let doneText = "";
+      let attempt = 0;
+      // A model call that fails before any block exists is tried again; one
+      // that failed mid-reply is not, its partial blocks stay.
+      while (!signal.aborted) {
+        let retry = false;
+        for await (const event of runtime.run(request)) {
+          if (signal.aborted) break;
+          switch (event.type) {
+            case "text":
+              appendText(event.delta);
+              break;
+            case "tool.called": {
+              closeText();
+              const callId = event.callId ? callIdFor(event.callId) : randomUUID();
+              const block: ToolBlock = {
+                kind: "tool",
+                id: randomUUID(),
                 name: event.name,
-                label: toolLabel(event.name),
-                count: 1,
                 callId,
-                status,
-                durationMs: event.durationMs,
-              });
+                status: "running",
+              };
+              blocks.push(block);
+              await persist();
+              publishBlock(block);
+              break;
             }
-            toolMs += event.durationMs;
-            await appendEvent(botId, (seq) => ({
-              type: "tool.completed",
-              seq,
-              runId: run.id,
-              name: event.name,
-              callId,
-              outcome: event.outcome,
-              durationMs: event.durationMs,
-            }));
-            break;
+            case "tool.completed": {
+              closeText();
+              const suppliedId = event.callId ? callIdFor(event.callId) : undefined;
+              const running = toolBlocks().find(
+                (candidate) =>
+                  candidate.status === "running" &&
+                  (suppliedId ? candidate.callId === suppliedId : candidate.name === event.name),
+              );
+              const status = event.outcome === "error" ? "error" : "complete";
+              let block = running;
+              if (block) {
+                block.status = status;
+                block.durationMs = event.durationMs;
+              } else {
+                block = {
+                  kind: "tool",
+                  id: randomUUID(),
+                  name: event.name,
+                  callId: suppliedId ?? randomUUID(),
+                  status,
+                  durationMs: event.durationMs,
+                };
+                blocks.push(block);
+              }
+              await persist();
+              publishBlock(block);
+              break;
+            }
+            case "step.finished":
+              if (closeText()) await persist();
+              break;
+            case "done":
+              doneText = event.text;
+              break;
+            case "error":
+              if (event.retryable && blocks.length === 0 && attempt < RETRY_ATTEMPTS) {
+                retry = true;
+                break;
+              }
+              throw new Error(event.message);
           }
-          case "done":
-            finalText = event.text;
-            break;
-          case "error":
-            throw new Error(event.message);
+          if (retry) break;
         }
+        if (!retry) break;
+        attempt += 1;
+        await backOff(attempt);
       }
-      if (signal.aborted) {
-        await finalize(builtBlocks(buffer), "cancelled");
-        return;
-      }
-      await finalize(builtBlocks(finalText || buffer || "Done."), "done");
+      await finalize(signal.aborted ? "cancelled" : "done", doneText);
     } catch (error) {
       if (signal.aborted) {
-        await finalize(builtBlocks(buffer), "cancelled");
+        await finalize("cancelled");
         return;
       }
-      await finalize(builtBlocks(buffer), "failed", errorText(error));
+      await finalize("failed", "", errorText(error));
     } finally {
-      await closeProgress();
+      clearTimeout(flushTimer);
+      // Whatever finalize managed, nothing live outlives the run.
+      deps.liveRuns.delete(botId);
       release?.();
     }
   };
 
-  return {
-    start,
-    async stop(botId) {
-      // Decide under the lock so a claim in flight cannot resurrect the run.
-      const aborted = await deps.locks.withLock(botId, async (): Promise<ActiveRun | boolean> => {
-        const entry = active.get(botId);
-        if (entry) {
-          entry.controller.abort();
-          return entry;
-        }
-        // An active run with no live driver (e.g. after a restart) closes out.
-        const run = await deps.repos.runs.findActiveByBot(botId);
-        if (!run) return false;
-        await deps.events.pruneTransient(botId, run.id);
-        run.status = "cancelled";
-        run.finishedAt = deps.now();
-        await deps.repos.runs.update(run);
-        await deps.events.append(botId, (seq) => ({
-          type: "run.cancelled",
-          seq,
-          runId: run.id,
-        }));
-        return true;
-      });
-      if (typeof aborted === "boolean") return aborted;
-      // Bounded: an in-flight tool call can take a while to notice the abort;
-      // the run still finalizes as cancelled once it returns.
-      await Promise.race([
-        finishedByRun.get(aborted.runId) ?? aborted.finished,
-        new Promise((resolve) => setTimeout(resolve, STOP_WAIT_MS)),
-      ]);
+  const stop = async (botId: string): Promise<boolean> => {
+    // Decide under the lock so a claim in flight cannot resurrect the run.
+    const aborted = await deps.locks.withLock(botId, async (): Promise<ActiveRun | boolean> => {
+      const entry = active.get(botId);
+      if (entry) {
+        entry.controller.abort();
+        return entry;
+      }
+      // An active run with no live driver (e.g. after a restart) closes out.
+      const run = await deps.repos.runs.findActiveByBot(botId);
+      if (!run) return false;
+      await deps.events.pruneTransient(botId, run.id);
+      run.status = "cancelled";
+      run.finishedAt = deps.now();
+      await deps.repos.runs.update(run);
+      await deps.events.append(botId, (seq) => ({
+        type: "run.cancelled",
+        seq,
+        runId: run.id,
+      }));
       return true;
-    },
-    async wait(runId) {
-      await (finishedByRun.get(runId) ?? Promise.resolve());
-    },
+    });
+    if (typeof aborted === "boolean") return aborted;
+    await stopChildren(aborted.runId);
+    // Bounded: an in-flight tool call can take a while to notice the abort;
+    // the run still finalizes as cancelled once it returns.
+    await Promise.race([
+      finishedByRun.get(aborted.runId) ?? aborted.finished,
+      new Promise((resolve) => setTimeout(resolve, STOP_WAIT_MS)),
+    ]);
+    return true;
   };
+
+  const wait = async (runId: string): Promise<void> => {
+    await (finishedByRun.get(runId) ?? Promise.resolve());
+  };
+
+  return { start, stop, wait };
 }
 
 type ActionEvent = Omit<
@@ -786,12 +892,4 @@ function actionEvent(action: ComputerAction): ActionEvent | null {
     case "wait":
       return null;
   }
-}
-
-function messageText(message: Message): string {
-  return message.blocks
-    .filter((block): block is Extract<MessageBlock, { kind: "text" }> => block.kind === "text")
-    .map((block) => block.text)
-    .join("\n")
-    .trim();
 }

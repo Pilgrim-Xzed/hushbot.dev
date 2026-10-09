@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createModalDialog } from "./lib/solid";
 
 export type WorkspaceCommand = {
   id: string;
@@ -15,69 +16,61 @@ type CommandPaletteProps = {
 };
 
 /** A local switcher: searching never stores a query or asks the server for content. */
-export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
-  const id = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const input = useRef<HTMLInputElement>(null);
-  const close = useRef<HTMLButtonElement>(null);
-  const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState(0);
-  const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  const results = commands.filter((command) => {
-    const text = `${command.label} ${command.detail} ${command.keywords ?? ""}`.toLocaleLowerCase();
-    return terms.every((term) => text.includes(term));
+export function CommandPalette(props: CommandPaletteProps) {
+  const id = createUniqueId();
+  let dialog: HTMLDialogElement | undefined;
+  let input: HTMLInputElement | undefined;
+  let close: HTMLButtonElement | undefined;
+  const [query, setQuery] = createSignal("");
+  const [selected, setSelected] = createSignal(0);
+  const terms = createMemo(() => query().trim().toLocaleLowerCase().split(/\s+/).filter(Boolean));
+  const results = createMemo(() =>
+    props.commands.filter((command) => {
+      const text =
+        `${command.label} ${command.detail} ${command.keywords ?? ""}`.toLocaleLowerCase();
+      return terms().every((term) => text.includes(term));
+    }),
+  );
+  const index = createMemo(() => Math.min(selected(), Math.max(0, results().length - 1)));
+  const current = () => results()[index()];
+
+  // Native modality makes the workspace inert and contains assistive-technology focus.
+  createModalDialog(() => dialog, {
+    open: () => true,
+    onRequestClose: () => props.onClose(),
+    initialFocus: () => input,
   });
-  const index = Math.min(selected, Math.max(0, results.length - 1));
-  const current = results[index];
 
-  useEffect(() => {
-    const node = dialog.current;
-    if (!node) return;
-    const previous = document.activeElement;
-    // Native modality makes the workspace inert and contains assistive-technology focus.
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-    input.current?.focus();
-    return () => {
-      if (typeof node.close === "function") node.close();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
-  }, []);
-
-  useEffect(() => {
-    const option = document.getElementById(`${id}-option-${index}`);
+  createEffect(() => {
+    const option = document.getElementById(`${id}-option-${index()}`);
     option?.scrollIntoView?.({ block: "nearest" });
-  }, [id, index]);
+  });
 
   function choose(command: WorkspaceCommand) {
-    onClose();
+    props.onClose();
     command.onSelect();
   }
 
   return (
     <dialog
       ref={dialog}
-      className="command-palette"
+      class="command-palette"
       aria-label="Search workspace"
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          onClose();
+          props.onClose();
         }
         // Only the search and close button participate in Tab order. Results use arrows.
         if (event.key === "Tab") {
           event.preventDefault();
-          if (document.activeElement === input.current) close.current?.focus();
-          else input.current?.focus();
+          if (document.activeElement === input) close?.focus();
+          else input?.focus();
         }
       }}
     >
-      <div className="command-palette-search">
+      <div class="command-palette-search">
         <SearchGlyph />
         <input
           ref={input}
@@ -86,73 +79,78 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
           aria-autocomplete="list"
           aria-expanded="true"
           aria-controls={`${id}-results`}
-          aria-activedescendant={current ? `${id}-option-${index}` : undefined}
-          autoComplete="off"
-          spellCheck={false}
+          aria-activedescendant={current() ? `${id}-option-${index()}` : undefined}
+          autocomplete="off"
+          spellcheck={false}
           placeholder="Where would you like to go?"
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
+          value={query()}
+          onInput={(event) => {
+            setQuery(event.currentTarget.value);
             setSelected(0);
           }}
           onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            if (event.isComposing || event.keyCode === 229) return;
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
-              if (results.length) {
+              const count = results().length;
+              if (count) {
                 const step = event.key === "ArrowDown" ? 1 : -1;
-                setSelected((index + step + results.length) % results.length);
+                setSelected((index() + step + count) % count);
               }
             } else if (event.key === "Enter") {
               event.preventDefault();
-              if (current && !event.repeat) choose(current);
+              const command = current();
+              if (command && !event.repeat) choose(command);
             }
           }}
         />
-        <button ref={close} type="button" aria-label="Close search" onClick={onClose}>
+        <button ref={close} type="button" aria-label="Close search" onClick={() => props.onClose()}>
           <kbd>Esc</kbd>
         </button>
       </div>
-      <div className="command-palette-body">
-        <span className="command-palette-label">{query.trim() ? "Results" : "Jump to"}</span>
+      <div class="command-palette-body">
+        <span class="command-palette-label">{query().trim() ? "Results" : "Jump to"}</span>
         <div
           id={`${id}-results`}
-          className="command-palette-results"
+          class="command-palette-results"
           role="listbox"
           aria-label="Bots and actions"
         >
-          {results.map((command, resultIndex) => (
-            <button
-              key={command.id}
-              type="button"
-              role="option"
-              id={`${id}-option-${resultIndex}`}
-              aria-selected={resultIndex === index}
-              tabIndex={-1}
-              onMouseDown={(event) => event.preventDefault()}
-              onMouseMove={() => setSelected(resultIndex)}
-              onClick={() => choose(command)}
-            >
-              <span className="command-palette-icon" aria-hidden="true">
-                {command.image ? <img src={command.image} alt="" /> : <ActionGlyph />}
-              </span>
-              <span className="command-palette-copy">
-                <strong>{command.label}</strong>
-                <span>{command.detail}</span>
-              </span>
-              <span className="command-palette-enter" aria-hidden="true">
-                ↵
-              </span>
-            </button>
-          ))}
+          <For each={results()}>
+            {(command, resultIndex) => (
+              <button
+                type="button"
+                role="option"
+                id={`${id}-option-${resultIndex()}`}
+                aria-selected={resultIndex() === index()}
+                tabindex={-1}
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseMove={() => setSelected(resultIndex())}
+                onClick={() => choose(command)}
+              >
+                <span class="command-palette-icon" aria-hidden="true">
+                  <Show when={command.image} fallback={<ActionGlyph />}>
+                    <img src={command.image} alt="" />
+                  </Show>
+                </span>
+                <span class="command-palette-copy">
+                  <strong>{command.label}</strong>
+                  <span>{command.detail}</span>
+                </span>
+                <span class="command-palette-enter" aria-hidden="true">
+                  ↵
+                </span>
+              </button>
+            )}
+          </For>
         </div>
-        {results.length === 0 ? (
-          <p className="command-palette-empty" role="status">
+        <Show when={results().length === 0}>
+          <p class="command-palette-empty" role="status">
             No matches. Try a bot or a workspace tool.
           </p>
-        ) : null}
+        </Show>
       </div>
-      <footer className="command-palette-footer" aria-hidden="true">
+      <footer class="command-palette-footer" aria-hidden="true">
         <span>
           <kbd>↑</kbd>
           <kbd>↓</kbd> Navigate

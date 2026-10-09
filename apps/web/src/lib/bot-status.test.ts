@@ -1,8 +1,7 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { renderHook } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { BOT_STATUS_LINES, pickBotStatus, useBotStatuses } from "./bot-status";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { BOT_STATUS_LINES, createBotStatuses, pickBotStatus } from "./bot-status";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -10,7 +9,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -33,77 +31,76 @@ test("every status can refresh to every other status without immediately repeati
   }
 });
 
-test("statuses survive rerenders, selection order changes, and adding another bot", () => {
+test("statuses survive id changes, selection order changes, and adding another bot", () => {
   const random = vi.spyOn(Math, "random").mockReturnValue(0);
-  const { result, rerender } = renderHook(({ ids }) => useBotStatuses(ids), {
-    initialProps: { ids: ["sample-a", "sample-b"] },
-  });
-  const initial = { ...result.current.statuses };
+  const [ids, setIds] = createSignal(["sample-a", "sample-b"]);
+  const { result } = renderHook(() => createBotStatuses(ids));
+  const initial = { ...result.statuses() };
   random.mockReturnValue(0.75);
 
-  rerender({ ids: ["sample-b", "sample-a"] });
-  expect(result.current.statuses).toEqual(initial);
-  rerender({ ids: ["sample-b", "sample-c", "sample-a"] });
-  expect(result.current.statuses["sample-a"]).toBe(initial["sample-a"]);
-  expect(result.current.statuses["sample-b"]).toBe(initial["sample-b"]);
-  expect(result.current.statuses["sample-c"]).not.toBe(initial["sample-a"]);
-  expect(BOT_STATUS_LINES).toContain(result.current.statuses["sample-c"]);
+  setIds(["sample-b", "sample-a"]);
+  expect(result.statuses()).toEqual(initial);
+  setIds(["sample-b", "sample-c", "sample-a"]);
+  expect(result.statuses()["sample-a"]).toBe(initial["sample-a"]);
+  expect(result.statuses()["sample-b"]).toBe(initial["sample-b"]);
+  expect(result.statuses()["sample-c"]).not.toBe(initial["sample-a"]);
+  expect(BOT_STATUS_LINES).toContain(result.statuses()["sample-c"]);
 
   // A temporarily absent bot retains its session status when it returns.
-  rerender({ ids: ["sample-b"] });
-  rerender({ ids: ["sample-a", "sample-b"] });
-  expect(result.current.statuses["sample-a"]).toBe(initial["sample-a"]);
+  setIds(["sample-b"]);
+  setIds(["sample-a", "sample-b"]);
+  expect(result.statuses()["sample-a"]).toBe(initial["sample-a"]);
 });
 
-test("New status refreshes only that bot and cannot repeat even with identical randomness", () => {
+test("refresh changes only that bot and cannot repeat even with identical randomness", () => {
   vi.spyOn(Math, "random").mockReturnValue(0);
-  const { result } = renderHook(() => useBotStatuses(["sample-a", "sample-b"]));
-  const initial = { ...result.current.statuses };
+  const { result } = renderHook(() => createBotStatuses(() => ["sample-a", "sample-b"]));
+  const initial = { ...result.statuses() };
 
-  act(() => result.current.refreshStatus("sample-a"));
+  result.refresh("sample-a");
 
-  expect(result.current.statuses["sample-a"]).not.toBe(initial["sample-a"]);
-  expect(result.current.statuses["sample-b"]).toBe(initial["sample-b"]);
-  const refreshed = result.current.statuses["sample-a"];
-  act(() => result.current.refreshStatus("sample-a"));
-  expect(result.current.statuses["sample-a"]).not.toBe(refreshed);
+  expect(result.statuses()["sample-a"]).not.toBe(initial["sample-a"]);
+  expect(result.statuses()["sample-b"]).toBe(initial["sample-b"]);
+  const refreshed = result.statuses()["sample-a"];
+  result.refresh("sample-a");
+  expect(result.statuses()["sample-a"]).not.toBe(refreshed);
 
-  act(() => result.current.refreshStatus("unknown-bot"));
-  expect(result.current.statuses["unknown-bot"]).toBeUndefined();
+  result.refresh("unknown-bot");
+  expect(result.statuses()["unknown-bot"]).toBeUndefined();
 });
 
 test("statuses renew after four hours, manual refresh restarts that bot's lifetime, and timers clean up", () => {
   vi.spyOn(Math, "random").mockReturnValue(0);
-  const { result, unmount } = renderHook(() => useBotStatuses(["sample-a", "sample-b"]));
-  const initial = { ...result.current.statuses };
+  const { result, cleanup } = renderHook(() => createBotStatuses(() => ["sample-a", "sample-b"]));
+  const initial = { ...result.statuses() };
 
-  act(() => vi.advanceTimersByTime(2 * 60 * 60 * 1_000));
-  expect(result.current.statuses).toEqual(initial);
-  act(() => result.current.refreshStatus("sample-a"));
-  const refreshed = result.current.statuses["sample-a"];
+  vi.advanceTimersByTime(2 * 60 * 60 * 1_000);
+  expect(result.statuses()).toEqual(initial);
+  result.refresh("sample-a");
+  const refreshed = result.statuses()["sample-a"];
 
-  act(() => vi.advanceTimersByTime(2 * 60 * 60 * 1_000));
-  expect(result.current.statuses["sample-a"]).toBe(refreshed);
-  expect(result.current.statuses["sample-b"]).not.toBe(initial["sample-b"]);
+  vi.advanceTimersByTime(2 * 60 * 60 * 1_000);
+  expect(result.statuses()["sample-a"]).toBe(refreshed);
+  expect(result.statuses()["sample-b"]).not.toBe(initial["sample-b"]);
 
-  act(() => vi.advanceTimersByTime(2 * 60 * 60 * 1_000));
-  expect(result.current.statuses["sample-a"]).not.toBe(refreshed);
-  unmount();
+  vi.advanceTimersByTime(2 * 60 * 60 * 1_000);
+  expect(result.statuses()["sample-a"]).not.toBe(refreshed);
+  cleanup();
   expect(vi.getTimerCount()).toBe(0);
 });
 
-test("unmounting starts a fresh session without restoring statuses from storage", () => {
+test("disposing starts a fresh session without restoring statuses from storage", () => {
   vi.spyOn(Math, "random").mockReturnValue(0);
   const store = vi.spyOn(Storage.prototype, "setItem");
   const read = vi.spyOn(Storage.prototype, "getItem");
-  const first = renderHook(() => useBotStatuses(["sample-a"]));
-  const initial = first.result.current.statuses["sample-a"];
-  act(() => first.result.current.refreshStatus("sample-a"));
-  expect(first.result.current.statuses["sample-a"]).not.toBe(initial);
-  first.unmount();
+  const first = renderHook(() => createBotStatuses(() => ["sample-a"]));
+  const initial = first.result.statuses()["sample-a"];
+  first.result.refresh("sample-a");
+  expect(first.result.statuses()["sample-a"]).not.toBe(initial);
+  first.cleanup();
 
-  const second = renderHook(() => useBotStatuses(["sample-a"]));
-  expect(second.result.current.statuses["sample-a"]).toBe(initial);
+  const second = renderHook(() => createBotStatuses(() => ["sample-a"]));
+  expect(second.result.statuses()["sample-a"]).toBe(initial);
   expect(store).not.toHaveBeenCalled();
   expect(read).not.toHaveBeenCalled();
 });

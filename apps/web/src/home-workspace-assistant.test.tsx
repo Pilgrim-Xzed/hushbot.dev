@@ -1,13 +1,16 @@
 import type { Bot, Me } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Home } from "./screens/Home";
+import { flush, renderWithProps } from "./test-solid";
+import { createTestStream } from "./test-stream";
 import { ENTITLED_ME, HOME_PROPS } from "./test-support";
 
 const rpc = vi.hoisted(() => ({
   bots: { list: vi.fn(), workspaceAssistant: vi.fn() },
-  chat: { get: vi.fn(), previews: vi.fn(), subscribe: vi.fn(), send: vi.fn() },
+  chat: { get: vi.fn(), previews: vi.fn(), send: vi.fn() },
+  events: { subscribe: vi.fn() },
   computer: { status: vi.fn(), start: vi.fn(), allowLocal: vi.fn() },
   system: { status: vi.fn() },
   schedules: { list: vi.fn() },
@@ -38,12 +41,11 @@ beforeEach(() => {
   localStorage.clear();
   rpc.bots.list.mockResolvedValue({ bots: [BOT, OTHER] });
   rpc.bots.workspaceAssistant.mockResolvedValue({ bot: ASSISTANT });
-  rpc.chat.get.mockResolvedValue({ messages: [], cursor: 0, run: null });
+  rpc.chat.get.mockResolvedValue({ messages: [], cursor: 0, run: null, live: null });
   rpc.chat.previews.mockResolvedValue({ previews: [] });
-  rpc.chat.subscribe.mockImplementation(async () => ({
-    [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<never>>(() => {}) }),
-  }));
-  rpc.chat.send.mockResolvedValue({});
+  // A stream that stays open without ever yielding; abort simply abandons it.
+  rpc.events.subscribe.mockImplementation(async () => createTestStream());
+  rpc.chat.send.mockResolvedValue({ runId: "test-run" });
   rpc.computer.status.mockResolvedValue({ status: { state: "unavailable" }, control: BOT_CONTROL });
   rpc.system.status.mockResolvedValue({
     modelConnected: true,
@@ -63,10 +65,13 @@ afterEach(() => {
 const props = { ...HOME_PROPS, onSignOut: () => {} };
 const assistantEntry = () => screen.getByRole("button", { name: "Open Hush workspace assistant" });
 
+/** Lets chained async work (list → snapshot → status) settle. */
+const settle = () => flush(10);
+
 async function openHome() {
-  const view = render(<Home {...props} />);
+  const view = renderWithProps(Home, { ...props, active: true });
   await screen.findByRole("textbox", { name: `Message ${BOT.name}` });
-  await act(async () => {});
+  await settle();
   return view;
 }
 
@@ -85,7 +90,7 @@ test("the permanent assistant provisions on demand and sends through its real sa
   fireEvent.click(assistantEntry());
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Message Hush" });
   await waitFor(() => expect(rpc.chat.get).toHaveBeenCalledWith({ botId: ASSISTANT.id }));
-  fireEvent.change(input, { target: { value: "Help organize the sample workspace." } });
+  fireEvent.input(input, { target: { value: "Help organize the sample workspace." } });
   await waitFor(() =>
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
       false,
@@ -118,12 +123,12 @@ test("the permanent assistant provisions on demand and sends through its real sa
 test("a loaded assistant is reused and its draft stays separate from companion drafts", async () => {
   rpc.bots.list.mockResolvedValue({ bots: [BOT, ASSISTANT, OTHER] });
   await openHome();
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${BOT.name}` }), {
+  fireEvent.input(screen.getByRole("textbox", { name: `Message ${BOT.name}` }), {
     target: { value: "A companion draft." },
   });
   fireEvent.click(assistantEntry());
   const assistantInput = await screen.findByRole("textbox", { name: "Message Hush" });
-  fireEvent.change(assistantInput, { target: { value: "A workspace draft." } });
+  fireEvent.input(assistantInput, { target: { value: "A workspace draft." } });
   chooseBot(BOT);
   expect(
     (await screen.findByRole<HTMLTextAreaElement>("textbox", { name: `Message ${BOT.name}` }))
@@ -150,10 +155,11 @@ test("a first-open request is deduplicated across the sidebar and command palett
   expect((assistantEntry() as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Search workspace" }));
   const search = screen.getByRole("combobox");
-  fireEvent.change(search, { target: { value: "workspace assistant" } });
+  fireEvent.input(search, { target: { value: "workspace assistant" } });
   fireEvent.keyDown(search, { key: "Enter" });
   expect(rpc.bots.workspaceAssistant).toHaveBeenCalledOnce();
-  await act(async () => finish({ bot: ASSISTANT }));
+  finish({ bot: ASSISTANT });
+  await settle();
   expect(await screen.findByRole("textbox", { name: "Message Hush" })).toBeTruthy();
 });
 
@@ -190,8 +196,9 @@ test.each(["companion", "settings", "inactive"] as const)(
     if (destination === "companion") chooseBot(OTHER);
     else if (destination === "settings")
       fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    else view.rerender(<Home {...props} active={false} />);
-    await act(async () => finish({ bot: ASSISTANT }));
+    else view.setProps({ active: false });
+    finish({ bot: ASSISTANT });
+    await settle();
     expect(assistantEntry().getAttribute("aria-current")).toBeNull();
     expect(rpc.chat.get).not.toHaveBeenCalledWith({ botId: ASSISTANT.id });
     if (destination === "settings")
@@ -202,7 +209,7 @@ test.each(["companion", "settings", "inactive"] as const)(
           name: `Message ${destination === "companion" ? OTHER.name : BOT.name}`,
         }),
       ).toBeTruthy();
-    if (destination === "inactive") view.rerender(<Home {...props} />);
+    if (destination === "inactive") view.setProps({ active: true });
     fireEvent.click(assistantEntry());
     expect(await screen.findByRole("textbox", { name: "Message Hush" })).toBeTruthy();
     expect(rpc.bots.workspaceAssistant).toHaveBeenCalledOnce();
@@ -228,11 +235,11 @@ test("wallpaper belongs to chats and is absent from Schedule, Skills and the ove
 
 test("setup opens its saved bot rather than the first list item and is ready for a first message", async () => {
   rpc.bots.list.mockResolvedValue({ bots: [ASSISTANT, BOT, OTHER] });
-  render(<Home {...props} initialBotId={OTHER.id} />);
+  render(() => <Home {...props} initialBotId={OTHER.id} />);
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${OTHER.name}`,
   });
-  fireEvent.change(input, { target: { value: "Help me plan my first task." } });
+  fireEvent.input(input, { target: { value: "Help me plan my first task." } });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   await waitFor(() => expect(send.disabled).toBe(false));
   fireEvent.click(send);
@@ -270,12 +277,12 @@ test.each([
     rpc.bots.list.mockResolvedValue({ bots: [bot] });
     rpc.computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
     // The only saved bot is selected normally; this is not the post-creation boot path.
-    const view = render(<Home {...props} me={me} onPlans={onPlans} />);
+    const view = renderWithProps(Home, { ...props, me, onPlans });
     const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
       name: `Message ${bot.name}`,
     });
-    await act(async () => {});
-    fireEvent.change(input, { target: { value: "Keep this draft until I subscribe." } });
+    await settle();
+    fireEvent.input(input, { target: { value: "Keep this draft until I subscribe." } });
     const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
     expect(send.disabled).toBe(true);
     fireEvent.click(send);
@@ -300,7 +307,7 @@ test.each([
     expect(panel.getByRole<HTMLButtonElement>("button", { name: "Start" }).disabled).toBe(true);
     expect(rpc.computer.start).not.toHaveBeenCalled();
 
-    view.rerender(<Home {...props} me={ENTITLED_ME} onPlans={onPlans} />);
+    view.setProps({ me: ENTITLED_ME });
     await waitFor(() => expect(start.disabled).toBe(false));
     expect(input.value).toBe("Keep this draft until I subscribe.");
     expect(send.disabled).toBe(false);
@@ -316,14 +323,14 @@ test("skipped setup cannot grant local-machine access from chat options", async 
     model: "offline/test-model",
     computers: { confidential: "none", cloud: "none", container: "none", host: "macos" },
   });
-  render(
+  render(() => (
     <Home
       {...props}
       me={{ ...ENTITLED_ME, subscription: null }}
       initialBotId={ASSISTANT.id}
       onPlans={onPlans}
-    />,
-  );
+    />
+  ));
   await screen.findByRole("textbox", { name: "Message Hush" });
   fireEvent.click(screen.getByRole("button", { name: "Chat options" }));
   fireEvent.click(await screen.findByRole("button", { name: "Allow" }));

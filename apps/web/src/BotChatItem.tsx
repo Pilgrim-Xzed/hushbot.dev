@@ -1,26 +1,35 @@
-import type { Bot, ChatPreview } from "@hush/contracts";
-import type { KeyboardEvent, MouseEvent, RefObject } from "react";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import type { Bot, ChatPreview, LiveRun } from "@hush/contracts";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Match,
+  mergeProps,
+  on,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js";
+import { Portal } from "solid-js/web";
 import { botArt } from "./lib/bot-identity";
 import type { StoryItem } from "./lib/bot-status-story";
 import { formatUnread } from "./lib/chat-seen";
 import type { MessageReceipt } from "./lib/message-receipt";
 import { getMessageReceipt } from "./lib/message-receipt";
+import { createEventListener, createOutsidePointer } from "./lib/solid";
 
-/** What the stage shows for the selected bot. */
-export type StageView = "chat" | "schedule" | "skills";
+export type { StageView, ViewCounts } from "./lib/types";
 
-/** How many schedules the bot has and how many skills it uses; null while unknown. */
-export type ViewCounts = {
-  schedules: number | null;
-  skills: number | null;
-};
+type MenuPosition = { x: number; y: number };
 
 type BotChatItemProps = {
   bot: Bot;
   selected: boolean;
   preview?: ChatPreview;
+  /** The reply running for an open chat: busy before `preview.run` reports it. */
+  live?: LiveRun | null;
   draft?: string;
   /** The bot's status story; its length shapes the dp ring's segments. */
   story: readonly StoryItem[];
@@ -40,39 +49,25 @@ type BotChatItemProps = {
   activeTasks?: number;
 };
 
-export function BotChatItem({
-  bot,
-  selected,
-  preview,
-  draft,
-  story,
-  statusUnseen,
-  unread,
-  onSelect,
-  onOpenStatus,
-  dpRef,
-  pinned = false,
-  onTogglePin,
-  onMarkUnread,
-  onOpenComputer,
-  activeTasks = 0,
-}: BotChatItemProps) {
-  const previewId = useId();
-  const menuId = useId();
-  const menuTrigger = useRef<HTMLButtonElement>(null);
-  const returnFocus = useRef<HTMLElement | null>(null);
-  const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
-  const closeMenu = useCallback((restoreFocus = true) => {
+export function BotChatItem(rawProps: BotChatItemProps) {
+  const props = mergeProps({ pinned: false, activeTasks: 0 }, rawProps);
+  const previewId = createUniqueId();
+  const menuId = createUniqueId();
+  let row!: HTMLDivElement;
+  let menuTrigger!: HTMLButtonElement;
+  let returnFocus: HTMLElement | null = null;
+  const [menuPosition, setMenuPosition] = createSignal<MenuPosition | null>(null);
+  const closeMenu = (restoreFocus = true) => {
     setMenuPosition(null);
-    if (restoreFocus) returnFocus.current?.focus();
-  }, []);
+    if (restoreFocus) returnFocus?.focus();
+  };
 
-  function openMenu(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) {
+  function openMenu(event: MouseEvent | KeyboardEvent) {
     event.preventDefault();
     event.stopPropagation();
     const target = event.target instanceof Element ? event.target.closest("button") : null;
-    const anchor = target ?? menuTrigger.current;
-    returnFocus.current = anchor;
+    const anchor = target ?? menuTrigger;
+    returnFocus = anchor;
     const rect = anchor?.getBoundingClientRect();
     setMenuPosition(
       "clientX" in event && event.type === "contextmenu"
@@ -81,128 +76,153 @@ export function BotChatItem({
     );
   }
 
-  function onRowKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openMenu(event);
-  }
-  const message = preview?.message;
-  const run = preview?.run;
-  const receipt = message ? getMessageReceipt(message, [message], run ?? null) : null;
-  const hasDraft = Boolean(draft?.trim());
-  const working = run?.status === "queued" || run?.status === "running";
-  // A schedule's instruction was posted on the owner's behalf, not typed by them.
-  const scheduled = message?.role === "user" && message.scheduleId !== undefined;
-  const text = message?.blocks
-    .flatMap((block) => (block.kind === "text" ? [block.text] : []))
-    .join(" ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const summary = hasDraft
-    ? draft?.trim()
-    : working
-      ? run.status === "queued"
-        ? "Waiting…"
-        : "Working…"
-      : activeTasks > 0
-        ? `${activeTasks} ${activeTasks === 1 ? "task" : "tasks"} working`
-        : message
-          ? text || "Computer activity"
-          : preview
-            ? "Say hello"
-            : "Loading…";
+  // The row hears the shortcut in the capture phase, ahead of the buttons within it.
+  createEventListener(
+    () => row,
+    "keydown",
+    (event) => {
+      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openMenu(event);
+    },
+    true,
+  );
 
-  const showUnread = unread > 0 && !hasDraft;
-  const author =
-    !hasDraft && !working && message?.role === "user" ? (scheduled ? "Scheduled: " : "You: ") : "";
-  const description = [
-    hasDraft ? "Draft:" : "Latest:",
-    !hasDraft && receipt ? receiptLabel(receipt) : "",
-    `${author}${summary}`,
-    showUnread ? `${unread} unread` : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const message = () => props.preview?.message;
+  const run = () => props.preview?.run;
+  const receipt = createMemo(() => {
+    const current = message();
+    return current ? getMessageReceipt(current, [current], run() ?? null) : null;
+  });
+  const hasDraft = () => Boolean(props.draft?.trim());
+  // Busy while a reply streams, or while the run is still queued or running.
+  const working = () =>
+    Boolean(props.live) || run()?.status === "queued" || run()?.status === "running";
+  // A schedule's instruction was posted on the owner's behalf, not typed by them.
+  const scheduled = () => message()?.role === "user" && message()?.scheduleId !== undefined;
+  const text = createMemo(() =>
+    message()
+      ?.blocks.flatMap((block) => (block.kind === "text" ? [block.text] : []))
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
+  const summary = createMemo(() =>
+    hasDraft()
+      ? props.draft?.trim()
+      : working()
+        ? !props.live && run()?.status === "queued"
+          ? "Waiting…"
+          : "Working…"
+        : props.activeTasks > 0
+          ? `${props.activeTasks} ${props.activeTasks === 1 ? "task" : "tasks"} working`
+          : message()
+            ? text() || "Computer activity"
+            : props.preview
+              ? "Say hello"
+              : "Loading…",
+  );
+
+  const showUnread = () => props.unread > 0 && !hasDraft();
+  const author = () =>
+    !hasDraft() && !working() && message()?.role === "user"
+      ? scheduled()
+        ? "Scheduled: "
+        : "You: "
+      : "";
+  const description = createMemo(() =>
+    [
+      hasDraft() ? "Draft:" : "Latest:",
+      !hasDraft() && receipt() ? receiptLabel(receipt() as MessageReceipt) : "",
+      `${author()}${summary()}`,
+      showUnread() ? `${props.unread} unread` : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the row delegates its context menu and shortcut to the focusable buttons within it.
     <div
-      className="bot-chat-item"
-      data-selected={selected || undefined}
-      data-unread={unread > 0 || undefined}
-      data-pinned={pinned || undefined}
-      data-menu-open={menuPosition ? true : undefined}
+      ref={row}
+      class="bot-chat-item"
+      data-selected={props.selected || undefined}
+      data-unread={props.unread > 0 || undefined}
+      data-pinned={props.pinned || undefined}
+      data-menu-open={menuPosition() ? true : undefined}
       onContextMenu={openMenu}
-      onKeyDownCapture={onRowKeyDown}
     >
       <button
-        ref={dpRef}
+        ref={(element) => props.dpRef?.(element)}
         type="button"
-        className="bot-chat-dp"
-        aria-label={`${bot.name}’s status`}
-        data-unseen={statusUnseen || undefined}
-        onClick={onOpenStatus}
+        class="bot-chat-dp"
+        aria-label={`${props.bot.name}’s status`}
+        data-unseen={props.statusUnseen || undefined}
+        onClick={() => props.onOpenStatus()}
       >
-        <span className="bot-chat-avatar">
-          <img src={botArt(bot)} alt="" />
+        <span class="bot-chat-avatar">
+          <img src={botArt(props.bot)} alt="" />
         </span>
-        <StatusRing story={story} />
+        <StatusRing story={props.story} />
       </button>
       <button
-        className="bot-chat-select"
+        class="bot-chat-select"
         type="button"
-        aria-label={bot.name}
+        aria-label={props.bot.name}
         aria-describedby={previewId}
-        aria-current={selected ? "true" : undefined}
-        onClick={onSelect}
+        aria-current={props.selected ? "true" : undefined}
+        onClick={() => props.onSelect()}
       >
-        <span className="bot-chat-copy">
-          <span className="bot-chat-heading">
-            <span className="bot-chat-name">
-              <strong>{bot.name}</strong>
-              {pinned ? (
-                <span className="bot-chat-pinned" role="img" aria-label="Pinned">
+        <span class="bot-chat-copy">
+          <span class="bot-chat-heading">
+            <span class="bot-chat-name">
+              <strong>{props.bot.name}</strong>
+              <Show when={props.pinned}>
+                <span class="bot-chat-pinned" role="img" aria-label="Pinned">
                   <MenuGlyph kind="pin" />
                 </span>
-              ) : null}
+              </Show>
             </span>
-            {message ? (
-              <time
-                dateTime={message.createdAt}
-                title={new Date(message.createdAt).toLocaleString()}
-              >
-                {formatPreviewTime(message.createdAt)}
-              </time>
-            ) : null}
+            <Show when={message()}>
+              {(current) => (
+                <time
+                  datetime={current().createdAt}
+                  title={new Date(current().createdAt).toLocaleString()}
+                >
+                  {formatPreviewTime(current().createdAt)}
+                </time>
+              )}
+            </Show>
           </span>
-          <span className="bot-chat-preview" data-working={(working && !hasDraft) || undefined}>
-            {hasDraft ? (
-              <span className="bot-chat-draft">Draft:</span>
-            ) : receipt ? (
-              <PreviewReceipt receipt={receipt} />
-            ) : null}
-            <span className="bot-chat-snippet">
-              {author}
-              {summary}
+          <span class="bot-chat-preview" data-working={(working() && !hasDraft()) || undefined}>
+            <Switch>
+              <Match when={hasDraft()}>
+                <span class="bot-chat-draft">Draft:</span>
+              </Match>
+              <Match when={receipt()}>{(current) => <PreviewReceipt receipt={current()} />}</Match>
+            </Switch>
+            <span class="bot-chat-snippet">
+              {author()}
+              {summary()}
             </span>
-            {showUnread ? (
-              <span className="bot-chat-unread" role="img" aria-label={`${unread} unread`}>
-                {formatUnread(unread)}
+            <Show when={showUnread()}>
+              <span class="bot-chat-unread" role="img" aria-label={`${props.unread} unread`}>
+                {formatUnread(props.unread)}
               </span>
-            ) : null}
+            </Show>
           </span>
         </span>
       </button>
       <span id={previewId} hidden>
-        {description}
+        {description()}
       </span>
       <button
         ref={menuTrigger}
         type="button"
-        className="bot-chat-more"
-        aria-label={`Options for ${bot.name}`}
+        class="bot-chat-more"
+        aria-label={`Options for ${props.bot.name}`}
         aria-haspopup="menu"
-        aria-expanded={menuPosition !== null}
-        aria-controls={menuPosition ? menuId : undefined}
-        onClick={(event) => (menuPosition ? closeMenu() : openMenu(event))}
+        aria-expanded={menuPosition() !== null}
+        aria-controls={menuPosition() ? menuId : undefined}
+        onClick={(event) => (menuPosition() ? closeMenu() : openMenu(event))}
       >
         <svg viewBox="0 0 20 20" aria-hidden="true">
           <circle cx="4" cy="10" r="0.8" />
@@ -210,49 +230,52 @@ export function BotChatItem({
           <circle cx="16" cy="10" r="0.8" />
         </svg>
       </button>
-      {menuPosition
-        ? createPortal(
+      <Show when={menuPosition()}>
+        {(position) => (
+          <Portal mount={document.body}>
             <BotChatMenu
               id={menuId}
-              bot={bot}
-              pinned={pinned}
-              position={menuPosition}
+              bot={props.bot}
+              pinned={props.pinned}
+              position={position()}
               trigger={menuTrigger}
               onClose={closeMenu}
-              onTogglePin={onTogglePin}
-              onMarkUnread={onMarkUnread}
-              onOpenComputer={onOpenComputer}
-            />,
-            document.body,
-          )
-        : null}
+              onTogglePin={props.onTogglePin}
+              onMarkUnread={props.onMarkUnread}
+              onOpenComputer={props.onOpenComputer}
+            />
+          </Portal>
+        )}
+      </Show>
     </div>
   );
 }
 
 type MenuGlyphKind = "pin" | "unread" | "computer" | "copy";
 
-function MenuGlyph({ kind }: { kind: MenuGlyphKind }) {
+function MenuGlyph(props: { kind: MenuGlyphKind }) {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
-      {kind === "pin" ? (
-        <path d="m15 3 6 6-4 1-4 4 1 3-2 2-7-7 2-2 3 1 4-4 1-4ZM8 16l-5 5" />
-      ) : kind === "unread" ? (
-        <>
+      <Switch
+        fallback={
+          <>
+            <rect x="8" y="3" width="12" height="14" rx="1" />
+            <path d="M15 21H4V7" />
+          </>
+        }
+      >
+        <Match when={props.kind === "pin"}>
+          <path d="m15 3 6 6-4 1-4 4 1 3-2 2-7-7 2-2 3 1 4-4 1-4ZM8 16l-5 5" />
+        </Match>
+        <Match when={props.kind === "unread"}>
           <path d="M20 11v7a2 2 0 0 1-2 2H6l-4 2V6a2 2 0 0 1 2-2h9" />
           <circle cx="19" cy="5" r="3" />
-        </>
-      ) : kind === "computer" ? (
-        <>
+        </Match>
+        <Match when={props.kind === "computer"}>
           <rect x="3" y="4" width="18" height="12" rx="1" />
           <path d="M8 21h8m-4-5v5" />
-        </>
-      ) : (
-        <>
-          <rect x="8" y="3" width="12" height="14" rx="1" />
-          <path d="M15 21H4V7" />
-        </>
-      )}
+        </Match>
+      </Switch>
     </svg>
   );
 }
@@ -261,68 +284,48 @@ type BotChatMenuProps = {
   id: string;
   bot: Bot;
   pinned: boolean;
-  position: { x: number; y: number };
-  trigger: RefObject<HTMLButtonElement | null>;
+  position: MenuPosition;
+  trigger: HTMLButtonElement;
   onClose: (restoreFocus?: boolean) => void;
   onTogglePin?: () => void;
   onMarkUnread?: () => void;
   onOpenComputer?: () => void;
 };
 
-function BotChatMenu({
-  id,
-  bot,
-  pinned,
-  position,
-  trigger,
-  onClose,
-  onTogglePin,
-  onMarkUnread,
-  onOpenComputer,
-}: BotChatMenuProps) {
-  const menu = useRef<HTMLDivElement>(null);
-  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
-  const [placement, setPlacement] = useState(position);
-  const items = () => [
-    ...(menu.current?.querySelectorAll<HTMLButtonElement>("[role='menuitem']") ?? []),
-  ];
+function BotChatMenu(props: BotChatMenuProps) {
+  let menu!: HTMLDivElement;
+  const [copyStatus, setCopyStatus] = createSignal<"idle" | "copied" | "failed">("idle");
+  const [placement, setPlacement] = createSignal(props.position);
+  const items = () => [...menu.querySelectorAll<HTMLButtonElement>("[role='menuitem']")];
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: clipboard feedback changes the menu height, so clamp it again.
-  useLayoutEffect(() => {
-    const rect = menu.current?.getBoundingClientRect();
-    const gutter = 8;
-    setPlacement({
-      x: Math.max(gutter, Math.min(position.x, window.innerWidth - (rect?.width ?? 0) - gutter)),
-      y: Math.max(gutter, Math.min(position.y, window.innerHeight - (rect?.height ?? 0) - gutter)),
-    });
-  }, [position, copyStatus]);
+  // Measured once in the document; clipboard feedback changes the menu height, so clamp again.
+  createEffect(
+    on([() => props.position, copyStatus], ([position]) => {
+      const rect = menu.getBoundingClientRect();
+      const gutter = 8;
+      setPlacement({
+        x: Math.max(gutter, Math.min(position.x, window.innerWidth - rect.width - gutter)),
+        y: Math.max(gutter, Math.min(position.y, window.innerHeight - rect.height - gutter)),
+      });
+    }),
+  );
 
-  useEffect(() => {
-    menu.current?.querySelector<HTMLButtonElement>("[role='menuitem']")?.focus();
-    const onPointerDown = (event: PointerEvent) => {
-      if (
-        event.target instanceof Node &&
-        !menu.current?.contains(event.target) &&
-        !trigger.current?.contains(event.target)
-      ) {
-        onClose(false);
-      }
-    };
-    const onViewportChange = () => onClose();
-    const onScroll = (event: Event) => {
-      if (event.target instanceof Node && !menu.current?.contains(event.target)) onClose();
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("resize", onViewportChange);
-    document.addEventListener("scroll", onScroll, true);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("resize", onViewportChange);
-      document.removeEventListener("scroll", onScroll, true);
-    };
-  }, [onClose, trigger]);
+  onMount(() => menu.querySelector<HTMLButtonElement>("[role='menuitem']")?.focus());
+  createOutsidePointer(
+    () => [menu, props.trigger],
+    () => props.onClose(false),
+  );
+  createEventListener(window, "resize", () => props.onClose());
+  createEventListener(
+    document,
+    "scroll",
+    (event) => {
+      if (event.target instanceof Node && !menu.contains(event.target)) props.onClose();
+    },
+    true,
+  );
 
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+  function onKeyDown(event: KeyboardEvent) {
     // The portal still bubbles through its row. Keep menu shortcuts local.
     event.stopPropagation();
     const buttons = items();
@@ -337,10 +340,10 @@ function BotChatMenu({
     else if (event.key === "End") next = buttons.length - 1;
     else if (event.key === "Escape") {
       event.preventDefault();
-      onClose();
+      props.onClose();
     } else if (event.key === "Tab") {
       // Resume the row's natural tab order after dismissing the portal.
-      onClose();
+      props.onClose();
     }
     if (next !== undefined) {
       event.preventDefault();
@@ -348,14 +351,14 @@ function BotChatMenu({
     }
   }
 
-  function select(action: () => void) {
-    onClose();
-    action();
+  function select(action: (() => void) | undefined) {
+    props.onClose();
+    action?.();
   }
 
   async function copyId() {
     try {
-      await navigator.clipboard.writeText(bot.id);
+      await navigator.clipboard.writeText(props.bot.id);
       setCopyStatus("copied");
     } catch {
       setCopyStatus("failed");
@@ -365,44 +368,61 @@ function BotChatMenu({
   return (
     <div
       ref={menu}
-      id={id}
-      className="bot-chat-menu"
+      id={props.id}
+      class="bot-chat-menu"
       role="menu"
-      aria-label={`Options for ${bot.name}`}
-      style={{ left: placement.x, top: placement.y }}
+      aria-label={`Options for ${props.bot.name}`}
+      style={{ left: `${placement().x}px`, top: `${placement().y}px` }}
       onKeyDown={onKeyDown}
       onContextMenu={(event) => {
         event.preventDefault();
         event.stopPropagation();
       }}
     >
-      {onTogglePin ? (
-        <button type="button" role="menuitem" tabIndex={-1} onClick={() => select(onTogglePin)}>
+      <Show when={props.onTogglePin}>
+        <button
+          type="button"
+          role="menuitem"
+          tabindex={-1}
+          onClick={() => select(props.onTogglePin)}
+        >
           <MenuGlyph kind="pin" />
-          <span>{pinned ? "Unpin" : "Pin"}</span>
+          <span>{props.pinned ? "Unpin" : "Pin"}</span>
         </button>
-      ) : null}
-      {onMarkUnread ? (
-        <button type="button" role="menuitem" tabIndex={-1} onClick={() => select(onMarkUnread)}>
+      </Show>
+      <Show when={props.onMarkUnread}>
+        <button
+          type="button"
+          role="menuitem"
+          tabindex={-1}
+          onClick={() => select(props.onMarkUnread)}
+        >
           <MenuGlyph kind="unread" />
           <span>Mark as unread</span>
         </button>
-      ) : null}
-      {onOpenComputer ? (
-        <button type="button" role="menuitem" tabIndex={-1} onClick={() => select(onOpenComputer)}>
+      </Show>
+      <Show when={props.onOpenComputer}>
+        <button
+          type="button"
+          role="menuitem"
+          tabindex={-1}
+          onClick={() => select(props.onOpenComputer)}
+        >
           <MenuGlyph kind="computer" />
           <span>Open computer</span>
         </button>
-      ) : null}
-      {onTogglePin || onMarkUnread || onOpenComputer ? <hr /> : null}
-      <button type="button" role="menuitem" tabIndex={-1} onClick={() => void copyId()}>
+      </Show>
+      <Show when={props.onTogglePin || props.onMarkUnread || props.onOpenComputer}>
+        <hr />
+      </Show>
+      <button type="button" role="menuitem" tabindex={-1} onClick={() => void copyId()}>
         <MenuGlyph kind="copy" />
-        <span>{copyStatus === "copied" ? "Copied" : "Copy conversation ID"}</span>
+        <span>{copyStatus() === "copied" ? "Copied" : "Copy conversation ID"}</span>
       </button>
-      <span className="bot-chat-menu-notice" role="status">
-        {copyStatus === "copied"
+      <span class="bot-chat-menu-notice" role="status">
+        {copyStatus() === "copied"
           ? "Conversation ID copied"
-          : copyStatus === "failed"
+          : copyStatus() === "failed"
             ? "Couldn’t copy ID"
             : ""}
       </span>
@@ -416,24 +436,25 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 const RING_GAP_DEG = 14;
 
 /** One arc per story item; a single item draws the full circle. */
-function StatusRing({ story }: { story: readonly StoryItem[] }) {
-  const count = Math.max(1, story.length);
-  const gapDeg = count > 1 ? RING_GAP_DEG : 0;
-  const segment = ((360 / count - gapDeg) / 360) * RING_CIRCUMFERENCE;
-  const gap = (gapDeg / 360) * RING_CIRCUMFERENCE;
+function StatusRing(props: { story: readonly StoryItem[] }) {
+  const count = () => Math.max(1, props.story.length);
+  const gapDeg = () => (count() > 1 ? RING_GAP_DEG : 0);
+  const segment = () => ((360 / count() - gapDeg()) / 360) * RING_CIRCUMFERENCE;
+  const gap = () => (gapDeg() / 360) * RING_CIRCUMFERENCE;
   return (
-    <svg className="bot-chat-ring" viewBox="0 0 44 44" aria-hidden="true">
-      {story.map((item, index) => (
-        <circle
-          key={item.id}
-          cx="22"
-          cy="22"
-          r={RING_RADIUS}
-          strokeDasharray={`${segment} ${RING_CIRCUMFERENCE - segment}`}
-          strokeDashoffset={-(index * (segment + gap))}
-          transform="rotate(-90 22 22)"
-        />
-      ))}
+    <svg class="bot-chat-ring" viewBox="0 0 44 44" aria-hidden="true">
+      <For each={props.story}>
+        {(_item, index) => (
+          <circle
+            cx="22"
+            cy="22"
+            r={RING_RADIUS}
+            stroke-dasharray={`${segment()} ${RING_CIRCUMFERENCE - segment()}`}
+            stroke-dashoffset={-(index() * (segment() + gap()))}
+            transform="rotate(-90 22 22)"
+          />
+        )}
+      </For>
     </svg>
   );
 }
@@ -448,21 +469,23 @@ function receiptLabel(receipt: MessageReceipt) {
         : "Sent";
 }
 
-function PreviewReceipt({ receipt }: { receipt: MessageReceipt }) {
-  const failed = receipt.runStatus === "failed";
-  const label = receiptLabel(receipt);
+function PreviewReceipt(props: { receipt: MessageReceipt }) {
+  const failed = () => props.receipt.runStatus === "failed";
+  const label = () => receiptLabel(props.receipt);
   return (
     <span
-      className="bot-chat-receipt"
-      data-delivery={receipt.delivery}
-      data-failed={failed || undefined}
+      class="bot-chat-receipt"
+      data-delivery={props.receipt.delivery}
+      data-failed={failed() || undefined}
       role="img"
-      aria-label={label}
-      title={label}
+      aria-label={label()}
+      title={label()}
     >
       <svg viewBox="0 0 16 12" aria-hidden="true">
         <path d="m1 6.5 3.5 3.5L10.5 2.5" />
-        {receipt.delivery === "read" ? <path d="m6 6.5 3.5 3.5L15 2.5" /> : null}
+        <Show when={props.receipt.delivery === "read"}>
+          <path d="m6 6.5 3.5 3.5L15 2.5" />
+        </Show>
       </svg>
     </span>
   );

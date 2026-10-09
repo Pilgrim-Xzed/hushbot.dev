@@ -746,6 +746,16 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
           return message;
         });
       },
+      async update(message: Message): Promise<void> {
+        // Scoped to its bot and quiet when gone, unlike `update`, which throws.
+        await prisma.message.updateMany({
+          where: { id: message.id, botId: message.botId },
+          data: {
+            blocks: message.blocks,
+            inference: message.inference ? DB_INFERENCES[message.inference] : null,
+          },
+        });
+      },
       async findByClientNonce(botId: string, clientNonce: string): Promise<Message | null> {
         const row = await prisma.message.findUnique({
           where: { botId_clientNonce: { botId, clientNonce } },

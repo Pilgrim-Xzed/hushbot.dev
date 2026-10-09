@@ -1,12 +1,14 @@
 import type { Me } from "@hush/contracts";
 import { findPlan, PLAN_CURRENCY, TERM_DAYS, termPrice } from "@hush/contracts";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { initAccent, setAccentPreference } from "./lib/accent";
+import type { UpdateState } from "./lib/desktop";
 import { initTheme, setThemePreference } from "./lib/theme";
 import { initTypography, setTypographyPreference } from "./lib/typography";
 import { SettingsView } from "./SettingsView";
 import { ThemeToggle } from "./ThemeToggle";
+import { renderWithProps } from "./test-solid";
 
 const ME: Me = {
   userId: "test-account-id",
@@ -21,10 +23,12 @@ const ME: Me = {
   },
 };
 
-function renderSettings(me: Me = ME) {
+type SettingsProps = Parameters<typeof SettingsView>[0];
+
+function renderSettings(me: Me = ME, extra: Partial<SettingsProps> = {}) {
   const onPlans = vi.fn();
   const onSignOut = vi.fn();
-  const result = render(<SettingsView me={me} onPlans={onPlans} onSignOut={onSignOut} />);
+  const result = renderWithProps(SettingsView, { me, onPlans, onSignOut, ...extra });
   return { ...result, onPlans, onSignOut };
 }
 
@@ -39,7 +43,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
   setThemePreference("system");
   initTheme("light");
@@ -73,14 +76,12 @@ test("font choices are native radios that apply immediately without changing the
 
 test("font controls follow changes from another mounted control or window", () => {
   renderSettings();
-  act(() => setTypographyPreference("macos"));
+  setTypographyPreference("macos");
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "macOS" }).checked).toBe(true);
-  act(() => {
-    localStorage.setItem("hush-typography", "opencode");
-    window.dispatchEvent(
-      new StorageEvent("storage", { key: "hush-typography", newValue: "opencode" }),
-    );
-  });
+  localStorage.setItem("hush-typography", "opencode");
+  window.dispatchEvent(
+    new StorageEvent("storage", { key: "hush-typography", newValue: "opencode" }),
+  );
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Default" }).checked).toBe(true);
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "macOS" }).checked).toBe(false);
 });
@@ -106,12 +107,12 @@ test("a failed font save stays selected and does not lose its warning on theme c
 });
 
 test("theme choices persist immediately and keep other mounted toggles in sync", () => {
-  render(
+  render(() => (
     <>
       <SettingsView me={ME} onPlans={() => {}} onSignOut={() => {}} />
       <ThemeToggle />
-    </>,
-  );
+    </>
+  ));
   const system = screen.getByRole<HTMLInputElement>("radio", { name: "System" });
   const dark = screen.getByRole<HTMLInputElement>("radio", { name: "Dark" });
   const light = screen.getByRole<HTMLInputElement>("radio", { name: "Light" });
@@ -126,9 +127,7 @@ test("theme choices persist immediately and keep other mounted toggles in sync",
   fireEvent.click(system);
   expect(system.checked).toBe(true);
   expect(localStorage.getItem("hush-theme")).toBeNull();
-  act(() => {
-    setThemePreference("dark");
-  });
+  setThemePreference("dark");
   expect(dark.checked).toBe(true);
 });
 
@@ -172,9 +171,7 @@ test("accent choices are named native radios grouped separately from the theme",
 
 test("accent selection follows changes from another mounted control", () => {
   renderSettings();
-  act(() => {
-    setAccentPreference("rose");
-  });
+  setAccentPreference("rose");
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Rose" }).checked).toBe(true);
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Violet" }).checked).toBe(false);
 });
@@ -227,7 +224,7 @@ test("subscription details reflect the account and manage/sign-out actions use t
 
 test("expired and absent plans are accurately described without inventing access", () => {
   if (!ME.subscription) throw new Error("Fixture requires a subscription");
-  const { rerender } = renderSettings({
+  const { setProps } = renderSettings({
     ...ME,
     subscription: { ...ME.subscription, status: "expired", term: "year" },
   });
@@ -238,9 +235,7 @@ test("expired and absent plans are accurately described without inventing access
   expect(screen.getByRole("button", { name: "Renew plan" })).toBeTruthy();
   expect(screen.getByText("Included when renewed")).toBeTruthy();
   expect(screen.queryByText("Access until")).toBeNull();
-  rerender(
-    <SettingsView me={{ ...ME, subscription: null }} onPlans={() => {}} onSignOut={() => {}} />,
-  );
+  setProps({ me: { ...ME, subscription: null } });
   expect(screen.getByRole("heading", { name: "No plan yet" })).toBeTruthy();
   expect(screen.queryByText("Expired")).toBeNull();
   expect(screen.queryByText("Monthly")).toBeNull();
@@ -252,7 +247,7 @@ test("expired and absent plans are accurately described without inventing access
 test("plan pricing and allowances come from the catalog for the purchased term", () => {
   if (!ME.subscription) throw new Error("Fixture requires a subscription");
   const plan = findPlan(ME.subscription.planId);
-  const { rerender } = renderSettings();
+  const { setProps } = renderSettings();
   fireEvent.click(screen.getByRole("button", { name: "Subscription" }));
   const subscription = within(screen.getByRole("region", { name: "Subscription" }));
   const price = (value: number) =>
@@ -269,13 +264,7 @@ test("plan pricing and allowances come from the catalog for the purchased term",
   expect(subscription.getByText("Confidential")).toBeTruthy();
   expect(subscription.getByText("No automatic renewal")).toBeTruthy();
   expect(subscription.getByText("Current catalog price")).toBeTruthy();
-  rerender(
-    <SettingsView
-      me={{ ...ME, subscription: { ...ME.subscription, term: "year" } }}
-      onPlans={() => {}}
-      onSignOut={() => {}}
-    />,
-  );
+  setProps({ me: { ...ME, subscription: { ...ME.subscription, term: "year" } } });
   expect(subscription.getByText(price(termPrice(plan, "year") ?? 0))).toBeTruthy();
   expect(subscription.getByText(`/ ${TERM_DAYS.year} days`)).toBeTruthy();
   expect(subscription.queryByText(price(termPrice(plan, "month") ?? 0))).toBeNull();
@@ -309,16 +298,14 @@ test("unconfirmed backup stays factual and the current session has only a sign-o
 
 test("expired and absent plan actions open plans without modifying billing", () => {
   if (!ME.subscription) throw new Error("Fixture requires a subscription");
-  const { onPlans, onSignOut, rerender } = renderSettings({
+  const { onPlans, onSignOut, setProps } = renderSettings({
     ...ME,
     subscription: { ...ME.subscription, status: "expired" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Subscription" }));
   fireEvent.click(screen.getByRole("button", { name: "Renew plan" }));
   expect(onPlans).toHaveBeenCalledTimes(1);
-  rerender(
-    <SettingsView me={{ ...ME, subscription: null }} onPlans={onPlans} onSignOut={onSignOut} />,
-  );
+  setProps({ me: { ...ME, subscription: null } });
   fireEvent.click(screen.getByRole("button", { name: "Choose a plan" }));
   expect(onPlans).toHaveBeenCalledTimes(2);
   expect(onSignOut).not.toHaveBeenCalled();
@@ -354,4 +341,124 @@ test("settings sections expose only their controls and retain appearance choices
   fireEvent.click(navigation.getByRole("button", { name: "Appearance" }));
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Rose" }).checked).toBe(true);
   expect(localStorage.getItem("hush-accent")).toBe("rose");
+});
+
+test("the Updates tab exists only when a desktop updater reports a state", () => {
+  const { setProps } = renderSettings();
+  const navigation = within(screen.getByRole("navigation", { name: "Settings sections" }));
+  expect(navigation.queryByRole("button", { name: "Updates" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Updates" })).toBeNull();
+  setProps({ update: { status: "idle" } });
+  expect(navigation.getByRole("button", { name: "Updates" })).toBeTruthy();
+  const panel = screen
+    .getByRole("heading", { level: 2, name: "Updates", hidden: true })
+    .closest("section");
+  expect(panel?.hasAttribute("hidden")).toBe(true);
+  fireEvent.click(navigation.getByRole("button", { name: "Updates" }));
+  expect(screen.getByRole("region", { name: "Updates" }).hasAttribute("hidden")).toBe(false);
+  expect(screen.queryByRole("radio")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+  setProps({ update: null });
+  expect(navigation.queryByRole("button", { name: "Updates" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Updates" })).toBeNull();
+});
+
+test("the update button follows the updater state and drives check and install", () => {
+  const onCheckForUpdates = vi.fn();
+  const onInstallUpdate = vi.fn();
+  const { setProps } = renderSettings(ME, {
+    update: { status: "idle" },
+    onCheckForUpdates,
+    onInstallUpdate,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Updates" }));
+  const updates = within(screen.getByRole("region", { name: "Updates" }));
+  // The switch is a checkbox, so the one button in the region is the updater's.
+  const button = () => updates.getByRole<HTMLButtonElement>("button");
+  expect(button().textContent).toBe("Check for updates");
+  expect(button().disabled).toBe(false);
+  fireEvent.click(button());
+  expect(onCheckForUpdates).toHaveBeenCalledOnce();
+  expect(onInstallUpdate).not.toHaveBeenCalled();
+  expect(updates.queryByText(/^Version /)).toBeNull();
+
+  const disabledStates: [UpdateState, string][] = [
+    [{ status: "checking" }, "Checking…"],
+    [{ status: "downloading", percent: 40 }, "Downloading…"],
+    [{ status: "up-to-date" }, "Up to date"],
+    [{ status: "installing" }, "Restarting…"],
+    [{ status: "disabled" }, "Check for updates"],
+  ];
+  for (const [update, label] of disabledStates) {
+    setProps({ update });
+    expect(button().textContent).toBe(label);
+    expect(button().disabled).toBe(true);
+    expect(updates.queryByRole("alert")).toBeNull();
+  }
+
+  setProps({ update: { status: "ready", version: "1.4.0" } });
+  expect(button().textContent).toBe("Restart to update");
+  expect(button().disabled).toBe(false);
+  expect(updates.getByText("Version 1.4.0")).toBeTruthy();
+  fireEvent.click(button());
+  expect(onInstallUpdate).toHaveBeenCalledOnce();
+  expect(onCheckForUpdates).toHaveBeenCalledOnce();
+
+  setProps({ update: { status: "error", code: "offline" } });
+  expect(updates.getByRole("alert").textContent).toBe("Couldn’t check for updates.");
+  expect(updates.queryByText(/^Version /)).toBeNull();
+  fireEvent.click(updates.getByRole("button", { name: "Try again" }));
+  expect(onCheckForUpdates).toHaveBeenCalledTimes(2);
+  setProps({ update: { status: "error", code: "download" } });
+  expect(updates.getByRole("alert").textContent).toBe("Couldn’t download the update.");
+  setProps({ update: { status: "idle" } });
+  expect(updates.queryByRole("alert")).toBeNull();
+});
+
+test("the what's new switch reports the opposite of its current setting", () => {
+  const onToggleReleaseNotes = vi.fn();
+  const { setProps } = renderSettings(ME, {
+    update: { status: "up-to-date" },
+    releaseNotesEnabled: true,
+    onToggleReleaseNotes,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Updates" }));
+  const toggle = screen.getByRole<HTMLInputElement>("switch", {
+    name: "Show what’s new after updates",
+  });
+  expect(toggle.checked).toBe(true);
+  expect(toggle.disabled).toBe(false);
+  fireEvent.click(toggle);
+  expect(onToggleReleaseNotes).toHaveBeenCalledExactlyOnceWith(false);
+  // Controlled: the box follows the setting, not the click.
+  expect(toggle.checked).toBe(true);
+  setProps({ releaseNotesEnabled: false });
+  expect(toggle.checked).toBe(false);
+  fireEvent.click(toggle);
+  expect(onToggleReleaseNotes).toHaveBeenLastCalledWith(true);
+  setProps({ onToggleReleaseNotes: undefined });
+  expect(toggle.disabled).toBe(true);
+});
+
+test("what's new lists at most five plain-text lines for the installed version", () => {
+  const { setProps } = renderSettings(ME, { update: { status: "up-to-date" } });
+  fireEvent.click(screen.getByRole("button", { name: "Updates" }));
+  expect(screen.queryByRole("region", { name: /What’s new in/ })).toBeNull();
+  setProps({
+    whatsNew: {
+      version: "1.4.0",
+      items: ["One", "Two", "<b>Three</b>", "Four", "Five", "Six"],
+    },
+  });
+  const notes = within(screen.getByRole("region", { name: "What’s new in 1.4.0" }));
+  expect(notes.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    "One",
+    "Two",
+    "<b>Three</b>",
+    "Four",
+    "Five",
+  ]);
+  expect(notes.getByText("<b>Three</b>").querySelector("b")).toBeNull();
+  setProps({ whatsNew: null });
+  expect(screen.queryByRole("region", { name: /What’s new in/ })).toBeNull();
 });

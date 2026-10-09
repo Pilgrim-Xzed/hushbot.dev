@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { createUniqueId, For } from "solid-js";
 
 const doodles = [
   ["hush", "translate(13 15) rotate(-12 19 18)"],
@@ -44,17 +44,18 @@ const doodles = [
 
 /** A hand-drawn tile, rendered locally with no image request or animation. */
 export function ChatWallpaper() {
-  const id = useId();
+  const id = createUniqueId();
   const patternId = `${id}-wallpaper`;
 
   return (
     <svg
-      className="chat-wallpaper"
+      class="chat-wallpaper"
       width="100%"
       height="100%"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
-      focusable="false"
+      // Solid's SVG typings omit `focusable`; the spread still sets the attribute as before.
+      {...{ focusable: "false" }}
     >
       <defs>
         <g id={`${id}-hush`}>
@@ -117,13 +118,13 @@ export function ChatWallpaper() {
           <g
             fill="none"
             stroke="currentColor"
-            strokeWidth="1.35"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            stroke-width="1.35"
+            stroke-linecap="round"
+            stroke-linejoin="round"
           >
-            {doodles.map(([name, transform]) => (
-              <use key={transform} href={`#${id}-${name}`} transform={transform} />
-            ))}
+            <For each={doodles}>
+              {([name, transform]) => <use href={`#${id}-${name}`} transform={transform} />}
+            </For>
             {/* Wandering pen marks give the spaces between doodles a little life. */}
             <path d="m58 38 2 7 7 1-7 2-2 7-2-7-6-1 6-2Zm65 15 1 3m-2 8 1 3M179 49l5-5m-4 0 4 4M243 9l3-3m0 7 4 1M304 7l1 4m-2 42 5 2m31 10 2 6 6 2-6 1-2 6-1-6-6-1 6-2Z" />
             <path d="M41 97c3-5 7-4 9-1s6 3 8-2M95 104l-2 3m7 0-2 3M169 108l6 2m-6 3 4 2M218 107c2-5 6-5 8-1s5 5 7 1M269 111l3-4m-1 10 4-2M343 103l4-3m-1-7 4 1" />

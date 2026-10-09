@@ -65,5 +65,12 @@ export type AgentRuntimeEvent =
       outcome: "ok" | "error";
       durationMs: number;
     }
+  /** The model finished a step: its prose so far is complete, tools follow or it is done. */
+  | { type: "step.finished" }
+  /** `text` is the whole reply, used only by runtimes that stream no deltas. */
   | { type: "done"; text: string }
-  | { type: "error"; message: string };
+  /**
+   * `retryable` marks a transient provider failure (rate limit, outage,
+   * network) that produced no output; the executor may run again.
+   */
+  | { type: "error"; message: string; retryable?: boolean };

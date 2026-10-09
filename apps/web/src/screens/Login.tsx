@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { createSignal, mergeProps, onMount, Show } from "solid-js";
 import { EntranceArrow } from "../AuthEntrance";
 import { formatAccountInput, isCompleteAccountNumber } from "../lib/account-format";
 
@@ -17,27 +17,28 @@ type LoginProps = {
   resuming?: boolean;
 };
 
-export function Login({ onUnlock, onBack, resuming = false }: LoginProps) {
-  const [value, setValue] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<Exclude<UnlockOutcome, "unlocked"> | null>(null);
-  const [visible, setVisible] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
+export function Login(rawProps: LoginProps) {
+  const props = mergeProps({ resuming: false }, rawProps);
+  const [value, setValue] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal<Exclude<UnlockOutcome, "unlocked"> | null>(null);
+  const [visible, setVisible] = createSignal(false);
+  let input!: HTMLInputElement;
 
-  useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+  onMount(() => {
+    input.focus();
+  });
 
   return (
     <form
-      className="entrance-login"
-      aria-busy={busy}
+      class="entrance-login"
+      aria-busy={busy()}
       onSubmit={async (event) => {
         event.preventDefault();
-        if (busy || !isCompleteAccountNumber(value)) return;
+        if (busy() || !isCompleteAccountNumber(value())) return;
         setBusy(true);
         try {
-          const outcome = await onUnlock(value);
+          const outcome = await props.onUnlock(value());
           if (outcome !== "unlocked") setFailed(outcome);
         } catch {
           setFailed("unrecognized");
@@ -46,76 +47,84 @@ export function Login({ onUnlock, onBack, resuming = false }: LoginProps) {
         }
       }}
     >
-      {onBack ? (
+      <Show when={props.onBack}>
         <button
           type="button"
-          className="text-btn entrance-back"
+          class="text-btn entrance-back"
           aria-label="Back"
-          disabled={busy}
-          onClick={onBack}
+          disabled={busy()}
+          onClick={() => props.onBack?.()}
         >
           <EntranceArrow />
           Back
         </button>
-      ) : null}
-      <div className="entrance-heading">
-        <h1>{resuming ? "Finish your setup." : "Welcome back."}</h1>
+      </Show>
+      <div class="entrance-heading">
+        <h1>{props.resuming ? "Finish your setup." : "Welcome back."}</h1>
         <p>
-          {resuming
+          {props.resuming
             ? "Enter your saved account number to finish setup."
             : "Enter your account number to unlock Hush."}
         </p>
       </div>
-      <div className="entrance-input-label">
-        <label htmlFor="account-number">Account number</label>
+      <div class="entrance-input-label">
+        <label for="account-number">Account number</label>
       </div>
-      <div className="entrance-input-wrap">
+      <div class="entrance-input-wrap">
         <input
-          ref={inputRef}
-          type={visible ? "text" : "password"}
+          ref={input}
+          type={visible() ? "text" : "password"}
           id="account-number"
-          autoComplete="off"
-          autoCapitalize="characters"
-          spellCheck={false}
+          autocomplete="off"
+          autocapitalize="characters"
+          spellcheck={false}
           placeholder="••••-••••-••••-••••-••••-••••"
-          aria-invalid={failed === "unrecognized"}
-          aria-describedby={failed ? "login-error" : undefined}
-          readOnly={busy}
-          value={value}
-          onChange={(event) => {
+          aria-invalid={failed() === "unrecognized"}
+          aria-describedby={failed() ? "login-error" : undefined}
+          readonly={busy()}
+          value={value()}
+          onInput={(event) => {
             setFailed(null);
-            setValue(formatAccountInput(event.target.value));
+            const next = formatAccountInput(event.currentTarget.value);
+            // The formatted text can equal the previous value (a stripped character), in
+            // which case the signal does not touch the DOM: write the field back explicitly.
+            event.currentTarget.value = next;
+            setValue(next);
           }}
-          className="input entrance-input"
+          class="input entrance-input"
         />
         <button
           type="button"
-          className="icon-btn entrance-visibility"
-          aria-label={visible ? "Hide account number" : "Show account number"}
-          aria-pressed={visible}
-          onClick={() => setVisible(!visible)}
+          class="icon-btn entrance-visibility"
+          aria-label={visible() ? "Hide account number" : "Show account number"}
+          aria-pressed={visible()}
+          onClick={() => setVisible(!visible())}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
             <circle cx="12" cy="12" r="2.5" />
-            {!visible ? <path d="m4 3 16 18" /> : null}
+            <Show when={!visible()}>
+              <path d="m4 3 16 18" />
+            </Show>
           </svg>
         </button>
       </div>
-      {failed ? (
-        <p id="login-error" className="entrance-error" role="alert">
-          {FAILURE_LINES[failed]}
-        </p>
-      ) : null}
+      <Show when={failed()}>
+        {(reason) => (
+          <p id="login-error" class="entrance-error" role="alert">
+            {FAILURE_LINES[reason()]}
+          </p>
+        )}
+      </Show>
       <button
         type="submit"
-        className="btn entrance-button"
-        disabled={busy || !isCompleteAccountNumber(value)}
+        class="btn entrance-button"
+        disabled={busy() || !isCompleteAccountNumber(value())}
       >
         <span>Unlock</span>
-        <EntranceArrow busy={busy} />
+        <EntranceArrow busy={busy()} />
       </button>
-      <p className="entrance-help">No password to reset. Your number is your only sign-in.</p>
+      <p class="entrance-help">No password to reset. Your number is your only sign-in.</p>
     </form>
   );
 }

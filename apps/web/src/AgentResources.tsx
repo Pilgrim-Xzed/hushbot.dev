@@ -1,53 +1,41 @@
 import type { Bot } from "@hush/contracts";
-import { useEffect, useId, useRef, useState } from "react";
+import { createMemo, createSignal, createUniqueId } from "solid-js";
 import { AgentCardsPanel } from "./AgentCardsPanel";
+import { createModalDialog, Keyed } from "./lib/solid";
 import type { WorkspaceCards } from "./lib/workspace-cards";
 import { ResourceIcon } from "./resource-ui";
 
-export function AgentResources({
-  bots,
-  cards,
-  onClose,
-}: {
+export function AgentResources(props: {
   bots: readonly Bot[];
   cards: WorkspaceCards;
   onClose: () => void;
 }) {
-  const id = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const close = useRef<HTMLButtonElement>(null);
-  const roots = bots.filter((bot) => !bot.parentBotId);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    const node = dialog.current;
-    if (!node) return;
-    const previous = document.activeElement;
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-    close.current?.focus();
-    return () => {
-      if (typeof node.close === "function") node.close();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
-  }, []);
+  const id = createUniqueId();
+  let dialog: HTMLDialogElement | undefined;
+  let close: HTMLButtonElement | undefined;
+  const roots = createMemo(() => props.bots.filter((bot) => !bot.parentBotId));
+  const [busy, setBusy] = createSignal(false);
+  createModalDialog(() => dialog, {
+    open: () => true,
+    onRequestClose: () => {
+      if (!busy()) props.onClose();
+    },
+    initialFocus: () => close,
+  });
   return (
     <dialog
       ref={dialog}
-      className="agent-resources-dialog"
+      class="agent-resources-dialog"
       aria-labelledby={`${id}-title`}
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onClose();
-      }}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          if (!busy) onClose();
+          if (!busy()) props.onClose();
         }
         if (event.key !== "Tab") return;
         const controls = [
-          ...(dialog.current?.querySelectorAll<HTMLElement>(
+          ...(dialog?.querySelectorAll<HTMLElement>(
             "button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href], summary",
           ) ?? []),
         ];
@@ -64,26 +52,28 @@ export function AgentResources({
         }
       }}
     >
-      <header className="agent-resources-heading">
+      <header class="agent-resources-heading">
         <div>
-          <span className="resource-eyebrow">Your workspace</span>
+          <span class="resource-eyebrow">Your workspace</span>
           <h2 id={`${id}-title`}>Cards</h2>
         </div>
         <button
           ref={close}
           type="button"
-          className="icon-btn"
+          class="icon-btn"
           aria-label="Close agent resources"
-          onClick={onClose}
-          disabled={busy}
+          onClick={() => props.onClose()}
+          disabled={busy()}
         >
           <ResourceIcon kind="close" />
         </button>
       </header>
-      <div className="agent-resources-content">
-        <AgentCardsPanel key={cards.ownerId} bots={roots} model={cards} onBusyChange={setBusy} />
+      <div class="agent-resources-content">
+        <Keyed by={() => props.cards.ownerId}>
+          {() => <AgentCardsPanel bots={roots()} model={props.cards} onBusyChange={setBusy} />}
+        </Keyed>
       </div>
-      <footer className="agent-resources-footnote">
+      <footer class="agent-resources-footnote">
         Workspace cards. Assign each one to the bots you choose.
       </footer>
     </dialog>

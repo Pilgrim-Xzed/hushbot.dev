@@ -6,6 +6,7 @@ import { createComputerBoots } from "./computer-boot.js";
 import { createComputerControl } from "./computer-control.js";
 import { createBotEvents } from "./events.js";
 import { createRunExecutor } from "./executor.js";
+import { createLiveRuns } from "./live-runs.js";
 import { createBotLocks } from "./locks.js";
 import { createMemoryRepos } from "./memory.js";
 import { createBot, createBotSession } from "./services.js";
@@ -200,9 +201,11 @@ describe("bot task sessions", () => {
         yield { type: "done", text: `${request.prompt} complete.` };
       },
     };
+    const liveRuns = createLiveRuns();
     const executor = createRunExecutor({
       ...deps,
       events,
+      liveRuns,
       control,
       boots,
       runtime,
@@ -210,7 +213,7 @@ describe("bot task sessions", () => {
       computers: null,
       localComputers: null,
     });
-    const chatDeps = { ...deps, events };
+    const chatDeps = { ...deps, events, liveRuns };
     const [runA, runB] = await Promise.all(
       [first, second].map((session) =>
         sendMessage(chatDeps, {
@@ -240,7 +243,7 @@ describe("bot task sessions", () => {
     const chat = await getChat(chatDeps, { userId: "owner", botId: second.id });
     expect(chat.messages.map((message) => message.blocks)).toEqual([
       [{ kind: "text", text: "Facebook" }],
-      [{ kind: "text", text: "Facebook complete." }],
+      [{ kind: "text", id: expect.any(String), text: "Facebook complete.", status: "done" }],
     ]);
     expect(await repos.messages.listByBot(parent.id)).toHaveLength(1);
     for (const [session, expected] of [

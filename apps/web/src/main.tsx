@@ -1,11 +1,17 @@
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
+import { render } from "solid-js/web";
 import { App } from "./App";
 import { initAccent } from "./lib/accent";
 import { initTheme } from "./lib/theme";
 import { initTypography } from "./lib/typography";
 import { Pet } from "./Pet";
 import "./styles.css";
+
+declare global {
+  interface Window {
+    /** Set by the desktop shell's preload; its presence alone marks the desktop. */
+    hushDesktop?: unknown;
+  }
+}
 
 // The desktop pet loads this same page as its own transparent surface.
 const pet = new URLSearchParams(window.location.search).get("view") === "pet";
@@ -14,11 +20,11 @@ if (pet) document.documentElement.dataset.view = "pet";
 initTheme(pet ? "dark" : undefined);
 initAccent();
 initTypography();
-if (navigator.userAgent.includes("Electron")) {
+if (navigator.userAgent.includes("Electron") || window.hushDesktop !== undefined) {
   document.documentElement.classList.add("is-desktop");
 }
 
 const root = document.getElementById("root");
 if (root) {
-  createRoot(root).render(<StrictMode>{pet ? <Pet /> : <App />}</StrictMode>);
+  render(() => (pet ? <Pet /> : <App />), root);
 }

@@ -6,7 +6,7 @@ import type {
   AgentToolResultPart,
 } from "@hush/core";
 import type { LanguageModel, ModelMessage, Tool, ToolSet } from "ai";
-import { stepCountIs, streamText, tool } from "ai";
+import { APICallError, stepCountIs, streamText, tool } from "ai";
 
 const DEFAULT_MAX_STEPS = 40;
 
@@ -27,7 +27,9 @@ type ModelToolOutput = Awaited<ReturnType<NonNullable<Tool["toModelOutput"]>>>;
  * Model runtime over any AI SDK language model. The SDK owns the multi-step
  * tool loop; every tool call is delegated back through `request.executeTool`,
  * so this adapter never touches computers or repositories. Provider factories
- * (gateway, NEAR AI) only construct the model.
+ * (gateway, NEAR AI) only construct the model. Retries are the executor's:
+ * the SDK's own are off, and a transient provider failure is reported as a
+ * retryable error rather than thrown.
  */
 export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
   // The SDK exposes only a process-wide warning logger. Provider warning
@@ -47,6 +49,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
         tools: buildTools(request, durations),
         stopWhen: stepCountIs(request.maxSteps ?? maxSteps),
         abortSignal: request.signal,
+        maxRetries: 0,
         // The SDK otherwise logs provider errors, which can carry prompts,
         // tool results and screenshot bytes. The stream below owns errors.
         onError: () => {},
@@ -54,27 +57,19 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
 
       const stepTexts: string[] = [];
       let text = "";
-      let separateNextText = false;
       try {
         for await (const part of result.fullStream) {
           switch (part.type) {
             case "text-delta":
               if (part.text.length === 0) break;
-              if (separateNextText) {
-                yield { type: "text" as const, delta: "\n\n" };
-                separateNextText = false;
-              }
               text += part.text;
               yield { type: "text" as const, delta: part.text };
               break;
             case "finish-step":
-              // Keep step texts separated so the persisted message does not
-              // run the narration of consecutive tool steps together.
-              if (text.trim().length > 0) {
-                stepTexts.push(text.trim());
-                separateNextText = true;
-              }
+              // Each step's narration is its own block; the executor closes it here.
+              if (text.trim().length > 0) stepTexts.push(text.trim());
               text = "";
+              yield { type: "step.finished" as const };
               break;
             case "tool-call":
               yield { type: "tool.called" as const, name: part.toolName, callId: part.toolCallId };
@@ -101,8 +96,14 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
               break;
             case "abort":
               return;
-            case "error":
-              throw part.error instanceof Error ? part.error : new Error(String(part.error));
+            case "error": {
+              const error = part.error;
+              if (isRetryable(error)) {
+                yield { type: "error" as const, message: error.message, retryable: true };
+                return;
+              }
+              throw error instanceof Error ? error : new Error(String(error));
+            }
             case "finish": {
               const remainder = text.trim();
               yield {
@@ -190,4 +191,14 @@ function takeDuration(durations: Map<string, number>, toolCallId: string): numbe
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
+}
+
+/**
+ * A provider failure worth another call: what the SDK marks retryable
+ * (network failures included), a rate limit, or a server-side error.
+ */
+function isRetryable(error: unknown): error is APICallError {
+  if (!APICallError.isInstance(error)) return false;
+  const status = error.statusCode;
+  return error.isRetryable || status === 429 || (status !== undefined && status >= 500);
 }

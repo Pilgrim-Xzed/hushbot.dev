@@ -7,7 +7,7 @@ import type {
 } from "@hush/contracts";
 import { findPlan, PLANS, SUBSCRIPTION_REQUIRED_REASONS } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import type { ChoiceBriefContent, ChoiceTrait } from "../Choice";
+import type { ChoiceBriefContent, ChoiceTrait } from "./types";
 
 /** The plan the team holds right now; null without one or once it expired. */
 export function activePlan(me: Pick<Me, "subscription">): Plan | null {

@@ -1,5 +1,6 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createEffect, createSignal, createUniqueId, on, onCleanup, Show } from "solid-js";
 import { ComposerTextFileError, readComposerTextFile } from "./lib/composer-text-file";
+import { createEventListener, createOutsidePointer } from "./lib/solid";
 
 type ComposerAddMenuProps = {
   disabled?: boolean;
@@ -9,64 +10,55 @@ type ComposerAddMenuProps = {
   onError: (message: string) => void;
 };
 
-export function ComposerAddMenu({
-  disabled = false,
-  onText,
-  onSkills,
-  onConnectApps,
-  onError,
-}: ComposerAddMenuProps) {
-  const [open, setOpen] = useState(false);
-  const menuId = useId();
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const firstFocus = useRef<"first" | "last">("first");
-  const importRef = useRef<AbortController | null>(null);
+export function ComposerAddMenu(props: ComposerAddMenuProps) {
+  const [open, setOpen] = createSignal(false);
+  const menuId = createUniqueId();
+  let root!: HTMLDivElement;
+  let trigger!: HTMLButtonElement;
+  let menu: HTMLDivElement | undefined;
+  let file!: HTMLInputElement;
+  let firstFocus: "first" | "last" = "first";
+  let importController: AbortController | null = null;
 
-  useEffect(() => () => importRef.current?.abort(), []);
+  onCleanup(() => importController?.abort());
 
-  useEffect(() => {
-    if (!disabled) return;
+  createEffect(() => {
+    if (!props.disabled) return;
     setOpen(false);
-    importRef.current?.abort();
-  }, [disabled]);
+    importController?.abort();
+  });
 
-  useLayoutEffect(() => {
-    if (!open) return;
-    const items = menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]");
-    items?.[firstFocus.current === "last" ? items.length - 1 : 0]?.focus();
-  }, [open]);
+  createEffect(
+    on(open, (isOpen) => {
+      if (!isOpen) return;
+      const items = menu?.querySelectorAll<HTMLButtonElement>("[role=menuitem]");
+      items?.[firstFocus === "last" ? items.length - 1 : 0]?.focus();
+    }),
+  );
 
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: Event) => {
-      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
-    };
-  }, [open]);
+  const outside = (event: Event) => {
+    if (event.target instanceof Node && !root.contains(event.target)) setOpen(false);
+  };
+  createOutsidePointer(() => root, outside, open);
+  createEventListener(document, "focusin", (event) => {
+    if (open()) outside(event);
+  });
 
   const close = (restoreFocus = false) => {
     setOpen(false);
-    if (restoreFocus) triggerRef.current?.focus();
+    if (restoreFocus) trigger.focus();
   };
 
   const importFile = async (file: File) => {
-    importRef.current?.abort();
+    importController?.abort();
     const controller = new AbortController();
-    importRef.current = controller;
+    importController = controller;
     try {
       const text = await readComposerTextFile(file, controller.signal);
-      if (!controller.signal.aborted && importRef.current === controller) onText(text);
+      if (!controller.signal.aborted && importController === controller) props.onText(text);
     } catch (error) {
-      if (!controller.signal.aborted && importRef.current === controller) {
-        onError(
+      if (!controller.signal.aborted && importController === controller) {
+        props.onError(
           error instanceof ComposerTextFileError
             ? error.message
             : "Couldn’t read that file. Try again.",
@@ -76,24 +68,24 @@ export function ComposerAddMenu({
   };
 
   return (
-    <div className="composer-actions" ref={rootRef}>
+    <div class="composer-actions" ref={root}>
       <button
-        ref={triggerRef}
+        ref={trigger}
         type="button"
-        className="composer-tool composer-add"
+        class="composer-tool composer-add"
         aria-label="Composer actions"
         aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        disabled={disabled}
+        aria-expanded={open()}
+        aria-controls={open() ? menuId : undefined}
+        disabled={props.disabled}
         onClick={() => {
-          firstFocus.current = "first";
+          firstFocus = "first";
           setOpen((value) => !value);
         }}
         onKeyDown={(event) => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
           event.preventDefault();
-          firstFocus.current = event.key === "ArrowUp" ? "last" : "first";
+          firstFocus = event.key === "ArrowUp" ? "last" : "first";
           setOpen(true);
         }}
       >
@@ -102,25 +94,25 @@ export function ComposerAddMenu({
         </svg>
       </button>
       <input
-        ref={fileRef}
+        ref={file}
         type="file"
         accept=".txt,.md,.csv,.json,text/plain,text/markdown,text/csv,application/json"
         hidden
         aria-label="Attach text file"
-        disabled={disabled}
+        disabled={props.disabled}
         onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          if (file && !disabled) void importFile(file);
+          const selected = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (selected && !props.disabled) void importFile(selected);
         }}
       />
-      {open ? (
+      <Show when={open()}>
         <div
           id={menuId}
-          ref={menuRef}
+          ref={menu}
           role="menu"
           aria-label="Composer actions"
-          className="composer-add-menu"
+          class="composer-add-menu"
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.preventDefault();
@@ -150,11 +142,11 @@ export function ComposerAddMenu({
           <button
             type="button"
             role="menuitem"
-            tabIndex={-1}
-            className="composer-menu-item"
+            tabindex={-1}
+            class="composer-menu-item"
             onClick={() => {
               close(true);
-              fileRef.current?.click();
+              file.click();
             }}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -162,15 +154,15 @@ export function ComposerAddMenu({
             </svg>
             Attach text file
           </button>
-          {onSkills ? (
+          <Show when={props.onSkills}>
             <button
               type="button"
               role="menuitem"
-              tabIndex={-1}
-              className="composer-menu-item"
+              tabindex={-1}
+              class="composer-menu-item"
               onClick={() => {
                 close();
-                onSkills();
+                props.onSkills?.();
               }}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -178,16 +170,16 @@ export function ComposerAddMenu({
               </svg>
               Use a skill
             </button>
-          ) : null}
-          {onConnectApps ? (
+          </Show>
+          <Show when={props.onConnectApps}>
             <button
               type="button"
               role="menuitem"
-              tabIndex={-1}
-              className="composer-menu-item"
+              tabindex={-1}
+              class="composer-menu-item"
               onClick={() => {
                 close();
-                onConnectApps();
+                props.onConnectApps?.();
               }}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -195,9 +187,9 @@ export function ComposerAddMenu({
               </svg>
               Connect apps
             </button>
-          ) : null}
+          </Show>
         </div>
-      ) : null}
+      </Show>
     </div>
   );
 }

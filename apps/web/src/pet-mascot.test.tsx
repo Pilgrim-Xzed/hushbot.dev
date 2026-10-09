@@ -1,10 +1,10 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Expression } from "./lib/pet-expression";
 import { DRAG_THRESHOLD_PX, EXPRESSIONS } from "./lib/pet-expression";
 import { PetMascot } from "./PetMascot";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { renderWithProps } from "./test-solid";
 
 function makeBridge() {
   return {
@@ -24,7 +24,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
   delete window.hushPet;
   vi.useRealTimers();
 });
@@ -46,9 +45,12 @@ function mount(
   overrides: Partial<Parameters<typeof PetMascot>[0]> = {},
   handlers = { onDragChange: vi.fn(), onBoop: vi.fn() },
 ) {
-  const view = render(
-    <PetMascot expression="idle" reducedMotion={false} {...handlers} {...overrides} />,
-  );
+  const view = renderWithProps(PetMascot, {
+    expression: "idle",
+    reducedMotion: false,
+    ...handlers,
+    ...overrides,
+  });
   const stage = screen.getByRole("img", { name: "Hush" });
   stage.setPointerCapture = vi.fn();
   return { ...view, stage, ...handlers };
@@ -66,9 +68,7 @@ const at = (x: number, y: number, extra: Record<string, number> = {}) => ({
 });
 
 async function frame() {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(16);
-  });
+  await vi.advanceTimersByTimeAsync(16);
 }
 
 test("each expression draws its own overlay, decorative only, and the gif only while working", () => {
@@ -103,28 +103,47 @@ test("under reduced motion nothing animates, yet every overlay still shows", () 
 });
 
 test("a new cue replays the motion", () => {
-  const { stage, rerender, onBoop, onDragChange } = mount({ expression: "happy", cue: "1" });
+  const { stage, setProps } = mount({ expression: "happy", cue: "1" });
   const before = figure(stage);
-  rerender(
-    <PetMascot
-      expression="happy"
-      reducedMotion={false}
-      cue="1"
-      onBoop={onBoop}
-      onDragChange={onDragChange}
-    />,
-  );
+  const overlay = stage.querySelector(".pet-overlay");
+  expect(before).not.toBeNull();
+  expect(overlay).not.toBeNull();
+  setProps({ cue: "1" });
   expect(figure(stage)).toBe(before);
-  rerender(
+  expect(stage.querySelector(".pet-overlay")).toBe(overlay);
+  setProps({ cue: "2" });
+  // Remounted: the finished hop and twinkle start over.
+  const after = figure(stage);
+  expect(after).not.toBe(before);
+  expect(stage.querySelector(".pet-overlay")).not.toBe(overlay);
+  expect(stage.querySelectorAll(".pet-spark")).toHaveLength(3);
+  // A cue with nothing drawn over the mascot remounts the figure alone.
+  setProps({ expression: "idle", cue: "3" });
+  expect(stage.querySelector(".pet-overlay")).toBeNull();
+  expect(figure(stage)).not.toBe(after);
+});
+
+test("a cue rebuilt from changing state remounts only when its value changes", () => {
+  // Pet derives the cue from its moments object, which changes on every touch.
+  const [moments, setMoments] = createSignal({ cheeredAt: 1 as number | undefined });
+  render(() => (
     <PetMascot
       expression="happy"
       reducedMotion={false}
-      cue="2"
-      onBoop={onBoop}
-      onDragChange={onDragChange}
-    />,
-  );
+      cue={`${moments().cheeredAt ?? 0}`}
+      onDragChange={vi.fn()}
+      onBoop={vi.fn()}
+    />
+  ));
+  const stage = screen.getByRole("img", { name: "Hush" });
+  const before = figure(stage);
+  const overlay = stage.querySelector(".pet-overlay");
+  setMoments({ cheeredAt: 1 });
+  expect(figure(stage)).toBe(before);
+  expect(stage.querySelector(".pet-overlay")).toBe(overlay);
+  setMoments({ cheeredAt: 2 });
   expect(figure(stage)).not.toBe(before);
+  expect(stage.querySelector(".pet-overlay")).not.toBe(overlay);
 });
 
 test("a drag starts past the threshold and moves the window once per frame by the pointer's travel", async () => {
@@ -180,9 +199,7 @@ test("the swing eases back once the pointer rests, and stays put under reduced m
   fireEvent.pointerMove(first.stage, at(140, 100));
   await frame();
   expect(figure(first.stage)?.style.getPropertyValue("--pet-swing")).not.toBe("0deg");
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(200);
-  });
+  await vi.advanceTimersByTimeAsync(200);
   expect(figure(first.stage)?.style.getPropertyValue("--pet-swing")).toBe("0deg");
   fireEvent.pointerUp(first.stage, at(140, 100));
   first.unmount();
@@ -251,9 +268,7 @@ test("a drag and a quick click are no double-click home", async () => {
   fireEvent.pointerUp(stage, at(30, 0));
   fireEvent.doubleClick(stage);
   expect(bridge.resetPosition).not.toHaveBeenCalled();
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(600);
-  });
+  await vi.advanceTimersByTimeAsync(600);
   fireEvent.doubleClick(stage);
   expect(bridge.resetPosition).toHaveBeenCalledOnce();
 });

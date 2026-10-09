@@ -1,10 +1,9 @@
 import type { AgentCard, Bot } from "@hush/contracts";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { expect, test, vi } from "vitest";
 import { ComputerAccount } from "./ComputerAccount";
 import type { WorkspaceCards } from "./lib/workspace-cards";
 
-afterEach(cleanup);
 const BOT: Bot = {
   id: "account-parent",
   name: "Scout",
@@ -50,7 +49,7 @@ const model = (cards: AgentCard[]): WorkspaceCards => ({
 test("Card balance sums only this parent's assigned open cards, never workspace cash or other bot cards", () => {
   const onCards = vi.fn();
   const onMailbox = vi.fn();
-  render(
+  render(() => (
     <ComputerAccount
       bot={BOT}
       bots={[BOT]}
@@ -63,8 +62,8 @@ test("Card balance sums only this parent's assigned open cards, never workspace 
       ])}
       onCards={onCards}
       onMailbox={onMailbox}
-    />,
-  );
+    />
+  ));
   const account = within(screen.getByRole("region", { name: "Scout account" }));
   expect(account.getByText("Card balance")).toBeTruthy();
   expect(account.getByText("$44.50")).toBeTruthy();
@@ -78,15 +77,15 @@ test("Card balance sums only this parent's assigned open cards, never workspace 
 });
 
 test("an unassigned workspace card is discoverable without pretending the selected bot owns its balance", () => {
-  render(
+  render(() => (
     <ComputerAccount
       bot={BOT}
       bots={[BOT]}
       model={model([card("4242", 10000, [])])}
       onCards={vi.fn()}
       onMailbox={vi.fn()}
-    />,
-  );
+    />
+  ));
   expect(screen.getByText("No cards assigned yet")).toBeTruthy();
   expect(screen.queryByText("$100.00")).toBeNull();
   expect(screen.getByText("1 workspace card available")).toBeTruthy();

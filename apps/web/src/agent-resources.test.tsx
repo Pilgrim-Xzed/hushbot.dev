@@ -1,11 +1,11 @@
 import type { AgentCard, Bot, CreateAgentCardResult } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { beforeEach, expect, test, vi } from "vitest";
 import { AgentResources } from "./AgentResources";
 import { ComputerAccount } from "./ComputerAccount";
 import { ConnectApps } from "./ConnectApps";
-import { useWorkspaceCards } from "./lib/workspace-cards";
+import { createWorkspaceCards } from "./lib/workspace-cards";
 
 const rpc = vi.hoisted(() => ({
   agentMail: {
@@ -65,8 +65,8 @@ const CARD: AgentCard = {
 const EMPTY_RESULT = { card: null, gate: null, actionUrl: null, retryAfterSeconds: null };
 const bots = [CHILD, ROOT, OTHER];
 const OWNER = "resource-test-account";
-function ResourceHarness({ onClose = vi.fn() }: { onClose?: () => void }) {
-  const cards = useWorkspaceCards(OWNER);
+function ResourceHarness(props: { onClose?: () => void }) {
+  const cards = createWorkspaceCards(() => OWNER);
   return (
     <>
       <ComputerAccount
@@ -76,11 +76,11 @@ function ResourceHarness({ onClose = vi.fn() }: { onClose?: () => void }) {
         onCards={() => {}}
         onMailbox={() => {}}
       />
-      <AgentResources bots={bots} cards={cards} onClose={onClose} />
+      <AgentResources bots={bots} cards={cards} onClose={() => props.onClose?.()} />
     </>
   );
 }
-const renderResources = () => render(<ResourceHarness />);
+const renderResources = () => render(() => <ResourceHarness />);
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -99,12 +99,11 @@ beforeEach(() => {
   rpc.agentCards.create.mockResolvedValue({ ...EMPTY_RESULT, card: CARD });
   rpc.agentCards.assign.mockResolvedValue({ ok: true });
 });
-afterEach(cleanup);
 
 test("Connect apps routes agent resources to a task's parent without connecting a browser app", () => {
   const onResources = vi.fn();
   const onConnect = vi.fn();
-  render(
+  render(() => (
     <ConnectApps
       bots={bots}
       selectedBotId={CHILD.id}
@@ -112,9 +111,9 @@ test("Connect apps routes agent resources to a task's parent without connecting 
       onConnect={onConnect}
       onClose={vi.fn()}
       onCreateBot={vi.fn()}
-    />,
-  );
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "agent email" } });
+    />
+  ));
+  fireEvent.input(screen.getByRole("searchbox"), { target: { value: "agent email" } });
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "Manage Agent email" }));
   expect(onResources).toHaveBeenCalledExactlyOnceWith(ROOT.id, "mailbox");
@@ -164,11 +163,11 @@ test("card creation validates cents, reviews limits, and issues only after expli
   renderResources();
   fireEvent.click(await screen.findByRole("button", { name: "New card" }));
   const amount = screen.getByRole("textbox", { name: "Card limit (USD)" });
-  fireEvent.change(amount, { target: { value: "0.99" } });
+  fireEvent.input(amount, { target: { value: "0.99" } });
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review card" }).disabled).toBe(
     true,
   );
-  fireEvent.change(amount, { target: { value: "40.25" } });
+  fireEvent.input(amount, { target: { value: "40.25" } });
   fireEvent.click(screen.getByRole("radio", { name: /Multiple use/ }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Scout" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Archive" }));
@@ -215,7 +214,7 @@ test("card requests block repeat issuance, bot switching and dialog dismissal un
       }),
   );
   const onClose = vi.fn();
-  render(<ResourceHarness onClose={onClose} />);
+  render(() => <ResourceHarness onClose={onClose} />);
   fireEvent.click(await screen.findByRole("button", { name: "New card" }));
   fireEvent.click(screen.getByRole("button", { name: "Review card" }));
   fireEvent.click(screen.getByRole("button", { name: "Create test card" }));
@@ -226,10 +225,12 @@ test("card requests block repeat issuance, bot switching and dialog dismissal un
     screen.getByRole<HTMLButtonElement>("button", { name: "Close agent resources" }).disabled,
   ).toBe(true);
   expect(rpc.agentCards.create).toHaveBeenCalledOnce();
-  await act(async () => resolve({ ...EMPTY_RESULT, card: CARD }));
-  expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: "Close agent resources" }).disabled,
-  ).toBe(false);
+  resolve({ ...EMPTY_RESULT, card: CARD });
+  await waitFor(() =>
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Close agent resources" }).disabled,
+    ).toBe(false),
+  );
 });
 
 test("workspace cards can be assigned to several roots and left workspace-only", async () => {
@@ -336,7 +337,7 @@ test("sandbox starts once, shows preparation, then shares a workspace card with 
   expect(screen.getByText("Preparing sandbox card…")).toBeTruthy();
   expect(rpc.agentCards.list).not.toHaveBeenCalled();
   expect(rpc.agentCards.ensureSandbox).toHaveBeenCalledOnce();
-  await act(async () => finish({ card }));
+  finish({ card });
   await screen.findByText("1 workspace card available");
   expect(
     within(screen.getByRole("region", { name: "Scout account" })).queryByText("$100.00"),

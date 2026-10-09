@@ -1,7 +1,6 @@
 import type { PlanId, PlanTerm, Subscription } from "@hush/contracts";
 import { PLAN_CURRENCY, PLANS, termPrice } from "@hush/contracts";
-import type { FormEvent } from "react";
-import { useEffect, useId, useRef, useState } from "react";
+import { createMemo, createSignal, createUniqueId, Match, onMount, Show, Switch } from "solid-js";
 import { EntranceArrow } from "../AuthEntrance";
 import { ChoiceBrief } from "../Choice";
 import { planBrief } from "../lib/subscription";
@@ -17,36 +16,46 @@ type PricingProps = {
   onLeave: () => void;
 };
 
-export function Pricing({ from, subscription, onSubscribe, onLeave }: PricingProps) {
-  const id = useId();
-  const currentId = subscription?.status === "active" ? subscription.planId : null;
+export function Pricing(props: PricingProps) {
+  const id = createUniqueId();
+  const currentId = () =>
+    props.subscription?.status === "active" ? props.subscription.planId : null;
   const recommended = PLANS.find((plan) => plan.recommended) ?? PLANS[0];
-  const [selected, setSelected] = useState<PlanId>(currentId ?? recommended?.id ?? "classified");
-  const [term, setTerm] = useState<PlanTerm>("month");
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const main = useRef<HTMLElement>(null);
-  const chosen = PLANS.find((plan) => plan.id === selected) ?? PLANS[0];
-  const chosenPrice = chosen ? termPrice(chosen, term) : null;
-  const action = !chosen
-    ? "Subscribe"
-    : chosen.id === currentId
-      ? `Extend ${chosen.name}`
-      : currentId
-        ? `Switch to ${chosen.name}`
-        : `Subscribe to ${chosen.name}`;
+  const [selected, setSelected] = createSignal<PlanId>(
+    currentId() ?? recommended?.id ?? "classified",
+  );
+  const [term, setTerm] = createSignal<PlanTerm>("month");
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
+  let main!: HTMLElement;
+  const chosen = createMemo(() => PLANS.find((plan) => plan.id === selected()) ?? PLANS[0]);
+  const chosenPrice = () => {
+    const plan = chosen();
+    return plan ? termPrice(plan, term()) : null;
+  };
+  const action = () => {
+    const plan = chosen();
+    return !plan
+      ? "Subscribe"
+      : plan.id === currentId()
+        ? `Extend ${plan.name}`
+        : currentId()
+          ? `Switch to ${plan.name}`
+          : `Subscribe to ${plan.name}`;
+  };
 
-  useEffect(() => {
-    main.current?.focus({ preventScroll: true });
-  }, []);
+  onMount(() => {
+    main.focus({ preventScroll: true });
+  });
 
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: SubmitEvent) => {
     event.preventDefault();
-    if (busy || !chosen) return;
+    const plan = chosen();
+    if (busy() || !plan) return;
     setBusy(true);
     setFailed(false);
     try {
-      await onSubscribe(chosen.id, term);
+      await props.onSubscribe(plan.id, term());
     } catch {
       setFailed(true);
     } finally {
@@ -55,80 +64,87 @@ export function Pricing({ from, subscription, onSubscribe, onLeave }: PricingPro
   };
 
   return (
-    <div className="pricing" data-onboarding={from === "onboarding" || undefined}>
+    <div class="pricing" data-onboarding={props.from === "onboarding" || undefined}>
       <SetupChrome
-        onBack={onLeave}
-        backLabel={from === "onboarding" ? "Skip for now" : "Back"}
-        busy={busy}
+        onBack={() => props.onLeave()}
+        backLabel={props.from === "onboarding" ? "Skip for now" : "Back"}
+        busy={busy()}
       />
       <main
-        className="pricing-main"
+        class="pricing-main"
         aria-labelledby={`${id}-title`}
-        aria-busy={busy}
+        aria-busy={busy()}
         ref={main}
-        tabIndex={-1}
+        tabindex={-1}
       >
-        <div className="pricing-content">
-          <div className="pricing-intro">
+        <div class="pricing-content">
+          <div class="pricing-intro">
             <h1 id={`${id}-title`}>Choose a plan.</h1>
           </div>
-          {subscription?.status === "active" ? (
-            <p className="pricing-current-note">
-              <span>Current access</span>
-              <time dateTime={subscription.currentPeriodEnd}>
-                Until{" "}
-                {new Intl.DateTimeFormat(undefined, {
-                  day: "numeric",
-                  month: "short",
-                  year: "numeric",
-                }).format(new Date(subscription.currentPeriodEnd))}
-              </time>
-            </p>
-          ) : subscription?.status === "expired" ? (
-            <p className="pricing-current-note">Your previous plan has expired.</p>
-          ) : null}
-          <form className="pricing-form" onSubmit={submit}>
+          <Switch>
+            <Match when={props.subscription?.status === "active" ? props.subscription : null}>
+              {(subscription) => (
+                <p class="pricing-current-note">
+                  <span>Current access</span>
+                  <time datetime={subscription().currentPeriodEnd}>
+                    Until{" "}
+                    {new Intl.DateTimeFormat(undefined, {
+                      day: "numeric",
+                      month: "short",
+                      year: "numeric",
+                    }).format(new Date(subscription().currentPeriodEnd))}
+                  </time>
+                </p>
+              )}
+            </Match>
+            <Match when={props.subscription?.status === "expired"}>
+              <p class="pricing-current-note">Your previous plan has expired.</p>
+            </Match>
+          </Switch>
+          <form class="pricing-form" onSubmit={submit}>
             <PlanPicker
-              value={selected}
-              term={term}
-              onChange={setSelected}
-              onTermChange={setTerm}
-              disabled={busy}
-              subscription={subscription}
+              value={selected()}
+              term={term()}
+              onChange={(next) => setSelected(next)}
+              onTermChange={(next) => setTerm(next)}
+              disabled={busy()}
+              subscription={props.subscription}
             />
-            <aside className="pricing-checkout" aria-label="Selected plan">
-              <div className="pricing-selection-summary" aria-live="polite">
+            <aside class="pricing-checkout" aria-label="Selected plan">
+              <div class="pricing-selection-summary" aria-live="polite">
                 <strong>
-                  {chosen?.name} <span>· {term === "month" ? "Monthly" : "Yearly"}</span>
+                  {chosen()?.name} <span>· {term() === "month" ? "Monthly" : "Yearly"}</span>
                 </strong>
-                <span className="pricing-selection-price">
-                  {chosenPrice === null
+                <span class="pricing-selection-price">
+                  {chosenPrice() === null
                     ? "Price not announced yet"
-                    : `${formatPlanPrice(chosenPrice)} ${PLAN_CURRENCY} for 1 ${term}`}
+                    : `${formatPlanPrice(chosenPrice() as number)} ${PLAN_CURRENCY} for 1 ${term()}`}
                   <span> · No auto-renewal</span>
                 </span>
               </div>
-              {failed ? (
-                <p className="pricing-error" role="alert">
+              <Show when={failed()}>
+                <p class="pricing-error" role="alert">
                   Something went wrong.
                 </p>
-              ) : null}
-              <button className="btn pricing-action" type="submit" disabled={busy}>
-                <span>{busy ? "Continuing…" : action}</span>
+              </Show>
+              <button class="btn pricing-action" type="submit" disabled={busy()}>
+                <span>{busy() ? "Continuing…" : action()}</span>
                 <EntranceArrow />
               </button>
             </aside>
-            {chosen ? (
-              <details className="pricing-details">
-                <summary>
-                  <span>What’s included in {chosen.name}</span>
-                  <svg className="pricing-detail-chevron" viewBox="0 0 20 20" aria-hidden="true">
-                    <path d="m6 8 4 4 4-4" />
-                  </svg>
-                </summary>
-                <ChoiceBrief id={`${id}-brief`} brief={planBrief(chosen)} />
-              </details>
-            ) : null}
+            <Show when={chosen()}>
+              {(plan) => (
+                <details class="pricing-details">
+                  <summary>
+                    <span>What’s included in {plan().name}</span>
+                    <svg class="pricing-detail-chevron" viewBox="0 0 20 20" aria-hidden="true">
+                      <path d="m6 8 4 4 4-4" />
+                    </svg>
+                  </summary>
+                  <ChoiceBrief id={`${id}-brief`} brief={planBrief(plan())} />
+                </details>
+              )}
+            </Show>
           </form>
         </div>
       </main>

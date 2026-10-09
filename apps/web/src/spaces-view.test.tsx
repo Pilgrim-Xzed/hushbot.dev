@@ -1,10 +1,11 @@
 import type { Page, PageSummary, Space } from "@hush/contracts";
 import { PAGE_SEARCH_QUERY_MAX_LENGTH } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { PAGE_TEMPLATES } from "./lib/page-templates";
 import { AUTOSAVE_DELAY_MS, SEARCH_DELAY_MS, SpacesView } from "./SpacesView";
+import { renderWithProps } from "./test-solid";
 
 const spaces = vi.hoisted(() => ({
   list: vi.fn(),
@@ -23,8 +24,6 @@ const pages = vi.hoisted(() => ({
   delete: vi.fn(),
 }));
 vi.mock("./lib/rpc", () => ({ rpc: { spaces, pages } }));
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // Fake ids and sample content only.
 const HOUR = 3_600_000;
@@ -123,7 +122,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
   localStorage.clear();
@@ -131,26 +129,21 @@ afterEach(() => {
 
 /** Settle chained async work (library → page → save) without advancing timers. */
 async function flushAsyncWork(rounds = 10) {
-  for (let round = 0; round < rounds; round += 1) {
-    await act(async () => {
-      await Promise.resolve();
-    });
-  }
+  for (let round = 0; round < rounds; round += 1) await Promise.resolve();
 }
 
 async function advance(ms: number) {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
-  });
+  await vi.advanceTimersByTimeAsync(ms);
   await flushAsyncWork();
 }
 
 async function renderView(changes = 0) {
   const onCount = vi.fn();
-  const view = render(<SpacesView changes={changes} onCount={onCount} />);
+  const view = renderWithProps(SpacesView, { changes, onCount });
   await flushAsyncWork();
+  /** Changes the `changes` prop in place, as the React test's rerender did. */
   const rerender = async (next: number) => {
-    view.rerender(<SpacesView changes={next} onCount={onCount} />);
+    view.setProps({ changes: next });
     await flushAsyncWork();
   };
   return { ...view, onCount, rerender };
@@ -223,7 +216,7 @@ function field(name: string): HTMLInputElement | HTMLTextAreaElement {
 }
 
 function type(name: string, value: string) {
-  fireEvent.change(field(name), { target: { value } });
+  fireEvent.input(field(name), { target: { value } });
 }
 
 function searchBox(): HTMLInputElement {
@@ -263,14 +256,17 @@ test("the library lists every page under All, most recently edited first", async
 
 test("the workspace library needs no bot or count callback and preserves a draft across rerenders", async () => {
   vi.useFakeTimers();
-  const view = render(<SpacesView changes={0} />);
+  const view = renderWithProps(SpacesView, { changes: 0 });
   await flushAsyncWork();
   await openRow("Soup");
   type("Page", "Still writing across the workspace.");
+  const editor = field("Page");
 
-  view.rerender(<SpacesView changes={0} />);
+  view.setProps({ changes: 0 });
   await flushAsyncWork();
 
+  // The same editor stays mounted with its text; nothing was fetched or saved again.
+  expect(field("Page")).toBe(editor);
   expect(field("Page").value).toBe("Still writing across the workspace.");
   expect(spaces.list).toHaveBeenCalledExactlyOnceWith({});
   expect(pages.all).toHaveBeenCalledExactlyOnceWith({});
@@ -433,7 +429,7 @@ test("loading the library or a document announces progress until its content arr
   );
   await renderView();
   expect(screen.getByRole("status").textContent).toContain("Loading pages…");
-  await act(async () => resolveLibrary?.({ pages: [SOUP] }));
+  resolveLibrary?.({ pages: [SOUP] });
   await flushAsyncWork();
   expect(screen.queryByText("Loading pages…")).toBeNull();
 
@@ -447,7 +443,7 @@ test("loading the library or a document announces progress until its content arr
   fireEvent.click(table().getByRole("button", { name: "Soup" }));
   await flushAsyncWork();
   expect(screen.getByRole("status").textContent).toContain("Opening page…");
-  await act(async () => resolvePage?.({ page: stored(SOUP.id) }));
+  resolvePage?.({ page: stored(SOUP.id) });
   await flushAsyncWork();
   expect(screen.queryByText("Opening page…")).toBeNull();
   expect(field("Page title").value).toBe("Soup");
@@ -463,7 +459,7 @@ test("empty filters and searches offer direct recovery without creating or chang
   expect(rows()).toEqual(["Soup"]);
   expect(document.activeElement).toBe(searchBox());
 
-  fireEvent.change(searchBox(), { target: { value: "no matching page" } });
+  fireEvent.input(searchBox(), { target: { value: "no matching page" } });
   await advance(SEARCH_DELAY_MS);
   fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
   expect(searchBox().value).toBe("");
@@ -673,7 +669,7 @@ test("search runs after a pause, lists matches, and Escape brings the library ba
   expect(searchBox().maxLength).toBe(PAGE_SEARCH_QUERY_MAX_LENGTH);
   pages.search.mockResolvedValueOnce({ pages: [STOCK, SOUP] });
 
-  fireEvent.change(searchBox(), { target: { value: " soup " } });
+  fireEvent.input(searchBox(), { target: { value: " soup " } });
   await advance(SEARCH_DELAY_MS - 1);
   expect(pages.search).not.toHaveBeenCalled();
   await advance(1);
@@ -687,7 +683,7 @@ test("search runs after a pause, lists matches, and Escape brings the library ba
   expect(screen.getByText("No pages match.")).toBeTruthy();
   chooseSpace("All");
 
-  fireEvent.change(searchBox(), { target: { value: "zzz" } });
+  fireEvent.input(searchBox(), { target: { value: "zzz" } });
   await advance(SEARCH_DELAY_MS);
   expect(screen.getByText("No pages match.")).toBeTruthy();
 
@@ -710,16 +706,17 @@ test("a late search answer never replaces a newer one, and a failed search says 
   );
   pages.search.mockResolvedValueOnce({ pages: [MAP] });
 
-  fireEvent.change(searchBox(), { target: { value: "s" } });
+  fireEvent.input(searchBox(), { target: { value: "s" } });
   await advance(SEARCH_DELAY_MS);
-  fireEvent.change(searchBox(), { target: { value: "map" } });
+  fireEvent.input(searchBox(), { target: { value: "map" } });
   await advance(SEARCH_DELAY_MS);
   expect(rows()).toEqual(["Map"]);
-  await act(async () => held[0]?.({ pages: [SOUP] }));
+  held[0]?.({ pages: [SOUP] });
+  await flushAsyncWork();
   expect(rows()).toEqual(["Map"]);
 
   pages.search.mockRejectedValueOnce(new Error("Offline test failure"));
-  fireEvent.change(searchBox(), { target: { value: "bread" } });
+  fireEvent.input(searchBox(), { target: { value: "bread" } });
   await advance(SEARCH_DELAY_MS);
   expect(screen.getByRole("alert").textContent).toContain("Couldn’t search pages.");
   pages.search.mockResolvedValueOnce({ pages: [BREAD] });
@@ -1201,7 +1198,7 @@ test("a workspace change runs the open search again", async () => {
   vi.useFakeTimers();
   const { rerender } = await renderView();
   pages.search.mockResolvedValue({ pages: [SOUP] });
-  fireEvent.change(searchBox(), { target: { value: "soup" } });
+  fireEvent.input(searchBox(), { target: { value: "soup" } });
   await advance(SEARCH_DELAY_MS);
   expect(rows()).toEqual(["Soup"]);
 
@@ -1247,4 +1244,43 @@ test("a page or space the bot deleted closes to the library", async () => {
   expect(screen.queryByRole("textbox", { name: "Page" })).toBeNull();
   expect([...folder().options].some((option) => option.label.startsWith("Trips ("))).toBe(false);
   expect(rows()).toEqual(["Bread"]);
+});
+
+test("the folder keeps showing the chosen space when a refresh reorders or drops spaces", async () => {
+  const { rerender } = await renderView();
+  chooseSpace("Trips");
+  expect(rows()).toEqual(["Map"]);
+
+  // A bot made a space that sorts first: the options shift by one position.
+  const alpha: Space = { ...SPACE, id: "test-alpha-space", name: "Alpha", pageCount: 0 };
+  spaces.list.mockResolvedValue({ spaces: [alpha, SPACE, OTHER_SPACE] });
+  await rerender(1);
+  expect([...folder().options].map((option) => option.label)).toEqual([
+    "All spaces (4)",
+    "Alpha (0)",
+    "Recipes (3)",
+    "Trips (1)",
+  ]);
+  expect(folder().value).toBe(OTHER_SPACE.id);
+  expect(selectedSpace()).toBe("Trips");
+  expect(folderOption("All").selected).toBe(false);
+  expect(rows()).toEqual(["Map"]);
+
+  // Another window deleted the space before it: the chosen one moves up.
+  spaces.list.mockResolvedValue({ spaces: [OTHER_SPACE] });
+  await rerender(2);
+  expect([...folder().options].map((option) => option.label)).toEqual([
+    "All spaces (4)",
+    "Trips (1)",
+  ]);
+  expect(folder().value).toBe(OTHER_SPACE.id);
+  expect(selectedSpace()).toBe("Trips");
+  expect(rows()).toEqual(["Map"]);
+
+  // The chosen space itself went: the folder falls back to All.
+  spaces.list.mockResolvedValue({ spaces: [SPACE] });
+  await rerender(3);
+  expect(folder().value).toBe("");
+  expect(selectedSpace()).toBe("All");
+  expect(rows()).toHaveLength(4);
 });

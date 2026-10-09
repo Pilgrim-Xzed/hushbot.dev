@@ -150,9 +150,9 @@ Regenerate the Prisma client after updating the schema.
 | Path                 | What                                        |
 | -------------------- | ------------------------------------------- |
 | `apps/api`           | Hono + oRPC server                          |
-| `apps/desktop`       | Electron shell hosting the web UI           |
+| `apps/desktop`       | Electron shell bundling the web UI, with in-app updates |
 | `apps/site`          | Landing page (static; no analytics)         |
-| `apps/web`           | React + Vite client                         |
+| `apps/web`           | SolidJS + Vite client                       |
 | `apps/worker`        | graphile-worker jobs                        |
 | `packages/core`      | identity, domain, repositories, services, agent + computer interfaces, run executor |
 | `packages/contracts` | oRPC contract + zod schemas                 |

@@ -1,18 +1,18 @@
 import type { CreateBotInput } from "@hush/contracts";
 import { findPlan } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { expect, test, vi } from "vitest";
 import { CreateBot } from "./screens/CreateBot";
+import { renderWithProps } from "./test-solid";
 
 /** A plan with every computer type, for tests about the choices themselves. */
 const EVERY_COMPUTER = findPlan("top_secret");
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-afterEach(() => {
-  cleanup();
-});
+/** Lets a submission's promise chain settle, as a wrapped React act did. */
+function settle() {
+  return new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
 
 function openOptions() {
   const toggle = screen.getByRole("button", { name: "More options" });
@@ -21,21 +21,21 @@ function openOptions() {
 
 /** Names the bot and opens the optional computer choices without submitting. */
 function nameAndOpenOptions(name: string) {
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: name } });
+  fireEvent.input(screen.getByLabelText("Name"), { target: { value: name } });
   openOptions();
 }
 
 test("the short form focuses the name and keeps optional choices out of the initial flow", () => {
   const onCreate = vi.fn(async (_input: CreateBotInput) => {});
-  render(
+  render(() => (
     <CreateBot
       cloud="none"
       container="none"
       plan={EVERY_COMPUTER}
       onCreate={onCreate}
       onCancel={() => {}}
-    />,
-  );
+    />
+  ));
   const title = screen.getByLabelText<HTMLInputElement>("Name");
   const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Create bot" });
   const characters = within(screen.getByRole("group", { name: "Character" }));
@@ -49,7 +49,7 @@ test("the short form focuses the name and keeps optional choices out of the init
   expect(screen.queryByRole("group", { name: "Computer type" })).toBeNull();
   expect(screen.queryByRole("textbox", { name: /^Description/ })).toBeNull();
   expect(submit.disabled).toBe(true);
-  fireEvent.change(title, { target: { value: "   " } });
+  fireEvent.input(title, { target: { value: "   " } });
   fireEvent.submit(title.form as HTMLFormElement);
   expect(onCreate).not.toHaveBeenCalled();
   nameAndOpenOptions("Field notes");
@@ -73,15 +73,15 @@ test("bot creation submits the chosen identity once and preserves the draft afte
         }),
     )
     .mockResolvedValue(undefined);
-  render(
+  render(() => (
     <CreateBot
       cloud="none"
       container="none"
       plan={EVERY_COMPUTER}
       onCreate={onCreate}
       onCancel={() => {}}
-    />,
-  );
+    />
+  ));
   const title = screen.getByLabelText<HTMLInputElement>("Name");
   openOptions();
   const description = screen.getByLabelText<HTMLTextAreaElement>(/^Description/);
@@ -89,7 +89,7 @@ test("bot creation submits the chosen identity once and preserves the draft afte
   const form = title.form;
   if (!form) throw new Error("The bot title must belong to a form.");
 
-  fireEvent.change(description, { target: { value: "  Keeps research together.  " } });
+  fireEvent.input(description, { target: { value: "  Keeps research together.  " } });
   fireEvent.click(scout);
   nameAndOpenOptions("  Field notes  ");
   const computer = screen.getByRole<HTMLInputElement>("radio", { name: "Local container" });
@@ -115,9 +115,8 @@ test("bot creation submits the chosen identity once and preserves the draft afte
   expect(title.readOnly).toBe(true);
   expect(description.readOnly).toBe(true);
 
-  await act(async () => {
-    rejectCreate(new Error("Offline create failure"));
-  });
+  rejectCreate(new Error("Offline create failure"));
+  await settle();
 
   expect(screen.getByRole("alert").textContent).toMatch(/try again/i);
   expect(title.value.trim()).toBe(expectedInput.name);
@@ -129,9 +128,8 @@ test("bot creation submits the chosen identity once and preserves the draft afte
   expect(title.readOnly).toBe(false);
   expect(description.readOnly).toBe(false);
 
-  await act(async () => {
-    fireEvent.submit(form);
-  });
+  fireEvent.submit(form);
+  await settle();
 
   expect(onCreate).toHaveBeenCalledTimes(2);
   expect(onCreate).toHaveBeenLastCalledWith(expectedInput);
@@ -149,15 +147,15 @@ function briefOf(computers: HTMLElement): HTMLElement {
 }
 
 test("computer privacy trade-offs remain visible while full details open on demand", () => {
-  const { container } = render(
+  const { container } = render(() => (
     <CreateBot
       cloud="e2b"
       container="docker"
       plan={EVERY_COMPUTER}
       onCreate={async () => {}}
       onCancel={() => {}}
-    />,
-  );
+    />
+  ));
   nameAndOpenOptions("Field notes");
   const computers = screen.getByRole("group", { name: "Computer type" });
   fireEvent.click(within(computers).getByRole("radio", { name: "Confidential" }));
@@ -187,15 +185,15 @@ test("computer privacy trade-offs remain visible while full details open on dema
 
 test("the brief spells out the chosen computer's strengths and trade-offs", async () => {
   const onCreate = vi.fn(async (_input: CreateBotInput) => {});
-  render(
+  render(() => (
     <CreateBot
       cloud="e2b"
       container="none"
       plan={EVERY_COMPUTER}
       onCreate={onCreate}
       onCancel={() => {}}
-    />,
-  );
+    />
+  ));
   const title = screen.getByLabelText<HTMLInputElement>("Name");
   const form = title.form;
   if (!form) throw new Error("The bot name must belong to a form.");
@@ -228,9 +226,8 @@ test("the brief spells out the chosen computer's strengths and trade-offs", asyn
   expect(brief().getByText("The cloud provider can see what the bot does.")).toBeTruthy();
   expect(brief().queryByText("The cloud provider can see what its computer does.")).toBeNull();
 
-  await act(async () => {
-    fireEvent.submit(form);
-  });
+  fireEvent.submit(form);
+  await settle();
 
   expect(onCreate).toHaveBeenCalledExactlyOnceWith({
     name: "Field notes",
@@ -241,15 +238,15 @@ test("the brief spells out the chosen computer's strengths and trade-offs", asyn
 });
 
 test("each computer card names who it suits and carries its trade-off pips", () => {
-  render(
+  render(() => (
     <CreateBot
       cloud="daytona"
       container="docker"
       plan={EVERY_COMPUTER}
       onCreate={async () => {}}
       onCancel={() => {}}
-    />,
-  );
+    />
+  ));
   nameAndOpenOptions("Field notes");
   const computers = within(screen.getByRole("group", { name: "Computer type" }));
   const traitsOf = (name: string) =>
@@ -267,15 +264,13 @@ test("each computer card names who it suits and carries its trade-off pips", () 
 
 test("the Cloud brief follows the backend this server uses", () => {
   const onCreate = vi.fn(async (_input: CreateBotInput) => {});
-  const { rerender } = render(
-    <CreateBot
-      cloud="none"
-      container="none"
-      plan={EVERY_COMPUTER}
-      onCreate={onCreate}
-      onCancel={() => {}}
-    />,
-  );
+  const view = renderWithProps(CreateBot, {
+    cloud: "none",
+    container: "none",
+    plan: EVERY_COMPUTER,
+    onCreate,
+    onCancel: () => {},
+  });
   nameAndOpenOptions("Field notes");
   const computers = screen.getByRole("group", { name: "Computer type" });
   fireEvent.click(within(computers).getByRole("radio", { name: "Cloud" }));
@@ -290,15 +285,7 @@ test("the Cloud brief follows the backend this server uses", () => {
   expect(pros()).toEqual(["Its model runs privately, inside hardware enclaves."]);
   fireEvent.click(within(computers).getByRole("radio", { name: "Cloud" }));
 
-  rerender(
-    <CreateBot
-      cloud="e2b"
-      container="none"
-      plan={EVERY_COMPUTER}
-      onCreate={onCreate}
-      onCancel={() => {}}
-    />,
-  );
+  view.setProps({ cloud: "e2b" });
   // An owner's Cloud bots share one computer, so its files and sign-ins serve them all.
   expect(pros()).toEqual([
     "Ready in seconds.",
@@ -306,15 +293,7 @@ test("the Cloud brief follows the backend this server uses", () => {
     "Shares files and sign-ins with all your cloud bots.",
   ]);
 
-  rerender(
-    <CreateBot
-      cloud="daytona"
-      container="none"
-      plan={EVERY_COMPUTER}
-      onCreate={onCreate}
-      onCancel={() => {}}
-    />,
-  );
+  view.setProps({ cloud: "daytona" });
   expect(pros()).toEqual([
     "Ready in seconds.",
     "Keeps its files between sessions.",
@@ -327,15 +306,13 @@ test("the Cloud brief follows the backend this server uses", () => {
 
 test("the Local container brief follows the runtime this server uses", () => {
   const onCreate = vi.fn(async (_input: CreateBotInput) => {});
-  const { rerender } = render(
-    <CreateBot
-      cloud="e2b"
-      container="none"
-      plan={EVERY_COMPUTER}
-      onCreate={onCreate}
-      onCancel={() => {}}
-    />,
-  );
+  const view = renderWithProps(CreateBot, {
+    cloud: "e2b",
+    container: "none",
+    plan: EVERY_COMPUTER,
+    onCreate,
+    onCancel: () => {},
+  });
   nameAndOpenOptions("Field notes");
   const computers = screen.getByRole("group", { name: "Computer type" });
   fireEvent.click(within(computers).getByRole("radio", { name: "Local container" }));
@@ -349,15 +326,7 @@ test("the Local container brief follows the runtime this server uses", () => {
     "Isolated from everything else on this machine.",
   ]);
 
-  rerender(
-    <CreateBot
-      cloud="e2b"
-      container="docker"
-      plan={EVERY_COMPUTER}
-      onCreate={onCreate}
-      onCancel={() => {}}
-    />,
-  );
+  view.setProps({ container: "docker" });
   // One container per owner: every Local container bot shares its files and sign-ins.
   expect(pros()).toEqual([
     "Runs on this machine, not a cloud provider’s.",
@@ -365,15 +334,7 @@ test("the Local container brief follows the runtime this server uses", () => {
     "Keeps files and sign-ins for all your local bots.",
   ]);
 
-  rerender(
-    <CreateBot
-      cloud="e2b"
-      container="microsandbox"
-      plan={EVERY_COMPUTER}
-      onCreate={onCreate}
-      onCancel={() => {}}
-    />,
-  );
+  view.setProps({ container: "microsandbox" });
   expect(pros()).toContain("Hardware-isolated in a VM.");
 
   fireEvent.click(within(computers).getByRole("radio", { name: "Cloud" }));
@@ -387,16 +348,16 @@ test("the Local container brief follows the runtime this server uses", () => {
 test("cancelling bot creation does not submit the draft", () => {
   const onCreate = vi.fn(async (_input: CreateBotInput) => {});
   const onCancel = vi.fn();
-  render(
+  render(() => (
     <CreateBot
       cloud="none"
       container="none"
       plan={EVERY_COMPUTER}
       onCreate={onCreate}
       onCancel={onCancel}
-    />,
-  );
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Unfinished bot" } });
+    />
+  ));
+  fireEvent.input(screen.getByLabelText("Name"), { target: { value: "Unfinished bot" } });
 
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
 
@@ -411,27 +372,27 @@ test("setup keeps only brand, back, and theme controls for every bot creation fl
     onCreate: async () => {},
     onCancel: () => {},
   } as const;
-  const { rerender } = render(<CreateBot {...props} />);
+  const view = renderWithProps(CreateBot, { ...props, onboarding: false });
   expect(screen.queryByRole("navigation", { name: "Setup progress" })).toBeNull();
 
-  rerender(<CreateBot {...props} onboarding />);
+  view.setProps({ onboarding: true });
   expect(screen.queryByRole("navigation", { name: "Setup progress" })).toBeNull();
   expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Switch color theme" })).toBeTruthy();
 });
 
 test("the companion preview reflects the draft while optional choices open and close", () => {
-  render(
+  render(() => (
     <CreateBot
       cloud="none"
       container="none"
       plan={EVERY_COMPUTER}
       onCreate={async () => {}}
       onCancel={() => {}}
-    />,
-  );
+    />
+  ));
   openOptions();
-  fireEvent.change(screen.getByLabelText(/^Description/), {
+  fireEvent.input(screen.getByLabelText(/^Description/), {
     target: { value: "Keeps useful field notes." },
   });
   fireEvent.click(screen.getByRole("radio", { name: "Scout" }));
@@ -452,15 +413,9 @@ test("the companion preview reflects the draft while optional choices open and c
 
 test("without a plan, all computers are locked and a draft cannot create a bot", async () => {
   const onCreate = vi.fn(async (_input: CreateBotInput) => {});
-  render(
-    <CreateBot
-      cloud="e2b"
-      container="docker"
-      plan={null}
-      onCreate={onCreate}
-      onCancel={() => {}}
-    />,
-  );
+  render(() => (
+    <CreateBot cloud="e2b" container="docker" plan={null} onCreate={onCreate} onCancel={() => {}} />
+  ));
   nameAndOpenOptions("Field notes");
   const computers = within(screen.getByRole("group", { name: "Computer type" }));
   const confidential = computers.getByRole<HTMLInputElement>("radio", { name: /^Confidential/ });
@@ -474,24 +429,21 @@ test("without a plan, all computers are locked and a draft cannot create a bot",
   expect(computers.getByText("Included with Classified")).toBeTruthy();
   expect(computers.getAllByText("Included with Restricted")).toHaveLength(2);
 
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
+  await settle();
   expect(onCreate).not.toHaveBeenCalled();
   expect(screen.getByText("Subscribe to create bots.")).toBeTruthy();
 });
 
 test("computer types outside the plan are disabled, name the plan that has them, and fall back", async () => {
   const onCreate = vi.fn(async (_input: CreateBotInput) => {});
-  const { rerender } = render(
-    <CreateBot
-      cloud="e2b"
-      container="docker"
-      plan={findPlan("restricted")}
-      onCreate={onCreate}
-      onCancel={() => {}}
-    />,
-  );
+  const view = renderWithProps(CreateBot, {
+    cloud: "e2b",
+    container: "docker",
+    plan: findPlan("restricted"),
+    onCreate,
+    onCancel: () => {},
+  });
   nameAndOpenOptions("Field notes");
   const computers = within(screen.getByRole("group", { name: "Computer type" }));
   const confidential = computers.getByRole<HTMLInputElement>("radio", { name: /^Confidential/ });
@@ -507,23 +459,14 @@ test("computer types outside the plan are disabled, name the plan that has them,
   fireEvent.click(cloud);
   expect(computers.getAllByText("Included with Classified")).toHaveLength(1);
 
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
+  await settle();
   expect(onCreate).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ computerType: "cloud" }),
   );
 
   // A plan upgrade opens every tile while preserving the explicit Cloud choice.
-  rerender(
-    <CreateBot
-      cloud="e2b"
-      container="docker"
-      plan={findPlan("classified")}
-      onCreate={onCreate}
-      onCancel={() => {}}
-    />,
-  );
+  view.setProps({ plan: findPlan("classified") });
   expect(screen.queryByText(/^Included with/)).toBeNull();
   expect(
     within(screen.getByRole("group", { name: "Computer type" })).getByRole<HTMLInputElement>(
@@ -541,7 +484,7 @@ test("a full plan says how many bots it holds and leads to the plans", async () 
       new ORPCError("SUBSCRIPTION_REQUIRED", { status: 402, data: { reason: "bot_limit" } }),
     )
     .mockRejectedValueOnce(new Error("Offline create failure"));
-  render(
+  render(() => (
     <CreateBot
       cloud="none"
       container="none"
@@ -549,21 +492,19 @@ test("a full plan says how many bots it holds and leads to the plans", async () 
       onCreate={onCreate}
       onCancel={() => {}}
       onPlans={onPlans}
-    />,
-  );
+    />
+  ));
   nameAndOpenOptions("Sixth bot");
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
+  await settle();
 
   expect(screen.getByText("Your plan holds 5 bots.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "See plans" }));
   expect(onPlans).toHaveBeenCalledOnce();
 
   // Any other failure keeps the usual recovery line.
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
+  await settle();
   expect(screen.getByRole("alert").textContent).toBe("Couldn’t create your bot. Try again.");
   expect(screen.queryByRole("button", { name: "See plans" })).toBeNull();
 });
@@ -575,7 +516,7 @@ test("a plan that ran out names the plan for the refused computer and leads to t
     .mockRejectedValueOnce(
       new ORPCError("SUBSCRIPTION_REQUIRED", { status: 402, data: { reason: "expired" } }),
     );
-  render(
+  render(() => (
     <CreateBot
       cloud="none"
       container="none"
@@ -583,14 +524,13 @@ test("a plan that ran out names the plan for the refused computer and leads to t
       onCreate={onCreate}
       onCancel={() => {}}
       onPlans={onPlans}
-    />,
-  );
+    />
+  ));
   nameAndOpenOptions("Scout");
   fireEvent.click(screen.getByRole("radio", { name: "Confidential" }));
   fireEvent.click(screen.getByRole("button", { name: "More options" }));
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
+  await settle();
 
   expect(screen.getByRole("button", { name: "More options" }).getAttribute("aria-expanded")).toBe(
     "true",
@@ -616,20 +556,19 @@ test("after a plan refusal, the refused computer stays chosen until another is p
     onCancel: () => {},
     onPlans: () => {},
   } as const;
-  const { rerender } = render(<CreateBot {...props} plan={findPlan("classified")} />);
+  const view = renderWithProps(CreateBot, { ...props, plan: findPlan("classified") });
   nameAndOpenOptions("Scout");
   fireEvent.click(screen.getByRole("radio", { name: "Confidential" }));
   fireEvent.click(screen.getByRole("button", { name: "More options" }));
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
+  await settle();
   expect(onCreate).toHaveBeenLastCalledWith(
     expect.objectContaining({ computerType: "confidential" }),
   );
 
   // The account is re-read with a lower plan. The refused choice stays chosen but locked;
   // nothing falls back to a computer nobody picked.
-  rerender(<CreateBot {...props} plan={findPlan("restricted")} />);
+  view.setProps({ plan: findPlan("restricted") });
   const computers = within(screen.getByRole("group", { name: "Computer type" }));
   const confidential = computers.getByRole<HTMLInputElement>("radio", { name: /^Confidential/ });
   const container = computers.getByRole<HTMLInputElement>("radio", { name: "Local container" });
@@ -644,18 +583,16 @@ test("after a plan refusal, the refused computer stays chosen until another is p
   );
   const create = screen.getByRole<HTMLButtonElement>("button", { name: "Create bot" });
   expect(create.disabled).toBe(true);
-  await act(async () => {
-    fireEvent.submit(create.form as HTMLFormElement);
-  });
+  fireEvent.submit(create.form as HTMLFormElement);
+  await settle();
   expect(onCreate).toHaveBeenCalledOnce();
 
   // Picking it outright clears the refusal and creates what was picked.
   fireEvent.click(container);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(create.disabled).toBe(false);
-  await act(async () => {
-    fireEvent.click(create);
-  });
+  fireEvent.click(create);
+  await settle();
   expect(onCreate).toHaveBeenLastCalledWith(
     expect.objectContaining({ name: "Scout", computerType: "container" }),
   );
@@ -664,7 +601,7 @@ test("after a plan refusal, the refused computer stays chosen until another is p
 test("the no-plan form offers plans and keeps the name while creation is blocked", async () => {
   const onCreate = vi.fn(async (_input: CreateBotInput) => {});
   const onPlans = vi.fn();
-  render(
+  render(() => (
     <CreateBot
       cloud="none"
       container="none"
@@ -672,11 +609,12 @@ test("the no-plan form offers plans and keeps the name while creation is blocked
       onCreate={onCreate}
       onCancel={() => {}}
       onPlans={onPlans}
-    />,
-  );
+    />
+  ));
   const title = screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
-  fireEvent.change(title, { target: { value: "  Field notes  " } });
-  await act(async () => fireEvent.submit(title.form as HTMLFormElement));
+  fireEvent.input(title, { target: { value: "  Field notes  " } });
+  fireEvent.submit(title.form as HTMLFormElement);
+  await settle();
   expect(onCreate).not.toHaveBeenCalled();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Create bot" }).disabled).toBe(true);
   expect(title.value).toBe("  Field notes  ");
@@ -690,18 +628,18 @@ test("the no-plan form offers plans and keeps the name while creation is blocked
 
 test("collapsing options preserves the description and explicit computer choice for submission", async () => {
   const onCreate = vi.fn(async (_input: CreateBotInput) => {});
-  render(
+  render(() => (
     <CreateBot
       cloud="none"
       container="none"
       plan={EVERY_COMPUTER}
       onCreate={onCreate}
       onCancel={() => {}}
-    />,
-  );
+    />
+  ));
   nameAndOpenOptions("Field notes");
   const description = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /^Description/ });
-  fireEvent.change(description, { target: { value: "  Keep the notes.  " } });
+  fireEvent.input(description, { target: { value: "  Keep the notes.  " } });
   fireEvent.click(screen.getByRole("radio", { name: "Cloud" }));
   const toggle = screen.getByRole("button", { name: "More options" });
   const options = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
@@ -715,7 +653,8 @@ test("collapsing options preserves the description and explicit computer choice 
   expect(description.value).toBe("  Keep the notes.  ");
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Cloud" }).checked).toBe(true);
   fireEvent.click(toggle);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create bot" })));
+  fireEvent.click(screen.getByRole("button", { name: "Create bot" }));
+  await settle();
   expect(onCreate).toHaveBeenCalledExactlyOnceWith({
     name: "Field notes",
     description: "Keep the notes.",

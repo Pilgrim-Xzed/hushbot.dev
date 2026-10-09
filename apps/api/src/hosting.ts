@@ -83,3 +83,26 @@ export function resolveWebDist(env: NodeJS.ProcessEnv): string | null {
   }
   return dir;
 }
+
+/**
+ * Where the desktop update feed reads `latest-mac.yml` and the release zips,
+ * from HUSH_DESKTOP_UPDATES_UPSTREAM: an https directory URL (the public
+ * release store). Null leaves the feed answering 404, as in development. The
+ * API fetches from it server-side; desktop clients only ever talk to this API.
+ */
+export function resolveDesktopUpdatesUpstream(env: NodeJS.ProcessEnv): string | null {
+  const value = env.HUSH_DESKTOP_UPDATES_UPSTREAM?.trim();
+  if (!value) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("HUSH_DESKTOP_UPDATES_UPSTREAM must be an https URL");
+  }
+  if (url.protocol !== "https:" || url.search || url.hash) {
+    throw new Error(
+      "HUSH_DESKTOP_UPDATES_UPSTREAM must be an https URL without a query or fragment",
+    );
+  }
+  return url.href.endsWith("/") ? url.href : `${url.href}/`;
+}

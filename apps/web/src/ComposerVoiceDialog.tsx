@@ -1,6 +1,16 @@
 import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  Match,
+  mergeProps,
+  onCleanup,
+  Switch,
+} from "solid-js";
 import { speakLocally, startLocalDictation } from "./lib/local-speech";
+import { createModalDialog } from "./lib/solid";
 
 type ComposerVoiceDialogProps = {
   botName: string;
@@ -15,97 +25,83 @@ type ComposerVoiceDialogProps = {
 
 type Recording = "idle" | "starting" | "listening" | "stopping";
 
-export function ComposerVoiceDialog({
-  botName,
-  locked = false,
-  disabled = false,
-  running,
-  modelConnected,
-  onSend,
-  reply,
-  onClose,
-}: ComposerVoiceDialogProps) {
-  const id = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const closeButton = useRef<HTMLButtonElement>(null);
-  const alive = useRef(true);
-  const closed = useRef(false);
-  const generation = useRef(0);
-  const abort = useRef<AbortController | null>(null);
-  const recorder = useRef<{ stop(): void; cancel(): void } | null>(null);
-  const playback = useRef<(() => void) | null>(null);
-  const submitting = useRef(false);
-  const [recording, setRecording] = useState<Recording>("idle");
-  const [draft, setDraft] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
-  const [awaitingReply, setAwaitingReply] = useState<{ previousId?: string } | null>(null);
-  const available = !locked && !disabled && !running && modelConnected;
-  const canRecord = available && !busy && recording === "idle";
-  const canSend =
-    available &&
-    !busy &&
-    recording === "idle" &&
-    draft.trim().length > 0 &&
-    draft.trim().length <= MESSAGE_TEXT_MAX_LENGTH;
+export function ComposerVoiceDialog(rawProps: ComposerVoiceDialogProps) {
+  const props = mergeProps({ locked: false, disabled: false }, rawProps);
+  const id = createUniqueId();
+  let dialog!: HTMLDialogElement;
+  let closeButton!: HTMLButtonElement;
+  let closed = false;
+  let generation = 0;
+  let abort: AbortController | null = null;
+  let recorder: { stop(): void; cancel(): void } | null = null;
+  let playback: (() => void) | null = null;
+  let submitting = false;
+  const [recording, setRecording] = createSignal<Recording>("idle");
+  const [draft, setDraft] = createSignal("");
+  const [error, setError] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [speaking, setSpeaking] = createSignal(false);
+  const [awaitingReply, setAwaitingReply] = createSignal<{ previousId?: string } | null>(null);
+  const available = () =>
+    !props.locked && !props.disabled && !props.running && props.modelConnected;
+  const canRecord = () => available() && !busy() && recording() === "idle";
+  const canSend = () =>
+    available() &&
+    !busy() &&
+    recording() === "idle" &&
+    draft().trim().length > 0 &&
+    draft().trim().length <= MESSAGE_TEXT_MAX_LENGTH;
 
-  const cancelRecording = useCallback(() => {
-    generation.current += 1;
-    abort.current?.abort();
-    abort.current = null;
-    recorder.current?.cancel();
-    recorder.current = null;
-  }, []);
-
-  const cancelPlayback = useCallback(() => {
-    playback.current?.();
-    playback.current = null;
-  }, []);
-
-  const close = () => {
-    if (closed.current) return;
-    closed.current = true;
-    cancelRecording();
-    cancelPlayback();
-    onClose();
+  const cancelRecording = () => {
+    generation += 1;
+    abort?.abort();
+    abort = null;
+    recorder?.cancel();
+    recorder = null;
   };
 
-  useEffect(() => {
-    const node = dialog.current;
-    if (!node) return;
-    const previous = document.activeElement;
-    alive.current = true;
-    closed.current = false;
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-    closeButton.current?.focus();
-    return () => {
-      alive.current = false;
-      cancelRecording();
-      cancelPlayback();
-      if (typeof node.close === "function") node.close();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
-  }, [cancelRecording, cancelPlayback]);
+  const cancelPlayback = () => {
+    playback?.();
+    playback = null;
+  };
 
-  useEffect(() => {
-    if (available) return;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    cancelRecording();
+    cancelPlayback();
+    props.onClose();
+  };
+
+  createModalDialog(() => dialog, {
+    open: () => true,
+    onRequestClose: close,
+    initialFocus: () => closeButton,
+  });
+  onCleanup(() => {
+    cancelRecording();
+    cancelPlayback();
+  });
+
+  createEffect(() => {
+    if (available()) return;
     cancelRecording();
     cancelPlayback();
     setRecording("idle");
     setSpeaking(false);
-    if (locked || disabled || !modelConnected) setAwaitingReply(null);
-  }, [available, locked, disabled, modelConnected, cancelRecording, cancelPlayback]);
+    if (props.locked || props.disabled || !props.modelConnected) setAwaitingReply(null);
+  });
 
-  useEffect(() => {
+  createEffect(() => {
+    const reply = props.reply;
+    const awaiting = awaitingReply();
     if (
-      !available ||
-      busy ||
-      !awaitingReply ||
+      !available() ||
+      busy() ||
+      !awaiting ||
       !reply?.text.trim() ||
-      reply.id === awaitingReply.previousId ||
-      closed.current
+      reply.id === awaiting.previousId ||
+      closed
     ) {
       return;
     }
@@ -113,13 +109,13 @@ export function ComposerVoiceDialog({
     cancelPlayback();
     setSpeaking(true);
     try {
-      playback.current = speakLocally(
+      playback = speakLocally(
         reply.text,
         () => {
-          if (alive.current && !closed.current) setSpeaking(false);
+          if (!closed) setSpeaking(false);
         },
         () => {
-          if (!alive.current || closed.current) return;
+          if (closed) return;
           setSpeaking(false);
           setError("Read-aloud is unavailable. Your reply is in chat.");
         },
@@ -128,25 +124,21 @@ export function ComposerVoiceDialog({
       setSpeaking(false);
       setError("Read-aloud is unavailable. Your reply is in chat.");
     }
-  }, [available, busy, awaitingReply, reply, cancelPlayback]);
+  });
 
   const startRecording = async () => {
-    if (!canRecord || abort.current || closed.current) return;
+    if (!canRecord() || abort || closed) return;
     cancelPlayback();
     setSpeaking(false);
     setAwaitingReply(null);
     setError("");
     setRecording("starting");
     const controller = new AbortController();
-    abort.current = controller;
-    const current = ++generation.current;
-    const prefix = draft.trimEnd();
+    abort = controller;
+    const current = ++generation;
+    const prefix = draft().trimEnd();
     let ended = false;
-    const active = () =>
-      alive.current &&
-      !closed.current &&
-      generation.current === current &&
-      !controller.signal.aborted;
+    const active = () => !closed && generation === current && !controller.signal.aborted;
     try {
       const session = await startLocalDictation(
         {
@@ -159,15 +151,15 @@ export function ComposerVoiceDialog({
           onEnd: () => {
             ended = true;
             if (!active()) return;
-            recorder.current = null;
-            abort.current = null;
+            recorder = null;
+            abort = null;
             setRecording("idle");
           },
           onError: (message) => {
             ended = true;
             if (!active()) return;
-            recorder.current = null;
-            abort.current = null;
+            recorder = null;
+            abort = null;
             setRecording("idle");
             setError(message);
           },
@@ -178,81 +170,79 @@ export function ComposerVoiceDialog({
         session.cancel();
         return;
       }
-      recorder.current = session;
+      recorder = session;
       setRecording("listening");
     } catch {
       if (!active()) return;
-      abort.current = null;
+      abort = null;
       setRecording("idle");
       setError("On-device recording is unavailable. You can type your message below.");
     }
   };
 
   const stopRecording = () => {
-    if (!recorder.current) {
+    if (!recorder) {
       cancelRecording();
       setRecording("idle");
       return;
     }
     setRecording("stopping");
-    recorder.current.stop();
+    recorder.stop();
   };
 
   const send = async () => {
-    if (!canSend || submitting.current || closed.current) return;
-    const text = draft.trim();
-    submitting.current = true;
+    if (!canSend() || submitting || closed) return;
+    const text = draft().trim();
+    submitting = true;
     setBusy(true);
     setError("");
     cancelPlayback();
     setSpeaking(false);
-    setAwaitingReply({ previousId: reply?.id });
+    setAwaitingReply({ previousId: props.reply?.id });
     try {
-      await onSend(text);
-      if (alive.current && !closed.current) setDraft("");
+      await props.onSend(text);
+      if (!closed) setDraft("");
     } catch {
-      if (!alive.current || closed.current) return;
+      if (closed) return;
       setAwaitingReply(null);
       setError("Couldn’t send. Your message is still here.");
     } finally {
-      submitting.current = false;
-      if (alive.current && !closed.current) setBusy(false);
+      submitting = false;
+      if (!closed) setBusy(false);
     }
   };
 
-  const status = locked
-    ? "Subscribe to send messages."
-    : disabled
-      ? "Loading chat…"
-      : !modelConnected
-        ? "No model connected"
-        : error ||
-          (recording === "starting"
-            ? "Preparing microphone…"
-            : recording === "listening"
-              ? "Listening on this device"
-              : recording === "stopping"
-                ? "Finishing recording…"
-                : busy
-                  ? "Sending…"
-                  : running || awaitingReply
-                    ? "Waiting for reply…"
-                    : speaking
-                      ? "Reading reply"
-                      : draft
-                        ? "Review, then send"
-                        : "Tap the microphone to start");
+  const status = createMemo(() =>
+    props.locked
+      ? "Subscribe to send messages."
+      : props.disabled
+        ? "Loading chat…"
+        : !props.modelConnected
+          ? "No model connected"
+          : error() ||
+            (recording() === "starting"
+              ? "Preparing microphone…"
+              : recording() === "listening"
+                ? "Listening on this device"
+                : recording() === "stopping"
+                  ? "Finishing recording…"
+                  : busy()
+                    ? "Sending…"
+                    : props.running || awaitingReply()
+                      ? "Waiting for reply…"
+                      : speaking()
+                        ? "Reading reply"
+                        : draft()
+                          ? "Review, then send"
+                          : "Tap the microphone to start"),
+  );
 
   return (
     <dialog
       ref={dialog}
-      className="composer-voice-dialog"
+      class="composer-voice-dialog"
       aria-labelledby={`${id}-title`}
       aria-describedby={`${id}-status`}
-      onCancel={(event) => {
-        event.preventDefault();
-        close();
-      }}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -261,9 +251,7 @@ export function ComposerVoiceDialog({
         }
         if (event.key !== "Tab") return;
         const controls = [
-          ...(dialog.current?.querySelectorAll<HTMLElement>(
-            "button:not(:disabled), textarea:not(:disabled)",
-          ) ?? []),
+          ...dialog.querySelectorAll<HTMLElement>("button:not(:disabled), textarea:not(:disabled)"),
         ];
         const index = controls.indexOf(document.activeElement as HTMLElement);
         if ((event.shiftKey && index <= 0) || (!event.shiftKey && index === controls.length - 1)) {
@@ -272,12 +260,12 @@ export function ComposerVoiceDialog({
         }
       }}
     >
-      <div className="composer-voice-heading">
-        <h2 id={`${id}-title`}>Voice with {botName}</h2>
+      <div class="composer-voice-heading">
+        <h2 id={`${id}-title`}>Voice with {props.botName}</h2>
         <button
           ref={closeButton}
           type="button"
-          className="icon-btn composer-voice-close"
+          class="icon-btn composer-voice-close"
           aria-label="Close voice"
           onClick={close}
         >
@@ -287,8 +275,8 @@ export function ComposerVoiceDialog({
         </button>
       </div>
       <div
-        className="composer-voice-orb"
-        data-active={recording === "listening" || speaking || undefined}
+        class="composer-voice-orb"
+        data-active={recording() === "listening" || speaking() || undefined}
         aria-hidden="true"
       >
         <span />
@@ -297,59 +285,67 @@ export function ComposerVoiceDialog({
         <span />
         <span />
       </div>
-      <p id={`${id}-status`} role="status" className="composer-voice-state">
-        {status}
+      <p id={`${id}-status`} role="status" class="composer-voice-state">
+        {status()}
       </p>
       <textarea
-        className="composer-voice-transcript"
+        class="composer-voice-transcript"
         aria-label="Voice message"
         placeholder="Your words appear here…"
         rows={3}
-        maxLength={MESSAGE_TEXT_MAX_LENGTH}
-        value={draft}
-        readOnly={recording !== "idle" || busy}
-        onChange={(event) => {
-          setDraft(event.target.value.slice(0, MESSAGE_TEXT_MAX_LENGTH));
+        maxlength={MESSAGE_TEXT_MAX_LENGTH}
+        value={draft()}
+        readonly={recording() !== "idle" || busy()}
+        onInput={(event) => {
+          const next = event.currentTarget.value.slice(0, MESSAGE_TEXT_MAX_LENGTH);
+          // A trimmed value equal to the current draft would leave the DOM untouched.
+          if (next !== event.currentTarget.value) event.currentTarget.value = next;
+          setDraft(next);
           setError("");
         }}
       />
-      <div className="composer-voice-controls">
-        {recording !== "idle" ? (
-          <button
-            type="button"
-            className="btn secondary"
-            disabled={recording === "stopping"}
-            onClick={stopRecording}
-          >
-            Stop recording
-          </button>
-        ) : speaking ? (
-          <button
-            type="button"
-            className="btn secondary"
-            onClick={() => {
-              cancelPlayback();
-              setSpeaking(false);
-            }}
-          >
-            Stop playback
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn secondary"
-            aria-label="Start recording"
-            disabled={!canRecord}
-            onClick={() => void startRecording()}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="9" y="3" width="6" height="12" rx="3" />
-              <path d="M5 11a7 7 0 0 0 14 0M12 18v3m-4 0h8" />
-            </svg>
-            Record
-          </button>
-        )}
-        <button type="button" className="btn" disabled={!canSend} onClick={() => void send()}>
+      <div class="composer-voice-controls">
+        <Switch
+          fallback={
+            <button
+              type="button"
+              class="btn secondary"
+              aria-label="Start recording"
+              disabled={!canRecord()}
+              onClick={() => void startRecording()}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="12" rx="3" />
+                <path d="M5 11a7 7 0 0 0 14 0M12 18v3m-4 0h8" />
+              </svg>
+              Record
+            </button>
+          }
+        >
+          <Match when={recording() !== "idle"}>
+            <button
+              type="button"
+              class="btn secondary"
+              disabled={recording() === "stopping"}
+              onClick={stopRecording}
+            >
+              Stop recording
+            </button>
+          </Match>
+          <Match when={speaking()}>
+            <button
+              type="button"
+              class="btn secondary"
+              onClick={() => {
+                cancelPlayback();
+                setSpeaking(false);
+              }}
+            >
+              Stop playback
+            </button>
+          </Match>
+        </Switch>
+        <button type="button" class="btn" disabled={!canSend()} onClick={() => void send()}>
           Send message
         </button>
       </div>

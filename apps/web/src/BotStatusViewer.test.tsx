@@ -1,9 +1,10 @@
 import type { Bot, Message, Run } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BotStatusViewer, STORY_ITEM_MS } from "./BotStatusViewer";
 import { buildStory } from "./lib/bot-status-story";
+import { renderWithProps } from "./test-solid";
 
 const BOT: Bot = {
   id: "viewer-bot",
@@ -36,22 +37,19 @@ const fullStory = () =>
     computer: "running",
   });
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
 beforeEach(() => {
   vi.resetAllMocks();
 });
 
 afterEach(() => {
-  cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 test("the viewer renders the story's tracks, header, and mood card with focus on close", () => {
-  const { container } = render(
-    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={() => {}} />,
-  );
+  const { container } = render(() => (
+    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={() => {}} />
+  ));
 
   const dialog = screen.getByRole("dialog", { name: `${BOT.name}’s status` });
   expect(dialog.hasAttribute("open")).toBe(true);
@@ -64,45 +62,39 @@ test("the viewer renders the story's tracks, header, and mood card with focus on
   expect(container.querySelector(".bot-status-fill[data-done]")).toBeNull();
 });
 
-test("the story auto-advances through every item and closes after the last", async () => {
+test("the story auto-advances through every item and closes after the last", () => {
   vi.useFakeTimers();
   const onClose = vi.fn();
-  const { container } = render(
-    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={onClose} />,
-  );
+  const { container } = render(() => (
+    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={onClose} />
+  ));
 
   expect(screen.getByRole("button", { name: QUIP })).toBeTruthy();
-  await act(async () => {
-    vi.advanceTimersByTime(STORY_ITEM_MS);
-  });
+  vi.advanceTimersByTime(STORY_ITEM_MS);
   expect(screen.getByText("Working…")).toBeTruthy();
   expect(container.querySelectorAll(".bot-status-fill[data-done]")).toHaveLength(1);
 
-  await act(async () => {
-    vi.advanceTimersByTime(STORY_ITEM_MS);
-  });
+  vi.advanceTimersByTime(STORY_ITEM_MS);
   expect(screen.getByText("Report is ready.")).toBeTruthy();
   // The reply item surfaces its time in the header.
   expect(
     screen.getByRole("dialog").querySelectorAll(`time[datetime="${reply.createdAt}"]`).length,
   ).toBeGreaterThan(0);
 
-  await act(async () => {
-    vi.advanceTimersByTime(STORY_ITEM_MS);
-  });
+  vi.advanceTimersByTime(STORY_ITEM_MS);
   expect(screen.getByText("Running")).toBeTruthy();
   const snapshot = container.querySelector<HTMLImageElement>(".bot-status-screen img");
   expect(snapshot?.getAttribute("src")).toBe(`/computers/${BOT.id}/screen.png`);
   expect(onClose).not.toHaveBeenCalled();
 
-  await act(async () => {
-    vi.advanceTimersByTime(STORY_ITEM_MS);
-  });
+  vi.advanceTimersByTime(STORY_ITEM_MS);
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
 test("clicking the stage navigates: the start third goes back, the rest forward", () => {
-  render(<BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={() => {}} />);
+  render(() => (
+    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={() => {}} />
+  ));
   const dialog = screen.getByRole("dialog");
   dialog.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 600 }) as DOMRect;
 
@@ -117,7 +109,9 @@ test("clicking the stage navigates: the start third goes back, the rest forward"
 
 test("arrow keys navigate and a next past the last item closes", () => {
   const onClose = vi.fn();
-  render(<BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={onClose} />);
+  render(() => (
+    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={onClose} />
+  ));
   const dialog = screen.getByRole("dialog");
 
   fireEvent.keyDown(dialog, { key: "ArrowRight" });
@@ -136,16 +130,16 @@ test("arrow keys navigate and a next past the last item closes", () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-test("holding the pointer or losing window focus pauses the timer until release", async () => {
+test("holding the pointer or losing window focus pauses the timer until release", () => {
   vi.useFakeTimers();
   const onClose = vi.fn();
-  render(<BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={onClose} />);
+  render(() => (
+    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={onClose} />
+  ));
   const dialog = screen.getByRole("dialog");
 
   fireEvent.pointerDown(dialog);
-  await act(async () => {
-    vi.advanceTimersByTime(STORY_ITEM_MS * 3);
-  });
+  vi.advanceTimersByTime(STORY_ITEM_MS * 3);
   expect(screen.getByRole("button", { name: QUIP })).toBeTruthy();
   expect(onClose).not.toHaveBeenCalled();
 
@@ -154,32 +148,28 @@ test("holding the pointer or losing window focus pauses the timer until release"
   // never navigate.
   fireEvent.click(dialog);
   expect(screen.getByRole("button", { name: QUIP })).toBeTruthy();
-  await act(async () => {
-    vi.advanceTimersByTime(STORY_ITEM_MS);
-  });
+  vi.advanceTimersByTime(STORY_ITEM_MS);
   expect(screen.getByText("Working…")).toBeTruthy();
 
   // A blurred window also holds the story.
   fireEvent(window, new Event("blur"));
-  await act(async () => {
-    vi.advanceTimersByTime(STORY_ITEM_MS * 3);
-  });
+  vi.advanceTimersByTime(STORY_ITEM_MS * 3);
   expect(screen.getByText("Working…")).toBeTruthy();
   fireEvent(window, new Event("focus"));
-  await act(async () => {
-    vi.advanceTimersByTime(STORY_ITEM_MS);
-  });
+  vi.advanceTimersByTime(STORY_ITEM_MS);
   expect(screen.getByText("Report is ready.")).toBeTruthy();
 });
 
 test("Escape closes; marking seen is the caller's business", () => {
   const onClose = vi.fn();
-  render(<BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={onClose} />);
+  render(() => (
+    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={onClose} />
+  ));
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-test("reduced motion shows static bars and never auto-advances", async () => {
+test("reduced motion shows static bars and never auto-advances", () => {
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query === "(prefers-reduced-motion: reduce)",
     media: query,
@@ -188,13 +178,11 @@ test("reduced motion shows static bars and never auto-advances", async () => {
   }));
   vi.useFakeTimers();
   const onClose = vi.fn();
-  const { container } = render(
-    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={onClose} />,
-  );
+  const { container } = render(() => (
+    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={onClose} />
+  ));
 
-  await act(async () => {
-    vi.advanceTimersByTime(STORY_ITEM_MS * 5);
-  });
+  vi.advanceTimersByTime(STORY_ITEM_MS * 5);
   expect(screen.getByRole("button", { name: QUIP })).toBeTruthy();
   expect(onClose).not.toHaveBeenCalled();
   // The active bar reads as filled instead of animating.
@@ -210,31 +198,49 @@ test("reduced motion shows static bars and never auto-advances", async () => {
 test("tapping the mood card swaps the quip in place without navigating", () => {
   const onStatus = vi.fn();
   const onClose = vi.fn();
-  const { rerender } = render(
-    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={onStatus} onClose={onClose} />,
-  );
+  const { container, setProps } = renderWithProps(BotStatusViewer, {
+    bot: BOT,
+    items: fullStory(),
+    onStatus,
+    onClose,
+  });
+  const tracks = () => Array.from(container.querySelectorAll(".bot-status-track"));
+  const activeFill = () => container.querySelector(".bot-status-fill[data-active]");
 
   fireEvent.click(screen.getByRole("button", { name: QUIP }));
   expect(onStatus).toHaveBeenCalledTimes(1);
   expect(onClose).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: QUIP })).toBeTruthy();
 
-  // The caller swaps the quip; the viewer stays on the mood card.
+  // The story is rebuilt whenever any bot's status changes: the same ids as
+  // new objects keep every row and the running fill, so its animation never
+  // restarts under a timer that kept counting.
+  const rows = tracks();
+  const fill = activeFill();
+  setProps({ items: fullStory() });
+  expect(tracks()).toEqual(rows);
+  expect(activeFill()).toBe(fill);
+
+  // The caller swaps the quip; the viewer stays on the mood card. The rows
+  // stay too, and only the active fill restarts: the mood item's id changed.
   const swapped = buildStory({
     bot: BOT,
     quip: "One more tab should solve it.",
     preview: { botId: BOT.id, message: reply, run: activeRun, control: BOT_CONTROL },
     computer: "running",
   });
-  rerender(<BotStatusViewer bot={BOT} items={swapped} onStatus={onStatus} onClose={onClose} />);
+  setProps({ items: swapped });
   expect(screen.getByRole("button", { name: "One more tab should solve it." })).toBeTruthy();
   expect(onClose).not.toHaveBeenCalled();
+  expect(tracks()).toEqual(rows);
+  expect(activeFill()).not.toBe(fill);
+  expect(activeFill()).toBeTruthy();
 });
 
 test("a failed screen snapshot falls back to the computer glyph with no new words", () => {
-  const { container } = render(
-    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={() => {}} />,
-  );
+  const { container } = render(() => (
+    <BotStatusViewer bot={BOT} items={fullStory()} onStatus={() => {}} onClose={() => {}} />
+  ));
   const dialog = screen.getByRole("dialog");
   fireEvent.keyDown(dialog, { key: "ArrowRight" });
   fireEvent.keyDown(dialog, { key: "ArrowRight" });

@@ -1,6 +1,38 @@
 # Hush desktop
 
-The Electron shell around the web app. `pnpm dev` runs it against the local development server.
+The Electron shell around the web app. `pnpm dev` runs it against the local development server;
+packaged builds carry the web app and serve it themselves under the real app origin.
+
+## What the shell does
+
+- **Bundled renderer.** A packaged build serves `/`, `/index.html`, `/hush-appearance.js` and
+  `/assets/*` from the copy of `apps/web/dist` inside the app (`dist/renderer`), under the app
+  origin, through `protocol.handle` on the window session (`src/renderer-bundle.ts`,
+  `src/renderer-policy.ts`). Any other navigation gets the page (the app routes by fragment);
+  everything else, `POST /rpc`, the event stream, the computer frames and every other origin,
+  passes through to the network with the session's cookies, so the API, the `__Host-` cookies and
+  the request guard are untouched. The served page carries a strict CSP.
+- **First paint.** The window is created hidden, painted on the `--paper` color of the theme the
+  renderer last reported (`appearance.json` in the profile, `{"theme": "light"|"dark"}` only;
+  the OS scheme before that), and shown on `ready-to-show` or after three seconds.
+- **Permissions** are denied by default; the app origin may write the clipboard, show
+  notifications and use the microphone.
+- **Updates.** Release builds check the first-party feed `https://<app host>/desktop/updates/`
+  (`latest-mac.yml`, then `Hush-<version>-universal.zip`) at start, every six hours or so, when
+  the machine wakes, and from the menu; the download starts right after a positive check and the
+  app asks to restart only once it is ready (`src/updater-controller.ts`, `src/updater.ts`).
+  electron-updater logs nothing, sends a constant in place of its per-install staging id (checked
+  on the wire against a local feed in `src/updater-config.test.ts`), never downgrades and never
+  installs on its own. An install that stays silent for thirty seconds goes back to "ready" with
+  the download kept; the quit stays flagged, since Squirrel may still finish. Development builds
+  and anything not in an Applications folder have the updater off.
+- **What's new.** After an update, the first launch returns the lines from `CHANGELOG.md` for the
+  versions in between (at most five), once; `whats-new.json` in the profile remembers the last
+  version seen.
+- **The bridge.** The main window's preload exposes `window.hushDesktop` (`version`, `platform`,
+  `updater.subscribe/check/install`, `whatsNew`, `reportTheme`); the web app reads it through
+  `apps/web/src/lib/desktop.ts`. Every IPC handler accepts only the main window's own top frame on
+  the app origin; the pet's preload is separate and exposes `window.hushPet` only.
 
 ## Releases
 
@@ -10,30 +42,51 @@ Every merge to `main` runs `.github/workflows/release.yml`, which publishes a re
 - **Version:** the newest release there plus a patch (`0.1.4` → `0.1.5`). Run the workflow by hand
   (Actions → release → Run workflow, on `main`) to bump minor or major instead, or to name a
   version; it must be newer than the latest. The first release takes this package's `version`.
-- **Build:** the universal DMG is built, signed, notarized and stapled with that version, which the
-  workflow checks in the app's Info.plist.
-- **Publish:** the DMG and its `.sha256` go into a draft release `vX.Y.Z`, which becomes public and
-  *latest* only once complete. This repository is tagged `vX.Y.Z` at the released commit, and a
-  commit is released once (merging something already released does nothing).
+- **Changelog:** `CHANGELOG.md` must have a `## <version>` section with at least one `- ` line, or
+  the run fails before building. The section becomes the release body ("What's new") and the
+  `releaseNotes` in `latest-mac.yml`.
+- **Build:** the universal DMG and the universal update zip are built, signed, notarized and
+  stapled with that version, which the workflow checks in the app's Info.plist, in the packaged
+  `package.json` (`hushUpdateUrl`) and inside `app.asar` (`electron-updater`, the renderer, the
+  changelog). The zip is unpacked and checked with `codesign`, `stapler` and `spctl` as the
+  installer will see it.
+- **Publish:** the DMG and its `.sha256`, then the zip and its `.blockmap`, then `latest-mac.yml`
+  go into a draft release `vX.Y.Z`, which becomes public and *latest* only once complete. The
+  channel file goes up last, so an updater never reads a version whose zip is still uploading.
+  This repository is tagged `vX.Y.Z` at the released commit, and a commit is released once
+  (merging something already released does nothing).
+- **Feed:** the API serves `/desktop/updates/latest-mac.yml` and the zip from the releases
+  repository's latest release (`apps/api/src/desktop-updates.ts`), cookie-free and unlogged. The
+  app never talks to GitHub itself.
 
-The permanent download link is `https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest`.
+The permanent download link is `https://<app host>/desktop/download/mac`: the API reads the
+newest release's channel file and streams its DMG under the versioned file name, so the landing
+page's button never changes and serves each release the moment it is published
+(`apps/api/src/desktop-download.ts`; `/desktop/download/latest.json` says which version that is).
+The release page itself is `https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest`.
 
 ## Development builds
 
 Every push to `dev` runs `.github/workflows/desktop-mac.yml`: the same signed, notarized and stapled
-DMG, versioned `<version>.<run number>` and kept as a workflow artifact for two days (each is about
-230 MB). Both workflows build through `.github/workflows/desktop-build.yml`.
+DMG, versioned `<version>.<run number>`, without the zip and without an update feed (so a
+development build never updates itself to a release), kept as a workflow artifact for two days
+(each is about 230 MB). Both workflows build through `.github/workflows/desktop-build.yml`.
 
 ## What every build does
 
 One universal (Apple silicon and Intel) DMG for macOS 13 or later. The app and the disk image are
 each signed with the Developer ID certificate, notarized by Apple and stapled, so they open offline
-without a Gatekeeper warning. The app opens the deployed web app
-(`APP_HOSTNAME` from the `HUSH_DEPLOY_CONFIG` variable), written into its `package.json` as
-`hushWebUrl` at packaging; `HUSH_WEB_URL` still overrides it.
+without a Gatekeeper warning. The app's origin is the deployed web app (`APP_HOSTNAME` from the
+`HUSH_DEPLOY_CONFIG` variable), written into its `package.json` as `hushWebUrl` at packaging;
+`HUSH_WEB_URL` still overrides it. Releases also get `hushUpdateUrl`
+(`https://<APP_HOSTNAME>/desktop/updates`). Both are baked with `-c.extraMetadata`; the
+`publish.url` in `electron-builder.yml` is a placeholder the workflow replaces the same way.
 
 The hardened runtime grants only `com.apple.security.cs.allow-jit` (`signing/entitlements.mac.plist`).
-On-device dictation would also need `com.apple.security.device.audio-input` and a permission handler.
+On-device dictation would also need `com.apple.security.device.audio-input`.
+
+Workflow artifacts are uploaded one file each with `archive: false`, so each artifact is named after
+its file; `release.yml` downloads them by those names.
 
 ### Repository secrets
 
@@ -50,6 +103,10 @@ Releases also need `RELEASES_REPO_TOKEN`: a fine-grained personal access token w
 repository's own token cannot write to another one). Each build fails at once if a secret it needs
 is missing. No Apple ID password is involved.
 
+Auto-update relies on Squirrel.Mac checking that the new bundle meets the running app's code-signing
+designated requirement (team ID and bundle id): changing the Apple team would strand every
+installed copy.
+
 ### Rotating
 
 - **Certificate:** create a Developer ID Application certificate (only the Account Holder can) from
@@ -61,14 +118,25 @@ is missing. No Apple ID password is involved.
 ### Building locally
 
 ```bash
-pnpm --filter @hush/desktop build
+pnpm --filter @hush/desktop build:renderer   # builds apps/web and copies it to dist/renderer
+pnpm --filter @hush/desktop build            # tsc, tokens, changelog.json, and the renderer copy
 ```
+
+`build` fails clearly when `apps/web/dist` is missing. `pnpm dev` builds the shell alone and opens
+the development server on `127.0.0.1:5175`; with `HUSH_DESKTOP_BUNDLED=1` it serves `dist/renderer`
+under that origin instead (run `build:renderer` first), which is how the bundled path is tried
+without packaging.
 
 ```bash
-cd apps/desktop && CSC_IDENTITY_AUTO_DISCOVERY=false pnpm exec electron-builder --mac --universal --publish never -c.mac.notarize=false -c.extraMetadata.hushWebUrl=https://app.example.com
+cd apps/desktop && CSC_IDENTITY_AUTO_DISCOVERY=false pnpm exec electron-builder --mac --universal --publish never \
+  -c.mac.notarize=false -c.extraMetadata.hushWebUrl=https://app.example \
+  -c.extraMetadata.hushUpdateUrl=https://app.example/desktop/updates -c.publish.url=https://app.example/desktop/updates
 ```
 
-That gives an unsigned DMG in `apps/desktop/release/` for checking the package; only CI signs.
+That gives an unsigned DMG, zip, blockmap and `latest-mac.yml` in `apps/desktop/release/` for
+checking the package (`node scripts/check-asar.mjs release/mac-universal/Hush\ bot.app/Contents/Resources/app.asar node_modules/electron-updater/package.json`);
+only CI signs. To try the updater against the package, serve a directory holding `latest-mac.yml`,
+the zip and the blockmap of a *newer* version over https and bake its URL as `hushUpdateUrl`.
 
 ### Cost
 

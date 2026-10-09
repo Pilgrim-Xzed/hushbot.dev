@@ -1,15 +1,28 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { IpcMainEvent, Rectangle, WebContents } from "electron";
-import { app, BrowserWindow, ipcMain, nativeTheme, screen, shell } from "electron";
+import type { IpcMainEvent, Rectangle, WebContents, WebFrameMain } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  powerMonitor,
+  screen,
+  session,
+  shell,
+} from "electron";
+import type { Theme } from "./appearance.js";
+import {
+  formatStoredTheme,
+  MAX_APPEARANCE_BYTES,
+  parseStoredTheme,
+  parseTheme,
+} from "./appearance.js";
+import type { WhatsNew } from "./bridge.js";
+import { BRIDGE_CHANNELS } from "./bridge.js";
+import { menuTemplate } from "./menu.js";
+import { permissionAllowed } from "./permissions.js";
 import type { PetAnchor, PetIntent, PetSize } from "./pet.js";
 import {
   clampAnchor,
@@ -27,23 +40,51 @@ import {
   petSupported,
   petUrl,
 } from "./pet.js";
-import { isAllowedUrl, isSameOrigin, packagedWebUrl, resolveWebUrl } from "./url-policy.js";
-import { appIconPath, browserWindowOptions, petWindowOptions } from "./window-options.js";
+import { createRendererHandler } from "./renderer-bundle.js";
+import { rendererBundled } from "./renderer-policy.js";
+import { readSmallFile, writeSmallFile } from "./small-file.js";
+import { createSubscriptions } from "./subscriptions.js";
+import { checkFromMenu, createDesktopUpdater, startUpdateChecks } from "./updater.js";
+import type { UpdaterController } from "./updater-controller.js";
+import {
+  isAllowedUrl,
+  isSameOrigin,
+  packagedUpdateUrl,
+  packagedWebUrl,
+  resolveWebUrl,
+} from "./url-policy.js";
+import type { Release } from "./whats-new.js";
+import {
+  formatSeenVersion,
+  MAX_SEEN_BYTES,
+  parseChangelogJson,
+  parseSeenVersion,
+  whatsNewBetween,
+} from "./whats-new.js";
+import { APP_NAME, appIconPath, browserWindowOptions, petWindowOptions } from "./window-options.js";
 import { readWindowPaper } from "./window-theme.js";
 
-/** Packaging writes the web app's address into the app's package.json. */
-function readPackagedWebUrl(): string | undefined {
+/** Packaging writes the web app's address and the update feed into the app's package.json. */
+function readManifest(): string {
   try {
-    return packagedWebUrl(readFileSync(join(app.getAppPath(), "package.json"), "utf8"));
+    return readFileSync(join(app.getAppPath(), "package.json"), "utf8");
   } catch {
-    return undefined;
+    return "";
   }
 }
 
-const webUrl = resolveWebUrl(process.env.HUSH_WEB_URL, readPackagedWebUrl());
+const manifest = readManifest();
+const webUrl = resolveWebUrl(process.env.HUSH_WEB_URL, packagedWebUrl(manifest));
+const updateUrl = packagedUpdateUrl(manifest);
 const iconPath = appIconPath(process.platform, app.getAppPath());
 /** macOS shows the icon in the Dock; elsewhere each window carries it. */
 const windowIcon = process.platform === "darwin" ? undefined : iconPath;
+const tokens = new URL("./tokens.css", import.meta.url);
+/** The paper color per theme, read once; undefined leaves Electron's default. */
+const paper = {
+  light: readWindowPaper(tokens, false),
+  dark: readWindowPaper(tokens, true),
+};
 /**
  * The profile folder is an identifier, not UI: it stays "Hush" so renaming the
  * product never strands cookies, storage, or the pet position.
@@ -52,10 +93,17 @@ const PROFILE_DIR = "Hush";
 const PET_RETRY_MS = 3000;
 const PET_SAVE_DELAY_MS = 300;
 const MAX_POSITION_BYTES = 256;
+/** The window is shown on ready-to-show, or after this long if that never comes. */
+const SHOW_FALLBACK_MS = 3000;
+/** The bundled changelog is a few lines per release; anything larger is not ours. */
+const MAX_CHANGELOG_BYTES = 64 * 1024;
 /** net::ERR_ABORTED: a load superseded or blocked (e.g. by the origin lock), not a failure. */
 const ERR_ABORTED = -3;
 
 let main: BrowserWindow | null = null;
+/** The main window's last load failed; a wake or focus retries it. */
+let mainFailed = false;
+let checksStopped: (() => void) | undefined;
 let pet: BrowserWindow | null = null;
 let petSize: PetSize = { ...PET_INITIAL };
 /** Where the pet is (clamped onto a display); resizing keeps it, dragging moves it. */
@@ -65,6 +113,16 @@ let dragAnchor: PetAnchor | null = null;
 let petRetry: ReturnType<typeof setTimeout> | undefined;
 let petSave: ReturnType<typeof setTimeout> | undefined;
 let quitting = false;
+let lastTheme: Theme | null = null;
+let changelog: Release[] | undefined;
+
+const subscriptions = createSubscriptions();
+/** Created in start(), once the app is ready and userData is set; no handler runs before that. */
+let updater!: UpdaterController;
+
+function userFile(name: string): string {
+  return join(app.getPath("userData"), name);
+}
 
 /**
  * Every window, the pet included, gets the same policy: new windows never open
@@ -89,16 +147,59 @@ function keepTitle(window: BrowserWindow) {
   window.on("page-title-updated", (event) => event.preventDefault());
 }
 
+function liveMain(): BrowserWindow | null {
+  return main && !main.isDestroyed() ? main : null;
+}
+
+/** The theme of the last session, else the OS scheme, for the first paint. */
+function startupTheme(): Theme {
+  const stored = parseStoredTheme(readSmallFile(userFile("appearance.json"), MAX_APPEARANCE_BYTES));
+  return stored ?? (nativeTheme.shouldUseDarkColors ? "dark" : "light");
+}
+
+/** A failed load (offline, in development) is retried when the machine wakes or the window is focused. */
+function retryMain() {
+  const window = liveMain();
+  if (!mainFailed || !window) return;
+  mainFailed = false;
+  void window.loadURL(webUrl).catch(() => {});
+}
+
 function createMainWindow(url: string) {
+  const theme = startupTheme();
+  lastTheme = theme;
   const window = new BrowserWindow(
     browserWindowOptions(
-      readWindowPaper(new URL("./tokens.css", import.meta.url), nativeTheme.shouldUseDarkColors),
+      paper[theme],
+      { preload: join(import.meta.dirname, "main-preload.cjs"), version: app.getVersion() },
       windowIcon,
     ),
   );
   keepTitle(window);
+  // Hidden until the first paint is ready, so the paper never shows empty; a
+  // load that never gets there (offline) still gets a window after a moment.
+  const show = () => {
+    clearTimeout(fallback);
+    if (!window.isDestroyed() && !window.isVisible()) window.show();
+  };
+  const fallback = setTimeout(show, SHOW_FALLBACK_MS);
+  window.once("ready-to-show", show);
+  window.once("show", () => {
+    checksStopped ??= startUpdateChecks(updater);
+  });
+  window.webContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
+    if (isMainFrame && errorCode !== ERR_ABORTED) mainFailed = true;
+  });
+  window.webContents.on("did-finish-load", () => {
+    mainFailed = false;
+  });
+  window.on("focus", retryMain);
+  // Once per window, not per subscribe: every reload subscribes again.
+  const contentsId = window.webContents.id;
+  window.webContents.once("destroyed", () => subscriptions.delete(contentsId));
   // `window-all-closed` never fires while the pet exists, so the main window owns quitting.
   window.on("closed", () => {
+    clearTimeout(fallback);
     if (main === window) main = null;
     if (process.platform !== "darwin") app.quit();
   });
@@ -109,14 +210,15 @@ function createMainWindow(url: string) {
 /** Creates, restores, or focuses the main window; an intent changes only the URL fragment. */
 function showMain(intent?: PetIntent) {
   const url = intent ? mainIntentUrl(webUrl, intent) : webUrl;
-  if (!main || main.isDestroyed()) {
+  const window = liveMain();
+  if (!window) {
     createMainWindow(url);
     return;
   }
-  if (main.isMinimized()) main.restore();
-  main.show();
-  main.focus();
-  if (intent) void main.loadURL(url).catch(() => {});
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  if (intent) void window.loadURL(url).catch(() => {});
 }
 
 function livePet(): BrowserWindow | null {
@@ -133,43 +235,22 @@ function defaultAnchor(): PetAnchor {
 }
 
 function positionFile(): string {
-  return join(app.getPath("userData"), "pet-position.json");
+  return userFile("pet-position.json");
 }
 
 /** The saved position clamped onto a current display; the default when there is none. */
 function restoreAnchor(): PetAnchor {
-  let stored: PetAnchor | null = null;
-  try {
-    // Non-blocking, so a FIFO in its place cannot stall startup.
-    const fd = openSync(positionFile(), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-    try {
-      // A valid file is a few dozen bytes; anything else is not ours to parse.
-      const stat = fstatSync(fd);
-      if (stat.isFile() && stat.size <= MAX_POSITION_BYTES) {
-        stored = parseStoredAnchor(readFileSync(fd, "utf8"));
-      }
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    // Nothing saved yet.
-  }
+  const text = readSmallFile(positionFile(), MAX_POSITION_BYTES);
+  const stored = text === null ? null : parseStoredAnchor(text);
   return stored ? clampAnchor(stored, petSize, workAreaAt(stored)) : defaultAnchor();
 }
 
-/** Atomic (temp file + rename) and only `{cx, bottom}`. Best effort and never logged. */
+/** Atomic and only `{cx, bottom}`. Best effort and never logged. */
 function savePosition() {
   clearTimeout(petSave);
   petSave = undefined;
   if (!petAnchor) return;
-  const file = positionFile();
-  const temp = `${file}.tmp`;
-  try {
-    writeFileSync(temp, formatStoredAnchor(petAnchor));
-    renameSync(temp, file);
-  } catch {
-    // The pet keeps its in-memory position.
-  }
+  writeSmallFile(positionFile(), formatStoredAnchor(petAnchor));
 }
 
 function scheduleSave() {
@@ -228,17 +309,27 @@ function createPet() {
   loadPet();
 }
 
-/** Only the pet's own top frame, on the app origin, may drive the pet channels. */
-function isPetSender(event: IpcMainEvent): boolean {
-  const current = livePet();
+type Sender = { sender: WebContents; senderFrame: WebFrameMain | null };
+
+/** Only the given window's own top frame, on the app origin, may drive its channels. */
+function isSenderOf(window: BrowserWindow | null, event: Sender): boolean {
   const frame = event.senderFrame;
   return (
-    current !== null &&
-    event.sender === current.webContents &&
+    window !== null &&
+    event.sender === window.webContents &&
     frame !== null &&
     frame === event.sender.mainFrame &&
     isSameOrigin(frame.url, webUrl)
   );
+}
+
+function isPetSender(event: IpcMainEvent): boolean {
+  return isSenderOf(livePet(), event);
+}
+
+/** The main window's bridge channels; the pet, with its own preload, never qualifies. */
+function isMainSender(event: Sender): boolean {
+  return isSenderOf(liveMain(), event);
 }
 
 function onPetResize(event: IpcMainEvent, width: unknown, height: unknown) {
@@ -287,12 +378,142 @@ function onPetReset(event: IpcMainEvent) {
   scheduleSave();
 }
 
+/** The renderer's theme, kept for the next launch's first paint and applied to the window now. */
+function onReportTheme(event: IpcMainEvent, raw: unknown) {
+  if (!isMainSender(event)) return;
+  const theme = parseTheme(raw);
+  if (theme === null || theme === lastTheme) return;
+  lastTheme = theme;
+  writeSmallFile(userFile("appearance.json"), formatStoredTheme(theme));
+  const color = paper[theme];
+  if (color) liveMain()?.setBackgroundColor(color);
+}
+
+/** A reload subscribes again and replaces the previous one; `createMainWindow` drops it on `destroyed`. */
+function onUpdaterSubscribe(event: Sender) {
+  if (!isMainSender(event)) return;
+  const sender = event.sender;
+  const id = sender.id;
+  subscriptions.set(
+    id,
+    updater.subscribe((state) => {
+      if (sender.isDestroyed()) {
+        subscriptions.delete(id);
+        return;
+      }
+      sender.send(BRIDGE_CHANNELS.updaterState, state);
+    }),
+  );
+}
+
+function onUpdaterUnsubscribe(event: Sender) {
+  if (isMainSender(event)) subscriptions.delete(event.sender.id);
+}
+
+async function onUpdaterCheck(event: Sender): Promise<void> {
+  if (isMainSender(event)) await updater.check();
+}
+
+async function onUpdaterInstall(event: Sender): Promise<void> {
+  if (isMainSender(event)) await updater.install();
+}
+
+/** dist/changelog.json, built from CHANGELOG.md; read once, inside the asar when packaged. */
+function releases(): Release[] {
+  if (changelog === undefined) {
+    let text: string | null = null;
+    try {
+      text = readFileSync(join(import.meta.dirname, "changelog.json"), "utf8");
+      if (text.length > MAX_CHANGELOG_BYTES) text = null;
+    } catch {
+      text = null;
+    }
+    changelog = parseChangelogJson(text);
+  }
+  return changelog;
+}
+
+/**
+ * The release notes since the version this install last ran, once. The first
+ * run only records the version; a version change marks it seen before
+ * returning, so an interrupted dialog never comes back.
+ */
+function whatsNew(): WhatsNew | null {
+  const file = userFile("whats-new.json");
+  const current = app.getVersion();
+  const seen = parseSeenVersion(readSmallFile(file, MAX_SEEN_BYTES));
+  if (seen === current) return null;
+  writeSmallFile(file, formatSeenVersion(current));
+  if (seen === null) return null;
+  const items = whatsNewBetween(releases(), seen, current);
+  return items.length > 0 ? { version: current, items } : null;
+}
+
+function onWhatsNew(event: Sender): WhatsNew | null {
+  return isMainSender(event) ? whatsNew() : null;
+}
+
+/**
+ * The app origin's static files come from the bundled web app; everything
+ * else on it, and every other origin, goes to the network through the same
+ * session, cookies included. Registered once, on the default session that
+ * both windows share.
+ */
+function serveBundledRenderer() {
+  const origin = new URL(webUrl);
+  const handler = createRendererHandler({
+    origin: origin.origin,
+    root: join(import.meta.dirname, "renderer"),
+    passThrough: (request) =>
+      session.defaultSession.fetch(request, { bypassCustomProtocolHandlers: true }),
+  });
+  session.defaultSession.protocol.handle(origin.protocol.slice(0, -1), handler);
+}
+
+/** Deny by default; the main window on the app origin gets the few it needs. */
+function restrictPermissions() {
+  const defaults = session.defaultSession;
+  defaults.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const mediaTypes = "mediaTypes" in details ? (details.mediaTypes ?? []) : [];
+    callback(
+      contents === liveMain()?.webContents &&
+        permissionAllowed(permission, details.requestingUrl, webUrl, mediaTypes),
+    );
+  });
+  defaults.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+    if (contents === null || contents !== liveMain()?.webContents) return false;
+    const url = details.requestingUrl || requestingOrigin;
+    return permissionAllowed(permission, url, webUrl, details.mediaType ? [details.mediaType] : []);
+  });
+}
+
+function installMenu() {
+  app.setAboutPanelOptions({ applicationName: APP_NAME, applicationVersion: app.getVersion() });
+  const template = menuTemplate(process.platform, updater.state().status !== "disabled", {
+    checkForUpdates: () => void checkFromMenu(updater),
+    showAbout: () => app.showAboutPanel(),
+  });
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 function start() {
   try {
     app.dock?.setIcon(iconPath);
   } catch {
     // The stock icon stays.
   }
+  updater = createDesktopUpdater({
+    url: updateUrl,
+    // `quitting` stays set even if the install stalls or fails: Squirrel may
+    // still finish and close every window, and the pet must not veto that.
+    onInstall: () => {
+      quitting = true;
+      savePosition();
+    },
+  });
+  if (rendererBundled(process.env, app.isPackaged)) serveBundledRenderer();
+  restrictPermissions();
+  installMenu();
   createMainWindow(webUrl);
   if (petSupported(process.platform, process.env)) {
     createPet();
@@ -306,6 +527,13 @@ function start() {
   ipcMain.on(PET_CHANNELS.drag, onPetDrag);
   ipcMain.on(PET_CHANNELS.dragEnd, onPetDragEnd);
   ipcMain.on(PET_CHANNELS.reset, onPetReset);
+  ipcMain.on(BRIDGE_CHANNELS.reportTheme, onReportTheme);
+  ipcMain.handle(BRIDGE_CHANNELS.updaterSubscribe, onUpdaterSubscribe);
+  ipcMain.handle(BRIDGE_CHANNELS.updaterUnsubscribe, onUpdaterUnsubscribe);
+  ipcMain.handle(BRIDGE_CHANNELS.updaterCheck, onUpdaterCheck);
+  ipcMain.handle(BRIDGE_CHANNELS.updaterInstall, onUpdaterInstall);
+  ipcMain.handle(BRIDGE_CHANNELS.whatsNew, onWhatsNew);
+  powerMonitor.on("resume", retryMain);
   // A Dock click must reopen a closed main window even though the pet is still open.
   app.on("activate", () => showMain());
 }
@@ -315,6 +543,10 @@ app.on("before-quit", () => {
   quitting = true;
   // A drag that just ended still gets saved.
   if (petSave) savePosition();
+});
+app.on("will-quit", () => {
+  checksStopped?.();
+  subscriptions.clear();
 });
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();

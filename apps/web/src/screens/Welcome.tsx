@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { createSignal, mergeProps, Show } from "solid-js";
 import { EntranceArrow } from "../AuthEntrance";
 
 type WelcomeProps = {
@@ -8,30 +8,31 @@ type WelcomeProps = {
   signedOut?: boolean;
 };
 
-export function Welcome({ onNewAccount, onHaveNumber, signedOut = false }: WelcomeProps) {
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+export function Welcome(rawProps: WelcomeProps) {
+  const props = mergeProps({ signedOut: false }, rawProps);
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
 
   return (
-    <div className="entrance-actions" aria-busy={busy}>
-      <div className="entrance-heading">
+    <div class="entrance-actions" aria-busy={busy()}>
+      <div class="entrance-heading">
         <h1>Your private workspace.</h1>
         <p>A place for your bots, conversations, and work.</p>
       </div>
-      {signedOut ? (
-        <p className="entrance-notice" role="status">
+      <Show when={props.signedOut}>
+        <p class="entrance-notice" role="status">
           You were signed out.
         </p>
-      ) : null}
+      </Show>
       <button
         type="button"
-        className="btn entrance-button"
-        disabled={busy}
+        class="btn entrance-button"
+        disabled={busy()}
         onClick={async () => {
           setBusy(true);
           setFailed(false);
           try {
-            await onNewAccount();
+            await props.onNewAccount();
           } catch {
             setFailed(true);
             setBusy(false);
@@ -39,22 +40,22 @@ export function Welcome({ onNewAccount, onHaveNumber, signedOut = false }: Welco
         }}
       >
         <span>New account</span>
-        <EntranceArrow busy={busy} />
+        <EntranceArrow busy={busy()} />
       </button>
       <button
         type="button"
-        className="btn quiet entrance-button entrance-alternative"
-        disabled={busy}
-        onClick={onHaveNumber}
+        class="btn quiet entrance-button entrance-alternative"
+        disabled={busy()}
+        onClick={() => props.onHaveNumber()}
       >
         I have a number
       </button>
-      <p className="entrance-help">Your account number is your key. Keep it somewhere safe.</p>
-      {failed ? (
-        <p className="entrance-error" role="alert">
+      <p class="entrance-help">Your account number is your key. Keep it somewhere safe.</p>
+      <Show when={failed()}>
+        <p class="entrance-error" role="alert">
           Couldn’t connect. Try again.
         </p>
-      ) : null}
+      </Show>
     </div>
   );
 }

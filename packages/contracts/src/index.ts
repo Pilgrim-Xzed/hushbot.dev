@@ -1,5 +1,6 @@
-export * from "./chat.js";
+export * from "./agent-cards.js";
 export * from "./agent-mail.js";
+export * from "./chat.js";
 export * from "./computer-apps.js";
 export * from "./computer-frame.js";
 export * from "./domain.js";
@@ -10,4 +11,3 @@ export * from "./skills.js";
 export * from "./skills-catalog.js";
 export * from "./spaces.js";
 export * from "./teams.js";
-export * from "./agent-cards.js";

@@ -400,6 +400,16 @@ export function createMemoryRepos(): Repos {
         messages.set(botId, list);
         return message;
       },
+      async update(message) {
+        const list = messages.get(message.botId) ?? [];
+        const index = list.findIndex((m) => m.id === message.id);
+        if (index < 0) return;
+        list[index] = {
+          ...list[index]!,
+          blocks: structuredClone(message.blocks),
+          ...(message.inference ? { inference: message.inference } : {}),
+        };
+      },
       async findByClientNonce(botId, clientNonce) {
         const found = (messages.get(botId) ?? []).find((m) => m.clientNonce === clientNonce);
         return found ? { ...found, blocks: structuredClone(found.blocks) } : null;

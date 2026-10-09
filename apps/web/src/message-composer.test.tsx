@@ -1,8 +1,9 @@
 import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ComponentProps } from "react";
+import { fireEvent, screen } from "@solidjs/testing-library";
+import type { ComponentProps } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import { MessageComposer } from "./MessageComposer";
+import { flush, renderWithProps } from "./test-solid";
 
 const speech = vi.hoisted(() => ({ start: vi.fn() }));
 vi.mock("./lib/local-speech", () => ({
@@ -12,10 +13,7 @@ vi.mock("./lib/local-speech", () => ({
 
 type ComposerProps = ComponentProps<typeof MessageComposer>;
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
 afterEach(() => {
-  cleanup();
   vi.unstubAllGlobals();
   speech.start.mockReset();
 });
@@ -32,7 +30,7 @@ function renderComposer(overrides: Partial<ComposerProps> = {}) {
     ...overrides,
   };
   return {
-    ...render(<MessageComposer {...props} />),
+    ...renderWithProps(MessageComposer, props),
     props,
     input: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Hush" }),
   };
@@ -43,12 +41,11 @@ test("Enter sends while Shift+Enter leaves the native newline behavior available
 
   expect(fireEvent.keyDown(input, { key: "Enter", shiftKey: true })).toBe(true);
   expect(props.onSend).not.toHaveBeenCalled();
-  fireEvent.change(input, { target: { value: "Keep this note.\nAnd this one." } });
+  fireEvent.input(input, { target: { value: "Keep this note.\nAnd this one." } });
   expect(props.onChange).toHaveBeenCalledWith("Keep this note.\nAnd this one.");
 
-  await act(async () => {
-    expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(false);
-  });
+  expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(false);
+  await flush(2);
 
   expect(props.onSend).toHaveBeenCalledOnce();
   expect(input.rows).toBe(1);
@@ -69,9 +66,8 @@ test("composition confirmation never sends, including the browser's legacy IME s
   expect(fireEvent.keyDown(input, { key: "Enter", keyCode: 229 })).toBe(true);
   expect(props.onSend).not.toHaveBeenCalled();
 
-  await act(async () => {
-    fireEvent.keyDown(input, { key: "Enter" });
-  });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
 
   expect(props.onSend).toHaveBeenCalledOnce();
 });
@@ -95,7 +91,7 @@ test.each<[string, Partial<ComposerProps>]>([
 
   expect(props.onSend).not.toHaveBeenCalled();
   expect(input.disabled).toBe(false);
-  fireEvent.change(input, { target: { value: "A new draft" } });
+  fireEvent.input(input, { target: { value: "A new draft" } });
   expect(props.onChange).toHaveBeenCalledWith("A new draft");
 });
 
@@ -121,13 +117,12 @@ test("a locked composer leads to the plans and outranks a failed send", async ()
   const onSend = vi.fn(async () => {
     throw new Error("Refused in test");
   });
-  const { props, rerender } = renderComposer({ onSend, onPlans });
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-  });
+  const { setProps } = renderComposer({ onSend, onPlans });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flush(2);
   expect(screen.getByText("Something went wrong.")).toBeTruthy();
 
-  rerender(<MessageComposer {...props} locked />);
+  setProps({ locked: true });
 
   expect(screen.queryByText("Something went wrong.")).toBeNull();
   expect(screen.getByText("Subscribe to send messages.")).toBeTruthy();
@@ -149,33 +144,29 @@ test("an in-flight send cannot duplicate and a failed send keeps the latest draf
         }),
     )
     .mockResolvedValue(undefined);
-  const { input, props, rerender } = renderComposer({ onSend });
+  const { input, props, setProps } = renderComposer({ onSend });
   const button = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
 
-  act(() => {
-    fireEvent.keyDown(input, { key: "Enter" });
-    fireEvent.click(button);
-    fireEvent.keyDown(input, { key: "Enter" });
-  });
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.click(button);
+  fireEvent.keyDown(input, { key: "Enter" });
 
   expect(onSend).toHaveBeenCalledOnce();
   expect(button.disabled).toBe(true);
   expect(input.readOnly).toBe(false);
-  fireEvent.change(input, { target: { value: "A newer draft" } });
+  fireEvent.input(input, { target: { value: "A newer draft" } });
   expect(props.onChange).toHaveBeenCalledWith("A newer draft");
-  rerender(<MessageComposer {...props} value="A newer draft" />);
+  setProps({ value: "A newer draft" });
 
-  await act(async () => {
-    rejectSend(new Error("Offline send failure"));
-  });
+  rejectSend(new Error("Offline send failure"));
+  await flush(2);
 
   expect(screen.getByText("Something went wrong.")).toBeTruthy();
   expect(input.value).toBe("A newer draft");
   expect(button.disabled).toBe(false);
 
-  await act(async () => {
-    fireEvent.click(button);
-  });
+  fireEvent.click(button);
+  await flush(2);
 
   expect(onSend).toHaveBeenCalledTimes(2);
   expect(screen.queryByText("Something went wrong.")).toBeNull();
@@ -183,9 +174,8 @@ test("an in-flight send cannot duplicate and a failed send keeps the latest draf
 
 test("holding Enter does not send another message once the first send has finished", async () => {
   const { input, props } = renderComposer();
-  await act(async () => {
-    fireEvent.keyDown(input, { key: "Enter" });
-  });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
 
   expect(fireEvent.keyDown(input, { key: "Enter", repeat: true })).toBe(false);
   expect(props.onSend).toHaveBeenCalledOnce();
@@ -217,28 +207,30 @@ test("the unchanged draft resizes when its container narrows and ignores height-
     },
   );
   const { input, props, unmount } = renderComposer();
+  // Measured once on mount, with nothing to measure in this environment.
+  expect(input.style.height).toBe("40px");
   let contentHeight = 96;
   Object.defineProperty(input, "scrollHeight", { get: () => contentHeight });
 
   expect(observe).toHaveBeenCalledExactlyOnceWith(input.parentElement);
-  act(() => resize(600));
+  resize(600);
   expect(input.style.height).toBe("96px");
   expect(input.style.overflowY).toBe("hidden");
 
   // Its own new height must not trigger another measurement at the same width.
   contentHeight = 190;
-  act(() => resize(600));
+  resize(600);
   expect(input.style.height).toBe("96px");
 
   // A split pane rewraps the draft without changing its text.
-  act(() => resize(300));
+  resize(300);
   expect(input.style.height).toBe("140px");
   expect(input.style.overflowY).toBe("auto");
   expect(input.value).toBe(props.value);
   expect(props.onChange).not.toHaveBeenCalled();
 
   contentHeight = 32;
-  act(() => resize(800));
+  resize(800);
   expect(input.style.height).toBe("40px");
   expect(input.style.overflowY).toBe("hidden");
 
@@ -247,12 +239,12 @@ test("the unchanged draft resizes when its container narrows and ignores height-
 });
 
 test("an empty composer offers add, record and voice; typing replaces voice with send", () => {
-  const { props, rerender } = renderComposer({ value: "" });
+  const { setProps } = renderComposer({ value: "" });
   expect(screen.getByRole("button", { name: "Composer actions" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Record voice input" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Start voice chat" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
-  rerender(<MessageComposer {...props} value="Hello" />);
+  setProps({ value: "Hello" });
   expect(screen.queryByRole("button", { name: "Start voice chat" })).toBeNull();
   expect(screen.getByRole("button", { name: "Send message" })).toBeTruthy();
 });
@@ -266,11 +258,10 @@ test("dictation updates the editable draft without sending and stops on request"
   });
   const { props, input } = renderComposer();
   expect(speech.start).not.toHaveBeenCalled();
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Record voice input" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Record voice input" }));
+  await flush(2);
   expect(input.readOnly).toBe(true);
-  act(() => callbacks.onText("Add another thought."));
+  callbacks!.onText("Add another thought.");
   expect(props.onChange).toHaveBeenCalledWith("Keep this note. Add another thought.");
   expect(props.onSend).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Stop recording" }));
@@ -293,7 +284,8 @@ test("canceling a pending microphone check restores the draft and ignores its la
   expect(signal!.aborted).toBe(true);
   expect(props.onChange).toHaveBeenCalledWith("Keep this note.");
   const cancel = vi.fn();
-  await act(async () => resolve({ stop: vi.fn(), cancel }));
+  resolve({ stop: vi.fn(), cancel });
+  await flush(2);
   expect(cancel).toHaveBeenCalledOnce();
   expect(screen.queryByText("Listening…")).toBeNull();
 });
@@ -301,9 +293,8 @@ test("canceling a pending microphone check restores the draft and ignores its la
 test("unavailable local speech reports the limitation without changing or sending a draft", async () => {
   speech.start.mockRejectedValue(new Error("On-device voice input isn’t available here."));
   const { props, input } = renderComposer();
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Record voice input" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Record voice input" }));
+  await flush(2);
   expect(screen.getByText("On-device voice input isn’t available here.")).toBeTruthy();
   expect(input.readOnly).toBe(false);
   expect(props.onChange).not.toHaveBeenCalled();
@@ -317,9 +308,8 @@ test("switching bots aborts the active dictation", async () => {
     return { stop: vi.fn(), cancel: vi.fn() };
   });
   const { unmount } = renderComposer();
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Record voice input" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Record voice input" }));
+  await flush(2);
   unmount();
   expect(signal!.aborted).toBe(true);
 });

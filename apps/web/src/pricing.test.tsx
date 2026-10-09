@@ -1,14 +1,9 @@
 import type { PlanId, PlanTerm, Subscription } from "@hush/contracts";
 import { PLANS } from "@hush/contracts";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { expect, test, vi } from "vitest";
 import { Pricing } from "./screens/Pricing";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-afterEach(() => {
-  cleanup();
-});
+import { flush } from "./test-solid";
 
 const ACTIVE: Subscription = {
   planId: "classified",
@@ -25,7 +20,7 @@ function renderPricing(overrides: Partial<Parameters<typeof Pricing>[0]> = {}) {
     onLeave: vi.fn(),
     ...overrides,
   };
-  render(<Pricing {...props} />);
+  render(() => <Pricing {...props} />);
   return props;
 }
 
@@ -112,9 +107,8 @@ test("the brief follows the chosen plan, and the one action names it", async () 
   expect(screen.queryByRole("button", { name: "Subscribe to Classified" })).toBeNull();
   expect(props.onSubscribe).not.toHaveBeenCalled();
 
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Subscribe to Restricted" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Subscribe to Restricted" }));
+  await flush();
   expect(props.onSubscribe).toHaveBeenCalledExactlyOnceWith("restricted", "month");
 });
 
@@ -135,9 +129,8 @@ test("the term toggle switches every row to yearly and subscribes for that term"
   expect(descriptionOf("Top Secret")).toContain("$1,490 USD/ year");
 
   fireEvent.click(plans().getByRole("radio", { name: "Top Secret" }));
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Subscribe to Top Secret" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Subscribe to Top Secret" }));
+  await flush();
   expect(props.onSubscribe).toHaveBeenCalledExactlyOnceWith("top_secret", "year");
 });
 
@@ -166,11 +159,9 @@ test("a subscribe in flight blocks the page, and a failure says so", async () =>
     true,
   );
 
-  await act(async () => {
-    rejectSubscribe(new Error("Offline subscribe failure"));
-  });
+  rejectSubscribe(new Error("Offline subscribe failure"));
 
-  expect(screen.getByRole("alert").textContent).toBe("Something went wrong.");
+  expect((await screen.findByRole("alert")).textContent).toBe("Something went wrong.");
   expect(subscribe.disabled).toBe(false);
   expect(subscribe.textContent).toBe("Subscribe to Top Secret");
 });
@@ -189,9 +180,8 @@ test("the active plan starts chosen, reads Current plan, and offers Extend or Sw
   expect(screen.queryByRole("button", { name: "Extend Classified" })).toBeNull();
 
   fireEvent.click(plans().getByRole("radio", { name: "Classified" }));
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Extend Classified" }));
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Extend Classified" }));
+  await flush();
   expect(props.onSubscribe).toHaveBeenCalledExactlyOnceWith("classified", "month");
 });
 

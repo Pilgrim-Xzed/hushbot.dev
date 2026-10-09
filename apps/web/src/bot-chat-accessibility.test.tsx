@@ -1,7 +1,7 @@
 import type { Bot, ChatPreview, Message, Run } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { render, screen, within } from "@solidjs/testing-library";
+import { expect, test } from "vitest";
 import { BotChatItem } from "./BotChatItem";
 
 const BOT: Bot = {
@@ -43,7 +43,7 @@ const previewWith = (message: Message | null, run: Run | null): ChatPreview => (
 });
 
 const renderRow = (props: Partial<Parameters<typeof BotChatItem>[0]> = {}) =>
-  render(
+  render(() => (
     <nav aria-label="Bots">
       <BotChatItem
         bot={BOT}
@@ -56,14 +56,8 @@ const renderRow = (props: Partial<Parameters<typeof BotChatItem>[0]> = {}) =>
         onOpenStatus={() => {}}
         {...props}
       />
-    </nav>,
-  );
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-afterEach(() => {
-  cleanup();
-});
+    </nav>
+  ));
 
 test("bot rows keep a stable name and describe the latest message and unread count", () => {
   renderRow();

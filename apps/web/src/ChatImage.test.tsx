@@ -1,8 +1,9 @@
 import type { MessageBlock } from "@hush/contracts";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ChatImage } from "./ChatImage";
 import { Markdown } from "./lib/markdown";
+import { flush } from "./test-solid";
 
 type ImageBlock = Extract<MessageBlock, { kind: "image" }>;
 const IMAGE: ImageBlock = {
@@ -18,7 +19,6 @@ const revokeUrl = vi.fn();
 const png = () =>
   new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "Content-Type": "image/png" } });
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeEach(() => {
   const NativeURL = URL;
   vi.stubGlobal(
@@ -30,7 +30,6 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
-  cleanup();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -38,7 +37,7 @@ afterEach(() => {
 test("an owned screenshot keeps its aspect ratio, loads securely, expands, and restores focus on Escape", async () => {
   const fetchImage = vi.fn().mockImplementation(async () => png());
   vi.stubGlobal("fetch", fetchImage);
-  const view = render(<ChatImage botId="sample-bot" image={IMAGE} />);
+  const view = render(() => <ChatImage botId="sample-bot" image={IMAGE} />);
   expect(screen.getByRole("status").textContent).toBe("Loading image…");
   expect(view.container.querySelector("figure")?.style.aspectRatio).toBe("1280 / 800");
   const image = await screen.findByRole("img", { name: "Computer screenshot" });
@@ -87,11 +86,10 @@ test("offscreen screenshots do not fetch until they approach the viewport", asyn
   );
   const fetchImage = vi.fn().mockImplementation(async () => png());
   vi.stubGlobal("fetch", fetchImage);
-  render(<ChatImage botId="sample-bot" image={IMAGE} />);
+  render(() => <ChatImage botId="sample-bot" image={IMAGE} />);
   expect(fetchImage).not.toHaveBeenCalled();
-  await act(async () =>
-    intersect([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver),
-  );
+  intersect([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+  await flush();
   expect(fetchImage).toHaveBeenCalledOnce();
   expect(disconnect).toHaveBeenCalled();
   expect(await screen.findByRole("img", { name: "Computer screenshot" })).toBeTruthy();
@@ -105,7 +103,7 @@ test.each([
     "fetch",
     vi.fn().mockResolvedValue(new Response(null, { status: status as number })),
   );
-  render(<ChatImage botId="sample-bot" image={IMAGE} />);
+  render(() => <ChatImage botId="sample-bot" image={IMAGE} />);
   expect(await screen.findByText(label as string)).toBeTruthy();
   expect(screen.queryByRole("img")).toBeNull();
   expect(screen.queryByRole("button", { name: /Expand/ })).toBeNull();
@@ -118,7 +116,7 @@ test("network or decoding failures allow retry and do not claim an image is read
     .mockRejectedValueOnce(new Error("private transport detail"))
     .mockImplementation(async () => png());
   vi.stubGlobal("fetch", fetchImage);
-  render(<ChatImage botId="sample-bot" image={IMAGE} />);
+  render(() => <ChatImage botId="sample-bot" image={IMAGE} />);
   expect(await screen.findByText("Couldn’t load image")).toBeTruthy();
   expect(screen.queryByText("private transport detail")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -138,12 +136,14 @@ test("HTML and SVG responses are rejected and Markdown images never start remote
     .fn()
     .mockResolvedValue(new Response("<svg />", { headers: { "Content-Type": "image/svg+xml" } }));
   vi.stubGlobal("fetch", fetchImage);
-  const markdown = render(<Markdown source="![Remote image](https://example.com/track.png)" />);
+  const markdown = render(() => (
+    <Markdown source="![Remote image](https://example.com/track.png)" />
+  ));
   expect(screen.getByText("Remote image")).toBeTruthy();
   expect(screen.queryByRole("img")).toBeNull();
   expect(fetchImage).not.toHaveBeenCalled();
   markdown.unmount();
-  render(<ChatImage botId="sample-bot" image={IMAGE} />);
+  render(() => <ChatImage botId="sample-bot" image={IMAGE} />);
   expect(await screen.findByText("Couldn’t load image")).toBeTruthy();
   expect(createUrl).not.toHaveBeenCalled();
   expect(fetchImage.mock.calls.every(([url]) => String(url).startsWith("/chat-images/"))).toBe(
@@ -160,10 +160,11 @@ test("unmounting during an image fetch aborts it and never allocates a later obj
       }),
   );
   vi.stubGlobal("fetch", fetchImage);
-  const view = render(<ChatImage botId="sample-bot" image={IMAGE} />);
+  const view = render(() => <ChatImage botId="sample-bot" image={IMAGE} />);
   const signal = fetchImage.mock.calls[0]?.[1].signal as AbortSignal;
   view.unmount();
   expect(signal.aborted).toBe(true);
-  await act(async () => resolve(png()));
+  resolve(png());
+  await flush(4);
   expect(createUrl).not.toHaveBeenCalled();
 });

@@ -1,14 +1,18 @@
 import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useState } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import type { ComponentProps } from "solid-js";
+import { createSignal, Show } from "solid-js";
+import { beforeEach, expect, test, vi } from "vitest";
 import { ComposerVoiceDialog } from "./ComposerVoiceDialog";
 import { speakLocally, startLocalDictation } from "./lib/local-speech";
+import { flush, renderWithProps } from "./test-solid";
 
 vi.mock("./lib/local-speech", () => ({
   startLocalDictation: vi.fn(),
   speakLocally: vi.fn(),
 }));
+
+type VoiceProps = ComponentProps<typeof ComposerVoiceDialog>;
 
 const props = {
   botName: "Scout",
@@ -23,18 +27,17 @@ beforeEach(() => {
   vi.mocked(startLocalDictation).mockResolvedValue({ stop: vi.fn(), cancel: vi.fn() });
   vi.mocked(speakLocally).mockReturnValue(vi.fn());
 });
-afterEach(cleanup);
 
 test("voice waits for a gesture and reviews a local transcript before sending", async () => {
   const stop = vi.fn(() => vi.mocked(startLocalDictation).mock.calls[0]?.[0].onEnd());
   vi.mocked(startLocalDictation).mockResolvedValue({ stop, cancel: vi.fn() });
-  render(<ComposerVoiceDialog {...props} />);
+  render(() => <ComposerVoiceDialog {...props} />);
   expect(startLocalDictation).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
   await waitFor(() =>
     expect(screen.getByRole("status").textContent).toBe("Listening on this device"),
   );
-  act(() => vi.mocked(startLocalDictation).mock.calls[0]?.[0].onText("Look at my screen"));
+  vi.mocked(startLocalDictation).mock.calls[0]?.[0].onText("Look at my screen");
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Look at my screen");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
     true,
@@ -53,8 +56,8 @@ test.each([
   [{ running: true }, "Waiting for reply…"],
   [{ modelConnected: false }, "No model connected"],
 ])("voice respects the existing send gate %j", (gate, message) => {
-  render(<ComposerVoiceDialog {...props} {...gate} />);
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "My draft" } });
+  render(() => <ComposerVoiceDialog {...props} {...gate} />);
+  fireEvent.input(screen.getByRole("textbox"), { target: { value: "My draft" } });
   const record = screen.getByRole<HTMLButtonElement>("button", { name: "Start recording" });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   expect(record.disabled).toBe(true);
@@ -68,8 +71,8 @@ test.each([
 
 test("unsupported recording is honest, sends nothing, and keeps typed text", async () => {
   vi.mocked(startLocalDictation).mockRejectedValue(new Error("unavailable"));
-  render(<ComposerVoiceDialog {...props} />);
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep this" } });
+  render(() => <ComposerVoiceDialog {...props} />);
+  fireEvent.input(screen.getByRole("textbox"), { target: { value: "Keep this" } });
   fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
   await waitFor(() => expect(screen.getByRole("status").textContent).toContain("unavailable"));
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Keep this");
@@ -78,8 +81,8 @@ test("unsupported recording is honest, sends nothing, and keeps typed text", asy
 
 test("failed sends retain the complete draft for retry", async () => {
   props.onSend.mockRejectedValueOnce(new Error("offline"));
-  render(<ComposerVoiceDialog {...props} />);
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Save my work" } });
+  render(() => <ComposerVoiceDialog {...props} />);
+  fireEvent.input(screen.getByRole("textbox"), { target: { value: "Save my work" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Couldn’t send"));
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Save my work");
@@ -87,46 +90,58 @@ test("failed sends retain the complete draft for retry", async () => {
 });
 
 test("recording appends once to an existing draft and stays within the message limit", async () => {
-  render(<ComposerVoiceDialog {...props} />);
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "First" } });
+  render(() => <ComposerVoiceDialog {...props} />);
+  fireEvent.input(screen.getByRole("textbox"), { target: { value: "First" } });
   fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
   await waitFor(() =>
     expect(screen.getByRole("status").textContent).toBe("Listening on this device"),
   );
   const callbacks = vi.mocked(startLocalDictation).mock.calls[0]?.[0];
-  act(() => callbacks?.onText("second"));
-  act(() => callbacks?.onText("second sentence"));
+  callbacks?.onText("second");
+  callbacks?.onText("second sentence");
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("First second sentence");
-  act(() => callbacks?.onText("a".repeat(MESSAGE_TEXT_MAX_LENGTH + 100)));
+  callbacks?.onText("a".repeat(MESSAGE_TEXT_MAX_LENGTH + 100));
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value.length).toBe(
     MESSAGE_TEXT_MAX_LENGTH,
   );
 });
 
+test("typed text past the limit is cut in the field itself", () => {
+  render(() => <ComposerVoiceDialog {...props} />);
+  const field = screen.getByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.input(field, { target: { value: "a".repeat(MESSAGE_TEXT_MAX_LENGTH + 5) } });
+  expect(field.value.length).toBe(MESSAGE_TEXT_MAX_LENGTH);
+  fireEvent.input(field, { target: { value: "a".repeat(MESSAGE_TEXT_MAX_LENGTH + 9) } });
+  expect(field.value.length).toBe(MESSAGE_TEXT_MAX_LENGTH);
+});
+
 test("only a new reply to the dialog's own successful send is read aloud", async () => {
   const initial = { id: "previous", text: "An earlier reply" };
-  const { rerender } = render(<ComposerVoiceDialog {...props} reply={initial} />);
+  const { setProps } = renderWithProps<VoiceProps>(ComposerVoiceDialog, {
+    ...props,
+    reply: initial,
+  });
   expect(speakLocally).not.toHaveBeenCalled();
-  rerender(<ComposerVoiceDialog {...props} reply={{ id: "unrelated", text: "Another reply" }} />);
+  setProps({ reply: { id: "unrelated", text: "Another reply" } });
   expect(speakLocally).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Hello" } });
+  fireEvent.input(screen.getByRole("textbox"), { target: { value: "Hello" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(""));
   expect(speakLocally).not.toHaveBeenCalled();
-  rerender(<ComposerVoiceDialog {...props} reply={{ id: "new-reply", text: "Hello back" }} />);
+  setProps({ reply: { id: "new-reply", text: "Hello back" } });
   await waitFor(() => expect(speakLocally).toHaveBeenCalledOnce());
   expect(vi.mocked(speakLocally).mock.calls[0]?.[0]).toBe("Hello back");
-  rerender(<ComposerVoiceDialog {...props} reply={{ id: "new-reply", text: "Hello back" }} />);
+  setProps({ reply: { id: "new-reply", text: "Hello back" } });
   expect(speakLocally).toHaveBeenCalledOnce();
 });
 
 test("failed sends do not read a subsequent reply", async () => {
   props.onSend.mockRejectedValueOnce(new Error("offline"));
-  const { rerender } = render(<ComposerVoiceDialog {...props} />);
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Hello" } });
+  const { setProps } = renderWithProps<VoiceProps>(ComposerVoiceDialog, { ...props });
+  fireEvent.input(screen.getByRole("textbox"), { target: { value: "Hello" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Couldn’t send"));
-  rerender(<ComposerVoiceDialog {...props} reply={{ id: "another", text: "Another reply" }} />);
+  setProps({ reply: { id: "another", text: "Another reply" } });
   expect(speakLocally).not.toHaveBeenCalled();
 });
 
@@ -134,11 +149,11 @@ test("unavailable local playback points to the chat without pretending to speak"
   vi.mocked(speakLocally).mockImplementation(() => {
     throw new Error("unavailable");
   });
-  const { rerender } = render(<ComposerVoiceDialog {...props} />);
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Hello" } });
+  const { setProps } = renderWithProps<VoiceProps>(ComposerVoiceDialog, { ...props });
+  fireEvent.input(screen.getByRole("textbox"), { target: { value: "Hello" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(""));
-  rerender(<ComposerVoiceDialog {...props} reply={{ id: "reply", text: "Hello" }} />);
+  setProps({ reply: { id: "reply", text: "Hello" } });
   expect(screen.getByRole("status").textContent).toBe(
     "Read-aloud is unavailable. Your reply is in chat.",
   );
@@ -153,14 +168,15 @@ test("closing while microphone availability is pending aborts and ignores late r
     }),
   );
   const cancel = vi.fn();
-  render(<ComposerVoiceDialog {...props} />);
+  render(() => <ComposerVoiceDialog {...props} />);
   fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
   const signal = vi.mocked(startLocalDictation).mock.calls[0]?.[1];
   fireEvent.click(screen.getByRole("button", { name: "Close voice" }));
   expect(signal?.aborted).toBe(true);
-  await act(async () => resolve({ stop: vi.fn(), cancel }));
+  resolve({ stop: vi.fn(), cancel });
+  await flush(2);
   expect(cancel).toHaveBeenCalledOnce();
-  act(() => vi.mocked(startLocalDictation).mock.calls[0]?.[0].onText("Late text"));
+  vi.mocked(startLocalDictation).mock.calls[0]?.[0].onText("Late text");
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
   expect(props.onClose).toHaveBeenCalledOnce();
 });
@@ -168,13 +184,16 @@ test("closing while microphone availability is pending aborts and ignores late r
 test("losing access cancels the microphone and preserves the existing transcript", async () => {
   const cancel = vi.fn();
   vi.mocked(startLocalDictation).mockResolvedValue({ stop: vi.fn(), cancel });
-  const { rerender } = render(<ComposerVoiceDialog {...props} />);
+  const { setProps } = renderWithProps<VoiceProps>(ComposerVoiceDialog, {
+    ...props,
+    locked: false,
+  });
   fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
   await waitFor(() =>
     expect(screen.getByRole("status").textContent).toBe("Listening on this device"),
   );
-  act(() => vi.mocked(startLocalDictation).mock.calls[0]?.[0].onText("Keep my draft"));
-  rerender(<ComposerVoiceDialog {...props} locked />);
+  vi.mocked(startLocalDictation).mock.calls[0]?.[0].onText("Keep my draft");
+  setProps({ locked: true });
   expect(cancel).toHaveBeenCalledOnce();
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Keep my draft");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
@@ -186,17 +205,19 @@ test("Escape cancels capture, closes the dialog, and returns keyboard focus", as
   const cancel = vi.fn();
   vi.mocked(startLocalDictation).mockResolvedValue({ stop: vi.fn(), cancel });
   function Harness() {
-    const [open, setOpen] = useState(false);
+    const [open, setOpen] = createSignal(false);
     return (
       <>
         <button type="button" onClick={() => setOpen(true)}>
           Open voice
         </button>
-        {open ? <ComposerVoiceDialog {...props} onClose={() => setOpen(false)} /> : null}
+        <Show when={open()}>
+          <ComposerVoiceDialog {...props} onClose={() => setOpen(false)} />
+        </Show>
       </>
     );
   }
-  render(<Harness />);
+  render(() => <Harness />);
   const trigger = screen.getByRole("button", { name: "Open voice" });
   trigger.focus();
   fireEvent.click(trigger);
@@ -213,11 +234,11 @@ test("Escape cancels capture, closes the dialog, and returns keyboard focus", as
 test("unmount cancels the dialog's own speech", async () => {
   const cancel = vi.fn();
   vi.mocked(speakLocally).mockReturnValue(cancel);
-  const { rerender, unmount } = render(<ComposerVoiceDialog {...props} />);
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Hello" } });
+  const { setProps, unmount } = renderWithProps<VoiceProps>(ComposerVoiceDialog, { ...props });
+  fireEvent.input(screen.getByRole("textbox"), { target: { value: "Hello" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(""));
-  rerender(<ComposerVoiceDialog {...props} reply={{ id: "reply", text: "Hello" }} />);
+  setProps({ reply: { id: "reply", text: "Hello" } });
   expect(speakLocally).toHaveBeenCalledOnce();
   unmount();
   expect(cancel).toHaveBeenCalledOnce();

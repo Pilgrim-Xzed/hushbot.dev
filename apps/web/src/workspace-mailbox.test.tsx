@@ -1,5 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { beforeEach, expect, test, vi } from "vitest";
+import { flush } from "./test-solid";
 import { WorkspaceMailbox } from "./WorkspaceMailbox";
 
 const mail = vi.hoisted(() => ({
@@ -42,10 +43,9 @@ beforeEach(() => {
   mail.availableInboxes.mockResolvedValue({ inboxes: [] });
   mail.create.mockResolvedValue({ mailbox });
 });
-afterEach(cleanup);
 
 test("workspace inbox needs no bot, loads a full reader, searches and filters available unread flags", async () => {
-  render(<WorkspaceMailbox />);
+  render(() => <WorkspaceMailbox />);
   expect(await screen.findByText(message.text)).toBeTruthy();
   expect(mail.get).toHaveBeenCalledExactlyOnceWith();
   expect(mail.threads).toHaveBeenCalledExactlyOnceWith({});
@@ -57,7 +57,7 @@ test("workspace inbox needs no bot, loads a full reader, searches and filters av
   fireEvent.click(inbox.getByRole("button", { name: "Unread" }));
   expect(inbox.queryByText(second.subject)).toBeNull();
   fireEvent.click(inbox.getByRole("button", { name: "All mail" }));
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "reports" } });
+  fireEvent.input(screen.getByRole("searchbox"), { target: { value: "reports" } });
   expect(inbox.queryByText(first.subject)).toBeNull();
   expect(inbox.getByText(second.subject)).toBeTruthy();
   fireEvent.click(inbox.getByRole("button", { name: /Weekly digest/ }));
@@ -76,7 +76,7 @@ test("mail renders hostile content as escaped text and pagination deduplicates c
     messages: [{ ...message, text: hostile }],
     nextCursor: "earlier",
   });
-  const view = render(<WorkspaceMailbox />);
+  const view = render(() => <WorkspaceMailbox />);
   expect((await screen.findByText(hostile)).textContent).toBe(hostile);
   expect(
     view.container.querySelector(
@@ -106,7 +106,7 @@ test("creation is explicit and switching changes the shared workspace inbox", as
   mail.assign.mockResolvedValue({
     mailbox: { id: "b".repeat(64), address: "other@agentmail.example" },
   });
-  render(<WorkspaceMailbox />);
+  render(() => <WorkspaceMailbox />);
   fireEvent.click(await screen.findByRole("button", { name: "Create mailbox" }));
   await screen.findByText(message.text);
   expect(mail.create).toHaveBeenCalledExactlyOnceWith();
@@ -128,7 +128,7 @@ test("creation is explicit and switching changes the shared workspace inbox", as
 
 test("unconfigured mail is honest and opening it does not provision or load messages", async () => {
   mail.get.mockResolvedValue({ available: false, mailbox: null });
-  render(<WorkspaceMailbox />);
+  render(() => <WorkspaceMailbox />);
   expect(
     (await screen.findByRole<HTMLButtonElement>("button", { name: "Not connected" })).disabled,
   ).toBe(true);
@@ -154,17 +154,18 @@ test("does not invent unread filters when provider has no unread flags and ignor
     .mockResolvedValueOnce({
       messages: [{ ...message, id: "second-message", text: "Second conversation" }],
     });
-  render(<WorkspaceMailbox />);
+  render(() => <WorkspaceMailbox />);
   fireEvent.click(await screen.findByRole("button", { name: /Weekly digest/ }));
   expect(await screen.findByText("Second conversation")).toBeTruthy();
-  await act(async () => finish({ messages: [message] }));
+  finish({ messages: [message] });
+  await flush(5);
   expect(screen.queryByText(message.text)).toBeNull();
   expect(screen.queryByRole("button", { name: "Unread" })).toBeNull();
 });
 
 test("failed mailbox loads retry on request and inbox refresh keeps requests bounded", async () => {
   mail.get.mockRejectedValueOnce(new Error("offline"));
-  render(<WorkspaceMailbox />);
+  render(() => <WorkspaceMailbox />);
   fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   await screen.findByText(message.text);
   mail.threads.mockImplementation(() => new Promise(() => {}));

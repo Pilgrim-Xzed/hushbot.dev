@@ -1,11 +1,9 @@
 import { PAGE_BODY_MAX_LENGTH, PAGE_TITLE_MAX_LENGTH } from "@hush/contracts";
-import { cleanup, render } from "@testing-library/react";
-import { createElement } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { render } from "@solidjs/testing-library";
+import { createComponent } from "solid-js";
+import { describe, expect, it } from "vitest";
 import { Markdown } from "./markdown";
 import { PAGE_TEMPLATES } from "./page-templates";
-
-afterEach(cleanup);
 
 describe("PAGE_TEMPLATES", () => {
   it("offers six templates in order, each with its own id", () => {
@@ -38,7 +36,9 @@ describe("PAGE_TEMPLATES", () => {
   it("is plain markdown: no links, images or HTML, so it fetches and opens nothing", () => {
     for (const template of PAGE_TEMPLATES) {
       expect(template.body).not.toMatch(/[<>]\w|\]\(|!\[|https?:|mailto:/);
-      const { container, unmount } = render(createElement(Markdown, { source: template.body }));
+      const { container, unmount } = render(() =>
+        createComponent(Markdown, { source: template.body }),
+      );
       expect(container.querySelector("a, img, script, iframe")).toBeNull();
       expect(container.querySelector("h3")).not.toBeNull();
       unmount();
@@ -47,7 +47,7 @@ describe("PAGE_TEMPLATES", () => {
 
   it("renders its tasks as read-only checkboxes", () => {
     const todo = PAGE_TEMPLATES.find((template) => template.id === "todo");
-    const { container } = render(createElement(Markdown, { source: todo?.body ?? "" }));
+    const { container } = render(() => createComponent(Markdown, { source: todo?.body ?? "" }));
     const boxes = [...container.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
     expect(boxes.map((box) => box.checked)).toEqual([false, false, false, true]);
     expect(boxes.every((box) => box.disabled)).toBe(true);

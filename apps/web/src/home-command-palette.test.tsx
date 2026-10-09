@@ -1,14 +1,17 @@
 import type { Bot } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BOT_PINS_STORAGE_KEY } from "./lib/bot-pins";
 import { Home } from "./screens/Home";
+import { flush, renderWithProps } from "./test-solid";
+import { createTestStream } from "./test-stream";
 import { HOME_PROPS } from "./test-support";
 
 const rpc = vi.hoisted(() => ({
   bots: { list: vi.fn() },
-  chat: { get: vi.fn(), previews: vi.fn(), subscribe: vi.fn() },
+  chat: { get: vi.fn(), previews: vi.fn() },
+  events: { subscribe: vi.fn() },
   computer: { status: vi.fn() },
   system: { status: vi.fn() },
   schedules: { list: vi.fn() },
@@ -38,11 +41,10 @@ beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
   rpc.bots.list.mockResolvedValue({ bots: [BOT, OTHER] });
-  rpc.chat.get.mockResolvedValue({ messages: [], cursor: 0, run: null });
+  rpc.chat.get.mockResolvedValue({ messages: [], cursor: 0, run: null, live: null });
   rpc.chat.previews.mockResolvedValue({ previews: [] });
-  rpc.chat.subscribe.mockImplementation(async () => ({
-    [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<never>>(() => {}) }),
-  }));
+  // A stream that stays open without ever yielding; abort simply abandons it.
+  rpc.events.subscribe.mockImplementation(async () => createTestStream());
   rpc.computer.status.mockResolvedValue({ status: { state: "unavailable" }, control: BOT_CONTROL });
   rpc.system.status.mockResolvedValue({
     modelConnected: false,
@@ -60,15 +62,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const props = { ...HOME_PROPS, onSignOut: () => {} };
+
 async function openHome() {
-  render(<Home {...HOME_PROPS} onSignOut={() => {}} />);
+  render(() => <Home {...props} />);
   expect(await screen.findByRole("heading", { name: BOT.name })).toBeTruthy();
-  await act(async () => {});
+  await flush(8);
 }
 
 function choose(query: string) {
   const input = screen.getByRole("combobox");
-  fireEvent.change(input, { target: { value: query } });
+  fireEvent.input(input, { target: { value: query } });
   fireEvent.keyDown(input, { key: "Enter" });
 }
 
@@ -78,7 +82,7 @@ test("Cmd/Ctrl+K searches bots and opens workspace tools without a duplicate sid
   fireEvent.keyDown(window, { key: "k", metaKey: true });
   expect(screen.getByRole("dialog", { name: "Search workspace" })).toBeTruthy();
   const before = rpc.chat.get.mock.calls.length;
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: "research companion" } });
+  fireEvent.input(screen.getByRole("combobox"), { target: { value: "research companion" } });
   expect(rpc.chat.get).toHaveBeenCalledTimes(before);
   fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
   expect(await screen.findByRole("heading", { name: OTHER.name })).toBeTruthy();
@@ -114,16 +118,15 @@ test("search opens Home and bot creation, with no keyboard interception inside a
 });
 
 test("inactive Home releases its keyboard shortcut and closes an open palette", async () => {
-  const props = { ...HOME_PROPS, onSignOut: () => {} };
-  const view = render(<Home {...props} />);
+  const view = renderWithProps(Home, { ...props, active: true });
   expect(await screen.findByRole("heading", { name: BOT.name })).toBeTruthy();
   fireEvent.keyDown(window, { key: "k", metaKey: true });
   expect(screen.getByRole("dialog", { name: "Search workspace" })).toBeTruthy();
-  view.rerender(<Home {...props} active={false} />);
+  view.setProps({ active: false });
   expect(screen.queryByRole("dialog", { name: "Search workspace" })).toBeNull();
   expect(fireEvent.keyDown(window, { key: "k", ctrlKey: true })).toBe(true);
   expect(screen.queryByRole("dialog", { name: "Search workspace" })).toBeNull();
-  view.rerender(<Home {...props} />);
+  view.setProps({ active: true });
   expect(fireEvent.keyDown(window, { key: "k", ctrlKey: true })).toBe(false);
   expect(screen.getByRole("dialog", { name: "Search workspace" })).toBeTruthy();
 });
@@ -173,7 +176,7 @@ test("pins restore, synchronize across windows, and still work when storage fail
   await openHome();
   expect(sidebarOrder()).toEqual([OTHER.name, BOT.name]);
   localStorage.setItem(BOT_PINS_STORAGE_KEY, "[]");
-  act(() => window.dispatchEvent(new StorageEvent("storage", { key: BOT_PINS_STORAGE_KEY })));
+  window.dispatchEvent(new StorageEvent("storage", { key: BOT_PINS_STORAGE_KEY }));
   expect(sidebarOrder()).toEqual([BOT.name, OTHER.name]);
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw new Error("Storage unavailable");

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { createSignal, onMount, Show } from "solid-js";
 import { EntranceArrow } from "../AuthEntrance";
 
 /** How creating an account with a code ended. */
@@ -16,27 +16,27 @@ type AccessCodeProps = {
 };
 
 /** Shown only when the server asks for an access code before creating an account. */
-export function AccessCode({ onSubmit, onBack }: AccessCodeProps) {
-  const [value, setValue] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<Exclude<AccessOutcome, "created"> | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const code = value.trim();
+export function AccessCode(props: AccessCodeProps) {
+  const [value, setValue] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal<Exclude<AccessOutcome, "created"> | null>(null);
+  let input!: HTMLInputElement;
+  const code = () => value().trim();
 
-  useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+  onMount(() => {
+    input.focus();
+  });
 
   return (
     <form
-      className="entrance-login"
-      aria-busy={busy}
+      class="entrance-login"
+      aria-busy={busy()}
       onSubmit={async (event) => {
         event.preventDefault();
-        if (busy || !code) return;
+        if (busy() || !code()) return;
         setBusy(true);
         try {
-          const outcome = await onSubmit(code);
+          const outcome = await props.onSubmit(code());
           if (outcome !== "created") setFailed(outcome);
         } catch {
           setFailed("offline");
@@ -47,48 +47,50 @@ export function AccessCode({ onSubmit, onBack }: AccessCodeProps) {
     >
       <button
         type="button"
-        className="text-btn entrance-back"
+        class="text-btn entrance-back"
         aria-label="Back"
-        disabled={busy}
-        onClick={onBack}
+        disabled={busy()}
+        onClick={() => props.onBack()}
       >
         <EntranceArrow />
         Back
       </button>
-      <div className="entrance-heading">
+      <div class="entrance-heading">
         <h1>Access code required.</h1>
         <p>Enter it to create an account.</p>
       </div>
-      <div className="entrance-input-label">
-        <label htmlFor="access-code">Access code</label>
+      <div class="entrance-input-label">
+        <label for="access-code">Access code</label>
       </div>
-      <div className="entrance-input-wrap">
+      <div class="entrance-input-wrap">
         <input
-          ref={inputRef}
+          ref={input}
           type="text"
           id="access-code"
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          aria-invalid={failed === "refused"}
-          aria-describedby={failed ? "access-error" : undefined}
-          readOnly={busy}
-          value={value}
-          onChange={(event) => {
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck={false}
+          aria-invalid={failed() === "refused"}
+          aria-describedby={failed() ? "access-error" : undefined}
+          readonly={busy()}
+          value={value()}
+          onInput={(event) => {
             setFailed(null);
-            setValue(event.target.value);
+            setValue(event.currentTarget.value);
           }}
-          className="input entrance-input"
+          class="input entrance-input"
         />
       </div>
-      {failed ? (
-        <p id="access-error" className="entrance-error" role="alert">
-          {FAILURE_LINES[failed]}
-        </p>
-      ) : null}
-      <button type="submit" className="btn entrance-button" disabled={busy || !code}>
+      <Show when={failed()}>
+        {(reason) => (
+          <p id="access-error" class="entrance-error" role="alert">
+            {FAILURE_LINES[reason()]}
+          </p>
+        )}
+      </Show>
+      <button type="submit" class="btn entrance-button" disabled={busy() || !code()}>
         <span>Continue</span>
-        <EntranceArrow busy={busy} />
+        <EntranceArrow busy={busy()} />
       </button>
     </form>
   );

@@ -1,9 +1,11 @@
 import type { Me } from "@hush/contracts";
 import { findPlan, PLAN_CURRENCY, PLANS, TERM_DAYS, termPrice } from "@hush/contracts";
-import { useId, useState, useSyncExternalStore } from "react";
+import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
 import type { Accent } from "./lib/accent";
 import { ACCENTS, accentPreference, setAccentPreference, subscribeAccent } from "./lib/accent";
 import { COMPUTER_LABELS } from "./lib/bot-identity";
+import type { UpdateState, WhatsNew } from "./lib/desktop";
+import { createExternalStore } from "./lib/solid";
 import type { ThemePreference } from "./lib/theme";
 import { setThemePreference, subscribeTheme, themePreference } from "./lib/theme";
 import type { Typography } from "./lib/typography";
@@ -13,11 +15,19 @@ import {
   TYPOGRAPHIES,
   typographyPreference,
 } from "./lib/typography";
+import { ToggleSwitch } from "./ScheduleView";
 
 type SettingsViewProps = {
   me: Me;
   onPlans: () => void;
   onSignOut: () => void;
+  /** The desktop updater; absent (or null) outside the desktop, which hides the Updates tab. */
+  update?: UpdateState | null;
+  onCheckForUpdates?: () => void;
+  onInstallUpdate?: () => void;
+  whatsNew?: WhatsNew | null;
+  releaseNotesEnabled?: boolean;
+  onToggleReleaseNotes?: (enabled: boolean) => void;
 };
 
 const THEMES: readonly { value: ThemePreference; label: string; description: string }[] = [
@@ -36,6 +46,8 @@ const ACCENT_LABELS: Record<Accent, string> = {
 };
 
 const SECTIONS = ["Appearance", "Account", "Subscription"] as const;
+const UPDATES_SECTION = "Updates";
+type Section = (typeof SECTIONS)[number] | typeof UPDATES_SECTION;
 
 const TYPOGRAPHY_LABELS: Record<Typography, { label: string; description: string }> = {
   macos: { label: "macOS", description: "System font" },
@@ -43,229 +55,253 @@ const TYPOGRAPHY_LABELS: Record<Typography, { label: string; description: string
   opencode: { label: "Default", description: "Inter & IBM Plex" },
 };
 
-export function SettingsView({ me, onPlans, onSignOut }: SettingsViewProps) {
-  const id = useId();
-  const [section, setSection] = useState<(typeof SECTIONS)[number]>("Appearance");
-  const preference = useSyncExternalStore(subscribeTheme, themePreference);
-  const accent = useSyncExternalStore(subscribeAccent, accentPreference);
-  const typography = useSyncExternalStore(subscribeTypography, typographyPreference);
-  const [saveFailed, setSaveFailed] = useState(false);
-  const [accentSaveFailed, setAccentSaveFailed] = useState(false);
-  const [typographySaveFailed, setTypographySaveFailed] = useState(false);
-  const subscription = me.subscription;
-  const plan = subscription ? findPlan(subscription.planId) : null;
-  const active = subscription?.status === "active";
-  const price = subscription && plan ? termPrice(plan, subscription.term) : null;
+const WHATS_NEW_MAX = 5;
+
+export function SettingsView(props: SettingsViewProps) {
+  const id = createUniqueId();
+  const [section, setSection] = createSignal<Section>("Appearance");
+  const preference = createExternalStore(subscribeTheme, themePreference);
+  const accent = createExternalStore(subscribeAccent, accentPreference);
+  const typography = createExternalStore(subscribeTypography, typographyPreference);
+  const [saveFailed, setSaveFailed] = createSignal(false);
+  const [accentSaveFailed, setAccentSaveFailed] = createSignal(false);
+  const [typographySaveFailed, setTypographySaveFailed] = createSignal(false);
+  const subscription = () => props.me.subscription;
+  const plan = createMemo(() => {
+    const current = subscription();
+    return current ? findPlan(current.planId) : null;
+  });
+  const active = () => subscription()?.status === "active";
+  const price = createMemo(() => {
+    const current = subscription();
+    const chosen = plan();
+    return current && chosen ? termPrice(chosen, current.term) : null;
+  });
+  // The Updates tab exists only where a desktop shell reports an updater.
+  const sections = createMemo<readonly Section[]>(() =>
+    props.update == null ? SECTIONS : [...SECTIONS, UPDATES_SECTION],
+  );
+  const readyVersion = () => {
+    const update = props.update;
+    return update?.status === "ready" ? update.version : null;
+  };
+  const updateError = () => {
+    const update = props.update;
+    return update?.status === "error" ? UPDATE_ERRORS[update.code] : null;
+  };
 
   function chooseTheme(next: ThemePreference) {
     setSaveFailed(!setThemePreference(next));
   }
 
   return (
-    <section className="settings-view" aria-labelledby={`${id}-title`}>
-      <header className="settings-head">
-        <div className="settings-title">
+    <section class="settings-view" aria-labelledby={`${id}-title`}>
+      <header class="settings-head">
+        <div class="settings-title">
           <SettingsGlyph />
           <h1 id={`${id}-title`}>Settings</h1>
         </div>
-        <span className="settings-device">
+        <span class="settings-device">
           <DeviceGlyph /> This device
         </span>
       </header>
-      <nav className="settings-nav" aria-label="Settings sections">
-        {SECTIONS.map((item) => (
-          <button
-            type="button"
-            key={item}
-            aria-current={section === item ? "page" : undefined}
-            aria-controls={`${id}-${item.toLowerCase()}-panel`}
-            onClick={() => setSection(item)}
-          >
-            {item}
-          </button>
-        ))}
+      <nav class="settings-nav" aria-label="Settings sections">
+        <For each={sections()}>
+          {(item) => (
+            <button
+              type="button"
+              aria-current={section() === item ? "page" : undefined}
+              aria-controls={`${id}-${item.toLowerCase()}-panel`}
+              onClick={() => setSection(item)}
+            >
+              {item}
+            </button>
+          )}
+        </For>
       </nav>
-      <div className="settings-body">
-        <div className="settings-content">
+      <div class="settings-body">
+        <div class="settings-content">
           <section
             id={`${id}-appearance-panel`}
-            className="settings-section"
+            class="settings-section"
             aria-labelledby={`${id}-appearance`}
-            hidden={section !== "Appearance"}
+            hidden={section() !== "Appearance"}
           >
-            <div className="settings-section-heading">
+            <div class="settings-section-heading">
               <h2 id={`${id}-appearance`}>Appearance</h2>
               <p>A workspace that feels like yours.</p>
             </div>
-            <fieldset className="settings-themes">
-              <legend className="settings-sr-only">Color theme</legend>
-              {THEMES.map((theme) => (
-                <label className="settings-theme" key={theme.value}>
-                  <input
-                    type="radio"
-                    name={`${id}-theme`}
-                    value={theme.value}
-                    checked={preference === theme.value}
-                    onChange={() => chooseTheme(theme.value)}
-                    aria-labelledby={`${id}-${theme.value}`}
-                    aria-describedby={`${id}-${theme.value}-description`}
-                  />
-                  <span className="settings-theme-card">
-                    <ThemePreview theme={theme.value} />
-                    <span className="settings-theme-label">
-                      <span id={`${id}-${theme.value}`} className="settings-theme-name">
-                        {theme.label}
-                      </span>
-                      <span id={`${id}-${theme.value}-description`} className="settings-sr-only">
-                        {theme.description}
-                      </span>
-                      <span className="settings-theme-check" aria-hidden="true">
-                        <svg viewBox="0 0 20 20" aria-hidden="true">
-                          <path d="m5 10 3 3 7-7" />
-                        </svg>
-                      </span>
-                    </span>
-                  </span>
-                </label>
-              ))}
-            </fieldset>
-            {saveFailed ? (
-              <p className="settings-error" role="alert">
-                Applied for this session. This device couldn’t save your preference.
-              </p>
-            ) : null}
-            <fieldset
-              className="settings-accents"
-              aria-describedby={accentSaveFailed ? `${id}-accent-error` : undefined}
-            >
-              <legend>Accent color</legend>
-              <div className="settings-accent-options">
-                {ACCENTS.map((value) => (
-                  <label className="settings-accent" key={value}>
+            <fieldset class="settings-themes">
+              <legend class="settings-sr-only">Color theme</legend>
+              <For each={THEMES}>
+                {(theme) => (
+                  <label class="settings-theme">
                     <input
                       type="radio"
-                      name={`${id}-accent`}
-                      value={value}
-                      checked={accent === value}
-                      onChange={() => setAccentSaveFailed(!setAccentPreference(value))}
+                      name={`${id}-theme`}
+                      value={theme.value}
+                      checked={preference() === theme.value}
+                      onChange={() => chooseTheme(theme.value)}
+                      aria-labelledby={`${id}-${theme.value}`}
+                      aria-describedby={`${id}-${theme.value}-description`}
                     />
-                    <span className="settings-accent-control">
-                      <span
-                        className="settings-accent-swatch"
-                        data-accent={value}
-                        aria-hidden="true"
-                      >
-                        <svg viewBox="0 0 20 20" aria-hidden="true">
-                          <path d="m5 10 3 3 7-7" />
-                        </svg>
-                      </span>
-                      <span>{ACCENT_LABELS[value]}</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            {accentSaveFailed ? (
-              <p id={`${id}-accent-error`} className="settings-error" role="alert">
-                Accent applied for this session. This device couldn’t save your color.
-              </p>
-            ) : null}
-            <fieldset
-              className="settings-typography"
-              aria-describedby={typographySaveFailed ? `${id}-typography-error` : undefined}
-            >
-              <legend>Interface font</legend>
-              <div className="settings-typography-options">
-                {TYPOGRAPHIES.map((value) => (
-                  <label className="settings-font" key={value}>
-                    <input
-                      type="radio"
-                      name={`${id}-typography`}
-                      value={value}
-                      checked={typography === value}
-                      onChange={() => setTypographySaveFailed(!setTypographyPreference(value))}
-                      aria-labelledby={`${id}-font-${value}`}
-                      aria-describedby={`${id}-font-${value}-description`}
-                    />
-                    <span className="settings-font-control">
-                      <span className="settings-font-sample" data-font={value} aria-hidden="true">
-                        Aa
-                      </span>
-                      <span className="settings-font-copy">
-                        <span id={`${id}-font-${value}`}>{TYPOGRAPHY_LABELS[value].label}</span>
-                        <span id={`${id}-font-${value}-description`}>
-                          {TYPOGRAPHY_LABELS[value].description}
+                    <span class="settings-theme-card">
+                      <ThemePreview theme={theme.value} />
+                      <span class="settings-theme-label">
+                        <span id={`${id}-${theme.value}`} class="settings-theme-name">
+                          {theme.label}
+                        </span>
+                        <span id={`${id}-${theme.value}-description`} class="settings-sr-only">
+                          {theme.description}
+                        </span>
+                        <span class="settings-theme-check" aria-hidden="true">
+                          <svg viewBox="0 0 20 20" aria-hidden="true">
+                            <path d="m5 10 3 3 7-7" />
+                          </svg>
                         </span>
                       </span>
-                      <span className="settings-font-check" aria-hidden="true">
-                        <svg viewBox="0 0 20 20" aria-hidden="true">
-                          <path d="m5 10 3 3 7-7" />
-                        </svg>
-                      </span>
                     </span>
                   </label>
-                ))}
+                )}
+              </For>
+            </fieldset>
+            <Show when={saveFailed()}>
+              <p class="settings-error" role="alert">
+                Applied for this session. This device couldn’t save your preference.
+              </p>
+            </Show>
+            <fieldset
+              class="settings-accents"
+              aria-describedby={accentSaveFailed() ? `${id}-accent-error` : undefined}
+            >
+              <legend>Accent color</legend>
+              <div class="settings-accent-options">
+                <For each={ACCENTS}>
+                  {(value) => (
+                    <label class="settings-accent">
+                      <input
+                        type="radio"
+                        name={`${id}-accent`}
+                        value={value}
+                        checked={accent() === value}
+                        onChange={() => setAccentSaveFailed(!setAccentPreference(value))}
+                      />
+                      <span class="settings-accent-control">
+                        <span class="settings-accent-swatch" data-accent={value} aria-hidden="true">
+                          <svg viewBox="0 0 20 20" aria-hidden="true">
+                            <path d="m5 10 3 3 7-7" />
+                          </svg>
+                        </span>
+                        <span>{ACCENT_LABELS[value]}</span>
+                      </span>
+                    </label>
+                  )}
+                </For>
               </div>
             </fieldset>
-            {typographySaveFailed ? (
-              <p id={`${id}-typography-error`} className="settings-error" role="alert">
+            <Show when={accentSaveFailed()}>
+              <p id={`${id}-accent-error`} class="settings-error" role="alert">
+                Accent applied for this session. This device couldn’t save your color.
+              </p>
+            </Show>
+            <fieldset
+              class="settings-typography"
+              aria-describedby={typographySaveFailed() ? `${id}-typography-error` : undefined}
+            >
+              <legend>Interface font</legend>
+              <div class="settings-typography-options">
+                <For each={TYPOGRAPHIES}>
+                  {(value) => (
+                    <label class="settings-font">
+                      <input
+                        type="radio"
+                        name={`${id}-typography`}
+                        value={value}
+                        checked={typography() === value}
+                        onChange={() => setTypographySaveFailed(!setTypographyPreference(value))}
+                        aria-labelledby={`${id}-font-${value}`}
+                        aria-describedby={`${id}-font-${value}-description`}
+                      />
+                      <span class="settings-font-control">
+                        <span class="settings-font-sample" data-font={value} aria-hidden="true">
+                          Aa
+                        </span>
+                        <span class="settings-font-copy">
+                          <span id={`${id}-font-${value}`}>{TYPOGRAPHY_LABELS[value].label}</span>
+                          <span id={`${id}-font-${value}-description`}>
+                            {TYPOGRAPHY_LABELS[value].description}
+                          </span>
+                        </span>
+                        <span class="settings-font-check" aria-hidden="true">
+                          <svg viewBox="0 0 20 20" aria-hidden="true">
+                            <path d="m5 10 3 3 7-7" />
+                          </svg>
+                        </span>
+                      </span>
+                    </label>
+                  )}
+                </For>
+              </div>
+            </fieldset>
+            <Show when={typographySaveFailed()}>
+              <p id={`${id}-typography-error`} class="settings-error" role="alert">
                 Font applied for this session. This device couldn’t save your preference.
               </p>
-            ) : null}
-            <p className="settings-save-note">Changes apply instantly and stay on this device.</p>
+            </Show>
+            <p class="settings-save-note">Changes apply instantly and stay on this device.</p>
           </section>
 
           <section
             id={`${id}-account-panel`}
-            className="settings-section"
+            class="settings-section"
             aria-labelledby={`${id}-account`}
-            hidden={section !== "Account"}
+            hidden={section() !== "Account"}
           >
-            <div className="settings-section-heading settings-section-intro">
-              <span className="settings-eyebrow">Private by default</span>
+            <div class="settings-section-heading settings-section-intro">
+              <span class="settings-eyebrow">Private by default</span>
               <h2 id={`${id}-account`}>Account</h2>
               <p>One account number. No profile required.</p>
             </div>
-            <div className="settings-account-rows">
-              <div className="settings-account-access">
-                <span className="settings-row-icon" aria-hidden="true">
+            <div class="settings-account-rows">
+              <div class="settings-account-access">
+                <span class="settings-row-icon" aria-hidden="true">
                   <KeyGlyph />
                 </span>
-                <div className="settings-row-copy">
-                  <div className="settings-row-heading">
+                <div class="settings-row-copy">
+                  <div class="settings-row-heading">
                     <h3>Account number</h3>
                     <span
-                      className="settings-tag"
-                      data-state={me.backupConfirmed ? "active" : "muted"}
+                      class="settings-tag"
+                      data-state={props.me.backupConfirmed ? "active" : "muted"}
                     >
-                      {me.backupConfirmed ? "Backup confirmed" : "Backup not confirmed"}
+                      {props.me.backupConfirmed ? "Backup confirmed" : "Backup not confirmed"}
                     </span>
                   </div>
                   <p>Your number was shown once when you joined. Hush can’t retrieve it.</p>
                   <p>Keep your saved copy safe. You’ll need it to sign in again.</p>
                 </div>
               </div>
-              <dl className="settings-account-meta">
+              <dl class="settings-account-meta">
                 <dt>Account created</dt>
                 <dd>
-                  <SettingsDate value={me.createdAt} />
+                  <SettingsDate value={props.me.createdAt} />
                 </dd>
               </dl>
             </div>
-            <section className="settings-session" aria-labelledby={`${id}-session`}>
-              <div className="settings-row">
-                <span className="settings-row-icon" aria-hidden="true">
+            <section class="settings-session" aria-labelledby={`${id}-session`}>
+              <div class="settings-row">
+                <span class="settings-row-icon" aria-hidden="true">
                   <DeviceGlyph />
                 </span>
-                <div className="settings-row-copy">
+                <div class="settings-row-copy">
                   <h3 id={`${id}-session`}>Current session</h3>
                   <p>Signed in on this device.</p>
                 </div>
-                <button type="button" className="settings-action" onClick={onSignOut}>
+                <button type="button" class="settings-action" onClick={() => props.onSignOut()}>
                   Sign out <ExitGlyph />
                 </button>
               </div>
-              <p className="settings-session-note">
+              <p class="settings-session-note">
                 Have your saved account number before signing out.
               </p>
             </section>
@@ -273,114 +309,121 @@ export function SettingsView({ me, onPlans, onSignOut }: SettingsViewProps) {
 
           <section
             id={`${id}-subscription-panel`}
-            className="settings-section"
+            class="settings-section"
             aria-labelledby={`${id}-subscription`}
-            hidden={section !== "Subscription"}
+            hidden={section() !== "Subscription"}
           >
-            <div className="settings-section-heading settings-section-intro">
-              <span className="settings-eyebrow">Your workspace plan</span>
+            <div class="settings-section-heading settings-section-intro">
+              <span class="settings-eyebrow">Your workspace plan</span>
               <h2 id={`${id}-subscription`}>Subscription</h2>
               <p>Computer access, on your terms.</p>
             </div>
             <div
-              className="settings-plan"
-              data-state={active ? "active" : subscription ? "expired" : "none"}
+              class="settings-plan"
+              data-state={active() ? "active" : subscription() ? "expired" : "none"}
             >
-              <div className="settings-plan-heading">
-                <div className="settings-plan-identity">
+              <div class="settings-plan-heading">
+                <div class="settings-plan-identity">
                   <span
-                    className="settings-tag"
-                    data-state={active ? "active" : subscription ? "expired" : "muted"}
+                    class="settings-tag"
+                    data-state={active() ? "active" : subscription() ? "expired" : "muted"}
                   >
-                    {active ? "Active" : subscription ? "Expired" : "Not subscribed"}
+                    {active() ? "Active" : subscription() ? "Expired" : "Not subscribed"}
                   </span>
-                  <h3>{plan?.name ?? "No plan yet"}</h3>
+                  <h3>{plan()?.name ?? "No plan yet"}</h3>
                   <p>
-                    {active
+                    {active()
                       ? "Messages and included computers are available."
-                      : subscription
+                      : subscription()
                         ? "Renew to send messages and start computers."
                         : "Choose a plan to send messages and start a computer."}
                   </p>
                 </div>
                 <button
                   type="button"
-                  className="settings-action settings-action-primary"
-                  onClick={onPlans}
+                  class="settings-action settings-action-primary"
+                  onClick={() => props.onPlans()}
                 >
-                  {active ? "Manage plan" : subscription ? "Renew plan" : "Choose a plan"}{" "}
+                  {active() ? "Manage plan" : subscription() ? "Renew plan" : "Choose a plan"}{" "}
                   <ArrowGlyph />
                 </button>
               </div>
-              {subscription ? (
-                <dl className="settings-plan-details">
-                  {price !== null ? (
-                    <div className="settings-plan-price">
-                      <dt>Current catalog price</dt>
+              <Show when={subscription()}>
+                {(subscription) => (
+                  <dl class="settings-plan-details">
+                    <Show when={price() !== null}>
+                      <div class="settings-plan-price">
+                        <dt>Current catalog price</dt>
+                        <dd>
+                          <strong>{formatPrice(price() ?? 0)}</strong>
+                          <span> / {TERM_DAYS[subscription().term]} days</span>
+                        </dd>
+                      </div>
+                    </Show>
+                    <div>
+                      <dt>Term</dt>
+                      <dd>{subscription().term === "year" ? "Yearly" : "Monthly"}</dd>
+                    </div>
+                    <div>
+                      <dt>{active() ? "Access until" : "Ended"}</dt>
                       <dd>
-                        <strong>{formatPrice(price)}</strong>
-                        <span> / {TERM_DAYS[subscription.term]} days</span>
+                        <SettingsDate value={subscription().currentPeriodEnd} />
                       </dd>
                     </div>
-                  ) : null}
-                  <div>
-                    <dt>Term</dt>
-                    <dd>{subscription.term === "year" ? "Yearly" : "Monthly"}</dd>
-                  </div>
-                  <div>
-                    <dt>{active ? "Access until" : "Ended"}</dt>
-                    <dd>
-                      <SettingsDate value={subscription.currentPeriodEnd} />
-                    </dd>
-                  </div>
-                </dl>
-              ) : null}
+                  </dl>
+                )}
+              </Show>
             </div>
-            {plan ? (
-              <section className="settings-plan-inclusions" aria-labelledby={`${id}-included`}>
-                <div className="settings-row-heading">
-                  <h3 id={`${id}-included`}>
-                    {active ? "Included in your plan" : "Included when renewed"}
-                  </h3>
-                  <span className="settings-allowance">
-                    Up to {plan.maxBots} {plan.maxBots === 1 ? "bot" : "bots"}
-                  </span>
-                </div>
-                <ul>
-                  {plan.computers.map((computer) => (
-                    <li key={computer}>
-                      <CheckGlyph />
-                      <span>{COMPUTER_LABELS[computer]}</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ) : (
-              <section className="settings-plan-options" aria-labelledby={`${id}-plan-options`}>
-                <h3 id={`${id}-plan-options`}>Find your fit</h3>
-                <dl>
-                  {PLANS.map((option) => (
-                    <div key={option.id}>
-                      <dt>{option.name}</dt>
-                      <dd>
-                        {option.monthlyPrice !== null ? (
-                          <>
-                            <strong>{formatPrice(option.monthlyPrice)}</strong>
-                            <span> / {TERM_DAYS.month} days</span>
-                          </>
-                        ) : (
-                          "See plans"
-                        )}
-                        <small>
-                          Up to {option.maxBots} {option.maxBots === 1 ? "bot" : "bots"}
-                        </small>
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
-            )}
-            <div className="settings-renewal-note">
+            <Show
+              when={plan()}
+              fallback={
+                <section class="settings-plan-options" aria-labelledby={`${id}-plan-options`}>
+                  <h3 id={`${id}-plan-options`}>Find your fit</h3>
+                  <dl>
+                    <For each={PLANS}>
+                      {(option) => (
+                        <div>
+                          <dt>{option.name}</dt>
+                          <dd>
+                            <Show when={option.monthlyPrice !== null} fallback="See plans">
+                              <strong>{formatPrice(option.monthlyPrice ?? 0)}</strong>
+                              <span> / {TERM_DAYS.month} days</span>
+                            </Show>
+                            <small>
+                              Up to {option.maxBots} {option.maxBots === 1 ? "bot" : "bots"}
+                            </small>
+                          </dd>
+                        </div>
+                      )}
+                    </For>
+                  </dl>
+                </section>
+              }
+            >
+              {(plan) => (
+                <section class="settings-plan-inclusions" aria-labelledby={`${id}-included`}>
+                  <div class="settings-row-heading">
+                    <h3 id={`${id}-included`}>
+                      {active() ? "Included in your plan" : "Included when renewed"}
+                    </h3>
+                    <span class="settings-allowance">
+                      Up to {plan().maxBots} {plan().maxBots === 1 ? "bot" : "bots"}
+                    </span>
+                  </div>
+                  <ul>
+                    <For each={plan().computers}>
+                      {(computer) => (
+                        <li>
+                          <CheckGlyph />
+                          <span>{COMPUTER_LABELS[computer]}</span>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </section>
+              )}
+            </Show>
+            <div class="settings-renewal-note">
               <PeriodGlyph />
               <div>
                 <h3>No automatic renewal</h3>
@@ -388,7 +431,108 @@ export function SettingsView({ me, onPlans, onSignOut }: SettingsViewProps) {
               </div>
             </div>
           </section>
-          <p className="settings-privacy-note">
+
+          <Show when={props.update}>
+            {(update) => (
+              <section
+                id={`${id}-updates-panel`}
+                class="settings-section"
+                aria-labelledby={`${id}-updates`}
+                hidden={section() !== UPDATES_SECTION}
+              >
+                <div class="settings-section-heading settings-section-intro">
+                  <span class="settings-eyebrow">This device</span>
+                  <h2 id={`${id}-updates`}>Updates</h2>
+                  <p>Hush checks on its own and installs when you restart.</p>
+                </div>
+                <div class="settings-updates">
+                  <div class="settings-row">
+                    <span class="settings-row-icon" aria-hidden="true">
+                      <UpdateGlyph />
+                    </span>
+                    <div class="settings-row-copy">
+                      <h3>Desktop app</h3>
+                      <Show when={readyVersion()}>{(version) => <p>Version {version()}</p>}</Show>
+                    </div>
+                    <Switch
+                      fallback={
+                        <button
+                          type="button"
+                          class="settings-action settings-action-primary"
+                          disabled={update().status !== "idle"}
+                          onClick={() => props.onCheckForUpdates?.()}
+                        >
+                          {UPDATE_LABELS[update().status]}
+                        </button>
+                      }
+                    >
+                      <Match when={update().status === "ready"}>
+                        <button
+                          type="button"
+                          class="settings-action settings-action-primary"
+                          onClick={() => props.onInstallUpdate?.()}
+                        >
+                          Restart to update
+                        </button>
+                      </Match>
+                      <Match when={update().status === "error"}>
+                        <button
+                          type="button"
+                          class="settings-action"
+                          onClick={() => props.onCheckForUpdates?.()}
+                        >
+                          Try again
+                        </button>
+                      </Match>
+                    </Switch>
+                  </div>
+                  <Show when={updateError()}>
+                    {(message) => (
+                      <p class="settings-error" role="alert">
+                        {message()}
+                      </p>
+                    )}
+                  </Show>
+                  <div class="settings-row">
+                    <span class="settings-row-icon" aria-hidden="true">
+                      <SparkGlyph />
+                    </span>
+                    <div class="settings-row-copy">
+                      <h3>What’s new</h3>
+                      <p>Shown once after each update.</p>
+                    </div>
+                    <ToggleSwitch
+                      id={`${id}-release-notes`}
+                      label="Show what’s new after updates"
+                      checked={props.releaseNotesEnabled ?? true}
+                      disabled={!props.onToggleReleaseNotes}
+                      onChange={() =>
+                        props.onToggleReleaseNotes?.(!(props.releaseNotesEnabled ?? true))
+                      }
+                    />
+                  </div>
+                </div>
+                <Show when={props.whatsNew}>
+                  {(whatsNew) => (
+                    <section class="settings-whats-new" aria-labelledby={`${id}-whats-new`}>
+                      <h3 id={`${id}-whats-new`}>What’s new in {whatsNew().version}</h3>
+                      <ul>
+                        <For each={whatsNew().items.slice(0, WHATS_NEW_MAX)}>
+                          {(item) => (
+                            <li>
+                              <CheckGlyph />
+                              <span>{item}</span>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </section>
+                  )}
+                </Show>
+              </section>
+            )}
+          </Show>
+          <p class="settings-privacy-note">
             <LockGlyph /> No analytics. No third-party tracking.
           </p>
         </div>
@@ -396,6 +540,25 @@ export function SettingsView({ me, onPlans, onSignOut }: SettingsViewProps) {
     </section>
   );
 }
+
+/** The one button's label per updater state; `ready` and `error` have their own buttons. */
+const UPDATE_LABELS: Record<UpdateState["status"], string> = {
+  disabled: "Check for updates",
+  idle: "Check for updates",
+  checking: "Checking…",
+  downloading: "Downloading…",
+  "up-to-date": "Up to date",
+  installing: "Restarting…",
+  ready: "Restart to update",
+  error: "Try again",
+};
+
+const UPDATE_ERRORS: Record<Extract<UpdateState, { status: "error" }>["code"], string> = {
+  offline: "Couldn’t check for updates.",
+  feed: "Couldn’t check for updates.",
+  download: "Couldn’t download the update.",
+  install: "Couldn’t install the update.",
+};
 
 function formatPrice(value: number): string {
   return new Intl.NumberFormat("en-US", {
@@ -405,10 +568,10 @@ function formatPrice(value: number): string {
   }).format(value);
 }
 
-function SettingsDate({ value }: { value: string }) {
+function SettingsDate(props: { value: string }) {
   return (
-    <time dateTime={value}>
-      {new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(value))}
+    <time datetime={props.value}>
+      {new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(props.value))}
     </time>
   );
 }
@@ -439,15 +602,31 @@ function PeriodGlyph() {
   );
 }
 
-function ThemePreview({ theme }: { theme: ThemePreference }) {
+function UpdateGlyph() {
   return (
-    <span className="settings-theme-preview" data-preview={theme} aria-hidden="true">
-      <span className="settings-preview-rail">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 4v11m-4-4 4 4 4-4M5 19h14" />
+    </svg>
+  );
+}
+
+function SparkGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 4v4m0 8v4M4 12h4m8 0h4m-9-5 2 5 5 2-5 2-2 5-2-5-5-2 5-2z" />
+    </svg>
+  );
+}
+
+function ThemePreview(props: { theme: ThemePreference }) {
+  return (
+    <span class="settings-theme-preview" data-preview={props.theme} aria-hidden="true">
+      <span class="settings-preview-rail">
         <i />
         <i />
         <i />
       </span>
-      <span className="settings-preview-chat">
+      <span class="settings-preview-chat">
         <i />
         <i />
         <i />

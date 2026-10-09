@@ -6,11 +6,24 @@ import type {
 } from "@hush/contracts";
 import { COMPUTER_INPUT_MAX_ACTIONS } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import type { ReactNode, Ref } from "react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import type { Accessor, JSX } from "solid-js";
+import {
+  children,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  mergeProps,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  untrack,
+} from "solid-js";
 import { ComputerBoot } from "./ComputerBoot";
+import { ComputerGlyph } from "./icons";
 import { activeStepIndex } from "./lib/boot-progress";
-import type { ComputerPointer } from "./lib/chat-store";
+import type { ComputerPointer } from "./lib/chat-state";
 import {
   accumulateWheel,
   createHoverThrottle,
@@ -36,67 +49,45 @@ import {
   maxShareForWidth,
   shareFromPointer,
 } from "./lib/computer-share";
-import { useComputerStream } from "./lib/computer-stream";
+import { createComputerStream } from "./lib/computer-stream";
+import { createEventListener, Keyed, restartAnimation } from "./lib/solid";
 import { subscriptionRefusal } from "./lib/subscription";
 import { textButton } from "./ui";
-
-type ComputerChipProps = {
-  /** Null while the state is not known yet. */
-  state: ComputerState | null;
-  panelOpen: boolean;
-  onToggle: () => void;
-  /** Focus returns here when the panel closes. */
-  ref?: Ref<HTMLButtonElement>;
-};
-
-/** Keep an unconnected computer discoverable without pretending it can run. */
-export function ComputerChip({ state, panelOpen, onToggle, ref }: ComputerChipProps) {
-  return (
-    <button
-      ref={ref}
-      type="button"
-      className="chip computer-chip"
-      data-state={state ?? undefined}
-      aria-pressed={panelOpen}
-      onClick={onToggle}
-    >
-      <ComputerGlyph />
-      <span className="sr-only">Computer</span>
-      {` ${computerStateLabel(state)}`}
-    </button>
-  );
-}
 
 /** A connecting screen says so only past this, so a fast connect never flashes it. */
 const CONNECTING_DELAY_MS = 300;
 
 /** True once `on` has held for `ms`; false again as soon as it drops. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [late, setLate] = useState(false);
-  useEffect(() => {
-    setLate(false);
-    if (!on) return;
-    const timer = setTimeout(() => setLate(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && late;
+function createDelayed(flag: Accessor<boolean>, ms: number): Accessor<boolean> {
+  const [late, setLate] = createSignal(false);
+  // A memo so only a change of the flag itself, not of what feeds it, restarts the clock.
+  const held = createMemo(flag);
+  createEffect(
+    on(held, (active) => {
+      setLate(false);
+      if (!active) return;
+      const timer = setTimeout(() => setLate(true), ms);
+      onCleanup(() => clearTimeout(timer));
+    }),
+  );
+  return () => held() && late();
 }
 
 /** The screen's pill. Always mounted, so a screen reader hears each change. */
-function ScreenStatus({ label }: { label: string | null }) {
+function ScreenStatus(props: { label: string | null }) {
   return (
-    <span className="computer-screen-status" role="status" aria-live="polite">
-      {label ? (
+    <span class="computer-screen-status" role="status" aria-live="polite">
+      <Show when={props.label}>
         <span
-          className="computer-boot-track"
+          class="computer-boot-track"
           data-indeterminate="true"
           aria-hidden="true"
-          style={{ display: "block", marginBlockEnd: "var(--space-2)" }}
+          style={{ display: "block", "margin-block-end": "var(--space-2)" }}
         >
-          <span className="computer-boot-fill" />
+          <span class="computer-boot-fill" />
         </span>
-      ) : null}
-      {label}
+      </Show>
+      {props.label}
     </span>
   );
 }
@@ -104,9 +95,9 @@ function ScreenStatus({ label }: { label: string | null }) {
 /** The control bar's room, held while the state is unknown so the screen keeps its size. */
 function ComputerBarSpacer() {
   return (
-    <div className="computer-bar" data-placeholder="true" aria-hidden="true">
-      <p className="computer-bar-text">{" "}</p>
-      <span className="computer-bar-button">{" "}</span>
+    <div class="computer-bar" data-placeholder="true" aria-hidden="true">
+      <p class="computer-bar-text"> </p>
+      <span class="computer-bar-button"> </span>
     </div>
   );
 }
@@ -115,9 +106,9 @@ type ComputerSidePanelProps = {
   botId: string;
   botName: string;
   /** Existing bot artwork, rendered decoratively beside its name. */
-  botAvatar?: ReactNode;
+  botAvatar?: JSX.Element;
   /** Account resources belong to the parent bot and remain below the compact preview. */
-  account?: ReactNode;
+  account?: JSX.Element;
   /** Which computer the pane shows: the bot's own (default) or the owner's own machine. */
   surface?: "own" | "local";
   /** The owner's own machine is granted, so the pane offers a tab for it. */
@@ -165,144 +156,90 @@ type ComputerSidePanelProps = {
  * computer's boot, and the live screen over its control bar — which expands
  * in place without replacing its canvas or stream.
  */
-export function ComputerSidePanel({
-  botId,
-  botName,
-  botAvatar,
-  account,
-  surface = "own",
-  localAvailable = false,
-  localLabel = "This computer",
-  onSurfaceChange,
-  state,
-  screenHint = false,
-  progress = null,
-  control,
-  pointer,
-  open,
-  expanded: controlledExpanded,
-  onExpandedChange,
-  runActive,
-  onClose,
-  locked = false,
-  planMismatch = false,
-  onPlans,
-  onStart,
-  onStop,
-  onTakeOver,
-  onReturnControl,
-  onInput,
-  onScreenError,
-}: ComputerSidePanelProps) {
-  const [localExpanded, setLocalExpanded] = useState(false);
-  const expanded = controlledExpanded ?? localExpanded;
-  const setExpanded = useCallback(
-    (next: boolean) => {
-      if (controlledExpanded === undefined) setLocalExpanded(next);
-      onExpandedChange?.(next);
+export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
+  const props = mergeProps(
+    {
+      surface: "own" as const,
+      localAvailable: false,
+      localLabel: "This computer",
+      screenHint: false,
+      progress: null,
+      locked: false,
+      planMismatch: false,
     },
-    [controlledExpanded, onExpandedChange],
+    rawProps,
   );
+  const botAvatar = children(() => props.botAvatar);
+  const account = children(() => props.account);
+  const [localExpanded, setLocalExpanded] = createSignal(false);
+  const expanded = () => props.expanded ?? localExpanded();
+  const setExpanded = (next: boolean) => {
+    if (props.expanded === undefined) setLocalExpanded(next);
+    props.onExpandedChange?.(next);
+  };
   // The last Start was refused because the team's plan does not cover it.
-  const [startRefused, setStartRefused] = useState(false);
-  const [startFailed, setStartFailed] = useState(false);
-  const [starting, setStarting] = useState(false);
-  const startingRequest = useRef(false);
+  const [startRefused, setStartRefused] = createSignal(false);
+  const [startFailed, setStartFailed] = createSignal(false);
+  const [starting, setStarting] = createSignal(false);
+  let startingRequest = false;
   const start = async () => {
-    if (locked || startingRequest.current) return;
-    startingRequest.current = true;
+    if (props.locked || startingRequest) return;
+    startingRequest = true;
     setStarting(true);
     setStartRefused(false);
     setStartFailed(false);
     try {
-      await onStart();
+      await props.onStart();
     } catch (error) {
       if (subscriptionRefusal(error)) setStartRefused(true);
       else setStartFailed(true);
     } finally {
-      startingRequest.current = false;
+      startingRequest = false;
       setStarting(false);
     }
   };
-  useEffect(() => {
-    if (state === "running" || state === "starting") {
+  createEffect(() => {
+    if (props.state === "running" || props.state === "starting") {
       setStartFailed(false);
       setStartRefused(false);
     }
-  }, [state]);
-  const title = (
-    <span className="computer-title">
-      <strong>{surface === "local" ? localLabel : botName}</strong>
-    </span>
-  );
-  const bootStep = progress?.steps[activeStepIndex(progress)];
-  const statusLabel = state === "running" ? "Live screen" : computerStateLabel(state);
-  const tabs = localAvailable ? (
-    <div className="computer-tabs" role="tablist" aria-label="Computers">
-      <button
-        type="button"
-        role="tab"
-        aria-selected={surface === "own"}
-        className="computer-tab"
-        data-active={surface === "own" ? "true" : undefined}
-        tabIndex={surface === "own" ? 0 : -1}
-        onKeyDown={(event) => {
-          if (!["ArrowLeft", "ArrowRight", "End"].includes(event.key)) return;
-          event.preventDefault();
-          onSurfaceChange?.("local");
-          (event.currentTarget.nextElementSibling as HTMLButtonElement | null)?.focus();
-        }}
-        onClick={() => onSurfaceChange?.("own")}
-      >
-        {botName}’s computer
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={surface === "local"}
-        className="computer-tab"
-        data-active={surface === "local" ? "true" : undefined}
-        tabIndex={surface === "local" ? 0 : -1}
-        onKeyDown={(event) => {
-          if (!["ArrowLeft", "ArrowRight", "Home"].includes(event.key)) return;
-          event.preventDefault();
-          onSurfaceChange?.("own");
-          (event.currentTarget.previousElementSibling as HTMLButtonElement | null)?.focus();
-        }}
-        onClick={() => onSurfaceChange?.("local")}
-      >
-        {localLabel}
-      </button>
-    </div>
-  ) : null;
+  });
+  const bootStepLabel = () => {
+    const step = props.progress ? props.progress.steps[activeStepIndex(props.progress)] : undefined;
+    return step ? BOOT_STEP_LABELS[step.id] : "Getting your desktop ready…";
+  };
+  const statusLabel = () =>
+    props.state === "running" ? "Live screen" : computerStateLabel(props.state);
   // A handoff request is in flight; the bar's button waits for the server's answer.
-  const [pending, setPending] = useState(false);
-  const expandButton = useRef<HTMLButtonElement>(null);
-  const controlButton = useRef<HTMLButtonElement>(null);
+  const [pending, setPending] = createSignal(false);
+  let expandButton: HTMLButtonElement | undefined;
+  let controlButton: HTMLButtonElement | undefined;
   // Set by the keyboard release so focus lands on the bar once its button is enabled again.
-  const refocus = useRef(false);
-  const interactive = !locked && state === "running" && control.holder === "owner";
+  let refocus = false;
+  const interactive = createMemo(
+    () => !props.locked && props.state === "running" && props.control.holder === "owner",
+  );
 
   // Closing or losing the computer returns the workspace to its normal layout.
-  useEffect(() => {
-    if (expanded && (!open || state === "unavailable")) setExpanded(false);
-  }, [open, state, expanded, setExpanded]);
+  createEffect(() => {
+    if (expanded() && (!props.open || props.state === "unavailable")) setExpanded(false);
+  });
 
   // Expansion is inline: preserve focus and keep navigation available. Escape restores
   // the split view while observing; an owner-controlled desktop receives Escape itself.
-  useEffect(() => {
-    if (!open || !expanded || interactive) return;
+  createEffect(() => {
+    if (!props.open || !expanded() || interactive()) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
       setExpanded(false);
-      expandButton.current?.focus({ preventScroll: true });
+      expandButton?.focus({ preventScroll: true });
     };
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, expanded, interactive, setExpanded]);
+    onCleanup(() => document.removeEventListener("keydown", onKeyDown));
+  });
 
-  const handoff = useCallback(async (request: () => Promise<void>) => {
+  const handoff = async (request: () => Promise<void>) => {
     setPending(true);
     try {
       await request();
@@ -311,152 +248,114 @@ export function ComputerSidePanel({
     } finally {
       setPending(false);
     }
-  }, []);
-  const returnControl = useCallback(() => {
-    refocus.current = true;
-    return handoff(onReturnControl);
-  }, [handoff, onReturnControl]);
+  };
+  const returnControl = () => {
+    refocus = true;
+    return handoff(() => props.onReturnControl());
+  };
 
-  useEffect(() => {
-    if (pending || interactive || !refocus.current) return;
-    refocus.current = false;
-    controlButton.current?.focus();
-  }, [pending, interactive]);
+  createEffect(() => {
+    if (pending() || interactive() || !refocus) return;
+    refocus = false;
+    controlButton?.focus();
+  });
 
   // The release chord works even when focus has moved to the panel controls.
-  useEffect(() => {
-    if (!interactive) return;
+  createEffect(() => {
+    if (!interactive()) return;
     const release = (event: KeyboardEvent) => {
       if (!isReleaseChord(event)) return;
       event.preventDefault();
       void returnControl();
     };
     document.addEventListener("keydown", release);
-    return () => document.removeEventListener("keydown", release);
-  }, [interactive, returnControl]);
+    onCleanup(() => document.removeEventListener("keydown", release));
+  });
 
   // The reason renders for both holders: the owner may already hold the
   // desktop when the bot asks. The emphasized button stays a bot-side call.
-  const request = control.request;
-  const bar =
-    state === "running" ? (
-      <div
-        className="computer-bar"
-        data-holder={control.holder}
-        data-request={control.holder === "bot" && request ? "true" : undefined}
-      >
-        <p className="computer-bar-text">
-          {control.holder === "owner" ? (
-            "You have control"
-          ) : (
-            <>
-              <strong>{botName}</strong> {request ? "needs you" : "has control"}
-            </>
-          )}
-        </p>
-        {request ? <p className="computer-bar-reason">{request.reason}</p> : null}
-        <button
-          ref={controlButton}
-          type="button"
-          className="computer-bar-button"
-          disabled={pending || (locked && control.holder !== "owner")}
-          aria-keyshortcuts={interactive ? "Shift+Escape" : undefined}
-          onClick={() => void (control.holder === "owner" ? returnControl() : handoff(onTakeOver))}
-        >
-          {control.holder === "owner" ? "Return control" : "Take over"}
-        </button>
-      </div>
-    ) : null;
-
-  // One screen element for unknown and running alike: an answer keeps its
-  // stream, its canvas and its pill's clock instead of remounting them.
-  const screen = (
-    <ComputerScreen
-      key={surface}
-      botId={botId}
-      surface={surface}
-      enabled={state === "running" || (state === null && screenHint)}
-      interactive={interactive}
-      pointer={pointer}
-      onInput={onInput}
-      onInputRefused={() => void handoff(onReturnControl)}
-      onReleaseControl={() => void returnControl()}
-      onScreenError={onScreenError}
-    />
-  );
+  const request = () => props.control.request;
+  const screenEnabled = () =>
+    props.state === "running" || (props.state === null && props.screenHint);
 
   return (
     <aside
-      className="computer-side"
-      data-companion={account ? "true" : undefined}
-      data-open={open ? "true" : undefined}
-      data-expanded={expanded ? "true" : undefined}
+      class="computer-side"
+      data-companion={account() ? "true" : undefined}
+      data-open={props.open ? "true" : undefined}
+      data-expanded={expanded() ? "true" : undefined}
       aria-label="Computer"
-      aria-hidden={!open ? true : undefined}
-      inert={!open}
+      aria-hidden={!props.open ? true : undefined}
+      inert={!props.open || undefined}
     >
-      {open ? (
-        <div className="computer-side-inner">
-          <div className="computer-side-head">
-            <div className="computer-pane-title">
-              <span className="computer-profile-avatar" aria-hidden="true">
-                {surface === "own" && botAvatar ? botAvatar : <ComputerGlyph />}
+      <Show when={props.open}>
+        <div class="computer-side-inner">
+          <div class="computer-side-head">
+            <div class="computer-pane-title">
+              <span class="computer-profile-avatar" aria-hidden="true">
+                <Show when={props.surface === "own" && botAvatar()} fallback={<ComputerGlyph />}>
+                  {botAvatar()}
+                </Show>
               </span>
               <div>
-                {title}
-                <span className="computer-side-state" data-state={state ?? undefined}>
-                  {statusLabel}
+                <span class="computer-title">
+                  <strong>{props.surface === "local" ? props.localLabel : props.botName}</strong>
+                </span>
+                <span class="computer-side-state" data-state={props.state ?? undefined}>
+                  {statusLabel()}
                 </span>
               </div>
             </div>
-            <div className="computer-side-actions">
-              {surface === "own" && (state === "off" || state === "error") ? (
+            <div class="computer-side-actions">
+              <Show
+                when={props.surface === "own" && (props.state === "off" || props.state === "error")}
+              >
                 <button
                   type="button"
-                  className={textButton}
-                  disabled={locked || starting}
-                  aria-busy={starting}
+                  class={textButton}
+                  disabled={props.locked || starting()}
+                  aria-busy={starting()}
                   onClick={() => void start()}
                 >
-                  {starting ? "Starting…" : "Start"}
+                  {starting() ? "Starting…" : "Start"}
                 </button>
-              ) : null}
-              {expanded && runActive ? (
-                <button type="button" className={textButton} onClick={onStop}>
+              </Show>
+              <Show when={expanded() && props.runActive}>
+                <button type="button" class={textButton} onClick={() => props.onStop()}>
                   Stop
                 </button>
-              ) : null}
-              {state !== "unavailable" ? (
+              </Show>
+              <Show when={props.state !== "unavailable"}>
                 <button
                   ref={expandButton}
                   type="button"
-                  className="computer-expand"
-                  aria-label={expanded ? "Restore split view" : "Expand computer"}
-                  title={expanded ? "Restore split view" : "Expand computer"}
-                  aria-pressed={expanded}
+                  class="computer-expand"
+                  aria-label={expanded() ? "Restore split view" : "Expand computer"}
+                  title={expanded() ? "Restore split view" : "Expand computer"}
+                  aria-pressed={expanded()}
                   onClick={(event) => {
-                    setExpanded(!expanded);
+                    setExpanded(!expanded());
                     event.currentTarget.focus({ preventScroll: true });
                   }}
                 >
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path
                       d={
-                        expanded
+                        expanded()
                           ? "M4 9h5V4m0 5L3 3m17 12h-5v5m0-5 6 6"
                           : "M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7"
                       }
                     />
                   </svg>
                 </button>
-              ) : null}
+              </Show>
               <button
                 type="button"
-                className="computer-side-close"
+                class="computer-side-close"
                 aria-label="Close computer"
                 onClick={() => {
-                  if (expanded) setExpanded(false);
-                  onClose();
+                  if (expanded()) setExpanded(false);
+                  props.onClose();
                 }}
               >
                 <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -465,89 +364,180 @@ export function ComputerSidePanel({
               </button>
             </div>
           </div>
-          {tabs}
-          {locked ||
-          (startRefused && surface === "own" && (state === "off" || state === "error")) ? (
-            <p className="computer-side-notice" role="alert">
-              {planMismatch
+          <Show when={props.localAvailable}>
+            <div class="computer-tabs" role="tablist" aria-label="Computers">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={props.surface === "own"}
+                class="computer-tab"
+                data-active={props.surface === "own" ? "true" : undefined}
+                tabindex={props.surface === "own" ? 0 : -1}
+                onKeyDown={(event) => {
+                  if (!["ArrowLeft", "ArrowRight", "End"].includes(event.key)) return;
+                  event.preventDefault();
+                  props.onSurfaceChange?.("local");
+                  (event.currentTarget.nextElementSibling as HTMLButtonElement | null)?.focus();
+                }}
+                onClick={() => props.onSurfaceChange?.("own")}
+              >
+                {props.botName}’s computer
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={props.surface === "local"}
+                class="computer-tab"
+                data-active={props.surface === "local" ? "true" : undefined}
+                tabindex={props.surface === "local" ? 0 : -1}
+                onKeyDown={(event) => {
+                  if (!["ArrowLeft", "ArrowRight", "Home"].includes(event.key)) return;
+                  event.preventDefault();
+                  props.onSurfaceChange?.("own");
+                  (event.currentTarget.previousElementSibling as HTMLButtonElement | null)?.focus();
+                }}
+                onClick={() => props.onSurfaceChange?.("local")}
+              >
+                {props.localLabel}
+              </button>
+            </div>
+          </Show>
+          <Show
+            when={
+              props.locked ||
+              (startRefused() &&
+                props.surface === "own" &&
+                (props.state === "off" || props.state === "error"))
+            }
+          >
+            <p class="computer-side-notice" role="alert">
+              {props.planMismatch
                 ? "Your plan doesn’t include this computer."
                 : "Subscribe to start the computer."}
-              {onPlans ? (
-                <button type="button" className="text-btn" onClick={onPlans}>
+              <Show when={props.onPlans}>
+                <button type="button" class="text-btn" onClick={() => props.onPlans?.()}>
                   See plans
                 </button>
-              ) : null}
+              </Show>
             </p>
-          ) : null}
-          {!locked && startFailed && surface === "own" ? (
-            <p className="computer-side-notice" role="alert">
+          </Show>
+          <Show when={!props.locked && startFailed() && props.surface === "own"}>
+            <p class="computer-side-notice" role="alert">
               Couldn’t start the computer. Try again.
             </p>
-          ) : null}
-          <div className="computer-preview">
-            <div className="computer-stage">
-              <div className="computer-frame">
-                {state === "running" || state === null ? (
-                  screen
-                ) : (
-                  <div className="computer-side-empty" data-state={state}>
-                    <span className="computer-empty-glyph" aria-hidden="true">
-                      <ComputerGlyph />
-                    </span>
-                    <strong>
-                      {state === "unavailable"
-                        ? "No computer connected"
-                        : state === "starting"
-                          ? "Starting your computer"
-                          : state === "error"
-                            ? "Couldn’t start the computer"
-                            : "Ready when you are"}
-                    </strong>
-                    <span>
-                      {state === "starting"
-                        ? bootStep
-                          ? BOOT_STEP_LABELS[bootStep.id]
-                          : "Getting your desktop ready…"
-                        : state === "off"
-                          ? "Start your computer to get to work."
-                          : state === "error"
-                            ? "Try starting it again."
-                            : "Your desktop will appear here."}
-                    </span>
-                    {state === "starting" ? (
-                      <span
-                        className="computer-boot-track computer-preview-loading"
-                        data-indeterminate="true"
-                        aria-hidden="true"
-                      >
-                        <span className="computer-boot-fill" />
+          </Show>
+          <div class="computer-preview">
+            <div class="computer-stage">
+              <div class="computer-frame">
+                {/* One screen element for unknown and running alike: an answer keeps its
+                    stream, its canvas and its pill's clock instead of remounting them. */}
+                <Show
+                  when={props.state === "running" || props.state === null}
+                  fallback={
+                    <div class="computer-side-empty" data-state={props.state ?? undefined}>
+                      <span class="computer-empty-glyph" aria-hidden="true">
+                        <ComputerGlyph />
                       </span>
-                    ) : null}
-                  </div>
-                )}
+                      <strong>
+                        {props.state === "unavailable"
+                          ? "No computer connected"
+                          : props.state === "starting"
+                            ? "Starting your computer"
+                            : props.state === "error"
+                              ? "Couldn’t start the computer"
+                              : "Ready when you are"}
+                      </strong>
+                      <span>
+                        {props.state === "starting"
+                          ? bootStepLabel()
+                          : props.state === "off"
+                            ? "Start your computer to get to work."
+                            : props.state === "error"
+                              ? "Try starting it again."
+                              : "Your desktop will appear here."}
+                      </span>
+                      <Show when={props.state === "starting"}>
+                        <span
+                          class="computer-boot-track computer-preview-loading"
+                          data-indeterminate="true"
+                          aria-hidden="true"
+                        >
+                          <span class="computer-boot-fill" />
+                        </span>
+                      </Show>
+                    </div>
+                  }
+                >
+                  <Keyed by={() => props.surface}>
+                    {(surface) => (
+                      <ComputerScreen
+                        botId={props.botId}
+                        surface={surface}
+                        enabled={screenEnabled()}
+                        interactive={interactive()}
+                        pointer={props.pointer}
+                        onInput={(actions) => props.onInput(actions)}
+                        onInputRefused={() => void handoff(() => props.onReturnControl())}
+                        onReleaseControl={() => void returnControl()}
+                        onScreenError={() => props.onScreenError?.()}
+                      />
+                    )}
+                  </Keyed>
+                </Show>
               </div>
             </div>
-            {state === "running" || state === null ? (bar ?? <ComputerBarSpacer />) : null}
-            {state === "starting" ? (
-              <details className="computer-boot-details">
+            <Show when={props.state === "running" || props.state === null}>
+              <Show when={props.state === "running"} fallback={<ComputerBarSpacer />}>
+                <div
+                  class="computer-bar"
+                  data-holder={props.control.holder}
+                  data-request={props.control.holder === "bot" && request() ? "true" : undefined}
+                >
+                  <p class="computer-bar-text">
+                    <Show when={props.control.holder !== "owner"} fallback="You have control">
+                      <strong>{props.botName}</strong> {request() ? "needs you" : "has control"}
+                    </Show>
+                  </p>
+                  <Show when={request()}>
+                    {(asked) => <p class="computer-bar-reason">{asked().reason}</p>}
+                  </Show>
+                  <button
+                    ref={controlButton}
+                    type="button"
+                    class="computer-bar-button"
+                    disabled={pending() || (props.locked && props.control.holder !== "owner")}
+                    aria-keyshortcuts={interactive() ? "Shift+Escape" : undefined}
+                    onClick={() =>
+                      void (props.control.holder === "owner"
+                        ? returnControl()
+                        : handoff(() => props.onTakeOver()))
+                    }
+                  >
+                    {props.control.holder === "owner" ? "Return control" : "Take over"}
+                  </button>
+                </div>
+              </Show>
+            </Show>
+            <Show when={props.state === "starting"}>
+              <details class="computer-boot-details">
                 <summary>
                   Startup details
-                  <svg className="computer-details-chevron" viewBox="0 0 20 20" aria-hidden="true">
+                  <svg class="computer-details-chevron" viewBox="0 0 20 20" aria-hidden="true">
                     <path d="m6 8 4 4 4-4" />
                   </svg>
                 </summary>
-                <ComputerBoot progress={progress} />
+                <ComputerBoot progress={props.progress} />
               </details>
-            ) : null}
-            {!expanded ? account : null}
-            {interactive ? (
-              <p className="computer-input-hint">
+            </Show>
+            <Show when={!expanded()}>{account()}</Show>
+            <Show when={interactive()}>
+              <p class="computer-input-hint">
                 Click the screen to type. <kbd>Shift Esc</kbd> to return control.
               </p>
-            ) : null}
+            </Show>
           </div>
         </div>
-      ) : null}
+      </Show>
     </aside>
   );
 }
@@ -578,260 +568,276 @@ type ComputerScreenProps = {
  * frame stays, dimmed, while it reconnects. The bot's cursor is drawn over
  * the live frame from its action events.
  */
-export function ComputerScreen({
-  botId,
-  surface = "own",
-  enabled = true,
-  interactive = false,
-  pointer = null,
-  onInput,
-  onInputRefused,
-  onReleaseControl,
-  onScreenError,
-}: ComputerScreenProps) {
-  const { status, canvasRef, refresh } = useComputerStream(botId, enabled, {
-    onScreenError,
-    surface,
-  });
-  const [cursor, setCursor] = useState<{ left: number; top: number } | null>(null);
+export function ComputerScreen(rawProps: ComputerScreenProps) {
+  const props = mergeProps(
+    { surface: "own" as const, enabled: true, interactive: false, pointer: null },
+    rawProps,
+  );
+  const stream = createComputerStream(
+    () => ({ botId: props.botId, surface: props.surface, enabled: props.enabled }),
+    { onScreenError: () => props.onScreenError?.() },
+  );
+  const status = stream.status;
+  // The canvas the stream paints, while one is mounted; its box places the cursor.
+  const [canvas, setCanvas] = createSignal<HTMLCanvasElement>();
+  const [cursor, setCursor] = createSignal<{ left: number; top: number } | null>(null);
   // The bot this screen has shown a frame for: a later wait reads as reconnecting.
-  const [seenFor, setSeenFor] = useState<string | null>(null);
-  const seen = seenFor === botId;
-  const instructionId = useId();
-  const frame = useRef<HTMLDivElement>(null);
-  const latestPointer = useRef(pointer);
-  const queue = useRef<ComputerActionInput[]>([]);
-  const flushing = useRef(false);
-  const wheelRemainder = useRef(0);
-  const interactiveRef = useRef(interactive);
-  interactiveRef.current = interactive;
-  const enqueueRef = useRef<(action: ComputerActionInput) => void>(() => {});
-  const [hover] = useState(() => createHoverThrottle((action) => enqueueRef.current(action)));
+  const [seenFor, setSeenFor] = createSignal<string | null>(null);
+  const seen = () => seenFor() === props.botId;
+  const instructionId = createUniqueId();
+  let frame!: HTMLDivElement;
+  let queue: ComputerActionInput[] = [];
+  let flushing = false;
+  let wheelRemainder = 0;
+  // Owner input is forwarded only between the control effect's run and its
+  // cleanup: a request still in flight at unmount must not send what it queued.
+  let forwarding = false;
+  const hover = createHoverThrottle((action) => enqueue(action));
   // Any wait without a live frame, unknown state included, runs one clock.
-  const waiting = useDelayed(status !== "live", CONNECTING_DELAY_MS);
-  const reconnecting = seen && (status === "reconnecting" || status === "offline" || waiting);
+  const waiting = createDelayed(() => status() !== "live", CONNECTING_DELAY_MS);
+  const reconnecting = () =>
+    seen() && (status() === "reconnecting" || status() === "offline" || waiting());
 
   // The cursor is placed from the canvas's own box, so it follows the letterbox.
-  const measure = useCallback(() => {
-    const canvas = canvasRef.current;
-    const point = latestPointer.current;
-    if (!canvas || !point) {
+  const measure = () => {
+    const target = untrack(canvas);
+    const point = untrack(() => props.pointer);
+    if (!target || !point) {
       setCursor(null);
       return;
     }
     setCursor(
       desktopToPointer(
-        canvas.getBoundingClientRect(),
-        { width: canvas.width, height: canvas.height },
+        target.getBoundingClientRect(),
+        { width: target.width, height: target.height },
         point.x,
         point.y,
       ),
     );
-  }, [canvasRef]);
+  };
 
-  useEffect(() => {
-    latestPointer.current = pointer;
-    measure();
-  }, [pointer, measure]);
+  createEffect(
+    on(
+      () => props.pointer,
+      () => measure(),
+    ),
+  );
 
   // The first frame sizes the canvas: place the cursor on it.
-  useEffect(() => {
-    if (status !== "live") return;
-    setSeenFor(botId);
-    measure();
-  }, [status, botId, measure]);
+  createEffect(
+    on([status, () => props.botId], ([current, botId]) => {
+      if (current !== "live") return;
+      setSeenFor(botId);
+      measure();
+    }),
+  );
 
-  useEffect(() => {
-    const element = frame.current;
-    if (!element || typeof ResizeObserver !== "function") return;
+  onMount(() => {
+    if (typeof ResizeObserver !== "function") return;
     const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [measure]);
+    observer.observe(frame);
+    onCleanup(() => observer.disconnect());
+  });
 
   // Keys land on the desktop only while the frame is focused; drop queued
   // input when control ends.
-  useEffect(() => {
-    interactiveRef.current = interactive;
-    if (interactive) frame.current?.focus();
-    else {
-      hover.cancel();
-      queue.current = [];
-      wheelRemainder.current = 0;
-    }
-    return () => {
-      interactiveRef.current = false;
-      hover.cancel();
-      queue.current = [];
-      wheelRemainder.current = 0;
-    };
-  }, [interactive, hover]);
+  createEffect(
+    on(
+      () => props.interactive,
+      (interactive) => {
+        forwarding = interactive;
+        if (interactive) frame.focus();
+        else {
+          hover.cancel();
+          queue = [];
+          wheelRemainder = 0;
+        }
+        onCleanup(() => {
+          forwarding = false;
+          hover.cancel();
+          queue = [];
+          wheelRemainder = 0;
+        });
+      },
+    ),
+  );
 
-  const flush = useCallback(async () => {
-    if (flushing.current || !onInput || !interactiveRef.current) return;
-    flushing.current = true;
+  const flush = async () => {
+    const send = props.onInput;
+    if (flushing || !send || !forwarding) return;
+    flushing = true;
     try {
-      while (interactiveRef.current && queue.current.length > 0) {
-        const batch = queue.current.splice(0, COMPUTER_INPUT_MAX_ACTIONS);
-        await onInput(batch);
-        if (interactiveRef.current) refresh();
+      while (forwarding && queue.length > 0) {
+        const actions = queue.splice(0, COMPUTER_INPUT_MAX_ACTIONS);
+        await send(actions);
+        if (forwarding) stream.refresh();
       }
     } catch (error) {
       // Only a CONFLICT means someone else holds the desktop. Any other
       // failure (a flaky action, a network blip) drops the batch but must
       // not hand the desktop back while the owner is typing.
       hover.cancel();
-      queue.current = [];
-      if (!interactiveRef.current) return;
-      if (error instanceof ORPCError && error.code === "CONFLICT") onInputRefused?.();
-      else onScreenError?.();
+      queue = [];
+      if (!forwarding) return;
+      if (error instanceof ORPCError && error.code === "CONFLICT") props.onInputRefused?.();
+      else props.onScreenError?.();
     } finally {
-      flushing.current = false;
+      flushing = false;
     }
-  }, [onInput, onInputRefused, onScreenError, hover, refresh]);
+  };
 
-  const enqueue = useCallback(
-    (action: ComputerActionInput | null) => {
-      if (!action || !interactiveRef.current) return;
-      pushAction(queue.current, action);
-      // Coalesce actions from this browser task without adding a frame of delay.
-      queueMicrotask(() => void flush());
-    },
-    [flush],
-  );
-  enqueueRef.current = enqueue;
+  function enqueue(action: ComputerActionInput | null) {
+    if (!action || !forwarding) return;
+    pushAction(queue, action);
+    // Coalesce actions from this browser task without adding a frame of delay.
+    queueMicrotask(() => void flush());
+  }
 
   // A canvas with no frame yet is 0x0 and maps no point.
-  const pointAt = useCallback(
-    (event: { clientX: number; clientY: number }) => {
-      const canvas = canvasRef.current;
-      if (!canvas) return null;
-      return pointerToDesktop(
-        canvas.getBoundingClientRect(),
-        { width: canvas.width, height: canvas.height },
-        event.clientX,
-        event.clientY,
-      );
-    },
-    [canvasRef],
-  );
+  const pointAt = (event: { clientX: number; clientY: number }) => {
+    const target = canvas();
+    if (!target) return null;
+    return pointerToDesktop(
+      target.getBoundingClientRect(),
+      { width: target.width, height: target.height },
+      event.clientX,
+      event.clientY,
+    );
+  };
 
   // Wheel must be a non-passive listener to keep the page from scrolling.
-  useEffect(() => {
-    const element = frame.current;
-    if (!element || !interactive) return;
-    const onWheel = (event: WheelEvent) => {
+  createEventListener(
+    () => (props.interactive ? frame : undefined),
+    "wheel",
+    (event) => {
       event.preventDefault();
       const point = pointAt(event);
       if (point) {
-        const result = accumulateWheel(wheelRemainder.current, event.deltaY, point);
-        wheelRemainder.current = result.carried;
+        const result = accumulateWheel(wheelRemainder, event.deltaY, point);
+        wheelRemainder = result.carried;
         if (result.action) hover.flush();
         enqueue(result.action);
       }
-    };
-    element.addEventListener("wheel", onWheel, { passive: false });
-    return () => element.removeEventListener("wheel", onWheel);
-  }, [interactive, pointAt, enqueue, hover]);
+    },
+    { passive: false },
+  );
 
-  const showCursor = status === "live" && !interactive && pointer !== null && cursor !== null;
-  const label = reconnecting
-    ? COMPUTER_RECONNECTING_LABEL
-    : waiting
-      ? COMPUTER_CONNECTING_LABEL
-      : null;
+  // A native listener, so stopping the release chord here keeps it from the
+  // document-level listener that the panel adds for the same chord.
+  createEventListener(
+    () => frame,
+    "keydown",
+    (event) => {
+      if (!props.interactive) return;
+      if (isReleaseChord(event) && props.onReleaseControl) {
+        event.preventDefault();
+        event.stopPropagation();
+        hover.cancel();
+        queue = [];
+        props.onReleaseControl();
+        return;
+      }
+      const action = keyEventToAction(event);
+      if (action) {
+        event.preventDefault();
+        hover.flush();
+        enqueue(action);
+      }
+    },
+  );
+
+  const showCursor = () =>
+    status() === "live" && !props.interactive && props.pointer !== null && cursor() !== null;
+  const label = () =>
+    reconnecting() ? COMPUTER_RECONNECTING_LABEL : waiting() ? COMPUTER_CONNECTING_LABEL : null;
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the application role and all input handlers are enabled together only under owner control
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: both branches explicitly provide a labelled group or application role
     <div
       ref={frame}
-      className="computer-screen"
-      data-interactive={interactive ? "true" : undefined}
-      tabIndex={interactive ? 0 : undefined}
-      role={interactive ? "application" : enabled ? "group" : undefined}
-      aria-label={interactive ? "Desktop" : enabled ? "Desktop preview" : undefined}
-      aria-describedby={interactive && onReleaseControl ? instructionId : undefined}
-      aria-keyshortcuts={interactive && onReleaseControl ? "Shift+Escape" : undefined}
-      onMouseMove={
-        interactive
-          ? (event) => {
-              // Moves are hover only; pressed-button dragging needs its own protocol.
-              if (event.buttons !== 0) return;
-              const point = pointAt(event);
-              if (point) hover.push(point);
-            }
-          : undefined
-      }
-      onMouseLeave={interactive ? () => hover.cancel() : undefined}
-      onMouseDown={
-        interactive
-          ? (event) => {
-              event.preventDefault();
-              frame.current?.focus();
-              const point = pointAt(event);
-              if (point) {
-                // A click carries its destination; an older hover must not follow it.
-                hover.cancel();
-                enqueue(pointerToClick(event.button, point));
-              }
-            }
-          : undefined
-      }
-      onContextMenu={interactive ? (event) => event.preventDefault() : undefined}
-      onKeyDown={
-        interactive
-          ? (event) => {
-              if (isReleaseChord(event) && onReleaseControl) {
-                event.preventDefault();
-                event.stopPropagation();
-                hover.cancel();
-                queue.current = [];
-                onReleaseControl();
-                return;
-              }
-              const action = keyEventToAction(event);
-              if (action) {
-                event.preventDefault();
-                hover.flush();
-                enqueue(action);
-              }
-            }
-          : undefined
-      }
+      class="computer-screen"
+      data-interactive={props.interactive ? "true" : undefined}
+      tabindex={props.interactive ? 0 : undefined}
+      role={props.interactive ? "application" : props.enabled ? "group" : undefined}
+      aria-label={props.interactive ? "Desktop" : props.enabled ? "Desktop preview" : undefined}
+      aria-describedby={props.interactive && props.onReleaseControl ? instructionId : undefined}
+      aria-keyshortcuts={props.interactive && props.onReleaseControl ? "Shift+Escape" : undefined}
+      onMouseMove={(event) => {
+        if (!props.interactive) return;
+        // Moves are hover only; pressed-button dragging needs its own protocol.
+        if (event.buttons !== 0) return;
+        const point = pointAt(event);
+        if (point) hover.push(point);
+      }}
+      onMouseLeave={() => {
+        if (props.interactive) hover.cancel();
+      }}
+      onMouseDown={(event) => {
+        if (!props.interactive) return;
+        event.preventDefault();
+        frame.focus();
+        const point = pointAt(event);
+        if (point) {
+          // A click carries its destination; an older hover must not follow it.
+          hover.cancel();
+          enqueue(pointerToClick(event.button, point));
+        }
+      }}
+      onContextMenu={(event) => {
+        if (props.interactive) event.preventDefault();
+      }}
     >
-      {interactive && onReleaseControl ? (
-        <span id={instructionId} className="sr-only">
+      <Show when={props.interactive && props.onReleaseControl}>
+        <span id={instructionId} class="sr-only">
           Press Shift Escape to release control.
         </span>
-      ) : null}
-      {enabled ? (
+      </Show>
+      <Show when={props.enabled}>
         <canvas
-          ref={canvasRef}
+          ref={(element) => {
+            setCanvas(element);
+            stream.setCanvas(element);
+          }}
           role="img"
           aria-label="Computer screen"
-          data-dim={reconnecting ? "true" : undefined}
+          data-dim={reconnecting() ? "true" : undefined}
         />
-      ) : null}
-      {showCursor ? (
-        <div
-          className="computer-cursor"
-          aria-hidden="true"
-          data-kind={pointer.kind}
-          style={{ transform: `translate(${cursor.left}px, ${cursor.top}px)` }}
-        >
-          {pointer.kind === "click" || pointer.kind === "scroll" ? (
-            <span key={pointer.seq} className="computer-cursor-ripple" />
-          ) : null}
-          <span className="computer-cursor-halo" />
-          <svg className="computer-cursor-arrow" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 3v16.2l4.3-3.6 2.9 6.2 2.8-1.3-2.8-6.1h5.4z" />
-          </svg>
-        </div>
-      ) : null}
-      <ScreenStatus label={label} />
+      </Show>
+      <Show when={showCursor() ? cursor() : null}>
+        {(at) => (
+          <div
+            class="computer-cursor"
+            aria-hidden="true"
+            data-kind={props.pointer?.kind}
+            style={{ transform: `translate(${at().left}px, ${at().top}px)` }}
+          >
+            <Show when={props.pointer?.kind === "click" || props.pointer?.kind === "scroll"}>
+              <CursorRipple seq={props.pointer?.seq ?? 0} />
+            </Show>
+            <span class="computer-cursor-halo" />
+            <svg class="computer-cursor-arrow" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 3v16.2l4.3-3.6 2.9 6.2 2.8-1.3-2.8-6.1h5.4z" />
+            </svg>
+          </div>
+        )}
+      </Show>
+      <ScreenStatus label={label()} />
     </div>
   );
+}
+
+/** The bot's click ripple; a repeated click at one spot replays it, as a remount under a new key did. */
+function CursorRipple(props: { seq: number }) {
+  let ripple!: HTMLSpanElement;
+  createEffect(
+    on(
+      () => props.seq,
+      () => restartAnimation(ripple),
+      { defer: true },
+    ),
+  );
+  return <span ref={ripple} class="computer-cursor-ripple" />;
 }
 
 type ComputerResizeHandleProps = {
@@ -849,13 +855,8 @@ type ComputerResizeHandleProps = {
  * the computer's share of the workspace; a double-click restores the default.
  * The workspace box is the handle's parent.
  */
-export function ComputerResizeHandle({
-  share,
-  onShare,
-  onShareCommit,
-  onResizing,
-}: ComputerResizeHandleProps) {
-  const dragging = useRef(false);
+export function ComputerResizeHandle(props: ComputerResizeHandleProps) {
+  let dragging = false;
   const workspaceBox = (element: HTMLElement) =>
     (element.parentElement ?? element).getBoundingClientRect();
   // The chat keeps its CSS floor, so the share never outgrows what renders.
@@ -864,37 +865,37 @@ export function ComputerResizeHandle({
   return (
     // biome-ignore lint/a11y/useSemanticElements: a separator is the ARIA pattern for a splitter; no HTML element carries it
     <div
-      className="computer-resize"
+      class="computer-resize"
       role="separator"
       aria-orientation="vertical"
       aria-label="Resize computer"
       aria-valuemin={COMPUTER_SHARE_MIN}
       aria-valuemax={COMPUTER_SHARE_MAX}
-      aria-valuenow={share}
-      tabIndex={0}
+      aria-valuenow={props.share}
+      tabindex={0}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         event.preventDefault();
-        dragging.current = true;
+        dragging = true;
         event.currentTarget.setPointerCapture(event.pointerId);
-        onResizing(true);
+        props.onResizing(true);
       }}
       onPointerMove={(event) => {
-        if (!dragging.current) return;
+        if (!dragging) return;
         const box = workspaceBox(event.currentTarget);
-        onShare(Math.min(shareFromPointer(box, event.clientX), maxShareForWidth(box.width)));
+        props.onShare(Math.min(shareFromPointer(box, event.clientX), maxShareForWidth(box.width)));
       }}
       onPointerUp={(event) => {
-        if (!dragging.current) return;
-        dragging.current = false;
+        if (!dragging) return;
+        dragging = false;
         event.currentTarget.releasePointerCapture(event.pointerId);
-        onResizing(false);
-        onShareCommit(share);
+        props.onResizing(false);
+        props.onShareCommit(props.share);
       }}
-      onDoubleClick={(event) => {
+      onDblClick={(event) => {
         const next = capped(event.currentTarget, COMPUTER_SHARE_DEFAULT);
-        onShare(next);
-        onShareCommit(next);
+        props.onShare(next);
+        props.onShareCommit(next);
       }}
       onKeyDown={(event) => {
         // The handle sits on the computer's start edge: left grows the computer.
@@ -906,20 +907,10 @@ export function ComputerResizeHandle({
               : 0;
         if (delta === 0) return;
         event.preventDefault();
-        const next = capped(event.currentTarget, clampShare(share + delta));
-        onShare(next);
-        onShareCommit(next);
+        const next = capped(event.currentTarget, clampShare(props.share + delta));
+        props.onShare(next);
+        props.onShareCommit(next);
       }}
     />
-  );
-}
-
-/** The one computer pictogram, shared with the status viewer's fallback. */
-export function ComputerGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="3" y="4" width="18" height="13" rx="2" />
-      <path d="M9 21h6m-3-4v4" />
-    </svg>
   );
 }
