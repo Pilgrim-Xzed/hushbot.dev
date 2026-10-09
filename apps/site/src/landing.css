@@ -453,6 +453,26 @@
 .launch-page .foot-row {
   font-size: 10px;
 }
+/* Parts shared by the changelog and pricing pages. */
+.invitation-inner :focus-visible {
+  outline-color: var(--site-paper);
+}
+.launch-faq.has-rule {
+  border-block-start: 1px solid var(--line);
+}
+.soft-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--site-subtle);
+  color: var(--site-muted);
+  font-size: 10px;
+  font-weight: 450;
+  letter-spacing: 0;
+  line-height: 1.4;
+  white-space: nowrap;
+}
 @media (max-width: 850px) {
   .foundation-strip {
     gap: 17px;

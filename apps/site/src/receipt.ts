@@ -1,8 +1,13 @@
 /**
- * A receipt for this visit, filled in live from what the browser itself reports:
- * cookies, requests to other origins, scripts from other origins, and what this page
- * saved on the device. It prints itself when it scrolls into view.
+ * The second half of the pricing receipt: what this visit cost in tracking,
+ * counted from what the browser itself reports (cookies this page can read,
+ * requests and scripts from other origins). It prints when it scrolls into
+ * view and re-counts after each change to the bill. Nothing is stored or sent.
  */
+
+type Tally = Record<"cookies" | "requests" | "scripts", number>;
+
+const PRINT_MS = 140;
 
 function foreign(url: string): boolean {
   try {
@@ -14,74 +19,47 @@ function foreign(url: string): boolean {
   }
 }
 
-function savedHere(): string {
-  try {
-    return localStorage.getItem("hush-theme") ? "1 (your theme)" : "0";
-  } catch {
-    return "0";
-  }
-}
-
-function tally(): Record<string, string> {
-  const cookies = document.cookie ? document.cookie.split(";").length : 0;
-  const requests = performance
-    .getEntriesByType("resource")
-    .filter((entry) => foreign(entry.name)).length;
-  const scripts = [...document.scripts].filter(
-    (script) => script.src && foreign(script.src),
-  ).length;
+export function tally(): Tally {
   return {
-    cookies: String(cookies),
-    requests: String(requests),
-    scripts: String(scripts),
-    saved: savedHere(),
+    cookies: document.cookie ? document.cookie.split(";").length : 0,
+    requests: performance.getEntriesByType("resource").filter((entry) => foreign(entry.name))
+      .length,
+    scripts: [...document.scripts].filter((script) => script.src && foreign(script.src)).length,
   };
 }
 
-/** Decorative bars, different for every visit and kept nowhere. */
-function barcode(): string {
-  let x = 0;
-  let bars = "";
-  while (x < 220) {
-    const width = 1 + Math.floor(Math.random() * 3);
-    if (Math.random() < 0.62) bars += `<rect x="${x}" y="0" width="${width}" height="40"/>`;
-    x += width + 1;
-  }
-  return `<svg viewBox="0 0 220 40" preserveAspectRatio="none">${bars}</svg>`;
-}
+export function mountVisit(root: HTMLElement, reduceMotion: boolean): void {
+  const slots = [...root.querySelectorAll<HTMLElement>("[data-visit-value]")];
+  const section = root.closest<HTMLElement>("section");
+  let printed = false;
 
-export function mountReceipt(receipt: HTMLElement): void {
-  const date = receipt.querySelector<HTMLElement>("[data-receipt-date]");
-  const code = receipt.querySelector<HTMLElement>("[data-receipt-code]");
-
-  function update(): void {
+  const fill = (stagger: boolean) => {
     const counts = tally();
-    for (const slot of receipt.querySelectorAll<HTMLElement>("[data-r]")) {
-      const value = counts[slot.dataset.r ?? ""];
-      if (value !== undefined) slot.textContent = value;
-    }
-    if (date) {
-      date.textContent = new Date().toLocaleString([], {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-    }
+    slots.forEach((slot, i) => {
+      const value = String(counts[slot.dataset.visitValue as keyof Tally] ?? 0);
+      if (!stagger) slot.textContent = value;
+      else window.setTimeout(() => (slot.textContent = value), i * PRINT_MS);
+    });
+  };
+
+  root.hidden = false;
+  const print = () => {
+    printed = true;
+    fill(!reduceMotion);
+  };
+  if (!("IntersectionObserver" in window)) print();
+  else {
+    new IntersectionObserver(
+      ([entry], observer) => {
+        if (!entry?.isIntersecting) return;
+        observer.disconnect();
+        print();
+      },
+      { threshold: 0.5 },
+    ).observe(root);
   }
-
-  if (code) code.innerHTML = barcode();
-  update();
-  document.addEventListener("hush:theme", update);
-
-  new IntersectionObserver(
-    ([entry], observer) => {
-      if (!entry?.isIntersecting) return;
-      update();
-      receipt.setAttribute("data-printed", "");
-      observer.disconnect();
-    },
-    { threshold: 0.2 },
-  ).observe(receipt);
+  // A change to the bill is a fair moment to look again.
+  section?.addEventListener("click", () => {
+    if (printed) queueMicrotask(() => fill(false));
+  });
 }

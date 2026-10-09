@@ -29,7 +29,16 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 COPY packages/contracts packages/contracts
 COPY apps/web/public apps/web/public
 COPY apps/web/src/tokens.css apps/web/src/fonts.css apps/web/src/
+# The changelog page renders the desktop app's curated release notes.
+COPY apps/desktop/CHANGELOG.md apps/desktop/
+COPY apps/desktop/scripts/changelog.mjs apps/desktop/scripts/changelog.d.mts apps/desktop/scripts/
+COPY apps/desktop/src/whats-new.ts apps/desktop/src/
 COPY apps/site apps/site
+# The app's https origin and the version the release store publishes (empty until
+# the first release) turn Download for Mac into a link to the stable download
+# address and mark which changelog sections are out; without both, "Coming soon".
+ARG HUSH_APP_ORIGIN=""
+ARG HUSH_PUBLISHED_VERSION=""
 RUN pnpm --filter @hush/site build
 
 FROM ${NGINX_IMAGE}
