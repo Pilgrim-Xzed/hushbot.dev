@@ -138,8 +138,10 @@ jobs:
     needs: [version, build]
     runs-on: ubuntu-24.04
     permissions:
-      # Only to tag this repository at the released commit.
+      # To tag this repository at the released commit, and to redeploy the
+      # landing page once the release is public.
       contents: write
+      actions: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
       TAG: v${{ needs.version.outputs.version }}
@@ -224,3 +226,11 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null
             echo "Tagged $GITHUB_SHA as $TAG."
           fi
+      # The landing page bakes in the newest published version at build time
+      # (infra/gcp/scripts/build-push.sh reads the channel file just published),
+      # so every release redeploys it from dev: its Download for Mac link and
+      # version catch up without a commit.
+      - name: Redeploy the landing page with this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run dev.yml --repo "$GITHUB_REPOSITORY" --ref dev
