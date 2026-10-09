@@ -20,6 +20,7 @@ import {
   CreateBotInput,
   CreateBotSessionInput,
   CreateScheduleInput,
+  EgressStateSchema,
   findPlan,
   isValidTimeZone,
   LIMITS,
@@ -456,11 +457,47 @@ describe("plans", () => {
   });
 });
 
+describe("EgressStateSchema and the egress link", () => {
+  it("carries no device id, link id or credential on the owner's state", () => {
+    const parsed = EgressStateSchema.parse({ on: true, since: "2026-10-10T00:00:00.000Z" });
+    expect(Object.keys(parsed).sort()).toEqual(["on", "since"]);
+    expect(EgressStateSchema.safeParse({ on: true, since: null, deviceId: "d1" }).data).toEqual({
+      on: true,
+      since: null,
+    });
+  });
+
+  it("records a switch of the owner's routing as a durable event", () => {
+    const event = { type: "computer.egress", seq: 3, egress: { on: false, since: null } };
+    expect(BotEventSchema.parse(event)).toEqual(event);
+    expect(TRANSIENT_EVENT_TYPES.has("computer.egress")).toBe(false);
+  });
+
+  it("accepts only well-formed link credentials", () => {
+    const output = appContract.computer.egressLink["~orpc"].outputSchema;
+    const link = {
+      botId: "bot-1",
+      link: "00000000-0000-4000-8000-000000000001",
+      exp: 1_800_000_000,
+      password: "a".repeat(64),
+    };
+    const relay = { host: "34.19.49.85", port: 443, fingerprint: "b".repeat(64) };
+    expect(output?.safeParse({ relay, links: [link] }).success).toBe(true);
+    expect(output?.safeParse({ relay: null, links: [] }).success).toBe(true);
+    expect(
+      output?.safeParse({ relay, links: [{ ...link, password: "A".repeat(64) }] }).success,
+    ).toBe(false);
+    expect(
+      output?.safeParse({ relay: { ...relay, fingerprint: "c0:ff" }, links: [] }).success,
+    ).toBe(false);
+  });
+});
+
 describe("SystemStatusSchema", () => {
   const status = {
     modelConnected: true,
     model: "z-ai/glm-5.3-flash",
-    computers: { cloud: "e2b", host: "macos" },
+    computers: { cloud: "e2b", host: "macos", egress: true },
   };
 
   it("parses each cloud backend", () => {
@@ -1122,6 +1159,9 @@ describe("appContract", () => {
       "input",
       "allowLocal",
       "revokeLocal",
+      "allowEgress",
+      "revokeEgress",
+      "egressLink",
     ]);
     expect(Object.keys(appContract.schedules)).toEqual(["list", "create", "update", "delete"]);
     expect(Object.keys(appContract.spaces)).toEqual(["list", "create", "rename", "delete"]);
@@ -1235,6 +1275,7 @@ describe("reply blocks and live events", () => {
       "computer.control",
       "computer.action",
       "space.changed",
+      "computer.egress",
     ]);
     expect(
       BotEventSchema.safeParse({ type: "progress", seq: 1, runId: "r1", delta: "x" }).success,

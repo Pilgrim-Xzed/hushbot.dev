@@ -1,6 +1,6 @@
-import type { ComputerControl, ComputerStatus, StreamFrame } from "@hush/contracts";
+import type { ComputerControl, ComputerStatus, EgressState, StreamFrame } from "@hush/contracts";
 import type { Accessor } from "solid-js";
-import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { rpc } from "../rpc";
 import { delay } from "../stream";
 import { subscriptionRefusal } from "../subscription";
@@ -19,24 +19,34 @@ export function computerStatusDelay(attempt: number): number {
   return COMPUTER_STATUS_DELAYS_MS[Math.min(attempt, COMPUTER_STATUS_DELAYS_MS.length - 1)] ?? 0;
 }
 
-/** The seqs of the newest computer.status and computer.control events applied for a bot. */
-export type ComputerSeqs = { status: number; control: number };
+/** The seqs of the newest computer.status, .control and .egress events seen for a bot. */
+export type ComputerSeqs = { status: number; control: number; egress: number };
 
-export type ComputerAnswer = { status: ComputerStatus; control?: ComputerControl };
+export type ComputerAnswer = {
+  status: ComputerStatus;
+  control?: ComputerControl;
+  egress?: EgressState;
+};
 
 /**
- * A status answer, minus whatever a newer event reported after the question
- * left: the stream carries every transition, so it stays ahead of any answer
- * that predates it. An undefined field leaves the store's value alone.
+ * A status answer (or a toggle's, which carries only some fields), minus
+ * whatever a newer event reported after the question left: the stream carries
+ * every transition, so it stays ahead of any answer that predates it. An
+ * undefined field leaves the store's value alone.
  */
 export function freshAnswer(
   asked: ComputerSeqs,
   seen: ComputerSeqs,
-  answer: ComputerAnswer,
-): { status: ComputerStatus | undefined; control: ComputerControl | undefined } {
+  answer: Partial<ComputerAnswer>,
+): {
+  status: ComputerStatus | undefined;
+  control: ComputerControl | undefined;
+  egress: EgressState | undefined;
+} {
   return {
     status: seen.status > asked.status ? undefined : answer.status,
     control: seen.control > asked.control ? undefined : answer.control,
+    egress: seen.egress > asked.egress ? undefined : answer.egress,
   };
 }
 
@@ -53,15 +63,22 @@ export function createComputerSeqs(): ComputerSeqTracker {
     note(frame) {
       if (frame.kind !== "event") return;
       const { event } = frame;
-      if (event.type !== "computer.status" && event.type !== "computer.control") return;
-      const current = seqs.get(frame.botId) ?? { status: 0, control: 0 };
-      if (event.type === "computer.status") current.status = Math.max(current.status, event.seq);
-      else current.control = Math.max(current.control, event.seq);
+      const field =
+        event.type === "computer.status"
+          ? "status"
+          : event.type === "computer.control"
+            ? "control"
+            : event.type === "computer.egress"
+              ? "egress"
+              : null;
+      if (!field) return;
+      const current = seqs.get(frame.botId) ?? { status: 0, control: 0, egress: 0 };
+      current[field] = Math.max(current[field], event.seq);
       seqs.set(frame.botId, current);
     },
     of(botId) {
       const current = seqs.get(botId);
-      return current ? { ...current } : { status: 0, control: 0 };
+      return current ? { ...current } : { status: 0, control: 0, egress: 0 };
     },
   };
 }
@@ -140,10 +157,13 @@ export function createChatSession(options: ChatSessionOptions): ChatSession {
   const readComputer: ChatSession["readComputer"] = (botId, ask, live) => {
     const asked = seqs.of(botId);
     return ask().then(
-      ({ status, control }) => {
+      ({ status, control, egress }) => {
         if (!live()) return true;
-        const fresh = freshAnswer(asked, seqs.of(botId), { status, control });
-        store.applyComputerStatus(botId, fresh.status, fresh.control);
+        const fresh = freshAnswer(asked, seqs.of(botId), { status, control, egress });
+        batch(() => {
+          store.applyComputerStatus(botId, fresh.status, fresh.control);
+          if (fresh.egress) store.applyEgress(botId, fresh.egress);
+        });
         return true;
       },
       () => false,

@@ -4,8 +4,10 @@ import { readFileSync } from "node:fs";
 import type { SecureContext } from "node:tls";
 import { createSecureContext } from "node:tls";
 
-/** The one application protocol the proxy speaks inside TLS; anything else is cut. */
+/** What a sandbox speaks inside TLS: SOCKS5 with a login. */
 export const ALPN = "hush-egress/1";
+/** What an owner's desktop speaks on the same port: the link protocol (link.ts). Anything else is cut. */
+export const RELAY_ALPN = "hush-relay/1";
 
 export interface TlsMaterial {
   secureContext: SecureContext;

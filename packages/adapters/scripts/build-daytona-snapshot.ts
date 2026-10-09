@@ -22,7 +22,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 const DEFAULT_IMAGE =
-  "docker.io/xzed/hush-computer:v0.0.5@sha256:827a9801068a012324cf81d008ef27d303ef42f17407f920b24a7f8a8ffca88c";
+  "docker.io/xzed/hush-computer:v0.0.6@sha256:81ad34fa77d0c098240d64203dda83bbcfbaf47aad955e88c47c8922e2f961df";
 const DEFAULT_NAME = "hush-computer";
 const DEFAULT_API_URL = "https://app.daytona.io/api";
 // Every sandbox gets the snapshot's resources. One sandbox serves all of an

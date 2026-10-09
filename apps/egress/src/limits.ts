@@ -1,3 +1,5 @@
+import { addressText, ipv6Bytes } from "./policy.js";
+
 export interface Limits {
   /** Tunnels one machine may hold, dialing or open. */
   tunnelsPerMachine: number;
@@ -22,6 +24,41 @@ export interface Limits {
   dialTimeoutMs: number;
   /** An established tunnel with no traffic either way is closed. */
   idleTimeoutMs: number;
+  /**
+   * Owners' desktop links everyone together may hold, sized to the container's
+   * 1536 MiB (--memory 1536m). A link's own buffers stay under ~0.6 MiB: one
+   * write of at most 256 KiB and a frame out at a time, control frames cut
+   * past linkQueueBytes, part of one frame being read, and tens of KiB of TLS
+   * state. However small the peer makes its frames, they cost their bytes,
+   * not a write or an object each (link.ts). Each stream adds ~0.1 MiB at
+   * most (a window and a frame from the desktop, one read from the client),
+   * less than a direct tunnel's pipes hold, and every stream is a tunnel, so
+   * `tunnels` bounds them for all links together. 256 links add at most
+   * ~154 MiB beyond that, a tenth of the container.
+   */
+  links: number;
+  /**
+   * Links one source may hold, from its HELLO until its socket closes (a
+   * replaced link's linger included), so one account cannot take every place.
+   * A source is an IPv4 address or an IPv6 /64, the block one home or host
+   * gets. Desktops dial from owners' own connections: 64 is one owner's links
+   * (a root bot each, 21 at most) twice over while they reconnect, with room
+   * for a second owner behind the same address. One source then holds at
+   * most ~40 MiB of link buffers, its streams aside.
+   */
+  linksPerSource: number;
+  /** Streams one link may carry at once, opening or open. */
+  streamsPerLink: number;
+  /** Each direction's credit per stream: what the receiver may have to hold. */
+  streamWindowBytes: number;
+  /** Control frames queued behind a link that stopped reading; past this it is dropped. */
+  linkQueueBytes: number;
+  /** OPEN to OPENED or REFUSED (reply 0x06 after); below egress.py's 20 s reply timeout. */
+  openTimeoutMs: number;
+  /** How often the relay pings a link... */
+  linkPingMs: number;
+  /** ...and how long a link may stay silent before it is dropped. */
+  linkSilenceMs: number;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -34,6 +71,14 @@ export const DEFAULT_LIMITS: Limits = {
   negotiationTimeoutMs: 5_000,
   dialTimeoutMs: 10_000,
   idleTimeoutMs: 5 * 60_000,
+  links: 256,
+  linksPerSource: 64,
+  streamsPerLink: 64,
+  streamWindowBytes: 65_536,
+  linkQueueBytes: 256 * 1024,
+  openTimeoutMs: 12_000,
+  linkPingMs: 10_000,
+  linkSilenceMs: 25_000,
 };
 
 /** Forgotten state is swept at most this often, so idle entries never pile up. */
@@ -114,6 +159,46 @@ export function createPendingLimiter(limits: Limits): PendingLimiter {
       total += 1;
       return once(() => {
         total -= 1;
+      });
+    },
+  };
+}
+
+/**
+ * The source a link's peer counts as: an IPv4 address as itself, also when a
+ * dual-stack socket reports it mapped into IPv6, and an IPv6 address by its
+ * /64, so a host stepping through its own addresses is still one source.
+ */
+export function linkSource(address: string): string {
+  const bytes = ipv6Bytes(address);
+  if (!bytes) return address;
+  const mapped =
+    bytes.subarray(0, 10).every((byte) => byte === 0) && bytes[10] === 0xff && bytes[11] === 0xff;
+  if (mapped) return addressText(bytes.subarray(12));
+  return `${addressText(Buffer.concat([bytes.subarray(0, 8), Buffer.alloc(8)]))}/64`;
+}
+
+export interface LinkLimiter {
+  /** Claims a place for a link from a peer address: a release function, or null when its source is full. */
+  admit(address: string): (() => void) | null;
+}
+
+/**
+ * Links per source. A source is kept only as a count while it has a link
+ * open, and forgotten with its last one; nothing is logged.
+ */
+export function createLinkLimiter(limits: Limits): LinkLimiter {
+  const sources = new Map<string, number>();
+  return {
+    admit(address) {
+      const source = linkSource(address);
+      const held = sources.get(source) ?? 0;
+      if (held >= limits.linksPerSource) return null;
+      sources.set(source, held + 1);
+      return once(() => {
+        const left = (sources.get(source) ?? 1) - 1;
+        if (left === 0) sources.delete(source);
+        else sources.set(source, left);
       });
     },
   };

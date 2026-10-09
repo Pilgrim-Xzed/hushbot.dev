@@ -5,6 +5,7 @@ import type { AgentMailBinding } from "./agent-mail-bindings.js";
 import type {
   Bot,
   BotSkill,
+  EgressGrant,
   LocalComputerGrant,
   Message,
   Page,
@@ -37,6 +38,7 @@ export function createMemoryRepos(): Repos {
   const runs = new Map<string, Run>();
   const events = new Map<string, { seq: number; runId?: string; event: BotEvent }[]>();
   const localGrants = new Map<string, LocalComputerGrant>();
+  const egressGrants = new Map<string, EgressGrant>();
   const schedules = new Map<string, Schedule>();
   const spaces = new Map<string, Space>();
   const pages = new Map<string, Page>();
@@ -503,6 +505,28 @@ export function createMemoryRepos(): Repos {
       async revoke(botId, revokedAt) {
         const grant = localGrants.get(botId);
         if (grant && grant.revokedAt === null) localGrants.set(botId, { ...grant, revokedAt });
+      },
+    },
+    egressGrants: {
+      async findByBot(botId) {
+        const grant = egressGrants.get(botId);
+        return grant ? { ...grant } : null;
+      },
+      async listActiveByUser(userId) {
+        return [...egressGrants.values()]
+          .filter((grant) => grant.revokedAt === null && bots.get(grant.botId)?.userId === userId)
+          .sort(
+            (a, b) =>
+              a.createdAt.getTime() - b.createdAt.getTime() || a.botId.localeCompare(b.botId),
+          )
+          .map((grant) => ({ ...grant }));
+      },
+      async upsert(grant) {
+        egressGrants.set(grant.botId, { ...grant });
+      },
+      async revoke(botId, revokedAt) {
+        const grant = egressGrants.get(botId);
+        if (grant && grant.revokedAt === null) egressGrants.set(botId, { ...grant, revokedAt });
       },
     },
     schedules: {

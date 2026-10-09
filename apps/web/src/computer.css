@@ -633,6 +633,64 @@ button.computer-chip:hover {
   filter: brightness(0.9);
 }
 
+/* "Through your Mac": the label and its state line beside the switch. */
+
+.computer-egress {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.computer-egress-copy {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.computer-egress-name {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.5;
+}
+
+.computer-egress-state {
+  position: relative;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* While on, a dot carries the link's state the way the control bar's does. */
+.computer-egress-state:not([data-state="off"]) {
+  padding-inline-start: 11px;
+}
+.computer-egress-state:not([data-state="off"])::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: 0.5em;
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.computer-egress-state[data-state="connected"]::before {
+  background: var(--success);
+}
+.computer-egress-state[data-state="offline"]::before,
+.computer-egress-state[data-state="replaced"]::before {
+  background: var(--warning);
+}
+
+.computer-side[data-expanded] .computer-egress {
+  align-self: center;
+  inline-size: min(100%, 420px);
+}
+
 /* Agent cursor: drawn in the image's own pixel space, which never mirrors, so
    its offsets are physical. */
 

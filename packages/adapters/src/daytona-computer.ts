@@ -5,6 +5,7 @@ import type {
   ComputerProvider,
   ComputerScreenshot,
   ComputerStream,
+  EgressRoute,
   EnsureRunningOptions,
   ExecResult,
   FileEntry,
@@ -14,9 +15,9 @@ import * as z from "zod";
 import type { ComputerControlClient, ComputerEgress } from "./computer-control-client.js";
 import {
   ACT_REQUEST_TIMEOUT_MS,
-  configureEgress,
   controlTokenFor,
   createComputerControlClient,
+  createEgressSender,
   DEFAULT_EXEC_TIMEOUT_MS,
   EXEC_REQUEST_SLACK_MS,
   egressPasswordFor,
@@ -81,6 +82,12 @@ export interface DaytonaComputerProviderOptions {
    * turning it off means creating them again. Default: the sandbox's network.
    */
   egress?: ComputerEgress;
+  /**
+   * The screens on a machine whose browsers leave through their owner's Mac
+   * instead, asked with any screen on it and sent with the egress login.
+   * Default: every browser uses the machine's login.
+   */
+  egressRoutes?: (screen: ScreenRef) => Promise<EgressRoute[]>;
   /** Idle minutes before Daytona stops a sandbox; preview traffic counts as activity. Default 30. */
   autoStopMinutes?: number;
   /** Minutes a stopped sandbox waits before it is archived (unbilled, slower to start). Default 7 days. */
@@ -569,11 +576,11 @@ export function createDaytonaComputerProvider(
   // Keyed by machine id: every screen handle on a machine shares its sandbox and boot.
   const sandboxes = new Map<string, PreviewHandle>();
   const boots = new Map<string, Promise<void>>();
-  // Keyed by machine id: the preview token (new on every start, so new for
-  // every control server) whose sandbox got, or is getting, this process's
-  // egress login. A boot always sends it; after an API restart or a start
-  // behind this process's back, the first request does.
-  const egressed = new Map<string, { previewToken: string; sent: Promise<void> }>();
+  // What each machine's control server, named by its preview token (new on
+  // every start, so new for every control server), got (or is getting) of
+  // this process's egress login and routes. A boot always sends them; after
+  // an API restart or a start behind this process's back, the first request does.
+  const egressed = createEgressSender(egress, options.egressRoutes);
   // Every sandbox id and preview token seen, so failures are redacted even
   // after the cache entry that held them was dropped.
   const learned = new Set<string>();
@@ -586,7 +593,8 @@ export function createDaytonaComputerProvider(
     return safe.slice(0, 500);
   }
 
-  function computer({ machineId, screenId }: ScreenRef): Computer {
+  function computer(screen: ScreenRef): Computer {
+    const { machineId, screenId } = screen;
     const name = sandboxNameFor(machineId);
     checkScreenId(screenId);
     const token = controlTokenFor(options.controlSecret, machineId);
@@ -638,7 +646,8 @@ export function createDaytonaComputerProvider(
     /** Resolves the control endpoint; a computer that is not started is off, never started here. */
     async function resolveSandbox(): Promise<PreviewHandle> {
       const handle = sandboxes.get(machineId) ?? (await findStarted());
-      await sendEgress(handle, false);
+      // Nothing reaches a browser before its egress is set.
+      await egressed.ready(screen, handle.previewToken, () => clientFor(handle));
       return handle;
     }
 
@@ -648,26 +657,6 @@ export function createDaytonaComputerProvider(
         throw new Error("The computer is off. Boot it before sending commands.");
       }
       return previewFor(row.sandboxId);
-    }
-
-    /**
-     * Sends the machine's egress login to the sandbox's control server, once
-     * per preview token unless `always` (a boot). Concurrent callers share one
-     * attempt; a failed one is retried by the next caller, so nothing reaches
-     * a browser before its egress is set.
-     */
-    function sendEgress(handle: PreviewHandle, always: boolean): Promise<void> {
-      if (!egress) return Promise.resolve();
-      const memo = egressed.get(machineId);
-      if (!always && memo?.previewToken === handle.previewToken) return memo.sent;
-      const sent: Promise<void> = configureEgress(clientFor(handle), egress, machineId).catch(
-        (error: unknown) => {
-          if (egressed.get(machineId)?.sent === sent) egressed.delete(machineId);
-          throw error;
-        },
-      );
-      egressed.set(machineId, { previewToken: handle.previewToken, sent });
-      return sent;
     }
 
     function clientFor(handle: PreviewHandle): ComputerControlClient {
@@ -810,7 +799,7 @@ export function createDaytonaComputerProvider(
           await vendor(() => sandboxApi.start(handle.sandboxId));
           handle = await rememberPreview(handle.sandboxId);
           // A request racing the grace may have logged in the old server.
-          egressed.delete(machineId);
+          egressed.forget(machineId);
           deadline = Date.now() + HEALTH_TIMEOUT_MS;
           continue;
         }
@@ -827,7 +816,7 @@ export function createDaytonaComputerProvider(
       sandboxes.delete(machineId);
       // A start need not rotate the preview token: until this boot's login
       // lands, a racing request must send its own rather than trust the old server's.
-      egressed.delete(machineId);
+      egressed.forget(machineId);
       const { sandboxId, restartable } = await settleStarted();
       const handle = await rememberPreview(sandboxId);
       // Best effort: in case preview traffic does not count as activity, a
@@ -835,7 +824,8 @@ export function createDaytonaComputerProvider(
       await vendor(() => sandboxApi.touch(sandboxId)).catch(() => {});
       // Sent on every boot: a start or a desktop restart replaces the control
       // server, which holds the login in memory only.
-      await sendEgress(await waitForHealthy(handle, restartable), true);
+      const healthy = await waitForHealthy(handle, restartable);
+      await egressed.send(screen, healthy.previewToken, () => clientFor(healthy));
     }
 
     return {
@@ -868,6 +858,17 @@ export function createDaytonaComputerProvider(
         const boot = bootOnce().finally(() => boots.delete(machineId));
         boots.set(machineId, boot);
         return boot;
+      },
+
+      async refreshEgress(): Promise<void> {
+        if (!egress) return;
+        // Whatever fails below, the machine's next request sends them first.
+        egressed.forget(machineId);
+        // A sandbox that is not started gets them at its next start; never started here.
+        const row = await findSandbox();
+        if (row?.state !== "started") return;
+        const handle = await previewFor(row.sandboxId);
+        await egressed.send(screen, handle.previewToken, () => clientFor(handle));
       },
 
       /**

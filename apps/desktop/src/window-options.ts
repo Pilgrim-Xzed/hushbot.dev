@@ -12,7 +12,7 @@
  */
 
 import { join } from "node:path";
-import { versionArgument } from "./bridge.js";
+import { deviceArgument, versionArgument } from "./bridge.js";
 import { PET_INITIAL } from "./pet.js";
 
 /** The product name. package.json `productName` repeats it; Electron reads that as `app.name`. */
@@ -36,20 +36,24 @@ export function appIconPath(platform: string, appPath: string): string {
   return join(appPath, "assets", platform === "win32" ? "icon.ico" : "icon.png");
 }
 
-/** What the main window's preload needs: its path and the app version it reports. */
-export type MainBridge = { preload: string; version: string };
+/** What the main window's preload needs: its path, the app version and this install's device id. */
+export type MainBridge = { preload: string; version: string; deviceId: string };
 
 /**
  * Hidden until `ready-to-show`. `icon` is the window icon where the platform
- * shows one; macOS uses the Dock instead. The version travels to the sandboxed
- * preload as a process argument, the only channel it has before IPC.
+ * shows one; macOS uses the Dock instead. The version and the device id travel
+ * to the sandboxed preload as process arguments, the only channel it has
+ * before IPC.
  */
 export function browserWindowOptions(
   backgroundColor: string | undefined,
   bridge: MainBridge,
   icon?: string,
 ) {
-  const additionalArguments: string[] = [versionArgument(bridge.version)];
+  const additionalArguments: string[] = [
+    versionArgument(bridge.version),
+    deviceArgument(bridge.deviceId),
+  ];
   return {
     title: APP_NAME,
     icon,

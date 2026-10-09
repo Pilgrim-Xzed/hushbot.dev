@@ -105,6 +105,7 @@ describe("resolveComputerProvider", () => {
   it.each(["", "none"])("leaves them off for HUSH_COMPUTER_CLOUD=%j", (mode) => {
     expect(resolveComputerProvider({ HUSH_COMPUTER_CLOUD: mode })).toEqual({
       provider: null,
+      egress: null,
       secrets: [],
     });
   });
@@ -282,11 +283,23 @@ describe("resolveComputerEgress", () => {
     const egress = { host: "203.0.113.10", port: 443, fingerprint: FINGERPRINT, secret: SECRET };
     const e2b = resolveComputerProvider({ ...E2B_ENV, ...EGRESS_ENV });
     expect(e2b.secrets).toEqual(["test-e2b-key", CONTROL_SECRET, SECRET]);
+    expect(e2b.egress).toEqual(egress);
     expect(vi.mocked(createE2bComputerProvider).mock.calls[0]?.[0]).toMatchObject({ egress });
 
     const daytona = resolveComputerProvider({ ...DAYTONA_ENV, ...EGRESS_ENV });
     expect(daytona.secrets).toEqual(["test-daytona-key", "test-control-secret", SECRET]);
+    expect(daytona.egress).toEqual(egress);
     expect(vi.mocked(createDaytonaComputerProvider).mock.calls[0]?.[0]).toMatchObject({ egress });
+  });
+
+  it("hands both clouds the owner routes along with the egress", () => {
+    const egressRoutes = async () => [];
+    resolveComputerProvider({ ...E2B_ENV, ...EGRESS_ENV }, { egressRoutes });
+    resolveComputerProvider({ ...DAYTONA_ENV, ...EGRESS_ENV }, { egressRoutes });
+    expect(vi.mocked(createE2bComputerProvider).mock.calls[0]?.[0].egressRoutes).toBe(egressRoutes);
+    expect(vi.mocked(createDaytonaComputerProvider).mock.calls[0]?.[0].egressRoutes).toBe(
+      egressRoutes,
+    );
   });
 
   it("refuses the cloud's own control secret as the egress secret", () => {
@@ -301,13 +314,15 @@ describe("resolveComputerEgress", () => {
     ).toThrow("HUSH_EGRESS_SECRET must differ from the computers' control secret");
   });
 
-  it("hands neither cloud an egress when it is off", () => {
-    resolveComputerProvider(E2B_ENV);
-    resolveComputerProvider(DAYTONA_ENV);
-    expect(vi.mocked(createE2bComputerProvider).mock.calls[0]?.[0]).not.toHaveProperty("egress");
-    expect(vi.mocked(createDaytonaComputerProvider).mock.calls[0]?.[0]).not.toHaveProperty(
-      "egress",
-    );
+  it("hands neither cloud an egress or owner routes when it is off", () => {
+    const egressRoutes = async () => [];
+    expect(resolveComputerProvider(E2B_ENV, { egressRoutes }).egress).toBeNull();
+    expect(resolveComputerProvider(DAYTONA_ENV, { egressRoutes }).egress).toBeNull();
+    for (const create of [createE2bComputerProvider, createDaytonaComputerProvider]) {
+      const options = vi.mocked(create).mock.calls[0]?.[0];
+      expect(options).not.toHaveProperty("egress");
+      expect(options).not.toHaveProperty("egressRoutes");
+    }
   });
 });
 

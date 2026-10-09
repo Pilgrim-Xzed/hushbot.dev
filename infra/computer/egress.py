@@ -1,6 +1,6 @@
 """Browser egress for a hush computer: every screen's Chromium reaches the
-internet through hush's egress proxy (apps/egress), from its static address,
-and never directly.
+internet through hush's egress proxy (apps/egress), from its static address
+or, relayed, from its owner's Mac, and never directly.
 
 Chromium speaks SOCKS5 to a loopback listener of its screen's display (port
 30080 + the display number; desktop/etc/chromium.d/90-hush passes it while
@@ -14,13 +14,22 @@ nothing here ever dials a site itself. Only the browser uses this; shells,
 package mirrors and the control server keep the sandbox's network.
 
 The login is pushed by the API (control.py's POST /v1/egress) and held in
-memory only. One asyncio loop on one daemon thread serves every listener; the
-login swaps from request threads, and a tunnel keeps the login it opened with.
+memory only. A screen its owner lets browse through their Mac has a route
+(POST /v1/egress/routes): the same proxy and pin, but the owner's link login
+instead of the machine's, so the proxy relays it to the Mac (a Mac that is not
+there is a SOCKS failure, never a fallback). A display takes the route of the
+screen bound to it: control.py binds a screen as it starts and unbinds it as
+it retires, and a retiring display refuses everything. One asyncio loop on one
+daemon thread serves every listener; logins and routes swap from request
+threads. A tunnel keeps the login it opened with, unless its display's login
+changes, which ends it: a revoked route never keeps browsing.
 
 Stdlib only. Nothing here logs: destinations and the login stay private.
 """
 
 import asyncio
+import dataclasses
+import functools
 import hashlib
 import hmac
 import ipaddress
@@ -57,6 +66,8 @@ CONFIG_KEYS = frozenset({"host", "port", "fingerprint", "username", "password"})
 HEX64 = re.compile(r"[0-9a-f]{64}")
 # The API's machine ids; the proxy's username rule.
 USERNAME = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+# A route's login at the relay: "link:" and the owner's link id.
+LINK_USERNAME = re.compile(r"link:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 HOST_LABEL = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
 
@@ -129,6 +140,32 @@ def parse_config(body):
     ):
         raise ValueError("invalid egress")
     return EgressConfig(host, port, fingerprint, username, password, _client_context())
+
+
+@dataclass(frozen=True, repr=False)
+class EgressRoute:
+    """A screen's login at the relay: its owner's link. repr=False, as above."""
+
+    username: str
+    password: str
+
+
+def parse_route(username, password):
+    """A route's login, strictly; ValueError (no detail) otherwise."""
+    if (
+        not isinstance(username, str)
+        or not LINK_USERNAME.fullmatch(username)
+        or not isinstance(password, str)
+        or not HEX64.fullmatch(password)
+    ):
+        raise ValueError("invalid egress")
+    return EgressRoute(username, password)
+
+
+# The screen bound to a display (Egress.bind): none yet, so the machine's login.
+_UNBOUND = object()
+# Its screen is retiring (Egress.unbind): refused until the next one starts.
+_RETIRING = object()
 
 
 def _reply(code):
@@ -260,7 +297,7 @@ async def _relay(browser, upstream):
 
 
 class Egress:
-    """The loopback SOCKS5 listeners of a machine's displays, and the login
+    """The loopback SOCKS5 listeners of a machine's displays, and the logins
     their tunnels use. Constructing one starts nothing; start() does, once."""
 
     def __init__(self, displays, base_port=BASE_PORT, host="127.0.0.1"):
@@ -269,6 +306,14 @@ class Egress:
         self._host = host
         self._lock = threading.Lock()
         self._config = None
+        # Under the lock: display -> its screen id, and screen id -> route.
+        self._bound = dict.fromkeys(self._displays, _UNBOUND)
+        self._routes = {}
+        # Read without the lock, so only ever swapped whole: display -> the
+        # login its tunnels open with, (screen, route or None), or _RETIRING.
+        self._logins = {number: (_UNBOUND, None) for number in self._displays}
+        # On the loop only: display -> {open tunnel's task: its login}.
+        self._tunnels = {}
         self._loop = None
         self._thread = None
         self._servers = []
@@ -280,6 +325,47 @@ class Egress:
         """Swap in a new login; tunnels already open keep the one they opened with."""
         with self._lock:
             self._config = config
+
+    def bind(self, number, screen_id):
+        """A screen starts on this display: its browsers take its route."""
+        with self._lock:
+            self._bound[number] = screen_id
+            self._publish()
+
+    def unbind(self, number):
+        """This display's screen retires: its tunnels end, and every request
+        is refused until the next screen's bind."""
+        with self._lock:
+            self._bound[number] = _RETIRING
+            self._publish()
+
+    def set_routes(self, routes):
+        """Replace every route (screen id -> EgressRoute). A display whose
+        login this changes loses its open tunnels; the others keep theirs."""
+        with self._lock:
+            self._routes = dict(routes)
+            self._publish()
+
+    def _publish(self):
+        """Under the lock: the logins the listeners read, then the end of the
+        tunnels opened with a login their display no longer has."""
+        logins = {
+            number: _RETIRING if screen is _RETIRING else (screen, self._routes.get(screen))
+            for number, screen in self._bound.items()
+        }
+        changed = {number for number, login in logins.items() if self._logins.get(number) != login}
+        self._logins = logins
+        if changed and self._loop is not None:
+            self._loop.call_soon_threadsafe(self._abort, changed)
+
+    def _abort(self, numbers):
+        """On the loop, which runs this only once every tunnel that read the
+        old login has noted it."""
+        logins = self._logins
+        for number in numbers:
+            for task, login in list(self._tunnels.get(number, {}).items()):
+                if login != logins.get(number):
+                    task.cancel()
 
     def start(self):
         """Listen on every display's port. True only for the call that
@@ -329,7 +415,8 @@ class Egress:
             for number in self._displays:
                 servers.append(
                     await asyncio.start_server(
-                        self._serve, self._host, self.port(number), reuse_address=True
+                        functools.partial(self._serve, number), self._host, self.port(number),
+                        reuse_address=True,
                     )
                 )
         except BaseException:
@@ -352,16 +439,23 @@ class Egress:
         await asyncio.gather(*tasks, return_exceptions=True)
         await asyncio.sleep(0)
 
-    async def _serve(self, reader, writer):
+    async def _serve(self, number, reader, writer):
         upstream = None
         failed = True
+        tunnels = self._tunnels.setdefault(number, {})
+        task = asyncio.current_task()
         try:
             try:
                 address = await asyncio.wait_for(_read_request(reader, writer), CONNECT_TIMEOUT_SEC)
-                # One login for the tunnel's whole life, however it swaps meanwhile.
-                config = self._config
-                if config is None:
+                # One login for the tunnel's whole life, however the machine's
+                # swaps meanwhile; a change to its display's ends it (_abort).
+                config, login = self._config, self._logins[number]
+                if config is None or login is _RETIRING:
                     raise _Refused(REP_NETWORK_UNREACHABLE)
+                tunnels[task] = login
+                route = login[1]
+                if route is not None:
+                    config = dataclasses.replace(config, username=route.username, password=route.password)
                 upstream = await _open_tunnel(config, address)
             except _Refused as refused:
                 if refused.code is not None:
@@ -374,6 +468,7 @@ class Egress:
         except Exception:
             pass
         finally:
+            tunnels.pop(task, None)
             # A clean end flushes what is buffered (a refusal's reply); an
             # error or cancellation resets both sides.
             for stream in (writer, upstream[1] if upstream else None):

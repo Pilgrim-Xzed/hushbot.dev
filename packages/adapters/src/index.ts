@@ -1,6 +1,8 @@
 export * from "./agent-cards.js";
 export * from "./agent-mail.js";
 export * from "./chat-images.js";
+export type { ComputerEgress } from "./computer-control-client.js";
+export { relayDesktopPasswordFor } from "./computer-control-client.js";
 export * from "./daytona-computer.js";
 export * from "./e2b-computer.js";
 export * from "./fake-computer.js";

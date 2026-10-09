@@ -29,10 +29,31 @@ packaged builds carry the web app and serve it themselves under the real app ori
 - **What's new.** After an update, the first launch returns the lines from `CHANGELOG.md` for the
   versions in between (at most five), once; `whats-new.json` in the profile remembers the last
   version seen.
+- **Through your Mac.** When the owner routes a bot's browser through this Mac, the shell holds one
+  outbound link per such bot to the hush relay. `device.json` in the profile holds this install's
+  random id (`{"id": <uuid>}`), the only name the API has for the Mac. Main asks the API for its
+  links (`computer.egressLink`, through the window session) at start, on wake, when the session
+  cookie changes and when the web app switches a bot, and renews the thirty-minute credentials at
+  two thirds of their life (`src/link-controller.ts`, `src/link-rpc.ts`). A utility process
+  (`src/link-child.ts`: stdio ignored, no listening socket, no logs) dials the relay over TLS 1.3,
+  checks the ALPN and pins the relay's certificate before sending anything, and dials each stream
+  the relay opens from this Mac: ports 80 and 443 only, never loopback, the LAN, link-local, CGNAT,
+  the Mac's own addresses or any network it is on (read from its interfaces on every check), or
+  the relay itself, checked after resolution and again on the connected socket; names only a LAN
+  knows (one label, `.local`, `.lan`, `.home.arpa`, `.internal`, `.localhost`) are never looked up,
+  and a refused name reads as one that does not exist (`src/link-policy.ts`). Per link: at most 64
+  streams, 20 new a second (bursts of 60), 4 name lookups at once, and 8 Mbit/s up the owner's
+  uplink each way, to the relay and to sites (`src/link-limits.ts`). Sleep, quit and signing out
+  close the links, so the bot's browser fails closed; nothing falls back to another route. A link
+  another Mac took over stays down here until the bot is allowed again. The frame format and mux
+  (`src/link-protocol.ts`) are a copy of the relay's in `apps/egress`, held to the same vectors.
 - **The bridge.** The main window's preload exposes `window.hushDesktop` (`version`, `platform`,
-  `updater.subscribe/check/install`, `whatsNew`, `reportTheme`); the web app reads it through
-  `apps/web/src/lib/desktop.ts`. Every IPC handler accepts only the main window's own top frame on
-  the app origin; the pet's preload is separate and exposes `window.hushPet` only.
+  `updater.subscribe/check/install`, `egress.deviceId/subscribe/sync`, `whatsNew`, `reportTheme`);
+  the web app reads it through `apps/web/src/lib/desktop.ts`. `egress` carries this install's id
+  and its links' state, `{status, bots}`: each bot this Mac carries by id (`connecting`,
+  `connected`, `offline`, `replaced`), and `status`, the best of them or `off`; never a credential
+  or the relay. Every IPC handler accepts only the main window's own top frame on the
+  app origin; the pet's preload is separate and exposes `window.hushPet` only.
 
 ## Releases
 

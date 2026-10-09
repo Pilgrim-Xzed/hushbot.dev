@@ -17,11 +17,15 @@ import tempfile
 import threading
 import unittest
 
-from egress import ALPN, Egress, EgressError, parse_config
+from egress import ALPN, Egress, EgressError, parse_config, parse_route
 
 USERNAME = "machine-1"
 PASSWORD = hashlib.sha256(b"synthetic egress password").hexdigest()
 OTHER_PASSWORD = hashlib.sha256(b"another synthetic password").hexdigest()
+LINK = "link:00000000-0000-4000-8000-000000000001"
+LINK_PASSWORD = hashlib.sha256(b"synthetic link password").hexdigest()
+OTHER_LINK = "link:00000000-0000-4000-8000-000000000002"
+OTHER_LINK_PASSWORD = hashlib.sha256(b"another synthetic link password").hexdigest()
 SITE = b"site.hush-test.invalid"
 TIMEOUT_SEC = 10
 
@@ -71,13 +75,14 @@ class FakeProxy:
     with an RFC 1929 login, then the site behind it, which echoes (or greets,
     then closes its end). Each connection leaves a record once it ends."""
 
-    def __init__(self, password=PASSWORD, reply=0, alpn=True, site="echo"):
+    def __init__(self, password=PASSWORD, reply=0, alpn=True, site="echo", logins=None):
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.minimum_version = ssl.TLSVersion.TLSv1_3
         self.context.load_cert_chain(CERT, KEY)
         if alpn:
             self.context.set_alpn_protocols([ALPN])
-        self.password = password
+        # Username -> password it accepts: the machine's unless given.
+        self.logins = logins or {USERNAME: password}
         self.reply = reply
         self.site = site
         self.sessions = queue.Queue()
@@ -112,7 +117,7 @@ class FakeProxy:
             username = _read_exactly(conn, length, record).decode()
             password = _read_exactly(conn, _read_exactly(conn, 1, record)[0], record).decode()
             record["login"] = (username, password)
-            if (username, password) != (USERNAME, self.password):
+            if self.logins.get(username) != password:
                 conn.sendall(b"\x01\x01")
                 return
             conn.sendall(b"\x01\x00")
@@ -178,10 +183,17 @@ class Browser:
         self.conn.close()
 
 
-def _free_base_port():
-    """A base port whose display-1 port is free just now."""
-    with socket.create_server(("127.0.0.1", 0)) as probe:
-        return probe.getsockname()[1] - 1
+def _free_base_port(displays=1):
+    """A base port whose ports for displays 1 to `displays` are free just now."""
+    while True:
+        with socket.create_server(("127.0.0.1", 0)) as probe:
+            base = probe.getsockname()[1] - 1
+            try:
+                for number in range(2, displays + 1):
+                    socket.create_server(("127.0.0.1", base + number)).close()
+            except (OSError, OverflowError):
+                continue
+            return base
 
 
 def _config(proxy=None, fingerprint=None, password=PASSWORD, port=None):
@@ -339,6 +351,121 @@ class EgressTunnelTests(unittest.TestCase):
         self.assertEqual(second.session()["login"], (USERNAME, OTHER_PASSWORD))
 
 
+class EgressRoutingTests(unittest.TestCase):
+    """Per display: the route of the screen bound to it (its owner's link at
+    the relay, which is the same proxy), or the machine's login."""
+
+    ROUTE = parse_route(LINK, LINK_PASSWORD)
+    OTHER_ROUTE = parse_route(OTHER_LINK, OTHER_LINK_PASSWORD)
+
+    @classmethod
+    def setUpClass(cls):
+        if CERT is None:
+            raise unittest.SkipTest("openssl is needed for a throwaway certificate")
+
+    def setUp(self):
+        self.egress = Egress((1, 2, 3), base_port=_free_base_port(3))
+        self.assertTrue(self.egress.start())
+        self.addCleanup(self.egress.stop)
+        self.proxy = self.relay()
+        self.egress.configure(_config(self.proxy))
+        for number in (1, 2, 3):
+            self.egress.bind(number, f"bot-{number}")
+
+    def relay(self, **options):
+        proxy = FakeProxy(
+            logins={USERNAME: PASSWORD, LINK: LINK_PASSWORD, OTHER_LINK: OTHER_LINK_PASSWORD}, **options
+        )
+        self.addCleanup(proxy.close)
+        return proxy
+
+    def browser(self, number):
+        browser = Browser(self.egress.port(number))
+        self.addCleanup(browser.close)
+        return browser
+
+    def tunnel(self, number):
+        browser = self.browser(number)
+        self.assertEqual(browser.connect(), (b"\x05\x00", 0))
+        return browser
+
+    def assert_open(self, browser, message=b"still open"):
+        browser.conn.sendall(message)
+        self.assertEqual(_read_exactly(browser.conn, len(message)), message)
+
+    def login_of(self, browser):
+        """The login the browser's tunnel used, once it ends."""
+        browser.close()
+        return self.proxy.session()["login"]
+
+    def test_a_routed_screen_logs_in_with_its_link_and_the_others_with_the_machines(self):
+        self.egress.set_routes({"bot-1": self.ROUTE})
+        routed, other = self.tunnel(1), self.tunnel(2)
+        self.assert_open(routed)
+        self.assertEqual(self.login_of(routed), (LINK, LINK_PASSWORD))
+        self.assertEqual(self.login_of(other), (USERNAME, PASSWORD))
+        # The screen is what the route follows, not the display.
+        self.egress.bind(3, "bot-1")
+        self.assertEqual(self.login_of(self.tunnel(3)), (LINK, LINK_PASSWORD))
+
+    def test_replacing_the_table_ends_only_the_tunnels_whose_login_changed(self):
+        self.egress.set_routes({"bot-1": self.ROUTE, "bot-2": self.OTHER_ROUTE})
+        dropped, kept, machine = self.tunnel(1), self.tunnel(2), self.tunnel(3)
+        # bot-1 is left out; bot-2's route is an equal one.
+        self.egress.set_routes({"bot-2": parse_route(OTHER_LINK, OTHER_LINK_PASSWORD)})
+        self.assertTrue(dropped.closed())
+        self.assertEqual(self.proxy.session()["login"], (LINK, LINK_PASSWORD))
+        self.assert_open(kept)
+        self.assert_open(machine)
+        # Back to the machine's login, without the browser doing anything.
+        self.assertEqual(self.login_of(self.tunnel(1)), (USERNAME, PASSWORD))
+        self.assertEqual(self.login_of(kept), (OTHER_LINK, OTHER_LINK_PASSWORD))
+        self.assertEqual(self.login_of(machine), (USERNAME, PASSWORD))
+
+    def test_a_new_route_ends_the_machine_logins_tunnels_on_that_screen(self):
+        before = self.tunnel(1)
+        self.egress.set_routes({"bot-1": self.ROUTE})
+        self.assertTrue(before.closed())
+        self.assertEqual(self.proxy.session()["login"], (USERNAME, PASSWORD))
+        self.assertEqual(self.login_of(self.tunnel(1)), (LINK, LINK_PASSWORD))
+
+    def test_a_retiring_display_refuses_without_dialing_until_the_next_screen_starts(self):
+        self.egress.set_routes({"bot-1": self.ROUTE})
+        retiring, other = self.tunnel(1), self.tunnel(2)
+        self.egress.unbind(1)
+        self.assertTrue(retiring.closed())
+        self.assertEqual(self.proxy.session()["login"], (LINK, LINK_PASSWORD))
+        refused = self.browser(1)
+        self.assertEqual(refused.connect(), (b"\x05\x00", 3))
+        self.assertTrue(refused.closed())
+        with self.assertRaises(queue.Empty):
+            self.proxy.sessions.get(timeout=0.2)
+        self.assert_open(other)
+        # The next screen there has no route: the machine's login.
+        self.egress.bind(1, "bot-new")
+        self.assertEqual(self.login_of(self.tunnel(1)), (USERNAME, PASSWORD))
+
+    def test_the_relays_refusal_reaches_the_browser(self):
+        # A Mac that is offline: the relay answers 0x03, and nothing falls back.
+        relay = self.relay(reply=3)
+        self.egress.configure(_config(relay))
+        self.egress.set_routes({"bot-1": self.ROUTE})
+        browser = self.browser(1)
+        self.assertEqual(browser.connect(), (b"\x05\x00", 3))
+        self.assertTrue(browser.closed())
+        self.assertEqual(relay.session()["login"], (LINK, LINK_PASSWORD))
+        with self.assertRaises(queue.Empty):
+            self.proxy.sessions.get(timeout=0.2)
+
+    def test_a_route_without_the_machines_login_fails_closed(self):
+        self.egress.configure(None)
+        self.egress.set_routes({"bot-1": self.ROUTE})
+        browser = self.browser(1)
+        self.assertEqual(browser.connect(), (b"\x05\x00", 3))
+        with self.assertRaises(queue.Empty):
+            self.proxy.sessions.get(timeout=0.2)
+
+
 class EgressLifecycleTests(unittest.TestCase):
     def test_start_listens_once_on_every_display_and_only_on_loopback(self):
         base = _free_base_port()
@@ -431,6 +558,32 @@ class EgressConfigTests(unittest.TestCase):
             with self.subTest(body=body if not isinstance(body, dict) else sorted(body.items())):
                 with self.assertRaisesRegex(ValueError, "^invalid egress$"):
                     parse_config(body)
+
+    def test_a_route_is_a_link_login_and_nothing_else(self):
+        route = parse_route(LINK, LINK_PASSWORD)
+        self.assertEqual((route.username, route.password), (LINK, LINK_PASSWORD))
+        self.assertNotIn(LINK_PASSWORD, repr(route))
+        self.assertEqual(route, parse_route(LINK, LINK_PASSWORD))
+        invalid = [
+            # A machine's login is never a route.
+            ("machine-1", LINK_PASSWORD),
+            ("link:", LINK_PASSWORD),
+            ("link:not-a-link-id", LINK_PASSWORD),
+            (LINK.upper(), LINK_PASSWORD),
+            ("link:0000000A-0000-4000-8000-000000000001", LINK_PASSWORD),
+            (LINK + "\n", LINK_PASSWORD),
+            (LINK[:-1], LINK_PASSWORD),
+            (" " + LINK, LINK_PASSWORD),
+            (None, LINK_PASSWORD),
+            (LINK, LINK_PASSWORD.upper()),
+            (LINK, LINK_PASSWORD[:-1]),
+            (LINK, LINK_PASSWORD + "\n"),
+            (LINK, 7),
+        ]
+        for username, password in invalid:
+            with self.subTest(username=username):
+                with self.assertRaisesRegex(ValueError, "^invalid egress$"):
+                    parse_route(username, password)
 
 
 if __name__ == "__main__":

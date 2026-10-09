@@ -1,4 +1,9 @@
-import { createFakeComputerProvider, createFakeHostComputerProvider } from "@hush/adapters";
+import type { ComputerEgress } from "@hush/adapters";
+import {
+  createFakeComputerProvider,
+  createFakeHostComputerProvider,
+  relayDesktopPasswordFor,
+} from "@hush/adapters";
 import type {
   appContract,
   BootProgress,
@@ -30,10 +35,12 @@ import type {
   ComputerProvider,
   EnsureRunningOptions,
   Repos,
+  ScreenRef,
 } from "@hush/core";
 import {
   ComputerFrameUnsupportedError,
   createMemoryRepos,
+  egressGrantState,
   hashSessionToken,
   IDLE_SWEEP_MS,
   SCHEDULED_PROMPT_PREFIX,
@@ -54,6 +61,8 @@ const ACCOUNT_NUMBER_PATTERN = /^[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4})
 const UNKNOWN_ACCOUNT_NUMBER = "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** A bot's browser that leaves through hush, not its owner's Mac. */
+const EGRESS_OFF = { on: false, since: null };
 
 /** The owner's one shared machine, which every bot of theirs runs on. */
 async function machineOf(client: { auth: { me(): Promise<{ userId: string }> } }): Promise<string> {
@@ -75,6 +84,7 @@ function createHarness(
     accessCode?: string;
     runtime?: AgentRuntime | null;
     computers?: ComputerProvider | null;
+    egress?: ComputerEgress | null;
     localComputers?: ComputerProvider | null;
     model?: string | null;
     repos?: Repos;
@@ -91,6 +101,7 @@ function createHarness(
     scheduleTickMs: options.scheduleTickMs ?? 0,
     runtime: options.runtime ?? null,
     computers: options.computers ?? null,
+    egress: options.egress ?? null,
     localComputers: options.localComputers ?? null,
     model: options.model ?? null,
     ...(options.now ? { now: options.now } : {}),
@@ -1016,6 +1027,7 @@ describe("rpc", () => {
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "running" },
       control: BOT_CONTROL,
+      egress: EGRESS_OFF,
     });
 
     const screen = await app.request(`/computers/${bot.id}/screen.png`, {
@@ -1030,7 +1042,7 @@ describe("rpc", () => {
     expect(await client.system.status()).toEqual({
       modelConnected: true,
       model: "scripted",
-      computers: { cloud: "e2b", host: "none" },
+      computers: { cloud: "e2b", host: "none", egress: false },
     });
   });
 
@@ -1113,7 +1125,7 @@ describe("rpc", () => {
     expect(await client.system.status()).toEqual({
       modelConnected: true,
       model: "scripted",
-      computers: { cloud: "e2b", host: "none" },
+      computers: { cloud: "e2b", host: "none", egress: false },
     });
   });
 
@@ -1159,6 +1171,7 @@ describe("rpc", () => {
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "running" },
       control: BOT_CONTROL,
+      egress: EGRESS_OFF,
     });
     const events = await client.chat.get({ botId: bot.id });
     expect(events.cursor).toBeGreaterThan(0);
@@ -1171,6 +1184,7 @@ describe("rpc", () => {
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "running" },
       control: { holder: "owner", request: null },
+      egress: EGRESS_OFF,
     });
     await client.computer.input({
       botId: bot.id,
@@ -1235,12 +1249,14 @@ describe("rpc", () => {
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "error" },
       control: { holder: "owner", request: null },
+      egress: EGRESS_OFF,
     });
     // A provider still booting is carried on to its end, hold intact.
     computers.inspect(await machineOf(client)).state = "starting";
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "starting" },
       control: { holder: "owner", request: null },
+      egress: EGRESS_OFF,
     });
     await untilComputer(client, bot.id, "running");
     expect((await client.computer.status({ botId: bot.id })).control).toEqual({
@@ -1253,6 +1269,7 @@ describe("rpc", () => {
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "off" },
       control: BOT_CONTROL,
+      egress: EGRESS_OFF,
     });
   });
 
@@ -1598,6 +1615,7 @@ describe("rpc", () => {
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "running" },
       control: BOT_CONTROL,
+      egress: EGRESS_OFF,
     });
   });
 
@@ -1611,7 +1629,7 @@ describe("rpc", () => {
       expect(await client.system.status()).toEqual({
         modelConnected: false,
         model: null,
-        computers: { cloud: kind, host: "none" },
+        computers: { cloud: kind, host: "none", egress: false },
       });
     },
   );
@@ -1624,11 +1642,12 @@ describe("rpc", () => {
     expect(await client.system.status()).toEqual({
       modelConnected: false,
       model: null,
-      computers: { cloud: "none", host: "none" },
+      computers: { cloud: "none", host: "none", egress: false },
     });
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "unavailable" },
       control: BOT_CONTROL,
+      egress: EGRESS_OFF,
     });
     await expect(client.computer.takeOver({ botId: bot.id })).rejects.toMatchObject({
       code: "NOT_FOUND",
@@ -1725,13 +1744,21 @@ describe("rpc", () => {
       vi.spyOn(console, "debug"),
     ].map((spy) => spy.mockImplementation(() => undefined));
     try {
-      const { app, client, jar } = createHarness({
+      const egressSecret = "test-egress-secret-for-the-log-check-0001";
+      const { app, client, jar, repos } = createHarness({
         runtime: createTestRuntime(),
         computers: createFakeComputerProvider(),
+        egress: {
+          host: "203.0.113.10",
+          port: 443,
+          fingerprint: "0123456789abcdef".repeat(4),
+          secret: egressSecret,
+        },
       });
       const { accountNumber } = await signIn(client);
       await client.auth.login({ accountNumber });
       const token = sessionTokenFrom(jar);
+      const deviceId = "device-for-the-log-check";
       const botName = "Fictional map collection";
       const description = "Keep these imaginary island maps together.";
       const messageText = "Sort the island maps by archipelago.";
@@ -1752,6 +1779,9 @@ describe("rpc", () => {
       });
       await client.computer.takeOver({ botId: bot.id });
       await client.computer.returnControl({ botId: bot.id });
+      await client.computer.allowEgress({ botId: bot.id, deviceId });
+      const { links } = await client.computer.egressLink({ deviceId });
+      const linkId = (await repos.egressGrants.findByBot(bot.id))?.linkId ?? "";
       const stream = await app.request(`/computers/${bot.id}/stream`, {
         headers: { cookie: jar.cookie ?? "" },
       });
@@ -1785,9 +1815,12 @@ describe("rpc", () => {
       await expect(
         client.auth.login({ accountNumber: UNKNOWN_ACCOUNT_NUMBER }),
       ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+      await client.computer.revokeEgress({ botId: bot.id });
       await client.auth.logout();
 
       const normalized = accountNumber.replaceAll("-", "");
+      const egressValues = [egressSecret, deviceId, linkId, ...links.map((link) => link.password)];
+      expect(links).toHaveLength(1);
       const lines = spies.flatMap((spy) =>
         spy.mock.calls.map((args) => args.map(renderLogArg).join(" ")),
       );
@@ -1805,6 +1838,7 @@ describe("rpc", () => {
         expect(line).not.toContain(spaceName);
         expect(line).not.toContain(pageTitle);
         expect(line).not.toContain(pageBody);
+        for (const value of egressValues) expect(line).not.toContain(value);
       }
     } finally {
       for (const spy of spies) spy.mockRestore();
@@ -1821,6 +1855,266 @@ const PROGRESS: BootProgress = {
   stepStartedAt: "2026-01-01T00:00:02.000Z",
   startedAt: "2026-01-01T00:00:00.000Z",
 };
+
+/** A fake cloud whose machines record each egress refresh, by the screen that asked. */
+function createRefreshingProvider() {
+  const inner = createFakeComputerProvider();
+  const refreshed: ScreenRef[] = [];
+  const provider: ComputerProvider = {
+    kind: "fake",
+    computer(screen) {
+      const computer = inner.computer(screen);
+      return {
+        ...computer,
+        async refreshEgress() {
+          refreshed.push(screen);
+        },
+      } satisfies Computer;
+    },
+  };
+  return { provider, refreshed };
+}
+
+describe("through your Mac", () => {
+  const EGRESS: ComputerEgress = {
+    host: "203.0.113.10",
+    port: 443,
+    fingerprint: "0123456789abcdef".repeat(4),
+    secret: "test-egress-secret-0123456789abcdef",
+  };
+  const DEVICE = "device-mac-1";
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+  /** The egress events the bot's stream carries, in order. */
+  async function egressEvents(repos: Repos, botId: string) {
+    return (await repos.events.listSince(botId, 0)).flatMap((event) =>
+      event.type === "computer.egress" ? [event.egress] : [],
+    );
+  }
+
+  it("routes a bot through the consenting Mac until revoked, and hands only that Mac its link", async () => {
+    const { provider, refreshed } = createRefreshingProvider();
+    const { client, repos, app, clock } = clockedHarness({ computers: provider, egress: EGRESS });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const machineId = await machineOf(client);
+    expect((await client.system.status()).computers.egress).toBe(true);
+    expect((await client.computer.status({ botId: bot.id })).egress).toEqual(EGRESS_OFF);
+    // A Mac with nothing granted gets the relay and no link.
+    expect(await client.computer.egressLink({ deviceId: DEVICE })).toEqual({
+      relay: { host: EGRESS.host, port: EGRESS.port, fingerprint: EGRESS.fingerprint },
+      links: [],
+    });
+
+    const since = new Date(clock.ms).toISOString();
+    expect(await client.computer.allowEgress({ botId: bot.id, deviceId: DEVICE })).toEqual({
+      egress: { on: true, since },
+    });
+    const stored = await repos.egressGrants.findByBot(bot.id);
+    expect(stored).toMatchObject({ botId: bot.id, deviceId: DEVICE, revokedAt: null });
+    const linkId = stored?.linkId ?? "";
+    expect(linkId).toMatch(UUID);
+    // The running machine was handed its routes, and the owner's clients told.
+    expect(refreshed).toEqual([{ machineId, screenId: bot.id }]);
+    expect(await egressEvents(repos, bot.id)).toEqual([{ on: true, since }]);
+    expect((await client.computer.status({ botId: bot.id })).egress).toEqual({ on: true, since });
+    // Nothing on the wire names the device or the link.
+    const wire = JSON.stringify([
+      await client.computer.status({ botId: bot.id }),
+      await repos.events.listSince(bot.id, 0),
+      await client.bots.list(),
+    ]);
+    expect(wire).not.toContain(DEVICE);
+    expect(wire).not.toContain(linkId);
+
+    // Only the consenting Mac gets a link login, short-lived and signed for it.
+    const exp = Math.floor(clock.ms / 1000) + 30 * 60;
+    expect(await client.computer.egressLink({ deviceId: DEVICE })).toEqual({
+      relay: { host: EGRESS.host, port: EGRESS.port, fingerprint: EGRESS.fingerprint },
+      links: [
+        {
+          botId: bot.id,
+          link: linkId,
+          exp,
+          password: relayDesktopPasswordFor(EGRESS.secret, linkId, exp),
+        },
+      ],
+    });
+    expect((await client.computer.egressLink({ deviceId: "device-other" })).links).toEqual([]);
+
+    // Allowing again from the same Mac keeps its link and its time.
+    clock.ms += 60_000;
+    await client.computer.allowEgress({ botId: bot.id, deviceId: DEVICE });
+    expect((await repos.egressGrants.findByBot(bot.id))?.linkId).toBe(linkId);
+    expect((await client.computer.status({ botId: bot.id })).egress).toEqual({ on: true, since });
+
+    // Revoking ends it at once: routes refreshed, clients told, no link for anyone.
+    expect(await client.computer.revokeEgress({ botId: bot.id })).toEqual({ egress: EGRESS_OFF });
+    expect(refreshed).toHaveLength(3);
+    expect((await egressEvents(repos, bot.id)).at(-1)).toEqual(EGRESS_OFF);
+    expect((await client.computer.status({ botId: bot.id })).egress).toEqual(EGRESS_OFF);
+    expect((await client.computer.egressLink({ deviceId: DEVICE })).links).toEqual([]);
+    expect((await repos.egressGrants.findByBot(bot.id))?.revokedAt).not.toBeNull();
+    // Revoking again is harmless.
+    expect(await client.computer.revokeEgress({ botId: bot.id })).toEqual({ egress: EGRESS_OFF });
+
+    // A new consent never reuses the revoked link.
+    await client.computer.allowEgress({ botId: bot.id, deviceId: DEVICE });
+    const renewed = (await repos.egressGrants.findByBot(bot.id))?.linkId;
+    expect(renewed).toMatch(UUID);
+    expect(renewed).not.toBe(linkId);
+    // Another Mac taking over gets a new link; the first Mac's is gone.
+    await client.computer.allowEgress({ botId: bot.id, deviceId: "device-mac-2" });
+    const moved = (await repos.egressGrants.findByBot(bot.id))?.linkId;
+    expect(moved).not.toBe(renewed);
+    expect((await client.computer.egressLink({ deviceId: DEVICE })).links).toEqual([]);
+    expect(
+      (await client.computer.egressLink({ deviceId: "device-mac-2" })).links.map(
+        (link) => link.link,
+      ),
+    ).toEqual([moved]);
+
+    // Another account sees none of it: its bot calls are NOT_FOUND, its Mac gets nothing.
+    const other = connect(app);
+    await signIn(other.client);
+    for (const call of [
+      other.client.computer.allowEgress({ botId: bot.id, deviceId: "device-mac-2" }),
+      other.client.computer.revokeEgress({ botId: bot.id }),
+      other.client.computer.status({ botId: bot.id }),
+    ]) {
+      await expect(call).rejects.toMatchObject({ code: "NOT_FOUND" });
+    }
+    expect((await other.client.computer.egressLink({ deviceId: "device-mac-2" })).links).toEqual(
+      [],
+    );
+    expect((await client.computer.status({ botId: bot.id })).egress?.on).toBe(true);
+  });
+
+  it("puts a bot's task sessions through the same Mac, whichever of them is switched", async () => {
+    const { provider, refreshed } = createRefreshingProvider();
+    const { client, repos } = createHarness({ computers: provider, egress: EGRESS });
+    await signIn(client);
+    const { bot: parent } = await client.bots.create({ name: "Scout" });
+    const { bot: session } = await client.bots.createSession({ botId: parent.id });
+
+    const allowed = await client.computer.allowEgress({ botId: session.id, deviceId: DEVICE });
+    expect(allowed.egress.on).toBe(true);
+    // The grant is the parent's: one link carries every session of it.
+    expect(await repos.egressGrants.findByBot(session.id)).toBeNull();
+    const grant = await repos.egressGrants.findByBot(parent.id);
+    expect(grant?.deviceId).toBe(DEVICE);
+    expect(refreshed.map((screen) => screen.screenId)).toEqual([parent.id]);
+    for (const botId of [parent.id, session.id]) {
+      expect((await client.computer.status({ botId })).egress).toEqual(allowed.egress);
+      expect(await egressEvents(repos, botId)).toEqual([allowed.egress]);
+    }
+    // The link names the bot it carries: the parent, whose sessions ride on it.
+    expect(
+      (await client.computer.egressLink({ deviceId: DEVICE })).links.map((link) => link.botId),
+    ).toEqual([parent.id]);
+
+    await client.computer.revokeEgress({ botId: parent.id });
+    for (const botId of [parent.id, session.id]) {
+      expect((await client.computer.status({ botId })).egress).toEqual(EGRESS_OFF);
+      expect((await egressEvents(repos, botId)).at(-1)).toEqual(EGRESS_OFF);
+    }
+  });
+
+  it("settles every client on the stored grant when switches cross a slow refresh", async () => {
+    const inner = createFakeComputerProvider();
+    // The second refresh (the revoke's) hangs until released, as a slow machine would.
+    const held = gate();
+    let refreshes = 0;
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        return {
+          ...inner.computer(screen),
+          async refreshEgress() {
+            refreshes += 1;
+            if (refreshes === 2) await held.opened;
+          },
+        } satisfies Computer;
+      },
+    };
+    const { client, repos } = createHarness({ computers: provider, egress: EGRESS });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await client.computer.allowEgress({ botId: bot.id, deviceId: DEVICE });
+
+    // Another Mac switches it off; this one switches it back on meanwhile.
+    const revoking = client.computer.revokeEgress({ botId: bot.id });
+    await vi.waitFor(() => expect(refreshes).toBe(2));
+    const allowing = client.computer.allowEgress({ botId: bot.id, deviceId: DEVICE });
+    await sleep(20);
+    held.open();
+    const [revoked, allowed] = await Promise.all([revoking, allowing]);
+    expect(revoked.egress.on).toBe(false);
+    expect(allowed.egress.on).toBe(true);
+
+    // The grant is on, and so is the last thing every client was told.
+    const stored = egressGrantState(await repos.egressGrants.findByBot(bot.id));
+    expect(stored.on).toBe(true);
+    expect((await egressEvents(repos, bot.id)).at(-1)).toEqual(stored);
+    expect((await client.computer.status({ botId: bot.id })).egress).toEqual(stored);
+  });
+
+  it("records the switch even when the machine cannot take its routes right now", async () => {
+    const inner = createFakeComputerProvider();
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        return {
+          ...inner.computer(screen),
+          async refreshEgress() {
+            throw new Error("Computer control /v1/egress/routes is unreachable.");
+          },
+        } satisfies Computer;
+      },
+    };
+    const { client, repos } = createHarness({ computers: provider, egress: EGRESS });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    expect((await client.computer.allowEgress({ botId: bot.id, deviceId: DEVICE })).egress.on).toBe(
+      true,
+    );
+    expect((await egressEvents(repos, bot.id)).map((state) => state.on)).toEqual([true]);
+    expect(await client.computer.revokeEgress({ botId: bot.id })).toEqual({ egress: EGRESS_OFF });
+    expect((await egressEvents(repos, bot.id)).map((state) => state.on)).toEqual([true, false]);
+  });
+
+  it("offers nothing without a relay, while a revoke still works", async () => {
+    const { client, repos } = createHarness({ computers: createFakeComputerProvider() });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    expect((await client.system.status()).computers.egress).toBe(false);
+    await expect(
+      client.computer.allowEgress({ botId: bot.id, deviceId: DEVICE }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await repos.egressGrants.findByBot(bot.id)).toBeNull();
+    expect(await client.computer.egressLink({ deviceId: DEVICE })).toEqual({
+      relay: null,
+      links: [],
+    });
+    expect(await client.computer.revokeEgress({ botId: bot.id })).toEqual({ egress: EGRESS_OFF });
+
+    // A relay with no cloud to route is no relay at all.
+    const bare = createHarness({ egress: EGRESS });
+    await signIn(bare.client);
+    expect((await bare.client.system.status()).computers.egress).toBe(false);
+    expect(await bare.client.computer.egressLink({ deviceId: DEVICE })).toEqual({
+      relay: null,
+      links: [],
+    });
+  });
+
+  it("refuses the link to a signed-out caller", async () => {
+    const { client } = createHarness({ computers: createFakeComputerProvider(), egress: EGRESS });
+    await expect(client.computer.egressLink({ deviceId: DEVICE })).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+  });
+});
 
 describe("computer lifecycle", () => {
   it("boots a new bot's computer once, shared with Start and the first run", async () => {
@@ -1883,6 +2177,7 @@ describe("computer lifecycle", () => {
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "starting", progress: PROGRESS },
       control: BOT_CONTROL,
+      egress: EGRESS_OFF,
     });
     expect(calls.status).toBe(asked);
 

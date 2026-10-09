@@ -10,6 +10,8 @@ process.on("uncaughtException", (error) => {
   process.exit(1);
 });
 
+const SHUTDOWN_GRACE_MS = 1_000;
+
 async function main(): Promise<void> {
   const config = resolveEgressConfig(process.env);
   const tls = loadTlsMaterial(config.certPath, config.keyPath);
@@ -24,7 +26,8 @@ async function main(): Promise<void> {
   );
   const stop = (): void => {
     server.close();
-    process.exit(0);
+    // A moment for each link's GOAWAY to leave; the process ends sooner once nothing is open.
+    setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS).unref();
   };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);

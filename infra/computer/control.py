@@ -14,7 +14,8 @@ started on first use. Input and capture are per screen; the home (files, the
 shell's credentials) and browser sign-ins (browser.py) belong to the machine.
 
 With egress on (egress.py), every screen's browser reaches the internet only
-through hush's egress proxy, from its static address.
+through hush's egress proxy: from its static address, or, for a screen whose
+owner allowed it, relayed from the owner's Mac.
 """
 
 import base64
@@ -37,7 +38,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from PIL import Image, ImageChops, ImageGrab
 
 from browser import BRIDGE_SOCKET, BridgeServer, CookieBridge
-from egress import Egress, EgressError, parse_config
+from egress import Egress, EgressError, parse_config, parse_route
 
 TOKEN = os.environ.pop("HUSH_CONTROL_TOKEN", "")
 if not TOKEN:
@@ -122,6 +123,11 @@ FRAME_REVISION = re.compile(r"[A-Za-z0-9_-]{1,80}")
 # does not reach, and a watchdog puts it back.
 EGRESS_FLAG = "/tmp/.hush-egress/on"
 EGRESS_FLAG_CHECK_SEC = 2.0
+EGRESS_ROUTE_KEYS = frozenset({"screen", "username", "password"})
+# Routes are keyed by screen, not display: one for each of the owner's bots
+# and task sessions, (20 bots + the assistant) x (1 + 20 sessions) = 441 at
+# most. The API never sends more (computer-control-client.ts).
+MAX_EGRESS_ROUTES = 512
 # On SIGTERM: browsers close first (writing their profiles), then desktops.
 BROWSER_STOP_GRACE_SEC = 2.0
 DESKTOP_STOP_GRACE_SEC = 1.0
@@ -361,6 +367,9 @@ class Screen:
         its browsers first, so they write their profiles (which stay on disk,
         so the screen comes back with its sign-ins), then its desktop."""
         with self._start_lock:
+            # First: until the next screen starts here, nothing on this display
+            # browses, so no browser of this one ever takes the next one's route.
+            EGRESS.unbind(self.number)
             if self.id is not None:
                 _stop_browsers(_screen_browser_pids(self.id))
             pids = [proc.pid for proc in self._procs if proc.returncode is None]
@@ -380,6 +389,8 @@ class Screen:
             # A browser still on this screen's profile from its previous
             # desktop (retired, or its display died) would take every launch.
             _stop_browsers(_screen_browser_pids(self.id))
+        # This display's browsers are this screen's now, and take its route.
+        EGRESS.bind(self.number, self.id)
         self._xvfb = self._spawn(
             "xvfb",
             [
@@ -1133,8 +1144,41 @@ def handle_egress(body):
     return {"ok": True}
 
 
+def parse_egress_routes(body):
+    """POST /v1/egress/routes's body, strictly: screen id -> route. Screens
+    are only named, never created or started."""
+    routes = body.get("routes") if set(body) == {"routes"} else None
+    if not isinstance(routes, list) or len(routes) > MAX_EGRESS_ROUTES:
+        raise RequestError("invalid egress")
+    table = {}
+    for entry in routes:
+        if not isinstance(entry, dict) or set(entry) != EGRESS_ROUTE_KEYS:
+            raise RequestError("invalid egress")
+        try:
+            screen_id = parse_screen_id(entry["screen"])
+            route = parse_route(entry["username"], entry["password"])
+        except (RequestError, ValueError):
+            raise RequestError("invalid egress") from None
+        if screen_id in table:
+            raise RequestError("invalid egress")
+        table[screen_id] = route
+    return table
+
+
+def handle_egress_routes(body):
+    """Every screen the owner lets browse through their Mac, from the API
+    after every boot and on every change: the whole table, replacing the
+    last. A screen left out goes back to the machine's login."""
+    routes = parse_egress_routes(body)
+    EGRESS.set_routes(routes)
+    if routes:
+        turn_egress_on()
+    return {"ok": True}
+
+
 # /v1/shell, /v1/observe and /v1/act act on the body's "screen"; the file
-# routes on the machine's shared home; /v1/egress on every screen's browser.
+# routes on the machine's shared home; /v1/egress on every screen's browser,
+# and /v1/egress/routes on the screens it names.
 POST_ROUTES = {
     "/v1/shell": handle_shell,
     "/v1/observe": handle_observe,
@@ -1143,6 +1187,7 @@ POST_ROUTES = {
     "/v1/fs/write": handle_fs_write,
     "/v1/fs/list": handle_fs_list,
     "/v1/egress": handle_egress,
+    "/v1/egress/routes": handle_egress_routes,
 }
 
 

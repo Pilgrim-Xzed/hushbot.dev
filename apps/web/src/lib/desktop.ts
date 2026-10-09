@@ -1,5 +1,5 @@
 import type { Accessor } from "solid-js";
-import { createSignal, onCleanup } from "solid-js";
+import { batch, createSignal, onCleanup } from "solid-js";
 
 /**
  * The desktop shell's bridge, `window.hushDesktop`, as the web app sees it.
@@ -37,11 +37,45 @@ export type HushDesktop = {
   whatsNew(): Promise<WhatsNew | null>;
   /** The theme in use, so the next launch paints its first frame in it. */
   reportTheme(theme: "light" | "dark"): void;
+  /**
+   * The Mac's links that carry bots' browsers ("Through your Mac"). Optional:
+   * older shells lack it and still count as the desktop. The shell fetches its
+   * own link credentials; only this install's opaque id, the ids of the bots
+   * it carries and a coarse status cross the bridge.
+   */
+  egress?: {
+    deviceId: string;
+    /** Calls back with the current state at once, then after every change. */
+    subscribe(callback: (state: unknown) => void): () => void;
+    /** Re-read this Mac's links after a bot was switched on or off. */
+    sync(): Promise<void>;
+  };
 };
+
+/** One status for every link this Mac holds; "off" when it holds none. */
+export type EgressLinkStatus = "off" | "connecting" | "connected" | "offline" | "replaced";
+
+/** One bot's link on this Mac. */
+export type EgressBotLinkStatus = Exclude<EgressLinkStatus, "off">;
+
+/** This Mac's links as the shell reports them. */
+export type EgressLinkState = {
+  status: EgressLinkStatus;
+  /** Each bot this Mac carries, by id; null from an older shell, which reports `status` alone. */
+  bots: ReadonlyMap<string, EgressBotLinkStatus> | null;
+};
+
+/**
+ * A switched-on bot's routing as this Mac sees it: its link here, or
+ * "elsewhere" when this Mac carries none for it (its grant names another Mac).
+ */
+export type EgressBotLink = EgressBotLinkStatus | "elsewhere";
 
 const STATUSES = new Set(["disabled", "idle", "checking", "up-to-date", "installing"]);
 const ERROR_CODES = new Set(["offline", "feed", "download", "install"]);
 const PLATFORMS = new Set(["darwin", "win32", "linux"]);
+const LINK_STATUSES = new Set(["off", "connecting", "connected", "offline", "replaced"]);
+const BOT_LINK_STATUSES = new Set(["connecting", "connected", "offline", "replaced"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -68,6 +102,47 @@ export function parseWhatsNew(raw: unknown): WhatsNew | null {
   if (!isRecord(raw) || typeof raw.version !== "string" || !Array.isArray(raw.items)) return null;
   const items = raw.items.filter((item): item is string => typeof item === "string").slice(0, 5);
   return items.length > 0 ? { version: raw.version, items } : null;
+}
+
+/**
+ * An EgressLinkState from the bridge, statuses and bot ids alone; entries it
+ * does not know are dropped, and anything else is null.
+ */
+export function parseEgressLinkState(raw: unknown): EgressLinkState | null {
+  if (!isRecord(raw) || typeof raw.status !== "string" || !LINK_STATUSES.has(raw.status)) {
+    return null;
+  }
+  const status = raw.status as EgressLinkStatus;
+  if (raw.bots === undefined) return { status, bots: null };
+  if (!isRecord(raw.bots) || Array.isArray(raw.bots)) return null;
+  const bots = new Map<string, EgressBotLinkStatus>();
+  for (const [botId, link] of Object.entries(raw.bots)) {
+    if (typeof link === "string" && BOT_LINK_STATUSES.has(link)) {
+      bots.set(botId, link as EgressBotLinkStatus);
+    }
+  }
+  return { status, bots };
+}
+
+/**
+ * How this Mac carries one bot (a task session asks with its parent's id).
+ * Null while that is not known: before the shell reports, and while it
+ * re-reads its links (`settling`), so a bot just switched on reads as
+ * connecting rather than as elsewhere.
+ */
+export function egressBotLink(
+  state: EgressLinkState | null,
+  botId: string,
+  settling: boolean,
+): EgressBotLink | null {
+  if (!state) return null;
+  // An older shell's one status covers every bot it carries; "off" there means none.
+  const here = state.bots ? state.bots.get(botId) : state.status === "off" ? null : state.status;
+  if (here) return here;
+  if (settling) return null;
+  // A Mac that could not read its links carries none it knows of: it cannot tell.
+  if (state.status === "offline" && (state.bots?.size ?? 0) === 0) return "offline";
+  return "elsewhere";
 }
 
 function isBridge(value: unknown): value is HushDesktop {
@@ -137,5 +212,81 @@ export function createUpdater(): Updater {
     state,
     check: () => (bridge ? quiet(() => bridge.updater.check()) : Promise.resolve()),
     install: () => (bridge ? quiet(() => bridge.updater.install()) : Promise.resolve()),
+  };
+}
+
+type EgressBridge = NonNullable<HushDesktop["egress"]>;
+
+/** The same bounds the API puts on a device id. */
+function isEgressBridge(value: unknown): value is EgressBridge {
+  return (
+    isRecord(value) &&
+    typeof value.deviceId === "string" &&
+    value.deviceId.length > 0 &&
+    value.deviceId.length <= 128 &&
+    typeof value.subscribe === "function" &&
+    typeof value.sync === "function"
+  );
+}
+
+export type EgressLink = {
+  /** This install's opaque id: the device a bot's grant names. */
+  deviceId: string;
+  /** Null until the shell first reports. */
+  state: Accessor<EgressLinkState | null>;
+  /** How this Mac carries one switched-on bot; null while not known yet. */
+  linkOf(botId: string): EgressBotLink | null;
+  /**
+   * Resolves once the shell re-read its links; never rejects. With a bot, that
+   * bot reads as not known yet until then; the others keep their lines.
+   */
+  sync(botId?: string): Promise<void>;
+};
+
+/**
+ * The Mac's links as a signal, subscribed for the lifetime of the owning Solid
+ * scope. Null outside the macOS desktop and in a shell without one, so callers
+ * offer nothing there.
+ */
+export function createEgressLink(): EgressLink | null {
+  const bridge = desktopBridge();
+  const egress = bridge?.platform === "darwin" ? bridge.egress : undefined;
+  if (!isEgressBridge(egress)) return null;
+  const [state, setState] = createSignal<EgressLinkState | null>(null);
+  // Which bots this Mac carries is known once a re-read asked from here has finished.
+  const [synced, setSynced] = createSignal(false);
+  // Bots just switched here or elsewhere, until the re-read they asked for has finished.
+  const [pending, setPending] = createSignal<ReadonlyMap<string, number>>(new Map());
+  const settle = (botId: string, change: 1 | -1): void => {
+    setPending((current) => {
+      const next = new Map(current);
+      const count = (next.get(botId) ?? 0) + change;
+      if (count > 0) next.set(botId, count);
+      else next.delete(botId);
+      return next;
+    });
+  };
+  const unsubscribe = egress.subscribe((raw) => {
+    const next = parseEgressLinkState(raw);
+    if (next) setState(next);
+  });
+  onCleanup(unsubscribe);
+  return {
+    deviceId: egress.deviceId,
+    state,
+    linkOf: (botId) => egressBotLink(state(), botId, !synced() || pending().has(botId)),
+    sync: async (botId) => {
+      if (botId) settle(botId, 1);
+      try {
+        await egress.sync();
+      } catch {
+        // The shell keeps its last links; the status line says what it can.
+      } finally {
+        batch(() => {
+          if (botId) settle(botId, -1);
+          setSynced(true);
+        });
+      }
+    },
   };
 }

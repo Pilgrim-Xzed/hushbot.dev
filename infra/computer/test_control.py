@@ -638,6 +638,22 @@ class ScreenCapacityTests(unittest.TestCase):
         # HUSH_SCREEN picks the same on-disk Chromium profile (90-hush).
         self.assertEqual(screen.env["HUSH_SCREEN"], "bot-0")
 
+    def test_a_screen_takes_its_displays_route_once_its_stale_browsers_are_gone(self):
+        egress = Mock()
+        egress.bind.side_effect = lambda number, screen_id: self.events.append(("bind", number, screen_id))
+        self.browsers["bot-one"] = [4242]
+        with patch.object(control, "EGRESS", egress):
+            self.screens.default.ensure_started()
+            self.use("bot-one")
+        self.assertEqual(self.events, [
+            ("bind", 1, None),
+            ("start", None, ":1"),
+            ("stop browsers", [4242]),
+            ("bind", 2, "bot-one"),
+            ("start", "bot-one", ":2"),
+        ])
+        egress.unbind.assert_not_called()
+
     def post_act(self, body):
         """POST /v1/act through the request handler, as the server runs it."""
         raw = json.dumps(body).encode()
@@ -697,6 +713,14 @@ class ScreenRetireTests(unittest.TestCase):
             ("clear", 7),
         ])
 
+    def test_the_display_refuses_egress_before_its_browsers_close(self):
+        egress = Mock()
+        egress.unbind.side_effect = lambda number: self.calls.append(("unbind", number))
+        with patch.object(control, "EGRESS", egress):
+            self.retire(exits_on={control.signal.SIGTERM})
+        self.assertEqual(self.calls[:2], [("unbind", 7), ("browsers", [4242])])
+        egress.bind.assert_not_called()
+
     def test_a_stuck_desktop_is_killed_and_a_live_server_keeps_its_lock(self):
         self.retire(exits_on={control.signal.SIGKILL})
         self.assertEqual(self.calls[-1], ("clear", 7))
@@ -737,6 +761,8 @@ class EgressTests(unittest.TestCase):
         "username": "machine-1",
         "password": "cd" * 32,
     }
+    LINK = {"username": "link:00000000-0000-4000-8000-000000000001", "password": "ef" * 32}
+    OTHER_LINK = {"username": "link:00000000-0000-4000-8000-000000000002", "password": "12" * 32}
     STOPPED = [
         # The flag is up before any browser closes, so a relaunch is proxied;
         # one that outlasts the grace is killed.
@@ -893,6 +919,83 @@ class EgressTests(unittest.TestCase):
     def test_the_watchdog_leaves_the_flag_alone_while_egress_is_off(self):
         control.keep_egress_flag()
         self.assertFalse(self.flag.exists())
+
+    def test_routes_are_strict_and_never_echoed(self):
+        route = {"screen": "bot-one", **self.LINK}
+        invalid = [
+            {},
+            {"routes": None},
+            {"routes": {}},
+            {"routes": route},
+            {"routes": [route], "screen": "bot-one"},
+            {"routes": [route], **self.LOGIN},
+            {"routes": [self.LOGIN]},
+            {"routes": [route, "bot-two"]},
+            {"routes": [{**route, "host": "34.19.49.85"}]},
+            {"routes": [{k: v for k, v in route.items() if k != "screen"}]},
+            {"routes": [{k: v for k, v in route.items() if k != "password"}]},
+            {"routes": [{**route, "screen": ""}]},
+            {"routes": [{**route, "screen": "../bot-one"}]},
+            {"routes": [{**route, "screen": 7}]},
+            # A machine's login is never a route.
+            {"routes": [{**route, "username": "machine-1"}]},
+            {"routes": [{**route, "username": "link:bot-one"}]},
+            {"routes": [{**route, "username": route["username"] + "\n"}]},
+            {"routes": [{**route, "password": "secret-but-not-hex"}]},
+            {"routes": [{**route, "password": route["password"].upper()}]},
+            {"routes": [route, {**route, "username": "link:00000000-0000-4000-8000-000000000002"}]},
+            {"routes": [{**route, "screen": f"bot-{n}"} for n in range(control.MAX_EGRESS_ROUTES + 1)]},
+        ]
+        with patch.object(control.SCREENS, "get") as get:
+            for body in invalid:
+                with self.subTest(body=json.dumps(body)[:80]):
+                    status, reply = _post("/v1/egress/routes", body)
+                    self.assertEqual((status, json.loads(reply)), (400, {"error": "invalid egress"}))
+            self.assertEqual(self.egress._routes, {})
+            self.assertFalse(self.flag.exists())
+            self.assertEqual(self.events, [])
+            full = [{**route, "screen": f"bot-{n}"} for n in range(control.MAX_EGRESS_ROUTES)]
+            self.assertEqual(_post("/v1/egress/routes", {"routes": full}), (200, b'{"ok":true}'))
+            # Only named: no screen is created or started for a route.
+            get.assert_not_called()
+        self.assertEqual(len(self.egress._routes), control.MAX_EGRESS_ROUTES)
+        self.assertEqual(self.egress._routes["bot-0"].username, self.LINK["username"])
+        # The machine's login is untouched.
+        self.assertIsNone(self.egress._config)
+
+    def test_routes_cover_every_bot_and_task_session_not_only_the_displays(self):
+        # The API routes each of the owner's bots and task sessions, on a
+        # display or not: (20 bots + the assistant) x (1 + 20 sessions).
+        every = [{"screen": f"bot-{n}", **self.LINK} for n in range(21 * 21)]
+        self.assertGreater(len(every), 1 + control.MAX_SCREENS)
+        self.assertEqual(_post("/v1/egress/routes", {"routes": every}), (200, b'{"ok":true}'))
+        self.assertEqual(len(self.egress._routes), 21 * 21)
+        self.assertGreaterEqual(control.MAX_EGRESS_ROUTES, 21 * 21)
+
+    def test_routes_replace_the_table_and_turn_egress_on_only_when_there_are_some(self):
+        self.assertEqual(_post("/v1/egress/routes", {"routes": []}), (200, b'{"ok":true}'))
+        self.assertFalse(self.flag.exists())
+        self.assertEqual(self.events, [])
+        self.assertFalse(control.EGRESS_ON.is_set())
+        both = [{"screen": "bot-one", **self.LINK}, {"screen": "bot-two", **self.OTHER_LINK}]
+        self.assertEqual(_post("/v1/egress/routes", {"routes": both}), (200, b'{"ok":true}'))
+        self.assertEqual(self.events, self.STOPPED)
+        self.assertTrue(self.flag.is_file())
+        self.assertEqual(
+            {screen: route.username for screen, route in self.egress._routes.items()},
+            {"bot-one": self.LINK["username"], "bot-two": self.OTHER_LINK["username"]},
+        )
+        self.assertEqual(_post("/v1/egress/routes", {"routes": both[1:]}), (200, b'{"ok":true}'))
+        self.assertEqual(list(self.egress._routes), ["bot-two"])
+        # No screen named is the default screen, as everywhere else.
+        default = [{"screen": None, **self.LINK}]
+        self.assertEqual(_post("/v1/egress/routes", {"routes": default}), (200, b'{"ok":true}'))
+        self.assertEqual(list(self.egress._routes), [None])
+        # Emptied, egress stays on: every screen goes back to the machine's login.
+        self.assertEqual(_post("/v1/egress/routes", {"routes": []}), (200, b'{"ok":true}'))
+        self.assertEqual(self.egress._routes, {})
+        self.assertTrue(self.flag.is_file())
+        self.assertEqual(self.events, self.STOPPED)
 
     def test_a_boot_without_egress_never_fails_on_what_is_left_in_tmp(self):
         # A directory where the flag was, and a flag that cannot be removed.

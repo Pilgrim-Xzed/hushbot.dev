@@ -1,7 +1,11 @@
+import { randomUUID } from "node:crypto";
+import type { ComputerEgress } from "@hush/adapters";
+import { relayDesktopPasswordFor } from "@hush/adapters";
 import type {
   BootProgress,
   ComputerState,
   ComputerStatus,
+  EgressState,
   SystemStatus,
   BotSkill as WireBotSkill,
   Page as WirePage,
@@ -48,6 +52,8 @@ import {
   deletePage,
   deleteSchedule,
   deleteSpace,
+  egressGrantBotId,
+  egressGrantState,
   ensureWorkspaceAssistant,
   followAccountEvents,
   getChat,
@@ -55,6 +61,7 @@ import {
   getPage,
   getTeamDetails,
   isComputerGone,
+  isEgressGrantActive,
   isLocalGrantActive,
   isSessionValid,
   joinTeam,
@@ -115,6 +122,9 @@ import type { RateLimiter } from "./rate-limit.js";
 import { createRateLimiter, LOGIN_LIMIT, ONBOARD_LIMIT } from "./rate-limit.js";
 import { watchSession } from "./session-watch.js";
 
+/** How long a link login the API hands the owner's Mac stays good, in seconds. */
+const EGRESS_LINK_TTL_S = 30 * 60;
+
 export interface SessionCookies {
   readonly token: string | undefined;
   set(token: string, expiresAt: Date): void;
@@ -147,6 +157,11 @@ export interface RouterDeps {
   liveRuns: LiveRuns;
   executor: RunExecutor;
   computers: ComputerProvider | null;
+  /**
+   * The machines' egress proxy, also the relay to owners' Macs; null when
+   * their browsers use the sandbox's network. Its secret signs link logins.
+   */
+  egress?: ComputerEgress | null;
   /** The owner's own machine, additive to the Confidential one. */
   localComputers: ComputerProvider | null;
   /**
@@ -281,6 +296,7 @@ export function createRouter({
   liveRuns,
   executor,
   computers,
+  egress = null,
   localComputers,
   boots,
   control,
@@ -361,6 +377,34 @@ export function createRouter({
       .then(() => boots.start(bot.id, target))
       .catch(() => {});
   };
+  /** The bot whose grant decides this bot's egress: itself, or a task session's parent. */
+  const egressRootOf = (userId: string, bot: Bot): Promise<Bot> =>
+    bot.parentBotId
+      ? serviceCall(() => requireBot(chat, userId, egressGrantBotId(bot)))
+      : Promise.resolve(bot);
+  /**
+   * Changes the bot's grant, one change per bot at a time, then hands the
+   * owner's running machine its screens' routes as the grants now stand and
+   * tells their clients, on the bot and on each task session that follows
+   * it, the grant as read after that: the last event is always the stored
+   * grant. A machine that misses the routes is handed them before its next
+   * request.
+   */
+  const changeEgress = (root: Bot, change: () => Promise<void>): Promise<EgressState> =>
+    locks.withLock(`egress:${root.id}`, async () => {
+      await change();
+      await botComputerFor(computers, root)
+        ?.computer.refreshEgress?.()
+        .catch(() => {});
+      const state = egressGrantState(await repos.egressGrants.findByBot(root.id));
+      const sessions = (await repos.bots.listByUserId(root.userId)).filter(
+        (each) => each.parentBotId === root.id,
+      );
+      for (const each of [root, ...sessions]) {
+        await events.append(each.id, (seq) => ({ type: "computer.egress", seq, egress: state }));
+      }
+      return state;
+    });
   const os = implement(appContract).$context<RequestContext>();
   const authed = os.use(async ({ context, next }) => {
     const token = context.cookies.token;
@@ -600,7 +644,12 @@ export function createRouter({
         // Only an authoritatively stopped desktop loses its holder; transient
         // "starting"/"error" probes never revoke an owner's hold.
         if (status.state === "off") await control.reset(input.botId, "own");
-        return { status, control: control.snapshot(input.botId, "own") };
+        const grant = await repos.egressGrants.findByBot(egressGrantBotId(bot)).catch(() => null);
+        return {
+          status,
+          control: control.snapshot(input.botId, "own"),
+          egress: egressGrantState(grant),
+        };
       }),
       start: authed.computer.start.handler(async ({ context, input }) => {
         // Ownership, then the plan, before anything boots on either surface.
@@ -732,6 +781,49 @@ export function createRouter({
         await control.reset(input.botId, "local");
         const grant = await repos.localGrants.findByBot(input.botId).catch(() => null);
         return { grant: localGrantState(grant) };
+      }),
+      allowEgress: authed.computer.allowEgress.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
+        // Only a machine whose browsers already leave through the relay can be routed.
+        if (!egress || !computers) throw new ORPCError("NOT_FOUND");
+        const root = await egressRootOf(context.user.id, bot);
+        const state = await changeEgress(root, async () => {
+          const current = await repos.egressGrants.findByBot(root.id);
+          // The same Mac allowing again keeps its link; any other consent gets a new one.
+          if (isEgressGrantActive(current) && current.deviceId === input.deviceId) return;
+          await repos.egressGrants.upsert({
+            botId: root.id,
+            linkId: randomUUID(),
+            deviceId: input.deviceId,
+            createdAt: now(),
+            revokedAt: null,
+          });
+        });
+        return { egress: state };
+      }),
+      revokeEgress: authed.computer.revokeEgress.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
+        const root = await egressRootOf(context.user.id, bot);
+        return {
+          egress: await changeEgress(root, () => repos.egressGrants.revoke(root.id, now())),
+        };
+      }),
+      egressLink: authed.computer.egressLink.handler(async ({ context, input }) => {
+        if (!egress) return { relay: null, links: [] };
+        const exp = Math.floor(now().getTime() / 1000) + EGRESS_LINK_TTL_S;
+        // Only the Mac that consented gets a link login, for its own grants.
+        const grants = await repos.egressGrants.listActiveByUser(context.user.id);
+        return {
+          relay: { host: egress.host, port: egress.port, fingerprint: egress.fingerprint },
+          links: grants
+            .filter((grant) => grant.deviceId === input.deviceId)
+            .map((grant) => ({
+              botId: grant.botId,
+              link: grant.linkId,
+              exp,
+              password: relayDesktopPasswordFor(egress.secret, grant.linkId, exp),
+            })),
+        };
       }),
     },
     schedules: {

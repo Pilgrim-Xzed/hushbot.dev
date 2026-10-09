@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
+import { egressRoutesFor } from "@hush/core";
 import { config } from "dotenv";
 import { resolveAccessCode } from "./access.js";
 import { resolveAgentResources } from "./agent-resources.js";
@@ -34,7 +35,9 @@ const listenHost = resolveListenHost(process.env);
 const trustedProxy = resolveTrustedProxy(process.env);
 const repos = await resolveRepos(process.env);
 const resolved = resolveAgentRuntime(process.env);
-const computers = resolveComputerProvider(process.env);
+const computers = resolveComputerProvider(process.env, {
+  egressRoutes: (screen) => egressRoutesFor(repos, screen),
+});
 const host = resolveHostProvider(process.env);
 const computerIdleMs = resolveComputerIdleMs(process.env);
 const billing = resolveBillingProvider(process.env);
@@ -56,6 +59,7 @@ const app = createApp({
     ...agentResources.secrets,
   ],
   computers: computers.provider,
+  egress: computers.egress,
   localComputers: host.provider,
   computerIdleMs,
   images: resolveChatImageStore(process.env),

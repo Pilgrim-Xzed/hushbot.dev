@@ -45,9 +45,16 @@ describe("updater wiring", () => {
 
   it("hooks the renderer's destroyed event once per window, not once per subscribe", () => {
     expect(main.match(/once\("destroyed"/g)).toHaveLength(1);
-    expect(body(main, "function createMainWindow(")).toContain(
-      'window.webContents.once("destroyed", () => subscriptions.delete(contentsId))',
-    );
-    expect(body(main, "function onUpdaterSubscribe(")).not.toContain('destroyed"');
+    const window = body(main, "function createMainWindow(");
+    const hook = window.slice(window.indexOf('window.webContents.once("destroyed", () => {'));
+    expect(hook).toMatch(/^[^}]*subscriptions\.delete\(contentsId\);/);
+    expect(hook).toMatch(/^[^}]*egressSubscriptions\.delete\(contentsId\);/);
+    for (const subscribe of [
+      "function forward<",
+      "function onUpdaterSubscribe(",
+      "function onEgressSubscribe(",
+    ]) {
+      expect(body(main, subscribe)).not.toContain('destroyed"');
+    }
   });
 });

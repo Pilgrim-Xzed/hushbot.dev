@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { IpcMainEvent, Rectangle, WebContents, WebFrameMain } from "electron";
+import type { IpcMainEvent, Rectangle, UtilityProcess, WebContents, WebFrameMain } from "electron";
 import {
   app,
   BrowserWindow,
@@ -11,6 +12,7 @@ import {
   screen,
   session,
   shell,
+  utilityProcess,
 } from "electron";
 import type { Theme } from "./appearance.js";
 import {
@@ -21,6 +23,16 @@ import {
 } from "./appearance.js";
 import type { WhatsNew } from "./bridge.js";
 import { BRIDGE_CHANNELS } from "./bridge.js";
+import { loadDeviceId, MAX_DEVICE_BYTES } from "./device-id.js";
+import type {
+  ChildMessage,
+  LinkChild,
+  LinkChildEvents,
+  LinkController,
+} from "./link-controller.js";
+import { createLinkController, parseChildState } from "./link-controller.js";
+import type { EgressLinkResult } from "./link-rpc.js";
+import { fetchEgressLink, isSessionCookie } from "./link-rpc.js";
 import { menuTemplate } from "./menu.js";
 import { permissionAllowed } from "./permissions.js";
 import type { PetAnchor, PetIntent, PetSize } from "./pet.js";
@@ -99,6 +111,8 @@ const SHOW_FALLBACK_MS = 3000;
 const MAX_CHANGELOG_BYTES = 64 * 1024;
 /** net::ERR_ABORTED: a load superseded or blocked (e.g. by the origin lock), not a failure. */
 const ERR_ABORTED = -3;
+/** How long the link child gets to close its links after "stop" before it is killed. */
+const LINK_STOP_MS = 1000;
 
 let main: BrowserWindow | null = null;
 /** The main window's last load failed; a wake or focus retries it. */
@@ -117,8 +131,15 @@ let lastTheme: Theme | null = null;
 let changelog: Release[] | undefined;
 
 const subscriptions = createSubscriptions();
+const egressSubscriptions = createSubscriptions();
 /** Created in start(), once the app is ready and userData is set; no handler runs before that. */
 let updater!: UpdaterController;
+/** This install's opaque id (device.json), read in start(). */
+let deviceId = "";
+/** "Through your Mac"; created in start(), but `before-quit` can come first. */
+let egress: LinkController | undefined;
+/** The running link child, for the quit backstop. */
+let linkProcess: UtilityProcess | null = null;
 
 function userFile(name: string): string {
   return join(app.getPath("userData"), name);
@@ -171,7 +192,11 @@ function createMainWindow(url: string) {
   const window = new BrowserWindow(
     browserWindowOptions(
       paper[theme],
-      { preload: join(import.meta.dirname, "main-preload.cjs"), version: app.getVersion() },
+      {
+        preload: join(import.meta.dirname, "main-preload.cjs"),
+        version: app.getVersion(),
+        deviceId,
+      },
       windowIcon,
     ),
   );
@@ -196,7 +221,10 @@ function createMainWindow(url: string) {
   window.on("focus", retryMain);
   // Once per window, not per subscribe: every reload subscribes again.
   const contentsId = window.webContents.id;
-  window.webContents.once("destroyed", () => subscriptions.delete(contentsId));
+  window.webContents.once("destroyed", () => {
+    subscriptions.delete(contentsId);
+    egressSubscriptions.delete(contentsId);
+  });
   // `window-all-closed` never fires while the pet exists, so the main window owns quitting.
   window.on("closed", () => {
     clearTimeout(fallback);
@@ -389,21 +417,33 @@ function onReportTheme(event: IpcMainEvent, raw: unknown) {
   if (color) liveMain()?.setBackgroundColor(color);
 }
 
-/** A reload subscribes again and replaces the previous one; `createMainWindow` drops it on `destroyed`. */
-function onUpdaterSubscribe(event: Sender) {
+/**
+ * Sends the renderer every state of `source` on `channel`. A reload subscribes
+ * again and replaces the previous one; `createMainWindow` drops it on `destroyed`.
+ */
+function forward<T>(
+  event: Sender,
+  into: ReturnType<typeof createSubscriptions>,
+  source: (listener: (state: T) => void) => () => void,
+  channel: string,
+) {
   if (!isMainSender(event)) return;
   const sender = event.sender;
   const id = sender.id;
-  subscriptions.set(
+  into.set(
     id,
-    updater.subscribe((state) => {
+    source((state) => {
       if (sender.isDestroyed()) {
-        subscriptions.delete(id);
+        into.delete(id);
         return;
       }
-      sender.send(BRIDGE_CHANNELS.updaterState, state);
+      sender.send(channel, state);
     }),
   );
+}
+
+function onUpdaterSubscribe(event: Sender) {
+  forward(event, subscriptions, updater.subscribe, BRIDGE_CHANNELS.updaterState);
 }
 
 function onUpdaterUnsubscribe(event: Sender) {
@@ -416,6 +456,57 @@ async function onUpdaterCheck(event: Sender): Promise<void> {
 
 async function onUpdaterInstall(event: Sender): Promise<void> {
   if (isMainSender(event)) await updater.install();
+}
+
+function onEgressSubscribe(event: Sender) {
+  if (egress) forward(event, egressSubscriptions, egress.subscribe, BRIDGE_CHANNELS.egressState);
+}
+
+function onEgressUnsubscribe(event: Sender) {
+  if (isMainSender(event)) egressSubscriptions.delete(event.sender.id);
+}
+
+/** A bot was routed through this Mac or taken off it: read this install's links again. */
+async function onEgressSync(event: Sender): Promise<void> {
+  if (isMainSender(event)) await egress?.sync();
+}
+
+/** `computer.egressLink` for this install, through the window session and its cookie. */
+function fetchLink(): Promise<EgressLinkResult> {
+  return fetchEgressLink(
+    (url, init) =>
+      session.defaultSession.fetch(url, { ...init, bypassCustomProtocolHandlers: true }),
+    new URL(webUrl).origin,
+    deviceId,
+  );
+}
+
+/**
+ * The link child (link-child.ts) in its own utility process. stdio is ignored,
+ * so nothing it does can reach a log; credentials go only through its parent
+ * port, never argv or the environment, which other local processes can read.
+ */
+function spawnLinkChild(events: LinkChildEvents): LinkChild {
+  const child = utilityProcess.fork(join(import.meta.dirname, "link-child.js"), [], {
+    serviceName: "Hush link",
+    stdio: "ignore",
+  });
+  linkProcess = child;
+  child.on("message", (message) => {
+    const statuses = parseChildState(message);
+    if (statuses) events.state(statuses);
+  });
+  child.once("exit", () => {
+    if (linkProcess === child) linkProcess = null;
+    events.exit();
+  });
+  return {
+    post: (message) => child.postMessage(message),
+    stop() {
+      child.postMessage({ type: "stop" } satisfies ChildMessage);
+      setTimeout(() => child.kill(), LINK_STOP_MS).unref();
+    },
+  };
 }
 
 /** dist/changelog.json, built from CHANGELOG.md; read once, inside the asar when packaged. */
@@ -514,7 +605,15 @@ function start() {
   if (rendererBundled(process.env, app.isPackaged)) serveBundledRenderer();
   restrictPermissions();
   installMenu();
+  const deviceFile = userFile("device.json");
+  deviceId = loadDeviceId(
+    () => readSmallFile(deviceFile, MAX_DEVICE_BYTES),
+    (text) => writeSmallFile(deviceFile, text),
+    randomUUID,
+  );
   createMainWindow(webUrl);
+  egress = createLinkController({ fetchLink, spawn: spawnLinkChild });
+  void egress.sync();
   if (petSupported(process.platform, process.env)) {
     createPet();
     // Work areas change with any of these, and a display the pet sat on can vanish.
@@ -533,7 +632,17 @@ function start() {
   ipcMain.handle(BRIDGE_CHANNELS.updaterCheck, onUpdaterCheck);
   ipcMain.handle(BRIDGE_CHANNELS.updaterInstall, onUpdaterInstall);
   ipcMain.handle(BRIDGE_CHANNELS.whatsNew, onWhatsNew);
+  ipcMain.handle(BRIDGE_CHANNELS.egressSubscribe, onEgressSubscribe);
+  ipcMain.handle(BRIDGE_CHANNELS.egressUnsubscribe, onEgressUnsubscribe);
+  ipcMain.handle(BRIDGE_CHANNELS.egressSync, onEgressSync);
   powerMonitor.on("resume", retryMain);
+  // Asleep, the Mac carries nothing; awake, it asks for fresh credentials.
+  powerMonitor.on("suspend", () => egress?.suspend());
+  powerMonitor.on("resume", () => void egress?.resume());
+  // Signing in or out (or a renewed session) re-reads the links; signed out holds none.
+  session.defaultSession.cookies.on("changed", (_event, cookie) => {
+    if (isSessionCookie(cookie.name)) void egress?.sync();
+  });
   // A Dock click must reopen a closed main window even though the pet is still open.
   app.on("activate", () => showMain());
 }
@@ -541,12 +650,17 @@ function start() {
 app.on("web-contents-created", (_event, contents) => lockToOrigin(contents));
 app.on("before-quit", () => {
   quitting = true;
+  // Closed links let the relay refuse the bots' browsers at once rather than after silence.
+  egress?.stop();
   // A drag that just ended still gets saved.
   if (petSave) savePosition();
 });
 app.on("will-quit", () => {
   checksStopped?.();
   subscriptions.clear();
+  egressSubscriptions.clear();
+  // A child still running ends with the app.
+  linkProcess?.kill();
 });
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();

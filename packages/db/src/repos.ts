@@ -23,6 +23,7 @@ import type {
   AgentCardRecord,
   Bot,
   BotSkill,
+  EgressGrant,
   LocalComputerGrant,
   Message,
   Page,
@@ -159,6 +160,24 @@ interface LocalGrantRow {
 function toLocalGrant(row: LocalGrantRow): LocalComputerGrant {
   return {
     botId: row.botId,
+    deviceId: row.deviceId,
+    createdAt: row.createdAt,
+    revokedAt: row.revokedAt ?? null,
+  };
+}
+
+interface EgressGrantRow {
+  botId: string;
+  linkId: string;
+  deviceId: string;
+  createdAt: Date;
+  revokedAt: Date | null;
+}
+
+function toEgressGrant(row: EgressGrantRow): EgressGrant {
+  return {
+    botId: row.botId,
+    linkId: row.linkId,
     deviceId: row.deviceId,
     createdAt: row.createdAt,
     revokedAt: row.revokedAt ?? null,
@@ -874,6 +893,40 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
       async revoke(botId: string, revokedAt: Date): Promise<void> {
         // updateMany keeps revoke idempotent when there is no active grant.
         await prisma.localComputerGrant.updateMany({
+          where: { botId, revokedAt: null },
+          data: { revokedAt },
+        });
+      },
+    },
+    egressGrants: {
+      async findByBot(botId: string): Promise<EgressGrant | null> {
+        const row = await prisma.egressGrant.findUnique({ where: { botId } });
+        return row ? toEgressGrant(row) : null;
+      },
+      async listActiveByUser(userId: string): Promise<EgressGrant[]> {
+        const rows = await prisma.egressGrant.findMany({
+          where: { revokedAt: null, bot: { userId } },
+          orderBy: [{ createdAt: "asc" }, { botId: "asc" }],
+        });
+        return rows.map(toEgressGrant);
+      },
+      async upsert(grant: EgressGrant): Promise<void> {
+        const fields = {
+          linkId: grant.linkId,
+          deviceId: grant.deviceId,
+          createdAt: grant.createdAt,
+          revokedAt: grant.revokedAt,
+        };
+        // Re-allow rebinds the link and device and clears any prior revocation.
+        await prisma.egressGrant.upsert({
+          where: { botId: grant.botId },
+          create: { botId: grant.botId, ...fields },
+          update: fields,
+        });
+      },
+      async revoke(botId: string, revokedAt: Date): Promise<void> {
+        // updateMany keeps revoke idempotent when there is no active grant.
+        await prisma.egressGrant.updateMany({
           where: { botId, revokedAt: null },
           data: { revokedAt },
         });

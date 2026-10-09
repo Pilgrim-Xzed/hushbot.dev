@@ -1,5 +1,5 @@
 import type { Duplex } from "node:stream";
-import { addressText } from "./policy.js";
+import { addressText, ipv6Bytes } from "./policy.js";
 
 /** SOCKS5 reply codes (RFC 1928 section 6). */
 export const REPLY = {
@@ -147,6 +147,20 @@ export async function readRequest(reader: Reader): Promise<Request> {
   const port = (await reader.read(2)).readUInt16BE(0);
   if (command !== 1) return { refuse: REPLY.COMMAND };
   return { destination: { atyp, host, port } };
+}
+
+/** A destination back in request form ([ATYP][ADDR][PORT]), as an owner's link receives it in OPEN. */
+export function encodeAddress(destination: Destination): Buffer {
+  let address: Buffer;
+  if (destination.atyp === 1) address = Buffer.from(destination.host.split(".").map(Number));
+  else if (destination.atyp === 4) address = ipv6Bytes(destination.host) ?? Buffer.alloc(16);
+  else {
+    const name = Buffer.from(destination.host, "latin1");
+    address = Buffer.concat([Buffer.from([name.length]), name]);
+  }
+  const port = Buffer.alloc(2);
+  port.writeUInt16BE(destination.port);
+  return Buffer.concat([Buffer.from([destination.atyp]), address, port]);
 }
 
 /** The reply for a failed resolution or dial. */

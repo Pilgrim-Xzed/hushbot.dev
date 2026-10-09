@@ -4,6 +4,7 @@ import type { AgentMailBindingRepo } from "./agent-mail-bindings.js";
 import type {
   Bot,
   BotSkill,
+  EgressGrant,
   LocalComputerGrant,
   Message,
   Page,
@@ -137,6 +138,17 @@ export interface LocalGrantRepo {
   revoke(botId: string, revokedAt: Date): Promise<void>;
 }
 
+export interface EgressGrantRepo {
+  /** The bot's grant, revoked or not, or null when it was never granted. */
+  findByBot(botId: string): Promise<EgressGrant | null>;
+  /** The owner's unrevoked grants across their bots, by createdAt ascending, then bot id. */
+  listActiveByUser(userId: string): Promise<EgressGrant[]>;
+  /** Creates or replaces the bot's grant, link id included (re-allow clears `revokedAt`). */
+  upsert(grant: EgressGrant): Promise<void>;
+  /** Marks the bot's grant revoked; a no-op when there is none. */
+  revoke(botId: string, revokedAt: Date): Promise<void>;
+}
+
 /** What a won claim writes: the advanced occurrence and how the due one went. */
 export interface ScheduleClaimPatch {
   nextRunAt: Date;
@@ -231,6 +243,7 @@ export interface Repos {
   runs: RunRepo;
   events: EventRepo;
   localGrants: LocalGrantRepo;
+  egressGrants: EgressGrantRepo;
   schedules: ScheduleRepo;
   spaces: SpaceRepo;
   pages: PageRepo;

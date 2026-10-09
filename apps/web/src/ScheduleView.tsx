@@ -796,6 +796,8 @@ type ToggleSwitchProps = {
   id?: string;
   /** Without one, a label for the id names the switch. */
   label?: string;
+  /** The id of text the switch is read with, such as what turning it on means. */
+  describedBy?: string;
   checked: boolean;
   disabled: boolean;
   onChange: () => void;
@@ -813,6 +815,7 @@ export function ToggleSwitch(props: ToggleSwitchProps) {
         type="checkbox"
         role="switch"
         aria-label={props.label}
+        aria-describedby={props.describedBy}
         aria-checked={props.checked}
         checked={props.checked}
         disabled={props.disabled}

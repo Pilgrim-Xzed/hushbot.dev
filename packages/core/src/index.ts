@@ -11,6 +11,7 @@ export * from "./computer-control.js";
 export * from "./computer-tools.js";
 export * from "./delegate-tool.js";
 export * from "./domain.js";
+export * from "./egress-grant.js";
 export * from "./entitlements.js";
 export * from "./errors.js";
 export * from "./events.js";

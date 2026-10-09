@@ -538,6 +538,38 @@ test("computer events and status answers write only the fields they change", () 
   ]);
 });
 
+test("routing through the owner's Mac is written once per change and kept by other writes", () => {
+  const store = createWorkspaceStore();
+  const seen: string[] = [];
+  createRoot(() => {
+    createEffect(() => {
+      const egress = store.state.chats["bot-a"]?.egress;
+      seen.push(`egress:${egress === undefined ? "none" : egress === null ? "null" : egress.on}`);
+    });
+  });
+  const since = "2026-10-09T00:00:00.000Z";
+  store.applyEgress("bot-a", { on: true, since });
+  const written = store.state.chats["bot-a"]?.egress;
+  expect(written).toEqual({ on: true, since });
+  // The same state as a fresh object writes nothing.
+  store.applyEgress("bot-a", { on: true, since });
+  expect(store.state.chats["bot-a"]?.egress).toBe(written);
+  // Other computer writes carry the field through untouched.
+  store.applyComputerStatus("bot-a", { state: "running" }, { holder: "owner", request: null });
+  store.applyLocalComputer("bot-a", { grant: { connected: true, since: null } });
+  store.apply([
+    event("bot-a", { type: "computer.status", seq: 1, surface: "own", status: { state: "off" } }),
+  ]);
+  expect(store.state.chats["bot-a"]?.egress).toBe(written);
+  store.apply([
+    event("bot-a", { type: "computer.egress", seq: 2, egress: { on: false, since: null } }),
+    // A replay at or below the cursor is dropped.
+    event("bot-a", { type: "computer.egress", seq: 2, egress: { on: true, since } }),
+  ]);
+  expect(store.state.chats["bot-a"]?.egress).toEqual({ on: false, since: null });
+  expect(seen).toEqual(["egress:none", "egress:null", "egress:true", "egress:false"]);
+});
+
 test("loadChat keeps what the stream added past the snapshot and the longer live text", () => {
   const store = createWorkspaceStore();
   // The stream ran ahead of the fetch: a newer user message and a longer live reply.
