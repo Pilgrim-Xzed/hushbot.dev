@@ -5,6 +5,15 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
+## 0.4.0
+
+- Settings is redesigned: General, Appearance, Rules, Account and Subscription.
+- Rules for your bots: what they may do on their own, and what to ask you first.
+- Hush reads in English or Chinese.
+- Pick a time zone for scheduled tasks and dates.
+- Switch the desktop pet and automatic updates on or off.
+- A ready update shows its version and what's new in a toast.
+
 ## 0.3.0
 
 - A new bot introduces itself and asks where to start; pick an answer or write your own.

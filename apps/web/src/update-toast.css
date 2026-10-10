@@ -1,0 +1,89 @@
+/* The update toast waits in the bottom corner until the owner answers it, once
+   per version: the mascot, the version, up to three notes and two ways out. */
+.update-toast {
+  position: fixed;
+  inset-block-end: 20px;
+  inset-inline-end: 20px;
+  z-index: 60;
+  display: grid;
+  gap: 12px;
+  inline-size: 340px;
+  max-inline-size: calc(100vw - 32px);
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-panel);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+}
+.update-toast-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.update-toast-head img {
+  flex: none;
+  inline-size: 32px;
+  block-size: 32px;
+}
+.update-toast-copy {
+  display: grid;
+  min-inline-size: 0;
+}
+.update-toast-copy strong {
+  font-weight: 500;
+}
+.update-toast-copy span {
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+.update-toast-notes {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+.update-toast-notes li {
+  display: flex;
+  gap: 8px;
+}
+.update-toast-notes li::before {
+  content: "";
+  flex: none;
+  inline-size: 4px;
+  block-size: 4px;
+  margin-block-start: 7px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.update-toast-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.update-toast-actions .btn {
+  min-block-size: 30px;
+  padding-block: 4px;
+}
+.is-desktop .update-toast {
+  -webkit-app-region: no-drag;
+}
+
+/* It rises into place; reduced motion simply has it there. */
+@media (prefers-reduced-motion: no-preference) {
+  .update-toast {
+    animation: update-toast-in var(--motion-enter) var(--ease-out) backwards;
+  }
+}
+@keyframes update-toast-in {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+  }
+}

@@ -6,6 +6,7 @@ import type {
   PageAuthor,
   PlanId,
   PlanTerm,
+  RulePolicy,
   RunStatus,
   ScheduleDay,
   ScheduleEffort,
@@ -123,6 +124,19 @@ export interface Schedule {
   effort: ScheduleEffort;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/**
+ * A rule every bot of an account follows: when a bot wants to `action`, it
+ * goes ahead ("allow") or asks its owner first ("ask"). Belongs to the
+ * account, not a bot or team. The action is user content: never logged.
+ */
+export interface OwnerRule {
+  id: string;
+  userId: string;
+  action: string;
+  policy: RulePolicy;
+  createdAt: Date;
 }
 
 /**

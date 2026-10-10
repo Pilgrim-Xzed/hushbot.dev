@@ -2,6 +2,8 @@ import { createRoot } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { EgressLinkState, HushDesktop, UpdateState } from "./desktop";
 import {
+  canSetAutoUpdate,
+  canSetMascot,
   canSetTextSize,
   createEgressLink,
   createUpdater,
@@ -12,6 +14,8 @@ import {
   parseUpdateState,
   parseWhatsNew,
   reportTheme,
+  setDesktopAutoUpdate,
+  setDesktopMascot,
   setDesktopTextSize,
   whatsNew,
 } from "./desktop";
@@ -79,6 +83,44 @@ describe("text size", () => {
     expect(canSetTextSize()).toBe(true);
     setDesktopTextSize(1.1);
     expect(sizes).toEqual([1.1]);
+  });
+});
+
+describe("mascot", () => {
+  it("is nothing to switch outside the desktop and in shells older than the setting", () => {
+    expect(canSetMascot()).toBe(false);
+    expect(() => setDesktopMascot(false)).not.toThrow();
+    install();
+    expect(canSetMascot()).toBe(false);
+    expect(() => setDesktopMascot(false)).not.toThrow();
+  });
+
+  it("asks a shell that can to show or hide its mascot", () => {
+    const switches: boolean[] = [];
+    install({ setMascot: (enabled) => switches.push(enabled) });
+    expect(canSetMascot()).toBe(true);
+    setDesktopMascot(false);
+    setDesktopMascot(true);
+    expect(switches).toEqual([false, true]);
+  });
+});
+
+describe("auto update", () => {
+  it("is nothing to switch outside the desktop and in shells older than the setting", () => {
+    expect(canSetAutoUpdate()).toBe(false);
+    expect(() => setDesktopAutoUpdate(false)).not.toThrow();
+    install();
+    expect(canSetAutoUpdate()).toBe(false);
+    expect(() => setDesktopAutoUpdate(false)).not.toThrow();
+  });
+
+  it("asks a shell that can to start or stop its own checks", () => {
+    const switches: boolean[] = [];
+    install({ setAutoUpdate: (enabled) => switches.push(enabled) });
+    expect(canSetAutoUpdate()).toBe(true);
+    setDesktopAutoUpdate(false);
+    setDesktopAutoUpdate(true);
+    expect(switches).toEqual([false, true]);
   });
 });
 
@@ -182,6 +224,25 @@ describe("parseUpdateState", () => {
       { status: "error", message: "raw text" },
     ]) {
       expect(parseUpdateState(raw)).toBeNull();
+    }
+  });
+
+  it("keeps a ready update's notes as plain, trimmed lines, capped, and leaves them out otherwise", () => {
+    expect(
+      parseUpdateState({
+        status: "ready",
+        version: "0.2.0",
+        notes: ["  Faster bots ", "", "   ", 3, null, `${"x".repeat(250)}  `, "a", "b", "c", "d"],
+      }),
+    ).toEqual({
+      status: "ready",
+      version: "0.2.0",
+      notes: ["Faster bots", "x".repeat(200), "a", "b", "c"],
+    });
+    for (const notes of [undefined, [], ["", "  "], [1, {}], "one line", { 0: "x" }]) {
+      const state = parseUpdateState({ status: "ready", version: "0.2.0", notes });
+      expect(state).toEqual({ status: "ready", version: "0.2.0" });
+      expect(state).not.toHaveProperty("notes");
     }
   });
 });

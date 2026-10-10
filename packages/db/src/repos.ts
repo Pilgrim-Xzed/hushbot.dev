@@ -5,6 +5,7 @@ import type {
   PageAuthor,
   PlanId,
   PlanTerm,
+  RulePolicy,
   ScheduleDay,
   ScheduleEffort,
   ScheduleOutcome,
@@ -26,6 +27,7 @@ import type {
   EgressGrant,
   LocalComputerGrant,
   Message,
+  OwnerRule,
   Page,
   Repos,
   Run,
@@ -319,6 +321,18 @@ interface BotSkillRow {
 function toBotSkill(row: BotSkillRow): BotSkill {
   // Callers look a stored id up in the library, which skips any it no longer has.
   return { ...row, skillId: row.skillId as SkillId };
+}
+
+interface OwnerRuleRow {
+  id: string;
+  userId: string;
+  action: string;
+  policy: string;
+  createdAt: Date;
+}
+
+function toOwnerRule(row: OwnerRuleRow): OwnerRule {
+  return { ...row, policy: row.policy as RulePolicy };
 }
 
 /** Prisma's unique-constraint violation, matched by code so no runtime import is needed. */
@@ -1113,6 +1127,25 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
       },
       async delete(botId: string, skillId: SkillId): Promise<void> {
         await prisma.botSkill.deleteMany({ where: { botId, skillId } });
+      },
+    },
+    rules: {
+      async create(rule: OwnerRule): Promise<void> {
+        await prisma.ownerRule.create({ data: rule });
+      },
+      async listByUser(userId: string): Promise<OwnerRule[]> {
+        const rows = await prisma.ownerRule.findMany({
+          where: { userId },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        });
+        return rows.map(toOwnerRule);
+      },
+      async countByUser(userId: string): Promise<number> {
+        return prisma.ownerRule.count({ where: { userId } });
+      },
+      async delete(userId: string, id: string): Promise<void> {
+        // deleteMany keeps a delete of a missing or another account's rule a no-op.
+        await prisma.ownerRule.deleteMany({ where: { id, userId } });
       },
     },
   };

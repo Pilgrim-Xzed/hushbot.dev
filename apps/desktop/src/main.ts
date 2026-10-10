@@ -18,6 +18,7 @@ import type { TextSize, Theme } from "./appearance.js";
 import {
   formatStoredAppearance,
   MAX_APPEARANCE_BYTES,
+  parseEnabled,
   parseStoredAppearance,
   parseTextSize,
   parseTheme,
@@ -132,6 +133,9 @@ let quitting = false;
 let lastTheme: Theme | null = null;
 /** The zoom every window shares: the owner's text size, read from the last session at startup. */
 let textSize: TextSize = 1;
+/** The owner's switches, read with the text size: the pet on the desktop, and checks on their own. */
+let mascot = true;
+let autoUpdate = true;
 let changelog: Release[] | undefined;
 
 const subscriptions = createSubscriptions();
@@ -177,21 +181,24 @@ function liveMain(): BrowserWindow | null {
 }
 
 /**
- * The last session's appearance, for the first paint: its text size, kept for
- * every window, and its theme, else the OS scheme.
+ * The last session's appearance: its text size, kept for every window, its
+ * switches (on until switched off), and, for the first paint, its theme, else
+ * the OS scheme.
  */
-function startupTheme(): Theme {
+function startupAppearance(): Theme {
   const stored = parseStoredAppearance(
     readSmallFile(userFile("appearance.json"), MAX_APPEARANCE_BYTES),
   );
   textSize = stored.textSize ?? textSize;
+  mascot = stored.mascot ?? mascot;
+  autoUpdate = stored.autoUpdate ?? autoUpdate;
   return stored.theme ?? (nativeTheme.shouldUseDarkColors ? "dark" : "light");
 }
 
 function saveAppearance() {
   writeSmallFile(
     userFile("appearance.json"),
-    formatStoredAppearance({ theme: lastTheme, textSize }),
+    formatStoredAppearance({ theme: lastTheme, textSize, mascot, autoUpdate }),
   );
 }
 
@@ -204,7 +211,7 @@ function retryMain() {
 }
 
 function createMainWindow(url: string) {
-  const theme = startupTheme();
+  const theme = startupAppearance();
   lastTheme = theme;
   const window = new BrowserWindow(
     browserWindowOptions(
@@ -228,7 +235,7 @@ function createMainWindow(url: string) {
   const fallback = setTimeout(show, SHOW_FALLBACK_MS);
   window.once("ready-to-show", show);
   window.once("show", () => {
-    checksStopped ??= startUpdateChecks(updater);
+    if (autoUpdate) checksStopped ??= startUpdateChecks(updater);
   });
   window.webContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
     if (isMainFrame && errorCode !== ERR_ABORTED) mainFailed = true;
@@ -329,18 +336,24 @@ function loadPet() {
     .catch(() => {});
 }
 
-/** Hidden until its renderer reports a size again, so a dead page never blocks clicks. */
+/**
+ * Hidden until its renderer reports a size again, so a dead page never blocks
+ * clicks. Nothing is retried once the mascot is off: a timer must not bring
+ * back what the owner just switched away.
+ */
 function retryPet() {
   livePet()?.hide();
   dragAnchor = null;
-  if (petRetry) return;
+  if (petRetry || !mascot) return;
   petRetry = setTimeout(() => {
     petRetry = undefined;
-    loadPet();
+    if (mascot) loadPet();
   }, PET_RETRY_MS);
 }
 
+/** One pet, and only while the mascot is on. */
 function createPet() {
+  if (!mascot || livePet()) return;
   const window = new BrowserWindow(
     petWindowOptions(join(import.meta.dirname, "pet-preload.cjs"), textSize),
   );
@@ -459,6 +472,48 @@ function onSetTextSize(event: IpcMainEvent, raw: unknown) {
   textSize = size;
   saveAppearance();
   place();
+}
+
+/**
+ * The renderer's mascot switch, sent on every load and on every change. Off
+ * destroys the pet window (destroy skips its close veto) and drops any retry;
+ * its anchor and size stay, so on brings it back where it was. Kept for the
+ * next launch, which then never opens it.
+ */
+function onSetMascot(event: IpcMainEvent, raw: unknown) {
+  if (!isMainSender(event)) return;
+  const enabled = parseEnabled(raw);
+  if (enabled === null || enabled === mascot) return;
+  mascot = enabled;
+  saveAppearance();
+  if (enabled) {
+    if (petSupported(process.platform, process.env)) createPet();
+    return;
+  }
+  clearTimeout(petRetry);
+  petRetry = undefined;
+  dragAnchor = null;
+  livePet()?.destroy();
+}
+
+/**
+ * The renderer's auto-update switch, sent the same way. Off stops the
+ * background checks; on starts them again once the window is showing (its
+ * `show` handles the time before). The menu's and the settings' own checks
+ * never depend on it.
+ */
+function onSetAutoUpdate(event: IpcMainEvent, raw: unknown) {
+  if (!isMainSender(event)) return;
+  const enabled = parseEnabled(raw);
+  if (enabled === null || enabled === autoUpdate) return;
+  autoUpdate = enabled;
+  saveAppearance();
+  if (!enabled) {
+    checksStopped?.();
+    checksStopped = undefined;
+    return;
+  }
+  if (liveMain()?.isVisible()) checksStopped ??= startUpdateChecks(updater);
 }
 
 /**
@@ -659,7 +714,7 @@ function start() {
   egress = createLinkController({ fetchLink, spawn: spawnLinkChild });
   void egress.sync();
   if (petSupported(process.platform, process.env)) {
-    createPet();
+    if (mascot) createPet();
     // Work areas change with any of these, and a display the pet sat on can vanish.
     screen.on("display-added", reclamp);
     screen.on("display-removed", reclamp);
@@ -672,6 +727,8 @@ function start() {
   ipcMain.on(PET_CHANNELS.reset, onPetReset);
   ipcMain.on(BRIDGE_CHANNELS.reportTheme, onReportTheme);
   ipcMain.on(BRIDGE_CHANNELS.setTextSize, onSetTextSize);
+  ipcMain.on(BRIDGE_CHANNELS.setMascot, onSetMascot);
+  ipcMain.on(BRIDGE_CHANNELS.setAutoUpdate, onSetAutoUpdate);
   ipcMain.handle(BRIDGE_CHANNELS.updaterSubscribe, onUpdaterSubscribe);
   ipcMain.handle(BRIDGE_CHANNELS.updaterUnsubscribe, onUpdaterUnsubscribe);
   ipcMain.handle(BRIDGE_CHANNELS.updaterCheck, onUpdaterCheck);

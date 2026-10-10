@@ -1,4 +1,4 @@
-import type { BotCharacter, Skill } from "@hush/contracts";
+import type { BotCharacter, RulePolicy, Skill } from "@hush/contracts";
 import type { Bot } from "./domain.js";
 
 const CHARACTER_TONE: Record<BotCharacter, string> = {
@@ -21,6 +21,8 @@ export function agentInstructions(
     mail?: boolean;
     /** The bot's enabled skills in the order added: stable until the owner changes them. */
     skills?: readonly Pick<Skill, "id" | "name" | "description">[];
+    /** The owner's rules in the order set: stable until the owner changes them. */
+    rules?: readonly { action: string; policy: RulePolicy }[];
     /** Whether the bot may hand work to a sub task (root bots only). */
     delegate?: boolean;
     /** Whether the bot may put a question to its owner (attended root bots only). */
@@ -89,6 +91,18 @@ export function agentInstructions(
         "Your owner gave you these skills:",
         ...options.skills.map((skill) => `- ${skill.name} (${skill.id}): ${skill.description}`),
         "Each skill's playbook is the method your owner chose for that kind of work. Before you start work that matches a skill, read its playbook with skill_read and follow it.",
+      ].join("\n"),
+    );
+  }
+  if (options.rules && options.rules.length > 0) {
+    parts.push(
+      [
+        "Your owner set these rules. Follow them; built-in safety rules still apply and ask_owner is still required for passwords, codes and payment details:",
+        ...options.rules.map((rule) =>
+          rule.policy === "allow"
+            ? `- When you want to ${rule.action}: do it without asking.`
+            : `- When you want to ${rule.action}: ask first and wait for the answer (use ask if you have it; otherwise say you need their go-ahead and do not do it this run).`,
+        ),
       ].join("\n"),
     );
   }

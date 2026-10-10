@@ -7,6 +7,7 @@ export * from "./domain.js";
 export * from "./intro.js";
 export * from "./plans.js";
 export * from "./rpc.js";
+export * from "./rules.js";
 export * from "./schedules.js";
 export * from "./skills.js";
 export * from "./skills-catalog.js";

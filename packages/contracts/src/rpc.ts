@@ -36,6 +36,7 @@ import {
   TeamNameInput,
   TeamSchema,
 } from "./domain.js";
+import { CreateRuleInput, RuleSchema } from "./rules.js";
 import { CreateScheduleInput, ScheduleSchema, UpdateScheduleInput } from "./schedules.js";
 import { AddSkillInput, AddSkillResultSchema, BotSkillSchema, SkillIdSchema } from "./skills.js";
 import {
@@ -74,6 +75,7 @@ const workspaceTarget = z.object({});
 const spaceTarget = z.object({ spaceId: Id });
 const pageTarget = spaceTarget.extend({ pageId: Id });
 const skillTarget = botTarget.extend({ skillId: SkillIdSchema });
+const ruleTarget = z.object({ ruleId: Id });
 const teamTarget = z.object({ teamId: Id });
 
 /**
@@ -88,8 +90,8 @@ export const subscriptionErrors = {
   },
 };
 
-/** Per-bot caps a write can hit; "depth" is how deep pages nest. */
-export const LIMITS = ["schedules", "spaces", "pages", "depth", "sessions"] as const;
+/** Caps a write can hit; "depth" is how deep pages nest, "rules" is per account. */
+export const LIMITS = ["schedules", "spaces", "pages", "depth", "sessions", "rules"] as const;
 export const LimitSchema = z.enum(LIMITS);
 export type Limit = z.infer<typeof LimitSchema>;
 
@@ -381,6 +383,19 @@ export const appContract = {
       .output(z.object({ skill: BotSkillSchema })),
     /** Tasks and pages its starter kit created stay with the bot. */
     remove: oc.input(skillTarget).output(ok),
+  },
+  /**
+   * The owner's rules, which every bot of the account follows. Never gated:
+   * they cost no compute.
+   */
+  rules: {
+    /** In the order they were set. */
+    list: oc.input(workspaceTarget).output(z.object({ rules: z.array(RuleSchema) })),
+    create: oc
+      .errors(limitErrors)
+      .input(CreateRuleInput)
+      .output(z.object({ rule: RuleSchema })),
+    delete: oc.input(ruleTarget).output(ok),
   },
   system: {
     status: oc.output(SystemStatusSchema),

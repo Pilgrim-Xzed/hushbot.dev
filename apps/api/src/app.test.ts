@@ -24,6 +24,7 @@ import {
   PAGE_DEPTH_MAX,
   PAGE_SEARCH_RESULTS_MAX,
   PAGES_PER_SPACE_MAX,
+  RULES_PER_ACCOUNT_MAX,
   SCHEDULE_DAYS,
   SCHEDULES_PER_BOT_MAX,
   SPACES_PER_WORKSPACE_MAX,
@@ -4045,6 +4046,141 @@ describe("skills", () => {
         for (const text of content.filter((entry) => entry.trim().length > 0)) {
           expect(line).not.toContain(text);
         }
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+});
+
+describe("owner rules", () => {
+  it("creates, lists in order and deletes the account's rules without a bot", async () => {
+    const { client, clock } = clockedHarness();
+    await client.auth.onboard();
+    expect(await client.rules.list({})).toEqual({ rules: [] });
+    const { rule: ask } = await client.rules.create({ action: "  send an email ", policy: "ask" });
+    expect(ask).toEqual({
+      id: expect.any(String),
+      action: "send an email",
+      policy: "ask",
+      createdAt: "2026-03-01T00:00:00.000Z",
+    });
+    clock.ms += 60_000;
+    const { rule: allow } = await client.rules.create({ action: "read the news", policy: "allow" });
+    expect((await client.rules.list({})).rules).toEqual([ask, allow]);
+    expect(await client.rules.delete({ ruleId: ask.id })).toEqual({ ok: true });
+    expect(await client.rules.delete({ ruleId: ask.id })).toEqual({ ok: true });
+    expect((await client.rules.list({})).rules).toEqual([allow]);
+    await expect(client.rules.create({ action: "   ", policy: "ask" })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    await expect(
+      client.rules.create({ action: "spend money", policy: "deny" as "ask" }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("caps rules per account", async () => {
+    const { client } = createHarness();
+    await client.auth.onboard();
+    const results = await Promise.allSettled(
+      Array.from({ length: RULES_PER_ACCOUNT_MAX + 2 }, (_, index) =>
+        client.rules.create({ action: `rule ${index}`, policy: "allow" }),
+      ),
+    );
+    const refused = results.filter((result) => result.status === "rejected");
+    expect(refused).toHaveLength(2);
+    for (const result of refused) expect(result.reason).toMatchObject(limitReached("rules"));
+    expect((await client.rules.list({})).rules).toHaveLength(RULES_PER_ACCOUNT_MAX);
+  });
+
+  it("keeps rules to their account, even within a shared team", async () => {
+    const { app, client } = createHarness();
+    await signIn(client);
+    const { rule } = await client.rules.create({ action: "spend money", policy: "ask" });
+    const other = connect(app);
+    await signIn(other.client);
+    const teamId = (await client.auth.me()).team!.id;
+    const { token } = await client.teams.createInvite({ teamId });
+    await other.client.teams.join({ token });
+    expect(await other.client.rules.list({})).toEqual({ rules: [] });
+    expect(await other.client.rules.delete({ ruleId: rule.id })).toEqual({ ok: true });
+    expect((await client.rules.list({})).rules).toEqual([rule]);
+    const anonymous = connect(app);
+    await expect(anonymous.client.rules.list({})).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+      status: 401,
+    });
+  });
+
+  it("tells every bot of the account its rules from their next run", async () => {
+    const requests: AgentRunRequest[] = [];
+    const { client } = createHarness({ runtime: skillReadingRuntime(requests, []) });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    let nonce = 0;
+    const run = async (botId: string) => {
+      nonce += 1;
+      await client.chat.send({ botId, text: "Look into it.", clientNonce: `n${nonce}` });
+      const events = await consumeRun(client, botId);
+      expect(events.at(-1)?.type).toBe("run.completed");
+      return requests.at(-1);
+    };
+    const askLine = "- When you want to send an email: ask first";
+    const allowLine = "- When you want to read the news: do it without asking.";
+
+    const before = await run(bot.id);
+    expect(before?.system).not.toContain("Your owner set these rules");
+
+    const { rule } = await client.rules.create({ action: "send an email", policy: "ask" });
+    await client.rules.create({ action: "read the news", policy: "allow" });
+    const withRules = await run(bot.id);
+    expect(withRules?.system).toContain(askLine);
+    expect(withRules?.system).toContain(allowLine);
+    expect(withRules?.system).toContain("ask_owner is still required");
+
+    // A task session of the bot, and a bot created later, follow them too.
+    const { bot: session } = await client.bots.createSession({
+      botId: bot.id,
+      task: "Sort the fictional inbox.",
+    });
+    expect((await run(session.id))?.system).toContain(askLine);
+    const { bot: later } = await client.bots.create({ name: "Lens" });
+    expect((await run(later.id))?.system).toContain(askLine);
+
+    await client.rules.delete({ ruleId: rule.id });
+    const afterDelete = await run(bot.id);
+    expect(afterDelete?.system).not.toContain(askLine);
+    expect(afterDelete?.system).toContain(allowLine);
+  });
+
+  it("never logs rule text", async () => {
+    const spies = [
+      vi.spyOn(console, "log"),
+      vi.spyOn(console, "info"),
+      vi.spyOn(console, "warn"),
+      vi.spyOn(console, "error"),
+      vi.spyOn(console, "debug"),
+    ].map((spy) => spy.mockImplementation(() => undefined));
+    try {
+      const requests: AgentRunRequest[] = [];
+      const { client } = createHarness({ runtime: skillReadingRuntime(requests, []) });
+      await signIn(client);
+      const action = "wire the fictional ransom to the island bank";
+      const { rule } = await client.rules.create({ action, policy: "ask" });
+      await client.rules.list({});
+      const { bot } = await client.bots.create({ name: "Scout" });
+      await client.chat.send({ botId: bot.id, text: "Look into it.", clientNonce: "n1" });
+      await consumeRun(client, bot.id);
+      await client.rules.delete({ ruleId: rule.id });
+      await expect(
+        client.rules.create({ action: "x".repeat(1_000), policy: "ask" }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      const lines = spies.flatMap((spy) =>
+        spy.mock.calls.map((args) => args.map(renderLogArg).join(" ")),
+      );
+      for (const line of lines) {
+        expect(line).not.toContain(action);
+        expect(line).not.toContain("xxxxxxxx");
       }
     } finally {
       for (const spy of spies) spy.mockRestore();

@@ -2559,6 +2559,71 @@ describe("run executor — skills", () => {
     return playbook;
   }
 
+  it("tells a bot its owner's rules from its next run, task sessions included", async () => {
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (_executeTool, _signal, request) {
+      requests.push(request);
+      yield { type: "done", text: "ok" };
+    });
+    const { repos, bot, executor, deps } = await setup(runtime, null);
+    const run = async (botId: string, clientNonce: string) => {
+      const { runId } = await sendMessage(deps, {
+        userId: "user-1",
+        botId,
+        text: "go",
+        clientNonce,
+      });
+      executor.start(runId, { questions: true });
+      await executor.wait(runId);
+      return requests.at(-1);
+    };
+
+    const before = await run("bot-1", "n1");
+    expect(before?.system).not.toContain("Your owner set these rules");
+    expect(before?.system).toBe(
+      agentInstructions(bot, { computer: false, local: false, delegate: true, ask: true }),
+    );
+
+    const rule = { userId: "user-1", createdAt: now() };
+    await repos.rules.create({ ...rule, id: "r1", action: "send an email", policy: "ask" });
+    await repos.rules.create({ ...rule, id: "r2", action: "read the news", policy: "allow" });
+    await repos.rules.create({
+      id: "r3",
+      userId: "user-2",
+      action: "spend money",
+      policy: "allow",
+      createdAt: now(),
+    });
+    const withRules = await run("bot-1", "n2");
+    expect(withRules?.system).toContain("- When you want to send an email: ask first");
+    expect(withRules?.system).toContain("- When you want to read the news: do it without asking.");
+    expect(withRules?.system).not.toContain("spend money");
+    expect(withRules?.system).toBe(
+      agentInstructions(bot, {
+        computer: false,
+        local: false,
+        rules: [
+          { action: "send an email", policy: "ask" },
+          { action: "read the news", policy: "allow" },
+        ],
+        delegate: true,
+        ask: true,
+      }),
+    );
+
+    // A task session is the owner's bot too, so the rules reach it as well.
+    const session: Bot = {
+      ...bot,
+      id: "bot-1-task",
+      parentBotId: "bot-1",
+      task: "Sort the inbox.",
+      name: "Inbox",
+    };
+    await repos.bots.create(session);
+    const inSession = await run("bot-1-task", "n3");
+    expect(inSession?.system).toContain("- When you want to send an email: ask first");
+  });
+
   it("offers skill_read only with an enabled skill, serving only enabled playbooks", async () => {
     const results: AgentToolResult[] = [];
     const requests: AgentRunRequest[] = [];

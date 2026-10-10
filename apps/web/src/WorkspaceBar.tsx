@@ -2,6 +2,7 @@ import type { ComputerState } from "@hush/contracts";
 import { Match, mergeProps, Show, Switch } from "solid-js";
 import { computerStateLabel } from "./lib/computer-labels";
 import type { UpdateState } from "./lib/desktop";
+import { createTranslator } from "./lib/i18n";
 
 type WorkspaceBarProps = {
   botName: string | undefined;
@@ -25,19 +26,25 @@ type WorkspaceBarProps = {
 
 export function WorkspaceBar(rawProps: WorkspaceBarProps) {
   const props = mergeProps({ computerExpanded: false }, rawProps);
+  const t = createTranslator();
+  const sidebarLabel = () => (props.sidebarCollapsed ? t("bar.showSidebar") : t("bar.hideSidebar"));
+  const expandLabel = () =>
+    props.computerExpanded ? t("bar.restoreComputer") : t("bar.expandComputer");
+  const computerLabel = () => (props.computerOpen ? t("bar.hideComputer") : t("bar.showComputer"));
+  const context = () => props.contextLabel ?? props.botName ?? t("bar.workspace");
   return (
     <header
       class="workspace-bar"
       data-sidebar-collapsed={props.sidebarCollapsed}
       data-mac={navigator.platform.startsWith("Mac") || undefined}
     >
-      <nav class="workspace-bar-navigation" aria-label="Workspace navigation">
+      <nav class="workspace-bar-navigation" aria-label={t("bar.navigation")}>
         <div class="workspace-bar-history">
           <button
             type="button"
             class="workspace-bar-icon"
-            aria-label="Previous bot"
-            title="Previous bot"
+            aria-label={t("bar.previousBot")}
+            title={t("bar.previousBot")}
             data-motion="back"
             disabled={!props.onPreviousBot}
             onClick={() => props.onPreviousBot?.()}
@@ -49,8 +56,8 @@ export function WorkspaceBar(rawProps: WorkspaceBarProps) {
           <button
             type="button"
             class="workspace-bar-icon"
-            aria-label="Next bot"
-            title="Next bot"
+            aria-label={t("bar.nextBot")}
+            title={t("bar.nextBot")}
             data-motion="forward"
             disabled={!props.onNextBot}
             onClick={() => props.onNextBot?.()}
@@ -63,8 +70,8 @@ export function WorkspaceBar(rawProps: WorkspaceBarProps) {
         <button
           type="button"
           class="workspace-bar-icon"
-          aria-label={props.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
-          title={props.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+          aria-label={sidebarLabel()}
+          title={sidebarLabel()}
           aria-expanded={!props.sidebarCollapsed}
           onClick={() => props.onToggleSidebar()}
         >
@@ -79,11 +86,8 @@ export function WorkspaceBar(rawProps: WorkspaceBarProps) {
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2Z" />
         </svg>
-        <span
-          class="workspace-bar-context"
-          title={props.contextLabel ?? props.botName ?? "Workspace"}
-        >
-          {props.contextLabel ?? props.botName ?? "Workspace"}
+        <span class="workspace-bar-context" title={context()}>
+          {context()}
         </span>
       </div>
       <div class="workspace-bar-actions">
@@ -97,13 +101,13 @@ export function WorkspaceBar(rawProps: WorkspaceBarProps) {
                 title={update().version}
                 onClick={() => props.onInstallUpdate?.()}
               >
-                Restart to update
+                {t("bar.restartToUpdate")}
               </button>
             )}
           </Match>
           <Match when={props.update?.status === "installing"}>
             <button type="button" class="workspace-bar-update" data-state="installing" disabled>
-              Updating…
+              {t("bar.updating")}
             </button>
           </Match>
         </Switch>
@@ -111,10 +115,8 @@ export function WorkspaceBar(rawProps: WorkspaceBarProps) {
           <button
             type="button"
             class="workspace-bar-icon"
-            aria-label={
-              props.computerExpanded ? "Restore split workspace" : "Expand computer workspace"
-            }
-            title={props.computerExpanded ? "Restore split workspace" : "Expand computer workspace"}
+            aria-label={expandLabel()}
+            title={expandLabel()}
             aria-pressed={props.computerExpanded}
             onClick={() => props.onToggleExpanded?.()}
           >
@@ -133,10 +135,10 @@ export function WorkspaceBar(rawProps: WorkspaceBarProps) {
           ref={(element) => props.computerButtonRef?.(element)}
           type="button"
           class="workspace-bar-icon"
-          aria-label={props.computerOpen ? "Hide computer" : "Show computer"}
+          aria-label={computerLabel()}
           aria-description={computerStateLabel(props.computerState ?? null)}
           data-state={props.computerState ?? undefined}
-          title={`${props.computerOpen ? "Hide computer" : "Show computer"} · ${computerStateLabel(props.computerState ?? null)}`}
+          title={`${computerLabel()} · ${computerStateLabel(props.computerState ?? null)}`}
           aria-pressed={props.computerOpen}
           disabled={!props.botName && !props.computerOpen}
           onClick={() => (props.computerOpen ? props.onCloseComputer() : props.onShowComputer())}

@@ -19,6 +19,7 @@ model User {
   memberships       TeamMember[]
   cardAccounts      AgentCardAccount[]
   mailBinding       AgentMailBinding?
+  rules             OwnerRule[]
 }
 
 model Session {
@@ -325,6 +326,21 @@ model BotSkill {
 
   @@id([botId, skillId])
   @@index([botId, createdAt])
+}
+
+// A rule every bot of an account follows: when a bot wants to `action`, it
+// goes ahead ("allow") or asks its owner first ("ask"). Belongs to the account,
+// not a bot or team. The action is user content: never logged.
+model OwnerRule {
+  id        String   @id
+  userId    String
+  action    String
+  /// allow | ask
+  policy    String
+  createdAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
 }
 
 enum BotCharacter {

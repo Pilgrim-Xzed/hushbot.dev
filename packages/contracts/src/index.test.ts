@@ -1134,6 +1134,7 @@ describe("appContract", () => {
       "spaces",
       "pages",
       "skills",
+      "rules",
       "system",
     ]);
     expect(Object.keys(appContract.health)).toEqual(["ping"]);
@@ -1248,7 +1249,7 @@ describe("appContract", () => {
   });
 
   it("declares a typed 409 that names the reached limit", () => {
-    expect(LIMITS).toEqual(["schedules", "spaces", "pages", "depth", "sessions"]);
+    expect(LIMITS).toEqual(["schedules", "spaces", "pages", "depth", "sessions", "rules"]);
     expect(limitErrors.LIMIT_REACHED.status).toBe(409);
     const data = limitErrors.LIMIT_REACHED.data;
     for (const limit of LIMITS) {

@@ -13,8 +13,9 @@ packaged builds carry the web app and serve it themselves under the real app ori
   passes through to the network with the session's cookies, so the API, the `__Host-` cookies and
   the request guard are untouched. The served page carries a strict CSP.
 - **First paint.** The window is created hidden, painted on the `--paper` color of the theme the
-  renderer last reported (`appearance.json` in the profile, `{"theme": "light"|"dark"}` only;
-  the OS scheme before that), and shown on `ready-to-show` or after three seconds.
+  renderer last reported (`appearance.json` in the profile; the OS scheme before that), and shown
+  on `ready-to-show` or after three seconds. That file holds `theme`, `textSize`, `mascot` and
+  `autoUpdate` only, each as the renderer last reported it; a missing switch counts as on.
 - **Permissions** are denied by default; the app origin may write the clipboard, show
   notifications and use the microphone.
 - **Updates.** Release builds check the first-party feed `https://<app host>/desktop/updates/`
@@ -25,7 +26,10 @@ packaged builds carry the web app and serve it themselves under the real app ori
   on the wire against a local feed in `src/updater-config.test.ts`), never downgrades and never
   installs on its own. An install that stays silent for thirty seconds goes back to "ready" with
   the download kept; the quit stays flagged, since Squirrel may still finish. Development builds
-  and anything not in an Applications folder have the updater off.
+  and anything not in an Applications folder have the updater off. The settings' auto-update
+  switch stops and starts the background checks only; the menu and the settings' own button
+  still check. A ready update carries the feed's release notes as at most five plain lines
+  (`src/release-notes.ts`).
 - **What's new.** After an update, the first launch returns the lines from `CHANGELOG.md` for the
   versions in between (at most five), once; `whats-new.json` in the profile remembers the last
   version seen.
@@ -48,8 +52,10 @@ packaged builds carry the web app and serve it themselves under the real app ori
   another Mac took over stays down here until the bot is allowed again. The frame format and mux
   (`src/link-protocol.ts`) are a copy of the relay's in `apps/egress`, held to the same vectors.
 - **The bridge.** The main window's preload exposes `window.hushDesktop` (`version`, `platform`,
-  `updater.subscribe/check/install`, `egress.deviceId/subscribe/sync`, `whatsNew`, `reportTheme`);
-  the web app reads it through `apps/web/src/lib/desktop.ts`. `egress` carries this install's id
+  `updater.subscribe/check/install`, `egress.deviceId/subscribe/sync`, `whatsNew`, `reportTheme`,
+  `setTextSize`, `setMascot`, `setAutoUpdate`); the web app reads it through
+  `apps/web/src/lib/desktop.ts`. `setMascot` shows or destroys the pet window and `setAutoUpdate`
+  starts or stops the background checks; both are booleans the shell keeps in `appearance.json`. `egress` carries this install's id
   and its links' state, `{status, bots}`: each bot this Mac carries by id (`connecting`,
   `connected`, `offline`, `replaced`), and `status`, the best of them or `off`; never a credential
   or the relay. Every IPC handler accepts only the main window's own top frame on the

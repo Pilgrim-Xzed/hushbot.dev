@@ -32,7 +32,7 @@ import {
   isComputerToolName,
 } from "./computer-tools.js";
 import { delegateToolDefs, executeDelegateTool, isDelegateToolName } from "./delegate-tool.js";
-import type { Bot, Message, Run } from "./domain.js";
+import type { Bot, Message, OwnerRule, Run } from "./domain.js";
 import { requireEntitlement } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
 import { agentInstructions } from "./instructions.js";
@@ -262,6 +262,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     const spaceRun: SpaceToolRun = { botId, runId: run.id, writes: 0 };
     // Loaded once: a skill turned on or off mid-run takes effect from the next run.
     const skills = await enabledSkills(deps, botId).catch(() => [] as Skill[]);
+    // The owner's rules, every bot's including a task session's; likewise loaded once.
+    const rules = await deps.repos.rules.listByUser(bot.userId).catch(() => [] as OwnerRule[]);
     // Only a root bot delegates: a sub task of a sub task is refused anyway.
     // Never an unattended run: its child would run attended, outside the
     // schedule's step budget and free to wait on an owner who isn't there.
@@ -766,6 +768,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           computer: ownComputer !== null,
           local: localComputer !== null,
           skills,
+          rules: rules.map(({ action, policy }) => ({ action, policy })),
           mail: Boolean(deps.mailProvider),
           delegate: delegation,
           ask: asking,

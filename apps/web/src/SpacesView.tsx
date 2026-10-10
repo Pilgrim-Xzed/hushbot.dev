@@ -53,7 +53,7 @@ type SpacesViewProps = {
   onCount?: (count: number) => void;
 };
 
-type SpacesLimit = Exclude<Limit, "schedules">;
+type SpacesLimit = Exclude<Limit, "schedules" | "rules">;
 type Notice = SpacesLimit | "failed";
 /** Whose last edit the library lists: anyone's, the owner's, or any bot's. */
 type Filter = "anyone" | "owner" | "bot";
@@ -131,7 +131,7 @@ function limitOf(error: unknown): SpacesLimit | null {
   if (!(error instanceof ORPCError) || error.code !== "LIMIT_REACHED") return null;
   const limit: unknown = (error.data as { limit?: unknown } | undefined)?.limit;
   const known = LIMITS.find((candidate) => candidate === limit);
-  return known === undefined || known === "schedules" ? null : known;
+  return known === undefined || known === "schedules" || known === "rules" ? null : known;
 }
 
 function isCode(error: unknown, code: string): boolean {

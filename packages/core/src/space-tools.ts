@@ -152,6 +152,7 @@ const LIMIT_FAILURES: Record<Limit, string> = {
   spaces: `You already have ${SPACES_PER_WORKSPACE_MAX} spaces, the most allowed.`,
   pages: `That space is full: it holds ${PAGES_PER_SPACE_MAX} pages.`,
   depth: `Pages nest at most ${PAGE_DEPTH_MAX} deep.`,
+  rules: "Limit reached.",
 };
 
 /** What the bot reads when a call fails: fixed text, never the error's own, which could quote a page. */

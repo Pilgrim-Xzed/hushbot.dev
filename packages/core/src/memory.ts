@@ -8,6 +8,7 @@ import type {
   EgressGrant,
   LocalComputerGrant,
   Message,
+  OwnerRule,
   Page,
   Run,
   Schedule,
@@ -43,6 +44,7 @@ export function createMemoryRepos(): Repos {
   const spaces = new Map<string, Space>();
   const pages = new Map<string, Page>();
   const skills = new Map<string, BotSkill>();
+  const rules = new Map<string, OwnerRule>();
   const messageSeqs = new Map<string, number>();
   const eventSeqs = new Map<string, number>();
 
@@ -679,6 +681,27 @@ export function createMemoryRepos(): Repos {
       },
       async delete(botId, skillId) {
         skills.delete(skillKey(botId, skillId));
+      },
+    },
+    rules: {
+      async create(rule) {
+        rules.set(rule.id, { ...rule });
+      },
+      async listByUser(userId) {
+        return [...rules.values()]
+          .filter((rule) => rule.userId === userId)
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
+          .map((rule) => ({ ...rule }));
+      },
+      async countByUser(userId) {
+        let count = 0;
+        for (const rule of rules.values()) {
+          if (rule.userId === userId) count += 1;
+        }
+        return count;
+      },
+      async delete(userId, id) {
+        if (rules.get(id)?.userId === userId) rules.delete(id);
       },
     },
   };
