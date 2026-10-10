@@ -13,6 +13,7 @@ the latest release names the next version; without one, a release is the next pa
 - Pick a time zone for scheduled tasks and dates.
 - Switch the desktop pet and automatic updates on or off.
 - A ready update shows its version and what's new in a toast.
+- A bot waiting for its first message peeks over the composer, and ducks away once you send.
 
 ## 0.3.0
 

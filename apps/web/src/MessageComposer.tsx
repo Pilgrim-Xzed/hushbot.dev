@@ -1,4 +1,5 @@
 import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
+import type { JSX } from "solid-js";
 import {
   createEffect,
   createMemo,
@@ -32,6 +33,8 @@ type MessageComposerProps = {
   onConnectApps?: () => void;
   onVoiceSend?: (text: string) => Promise<void>;
   reply?: { id: string; text: string };
+  /** Company behind the field, such as the bot peeking over it. */
+  mascot?: JSX.Element;
 };
 
 export function MessageComposer(rawProps: MessageComposerProps) {
@@ -182,6 +185,7 @@ export function MessageComposer(rawProps: MessageComposerProps) {
       data-running={props.running || undefined}
       data-locked={props.locked || undefined}
     >
+      {props.mascot}
       <div class="message-composer-field">
         <ComposerAddMenu
           disabled={busy() || dictating() || checkingMic()}

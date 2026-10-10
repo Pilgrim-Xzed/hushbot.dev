@@ -1,10 +1,10 @@
 import type { Bot, ChatPreview, Me, SystemStatus } from "@hush/contracts";
 import { Match, Show, Switch } from "solid-js";
-import { ChatMascot } from "./ChatMascot";
 import { ChatStarters } from "./ChatStarters";
 import type { AnswerQuestion } from "./ChatThread";
 import { ChatThread } from "./ChatThread";
 import { ChatWallpaper } from "./ChatWallpaper";
+import { ComposerMascot } from "./ComposerMascot";
 import { Dashboard } from "./Dashboard";
 import { botArt } from "./lib/bot-identity";
 import { hasConversation, isRunActive } from "./lib/chat-state";
@@ -58,6 +58,8 @@ type WorkspaceStageProps = {
 
 /** The stage: the selected bot's schedule, skills or chat, or the overview without one. */
 export function WorkspaceStage(props: WorkspaceStageProps) {
+  const waiting = () => !props.chatFailed && props.chat !== null && !hasConversation(props.chat);
+
   return (
     <main class={props.bot ? "stage workspace-stage" : "stage dashboard-stage"}>
       <Switch
@@ -146,18 +148,9 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                       />
                     )}
                   </Match>
-                  <Match when={props.chat}>
-                    <div class="chat-empty">
-                      <Keyed by={() => bot().id}>
-                        {(botId) => (
-                          <ChatMascot art={botArt(bot())} heard={props.draftOf(botId) ?? ""} />
-                        )}
-                      </Keyed>
-                    </div>
-                  </Match>
                 </Switch>
               </div>
-              <div class="chat-compose-dock">
+              <div class="chat-compose-dock" data-waiting={waiting() || undefined}>
                 {/* A bot just created has its introduction on the way, not starters. */}
                 <Show
                   when={
@@ -188,6 +181,14 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                       reply={props.voiceReply}
                       onSkills={() => props.onSkills()}
                       onConnectApps={() => props.onConnectApps()}
+                      // While the loaded chat waits for its first message, the bot peeks over the field.
+                      mascot={
+                        <ComposerMascot
+                          art={botArt(bot())}
+                          heard={props.draftOf(botId) ?? ""}
+                          waiting={waiting()}
+                        />
+                      }
                     />
                   )}
                 </Keyed>
