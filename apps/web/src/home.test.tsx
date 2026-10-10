@@ -3679,15 +3679,16 @@ test("starters sit above the composer, preserve drafts and disappear once the ch
   const composer = input.closest(".message-composer");
   const wallpaper = stage.querySelector(".chat-wallpaper");
   expect(wallpaper).not.toBeNull();
+  const dock = composer?.closest(".chat-compose-dock");
   expect(starterRegion.nextElementSibling).toBe(composer);
   expect(composer?.closest("main")).toBe(stage);
   expect(starterRegion.closest("main")).toBe(stage);
-  // An empty chat holds only its bot, waiting, and no copy.
-  const empty = stage.querySelector<HTMLElement>(".stage-main");
-  expect(empty?.querySelector(".chat-mascot .pet-mascot")?.getAttribute("src")).toBe(
+  // An empty chat holds no copy: its bot waits behind the composer, peeking over it.
+  expect(stage.querySelector<HTMLElement>(".stage-main")?.textContent).toBe("");
+  expect(dock?.hasAttribute("data-waiting")).toBe(true);
+  expect(composer?.querySelector(".composer-mascot .pet-mascot")?.getAttribute("src")).toBe(
     "/assets/bots/lens-confidential.png",
   );
-  expect(empty?.textContent).toBe("");
   expect(within(stage).queryByRole("heading", { name: EXISTING_BOT.name })).toBeNull();
   expect(within(chatIdentity()).getByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
 
@@ -3721,7 +3722,10 @@ test("starters sit above the composer, preserve drafts and disappear once the ch
   const log = await screen.findByRole("log", { name: `Conversation with ${EXISTING_BOT.name}` });
   expect(within(log).getByText("The sample notes are ready.")).toBeTruthy();
   expect(screen.queryByRole("region", { name: "Conversation starters" })).toBeNull();
-  expect(stage.querySelector(".chat-mascot")).toBeNull();
+  // The bot ducks behind the field, then leaves.
+  expect(dock?.hasAttribute("data-waiting")).toBe(false);
+  expect(stage.querySelector(".composer-mascot")?.hasAttribute("data-away")).toBe(true);
+  await waitFor(() => expect(stage.querySelector(".chat-mascot")).toBeNull());
   expect(input.value).toBe(draft);
   expect(input.closest(".message-composer")).toBe(composer);
   expect(stage.querySelector(".chat-wallpaper")).toBe(wallpaper);
