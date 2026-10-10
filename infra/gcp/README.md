@@ -30,9 +30,10 @@ on 2026-10-08; prices change, so re-check before provisioning.
 | Load balancer: 2 forwarding rules (one charge), ~100 GiB processed | $19.4 | one Gateway; `k8s/01-quota.yaml` forbids LoadBalancer services |
 | NAT gateway (3 nodes), one address, ~100 GiB processed, ~100 GiB egress | $24.0 | `terraform/network.tf`: one manual address; egress follows usage |
 | Registry, Secret Manager, certificate, DNS zone, logs within free tier | < $2 | registry cleanup keeps 3 of each image; secrets live in one region |
+| Release store: ~0.5 GiB of desktop builds, plus $0.12 per GiB downloaded | < $5 | `terraform/releases.tf`: one bucket, versioned files only, no versioning or retention |
 | Cloud Armor, once `cloudflare_only` is on: 1 policy, 3 rules, $0.75 per million requests | ~$8 | `terraform/edge.tf` |
 | **Services** | **~$114** | the plan's $110 plus the edge lock |
-| Reserve for tax and variation | $26 | budget alerts at $80, $100, $120 and $140 |
+| Reserve for tax and variation | $26 | budget alerts at $100, $140, $160 and $170 (`budget_amount_usd`) |
 
 What no configuration can fix: the GKE credit is pooled per billing account. If another Autopilot or
 zonal cluster already uses it, this stack costs $74 more and the plan is over budget; `preflight.sh`
@@ -368,6 +369,7 @@ is 4; the VM holds one.
 ## Operating
 
 - **Releases**: push to `dev`, or by hand: `build-push.sh api` and `build-push.sh site`, then `deploy.sh migrate` and `deploy.sh apply` with the new images.
+- **Desktop release store**: `.github/workflows/desktop-mac.yml` copies every public release into the `releases` bucket (`scripts/release-store.sh VERSION`, by hand for an older release); the landing page's download link redirects there and the API's update feed reads from there. After the first `terraform apply` that creates it, rerun `scripts/ci-config.sh` so CI learns `releases_bucket`.
   Rolling the single pod means a short outage; the plan accepts it. To roll back, `apply` the
   previous image (the registry keeps three), after confirming the migration was additive.
 - **Logs**: container stdout (the API prints only its bootstrap line and provider-free errors),

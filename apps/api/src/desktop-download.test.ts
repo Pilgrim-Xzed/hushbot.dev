@@ -80,44 +80,39 @@ describe("parseLatestRelease", () => {
 });
 
 describe("desktop download", () => {
-  it("serves the newest DMG under a stable address with its versioned file name", async () => {
+  it("sends the browser to the newest DMG's versioned address under a stable one", async () => {
     const upstream = store();
     const app = mounted(
       createDesktopDownloadApp({ upstream: UPSTREAM, fetchImpl: upstream.fetchImpl }),
     );
     const response = await app.request(`${DESKTOP_DOWNLOAD_PREFIX}/mac`);
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe("DMG-BYTES");
-    expect(response.headers.get("content-type")).toBe("application/x-apple-diskimage");
-    expect(response.headers.get("content-disposition")).toBe(
-      'attachment; filename="Hush-1.2.3-universal.dmg"',
-    );
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(`${UPSTREAM}Hush-1.2.3-universal.dmg`);
     expect(response.headers.get("cache-control")).toBe("no-cache");
-    expect(response.headers.get("etag")).toBe('"dmg-1.2.3"');
-    expect(response.headers.get("set-cookie")).toBeNull();
-    expect(upstream.seen.map((call) => call.url)).toEqual([
-      `${UPSTREAM}latest-mac.yml`,
-      `${UPSTREAM}Hush-1.2.3-universal.dmg`,
-    ]);
+    expect(response.body).toBeNull();
+    // Only the channel file is read; the bytes never pass through here.
+    expect(upstream.seen.map((call) => call.url)).toEqual([`${UPSTREAM}latest-mac.yml`]);
     expect(upstream.seen.every((call) => call.headers.get("accept-encoding") === "identity")).toBe(
       true,
     );
+    // A store named without its trailing slash resolves the same way.
+    const bare = store();
+    const trimmed = mounted(
+      createDesktopDownloadApp({ upstream: UPSTREAM.slice(0, -1), fetchImpl: bare.fetchImpl }),
+    );
+    const again = await trimmed.request(`${DESKTOP_DOWNLOAD_PREFIX}/mac`);
+    expect(again.headers.get("location")).toBe(`${UPSTREAM}Hush-1.2.3-universal.dmg`);
   });
 
-  it("answers HEAD and ranges for the installer like any asset", async () => {
+  it("answers HEAD with the same redirect", async () => {
     const upstream = store();
     const app = mounted(
       createDesktopDownloadApp({ upstream: UPSTREAM, fetchImpl: upstream.fetchImpl }),
     );
     const head = await app.request(`${DESKTOP_DOWNLOAD_PREFIX}/mac`, { method: "HEAD" });
-    expect(head.status).toBe(200);
+    expect(head.status).toBe(302);
     expect(head.body).toBeNull();
-    const partial = await app.request(`${DESKTOP_DOWNLOAD_PREFIX}/mac`, {
-      headers: { range: "bytes=2-" },
-    });
-    expect(partial.status).toBe(206);
-    expect(await partial.text()).toBe("G-BYTES");
-    expect(partial.headers.get("content-range")).toBe("bytes 2-8/9");
+    expect(head.headers.get("location")).toBe(`${UPSTREAM}Hush-1.2.3-universal.dmg`);
   });
 
   it("tells a page which version is out, readable from any origin, and caches briefly", async () => {

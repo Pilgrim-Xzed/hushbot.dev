@@ -22,9 +22,12 @@ use_project "$(config project_id)"
 # The landing page bakes in where the app lives (its Download for Mac link
 # points at the app's /desktop/download/mac, which always serves the newest
 # release) and which version is published right now, read from the public
-# release store's channel file; empty before the first release, which keeps
+# release store's channel file (the bucket terraform/releases.tf makes, which
+# scripts/release-store.sh fills); empty before the first release, which keeps
 # the button "Coming soon". Both reach Vite as build args (infra/site/Dockerfile).
-RELEASES_LATEST="https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest/download"
+RELEASES_LATEST="$(config releases_url 2>/dev/null || true)"
+RELEASES_LATEST="${RELEASES_LATEST%/}"
+[ -n "$RELEASES_LATEST" ] || RELEASES_LATEST="https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest/download"
 site_args=()
 if [ "$name" = site ]; then
   app_origin="https://$(config render_values.APP_HOSTNAME)"
