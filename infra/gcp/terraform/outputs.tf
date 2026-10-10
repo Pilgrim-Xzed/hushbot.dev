@@ -85,6 +85,9 @@ output "deploy_config" {
     get_credentials  = "gcloud container clusters get-credentials ${google_container_cluster.pilot.name} --location ${google_container_cluster.pilot.location} --project ${var.project_id} --dns-endpoint"
     image_repository = local.image_repository
     secret_ids       = { for name, secret in google_secret_manager_secret.env : name => secret.secret_id }
+    # The desktop release store (releases.tf): what scripts/release-store.sh writes and the API reads.
+    releases_bucket = google_storage_bucket.releases.name
+    releases_url    = local.releases_url
 
     # Values deploy.sh substitutes for __NAME__ tokens in ../k8s.
     render_values = {
@@ -100,6 +103,7 @@ output "deploy_config" {
       NODES_CIDR     = google_compute_subnetwork.nodes.ip_cidr_range
       EDGE_POLICY    = var.cloudflare_only ? google_compute_security_policy.edge[0].name : ""
       NAMESPACE      = local.k8s_namespace
+      RELEASES_URL   = local.releases_url
     }
 
     secret_provider_classes_yaml = templatefile("${path.module}/templates/secret-provider-classes.yaml.tftpl", {

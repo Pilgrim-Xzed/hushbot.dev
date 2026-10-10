@@ -12,10 +12,13 @@
 # certificate, notarized, stapled and checked with Gatekeeper. They go into a
 # draft release there, the channel file last, and only then is it made public
 # as the latest release, so the public page never shows a half-uploaded one
-# and an updater never sees a version whose zip is not there yet. This
-# repository is tagged vX.Y.Z at the released commit; a commit is released
-# once, and never one older than the latest release. Secrets and rotation:
-# apps/desktop/README.md. macOS minutes cost about ten times Linux.
+# and an updater never sees a version whose zip is not there yet. A Linux
+# job then copies the public release into the release store (the bucket
+# infra/gcp/terraform/releases.tf makes), which the landing page's download
+# link and the app's update feed read. This repository is tagged vX.Y.Z at
+# the released commit; a commit is released once, and never one older than
+# the latest release. Secrets and rotation: apps/desktop/README.md. macOS
+# minutes cost about ten times Linux.
 name: desktop-mac
 
 on:
@@ -442,9 +445,31 @@ jobs:
       # landing page once the release is public.
       contents: write
       actions: write
+      # To copy the release into the store as the deploy service account
+      # (Workload Identity Federation, like dev.yml): no key.
+      id-token: write
     env:
       TAG: v${{ needs.version.outputs.version }}
+      HUSH_DEPLOY_CONFIG: ${{ vars.HUSH_DEPLOY_CONFIG }}
     steps:
+      - name: Require the deploy config
+        run: |
+          if [ -z "$HUSH_DEPLOY_CONFIG" ]; then
+            echo "::error::Repository variable HUSH_DEPLOY_CONFIG is not set; run infra/gcp/scripts/ci-config.sh"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ fromJSON(vars.HUSH_DEPLOY_CONFIG).workload_identity_provider }}
+          service_account: ${{ fromJSON(vars.HUSH_DEPLOY_CONFIG).deploy_service_account }}
+      # From the public release, checked file against file, into the bucket:
+      # the versioned files first, the channel file last. The landing page's
+      # download link and the app's update feed read from there.
+      - name: Copy the release into the release store
+        run: infra/gcp/scripts/release-store.sh "${TAG#v}"
       - name: Tag this repository
         env:
           GH_TOKEN: ${{ github.token }}
@@ -457,10 +482,10 @@ jobs:
             echo "Tagged $GITHUB_SHA as $TAG."
           fi
       # The landing page bakes in the newest published version at build time
-      # (infra/gcp/scripts/build-push.sh reads the channel file just published),
-      # and the push that triggered this run deployed it before the release
-      # was public, so every release redeploys it: its Download for Mac link
-      # and version catch up without a commit.
+      # (infra/gcp/scripts/build-push.sh reads the channel file just copied
+      # into the store), and the push that triggered this run deployed it
+      # before the release was public, so every release redeploys it: its
+      # Download for Mac link and version catch up without a commit.
       - name: Redeploy the landing page with this release
         env:
           GH_TOKEN: ${{ github.token }}

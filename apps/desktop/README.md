@@ -82,15 +82,22 @@ releases nothing, but a dependency change anywhere updates the shared lockfile a
   never reads a version whose zip is still uploading. This repository is tagged `vX.Y.Z` at the
   released commit, and a commit is released once and never one older than the latest release
   (rerunning an old run does nothing).
-- **Feed:** the API serves `/desktop/updates/latest-mac.yml` and the zip from the releases
-  repository's latest release (`apps/api/src/desktop-updates.ts`), cookie-free and unlogged. The
-  app never talks to GitHub itself.
+- **Store:** once the release is public, a Linux job copies its five files into the release
+  store, the public bucket `infra/gcp/terraform/releases.tf` makes
+  (`infra/gcp/scripts/release-store.sh`: downloaded from the release, checked file against file,
+  versioned files first with a year of caching, the channel file last and never cached). A release
+  that predates the store, or whose copy failed, is copied by hand with the `release-store`
+  workflow (Actions → release-store → Run workflow, on `dev`, with the version).
+- **Feed:** the API serves `/desktop/updates/latest-mac.yml` and the zip from the store
+  (`apps/api/src/desktop-updates.ts`), cookie-free and unlogged. The app never talks to the store
+  or to GitHub itself.
 
 The permanent download link is `https://<app host>/desktop/download/mac`: the API reads the
-newest release's channel file and streams its DMG under the versioned file name, so the landing
-page's button never changes and serves each release the moment it is published
+newest release's channel file and sends the browser to that version's DMG in the store, so the
+landing page's button never changes and serves each release the moment it is copied there
 (`apps/api/src/desktop-download.ts`; `/desktop/download/latest.json` says which version that is).
-The release page itself is `https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest`.
+The bytes come from the store's own edge, not through the API. The release page itself is
+`https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest`.
 
 ## What every build does
 

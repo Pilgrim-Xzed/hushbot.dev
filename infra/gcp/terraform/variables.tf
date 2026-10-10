@@ -135,15 +135,21 @@ variable "billing_account_id" {
 }
 
 variable "budget_amount_usd" {
-  description = "The monthly budget the alerts are measured against."
+  description = "The monthly budget the alerts are measured against; the pilot must stay under it."
   type        = number
-  default     = 140
+  default     = 170
 }
 
 variable "budget_alert_usd" {
   description = "Dollar marks that trigger actual-spend and forecast alerts."
   type        = list(number)
-  default     = [80, 100, 120]
+  default     = [100, 140, 160]
+}
+
+variable "releases_location" {
+  description = "Where the desktop release store (releases.tf) keeps its files; EU sits nearest the first owners, and public objects are served from Google's edge anyway."
+  type        = string
+  default     = "EU"
 }
 
 variable "budget_alert_emails" {

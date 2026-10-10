@@ -1,14 +1,17 @@
 import { Hono } from "hono";
-import type { DesktopUpdatesOptions, Route } from "./desktop-updates.js";
-import { createUpstreamRelay, DESKTOP_UPDATES_CHANNEL_FILE } from "./desktop-updates.js";
+import type { DesktopUpdatesOptions } from "./desktop-updates.js";
+import { DESKTOP_UPDATES_CHANNEL_FILE } from "./desktop-updates.js";
 
 /**
  * The landing page's download link. Mount with
  * `app.route(DESKTOP_DOWNLOAD_PREFIX, createDesktopDownloadApp(...))` and list
  * the prefix with the API paths. Like the update feed it reads nothing from
  * the session and logs nothing; unlike it, its addresses never change: `/mac`
- * always serves the newest published build, so a link printed anywhere stays
- * right after every release.
+ * always names the newest published build, so a link printed anywhere stays
+ * right after every release. The bytes never pass through here: the answer
+ * is a redirect to the versioned file in the release store, which serves a
+ * 230 MB disk image from its own edge far faster than a relay through the
+ * cluster could.
  */
 export const DESKTOP_DOWNLOAD_PREFIX = "/desktop/download";
 
@@ -39,13 +42,6 @@ export interface DesktopDownloadOptions extends DesktopUpdatesOptions {
   now?: () => number;
 }
 
-const INSTALLER_ROUTE = (version: string): Route => ({
-  // The address is an alias for whatever is newest; the validators pass through.
-  cacheControl: "no-cache",
-  contentType: "application/x-apple-diskimage",
-  attachment: macInstallerName(version),
-});
-
 function reply(status: number, error: string): Response {
   return Response.json({ error }, { status, headers: { "x-content-type-options": "nosniff" } });
 }
@@ -66,27 +62,30 @@ function unavailable(status: number, text: string): Response {
 }
 
 /**
- * `/mac` streams the newest release's DMG under its versioned file name;
- * `/latest.json` tells a page which version that is. Both read the same
- * channel file the updater does, so the link and the app can never disagree
- * about what "latest" is, and a release becomes downloadable the moment its
- * channel file is published (the last file a release uploads).
+ * `/mac` sends the browser to the newest release's DMG under its versioned
+ * file name in the store; `/latest.json` tells a page which version that is.
+ * Both read the same channel file the updater does, so the link and the app
+ * can never disagree about what "latest" is, and a release becomes
+ * downloadable the moment its channel file is published (the last file a
+ * release uploads).
  */
 export function createDesktopDownloadApp(options: DesktopDownloadOptions): Hono {
   const app = new Hono();
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? Date.now;
-  const relay = createUpstreamRelay(options);
+  const base = () =>
+    options.upstream === null || options.upstream.endsWith("/")
+      ? options.upstream
+      : `${options.upstream}/`;
   let cached: { release: LatestRelease; at: number } | null = null;
 
   /** The newest release, "none" while nothing is published yet, null when the store cannot say. */
   const latest = async (signal: AbortSignal): Promise<LatestRelease | "none" | null> => {
     if (options.upstream === null) return "none";
     if (cached && now() - cached.at < LATEST_TTL_MS) return cached.release;
-    const base = options.upstream.endsWith("/") ? options.upstream : `${options.upstream}/`;
     let text: string;
     try {
-      const response = await fetchImpl(new URL(DESKTOP_UPDATES_CHANNEL_FILE, base), {
+      const response = await fetchImpl(new URL(DESKTOP_UPDATES_CHANNEL_FILE, base() ?? ""), {
         headers: { "accept-encoding": "identity" },
         redirect: "follow",
         signal,
@@ -110,13 +109,17 @@ export function createDesktopDownloadApp(options: DesktopDownloadOptions): Hono 
     // A person follows this link, so the answer is a page, not an error object.
     if (release === "none") return unavailable(503, "No release yet.");
     if (release === null) return unavailable(503, "Couldn’t reach the download. Try again later.");
-    return relay(
-      c.req.method as "GET" | "HEAD",
-      macInstallerName(release.version),
-      c.req.raw.headers,
-      c.req.raw.signal,
-      INSTALLER_ROUTE(release.version),
-    );
+    // The address is an alias for whatever is newest: never cached, so the
+    // next release shows up within LATEST_TTL_MS; the file itself is
+    // immutable and the store says so.
+    return new Response(null, {
+      status: 302,
+      headers: {
+        "cache-control": "no-cache",
+        location: new URL(macInstallerName(release.version), base() ?? "").href,
+        "x-content-type-options": "nosniff",
+      },
+    });
   });
   app.get("/latest.json", async (c) => {
     const release = await latest(c.req.raw.signal);
