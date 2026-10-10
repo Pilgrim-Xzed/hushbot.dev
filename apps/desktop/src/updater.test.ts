@@ -32,6 +32,13 @@ describe("updater wiring", () => {
     expect(settle).toContain("else controller.installStalled()");
   });
 
+  it("hands the feed's release notes to the parser and nothing else of the update info", () => {
+    const check = body(updater, "async check() {");
+    expect(check).toContain("const { version, releaseNotes } = result.updateInfo;");
+    expect(check).toContain("notes: parseReleaseNotes(releaseNotes)");
+    expect(check).not.toMatch(/updateInfo\.(?!version|releaseNotes)\w/);
+  });
+
   it("never un-flags the quit once quitAndInstall has been invoked", () => {
     expect(updater).not.toContain("onInstallFailed");
     expect(main).not.toContain("onInstallFailed");

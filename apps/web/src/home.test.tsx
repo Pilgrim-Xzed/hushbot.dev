@@ -26,6 +26,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { INTRO_TYPING_MS } from "./ChatThread";
 import { BOT_STATUS_LINES } from "./lib/bot-status";
 import type { HushDesktop, UpdateState } from "./lib/desktop";
+import { setLocalComputerAllowed } from "./lib/local-computer";
 import { SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_STEP } from "./lib/sidebar-width";
 import type { ChatGetOutput } from "./lib/workspace-store";
 import { Home } from "./screens/Home";
@@ -47,6 +48,7 @@ const computer = vi.hoisted(() => ({
   input: vi.fn(),
   takeOver: vi.fn(),
   returnControl: vi.fn(),
+  revokeLocal: vi.fn(),
   allowEgress: vi.fn(),
   revokeEgress: vi.fn(),
 }));
@@ -211,6 +213,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   delete (window as { hushDesktop?: unknown }).hushDesktop;
+  // This device's computer switch is module state; a test that turned it off hands it back.
+  setLocalComputerAllowed(true);
 });
 
 /** Lets chained async work (list → snapshot → status) settle. */
@@ -4348,16 +4352,58 @@ test("the desktop update pill asks once per downloaded version and Later remembe
   desktop.emit({ status: "installing" });
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Updating…" }).disabled).toBe(true);
 
-  // A newer version asks once more, and Restart installs.
-  desktop.emit({ status: "ready", version: "0.3.0" });
-  fireEvent.click(
-    within(screen.getByRole("dialog", { name: "Update ready" })).getByRole("button", {
-      name: "Restart",
-    }),
-  );
+  // A newer version asks once more, naming itself and what is new, and Restart installs.
+  const notes = ["Settings is redesigned.", "Rules for your bots."];
+  desktop.emit({ status: "ready", version: "0.3.0", notes });
+  const toast = screen.getByRole("dialog", { name: "Update ready" });
+  expect(within(toast).getByText("Hush bot 0.3.0")).toBeTruthy();
+  expect(
+    within(toast)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent),
+  ).toEqual(notes);
+  fireEvent.click(within(toast).getByRole("button", { name: "Restart" }));
   expect(screen.queryByRole("dialog", { name: "Update ready" })).toBeNull();
   expect(localStorage.getItem("hush-update-seen")).toBe("0.3.0");
   expect(desktop.calls.filter((call) => call === "install")).toHaveLength(2);
+});
+
+test("switching this computer off hides its tab and takes it back from the bot that holds it", async () => {
+  vi.useFakeTimers();
+  // The server's view of the grant: held until this device takes it back.
+  let granted = true;
+  computer.status.mockImplementation(({ surface }: { surface?: string }) =>
+    Promise.resolve(
+      surface !== "local"
+        ? { status: { state: "unavailable" }, control: BOT_CONTROL }
+        : granted
+          ? LOCAL_STATUS
+          : {
+              status: { state: "off" },
+              control: OWNER_CONTROL,
+              grant: { connected: false, since: null },
+            },
+    ),
+  );
+  computer.revokeLocal.mockImplementation(async () => {
+    granted = false;
+    return { grant: { connected: false, since: null } };
+  });
+  await openLocalComputerForPolling();
+  expect(screen.getByRole("tab", { name: "This computer", selected: true })).toBeTruthy();
+
+  setLocalComputerAllowed(false);
+  await settle();
+  expect(screen.queryByRole("tab", { name: "This computer" })).toBeNull();
+  expect(computer.revokeLocal).toHaveBeenCalledTimes(1);
+  expect(computer.revokeLocal).toHaveBeenCalledWith({ botId: EXISTING_BOT.id });
+  expect(screen.getByRole("region", { name: "Agent chat" })).toBeTruthy();
+
+  // Switched back on, the bot has to be allowed anew: the server no longer grants it.
+  setLocalComputerAllowed(true);
+  await flushAsyncWork();
+  expect(computer.revokeLocal).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("tab", { name: "This computer" })).toBeNull();
 });
 
 test("What’s new shows once after an update, with Done closing it", async () => {

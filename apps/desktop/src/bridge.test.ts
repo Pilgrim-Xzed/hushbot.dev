@@ -40,6 +40,8 @@ describe("main preload", () => {
       egressState: "desktop:egress-state",
       egressSync: "desktop:egress-sync",
       setTextSize: "desktop:set-text-size",
+      setMascot: "desktop:set-mascot",
+      setAutoUpdate: "desktop:set-auto-update",
     });
     const literals = [...code.matchAll(/["'`](desktop:[^"'`]*)["'`]/g)].map((match) => match[1]);
     expect(literals.sort()).toEqual(Object.values(BRIDGE_CHANNELS).sort());
@@ -76,6 +78,8 @@ describe("main preload", () => {
       "whatsNew",
       "reportTheme",
       "setTextSize",
+      "setMascot",
+      "setAutoUpdate",
     ]);
     const members = (name: string) => {
       const start = exposed.indexOf(`\n  ${name}: {`);

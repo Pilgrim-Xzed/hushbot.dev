@@ -23,14 +23,22 @@ export const BRIDGE_CHANNELS = {
   egressSync: "desktop:egress-sync",
   /** Renderer → main: the text size to zoom every window to, one of TEXT_SIZES. */
   setTextSize: "desktop:set-text-size",
+  /** Renderer → main: whether the mascot window lives on this desktop (a boolean). */
+  setMascot: "desktop:set-mascot",
+  /** Renderer → main: whether the shell checks for updates on its own (a boolean). */
+  setAutoUpdate: "desktop:set-auto-update",
 } as const;
 
 export type UpdateErrorCode = "offline" | "feed" | "download" | "install";
 
+/**
+ * `ready` may carry `notes`: at most five plain-text lines from the feed's
+ * release notes for the update (release-notes.ts), absent when it has none.
+ */
 export type UpdateState =
   | { status: "disabled" | "idle" | "checking" | "up-to-date" | "installing" }
   | { status: "downloading"; percent: number }
-  | { status: "ready"; version: string }
+  | { status: "ready"; version: string; notes?: string[] }
   | { status: "error"; code: UpdateErrorCode };
 
 /** At most five plain-text lines for the versions since the last run. */

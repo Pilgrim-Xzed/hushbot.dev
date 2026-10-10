@@ -44,7 +44,16 @@ import {
 import { isRunActive, OWNER_CONTROL } from "../lib/chat-state";
 import { COMPUTER_SHARE_DEFAULT, storedShare, storeShare } from "../lib/computer-share";
 import type { WhatsNew } from "../lib/desktop";
-import { createEgressLink, createUpdater, isDesktop, reportTheme, whatsNew } from "../lib/desktop";
+import {
+  createEgressLink,
+  createUpdater,
+  desktopBridge,
+  isDesktop,
+  reportTheme,
+  whatsNew,
+} from "../lib/desktop";
+import { createTranslator } from "../lib/i18n";
+import { localComputerAllowed, subscribeLocalComputer } from "../lib/local-computer";
 import { localDeviceId, localDeviceLabel } from "../lib/local-device";
 import type { QuestionAnswer } from "../lib/question";
 import { answerMessage, messageText, openQuestion } from "../lib/question";
@@ -53,6 +62,7 @@ import { SIDEBAR_WIDTH_DEFAULT, storedSidebarWidth, storeSidebarWidth } from "..
 import {
   createDocumentVisibility,
   createEventListener,
+  createExternalStore,
   createMediaQuery,
   Keyed,
 } from "../lib/solid";
@@ -80,7 +90,7 @@ import { NewBotChat } from "../NewBotChat";
 import { SettingsView } from "../SettingsView";
 import { SpacesView } from "../SpacesView";
 import { TeamView } from "../TeamView";
-import { UpdatePopover } from "../UpdatePopover";
+import { UpdateToast } from "../UpdateToast";
 import { releaseNotesEnabled, storeReleaseNotes, WhatsNewDialog } from "../WhatsNewDialog";
 import { WorkspaceBar } from "../WorkspaceBar";
 import { WorkspaceMailbox } from "../WorkspaceMailbox";
@@ -132,6 +142,7 @@ export function Home(rawProps: HomeProps) {
   const plan = createMemo(() => activePlan(props.me));
   const workspaceCards = createWorkspaceCards(() => props.me.userId);
   const updater = createUpdater();
+  const t = createTranslator();
   // "Through your Mac": only the macOS desktop can carry a bot's browser.
   const egressLink = createEgressLink();
 
@@ -414,7 +425,10 @@ export function Home(rawProps: HomeProps) {
     );
   };
   // The owner's own machine ("your computer"), additive to the bot's computer.
-  const hostAvailable = () => system()?.computers.host === "macos";
+  // The server must have a host adapter, and this device's switch must be on.
+  const hostOffered = () => system()?.computers.host === "macos";
+  const localAllowed = createExternalStore(subscribeLocalComputer, localComputerAllowed);
+  const hostAvailable = () => hostOffered() && localAllowed();
   const localConnected = () => chat()?.local.grant?.connected ?? false;
   // The pane sits on local only while that surface is granted; otherwise own.
   const localActive = () => computerSurface() === "local" && localConnected();
@@ -478,6 +492,25 @@ export function Home(rawProps: HomeProps) {
       () => {},
     );
   };
+  // Switching this computer off takes it back from every bot of the account,
+  // not only the ones opened this session: a grant given on another day holds
+  // server-side until it is revoked. A bot whose loaded chat already says it
+  // holds none is skipped; the server answers a bot without one with a no-op.
+  createEffect(
+    on(
+      localAllowed,
+      (allowed) => {
+        if (allowed) return;
+        setComputerSurface("own");
+        for (const bot of bots()) {
+          const grant = store.state.chats[bot.id]?.local.grant;
+          if (grant && !grant.connected) continue;
+          revokeLocal(bot.id);
+        }
+      },
+      { defer: true },
+    ),
+  );
   // "Through your Mac" is offered once the server has a relay for it. A task
   // session follows its parent's switch, through its parent's link.
   const egressOffered = () => egressLink !== null && system()?.computers.egress === true;
@@ -1110,11 +1143,9 @@ export function Home(rawProps: HomeProps) {
   const panelShown = () => props.active && panelOpen() && area() === "bots";
   const handoffTarget = (botId: string, surface: ComputerSurface) =>
     surface === "local" ? { botId, surface } : { botId };
-  let workspaceRoot: HTMLDivElement | undefined;
 
   return (
     <div
-      ref={workspaceRoot}
       class="hush-workspace"
       data-sidebar-collapsed={sidebarCollapsed() || undefined}
       style={{ "--sidebar": `${sidebarWidth()}px` }}
@@ -1129,13 +1160,13 @@ export function Home(rawProps: HomeProps) {
         }
         contextLabel={
           area() === "settings"
-            ? "Settings"
+            ? t("area.settings")
             : area() === "team"
-              ? "Teams"
+              ? t("area.teams")
               : area() === "spaces"
-                ? "Spaces"
+                ? t("area.spaces")
                 : area() === "mailbox"
-                  ? "Mailbox"
+                  ? t("area.mailbox")
                   : undefined
         }
         computerState={creating() ? null : computerState()}
@@ -1178,11 +1209,7 @@ export function Home(rawProps: HomeProps) {
         update={updater.state()}
         onInstallUpdate={() => void updater.install()}
       />
-      <UpdatePopover
-        update={updater.state()}
-        anchor={() => workspaceRoot?.querySelector<HTMLElement>(".workspace-bar-update")}
-        onInstall={() => void updater.install()}
-      />
+      <UpdateToast update={updater.state()} onInstall={() => void updater.install()} />
       <WorkspaceSidebar
         area={area()}
         selectedId={creating() ? undefined : selectedId()}
@@ -1491,6 +1518,10 @@ export function Home(rawProps: HomeProps) {
               me={props.me}
               onPlans={() => props.onPlans()}
               onSignOut={() => props.onSignOut()}
+              hostAvailable={hostOffered()}
+              egress={egressLink && egressOffered() ? egressLink.state() : null}
+              version={desktopBridge()?.version}
+              botCount={companionBots().length}
               update={updater.state()}
               onCheckForUpdates={() => void updater.check()}
               onInstallUpdate={() => void updater.install()}

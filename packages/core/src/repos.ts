@@ -7,6 +7,7 @@ import type {
   EgressGrant,
   LocalComputerGrant,
   Message,
+  OwnerRule,
   Page,
   Run,
   Schedule,
@@ -215,6 +216,15 @@ export interface PageRepo {
   deleteMany(teamId: string, ids: readonly string[]): Promise<void>;
 }
 
+export interface RuleRepo {
+  create(rule: OwnerRule): Promise<void>;
+  /** Ordered by createdAt ascending, then id. */
+  listByUser(userId: string): Promise<OwnerRule[]>;
+  countByUser(userId: string): Promise<number>;
+  /** A no-op for unknown ids and for another account's rule. */
+  delete(userId: string, id: string): Promise<void>;
+}
+
 export interface BotSkillRepo {
   /** Ordered by createdAt ascending, then skill id. */
   listByBot(botId: string): Promise<BotSkill[]>;
@@ -248,4 +258,5 @@ export interface Repos {
   spaces: SpaceRepo;
   pages: PageRepo;
   skills: BotSkillRepo;
+  rules: RuleRepo;
 }

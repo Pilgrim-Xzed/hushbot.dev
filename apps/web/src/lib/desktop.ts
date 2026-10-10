@@ -8,10 +8,14 @@ import { batch, createSignal, onCleanup } from "solid-js";
  * is a no-op in a plain browser, so callers never branch on the platform.
  */
 
+/**
+ * `ready` may carry `notes`: at most five plain-text lines from the feed's
+ * release notes for the update, absent when it has none or the shell predates them.
+ */
 export type UpdateState =
   | { status: "disabled" | "idle" | "checking" | "up-to-date" | "installing" }
   | { status: "downloading"; percent: number }
-  | { status: "ready"; version: string }
+  | { status: "ready"; version: string; notes?: string[] }
   | { status: "error"; code: "offline" | "feed" | "download" | "install" };
 
 /** At most five plain-text lines for the versions since the last run. */
@@ -52,6 +56,10 @@ export type HushDesktop = {
   };
   /** Zooms every window to the text size; absent in shells older than the setting. */
   setTextSize?(size: number): void;
+  /** Shows or hides the mascot, the pet window on the desktop; absent in older shells. */
+  setMascot?(enabled: boolean): void;
+  /** Starts or stops the shell's own update checks; absent in older shells. */
+  setAutoUpdate?(enabled: boolean): void;
 };
 
 /** One status for every link this Mac holds; "off" when it holds none. */
@@ -78,9 +86,25 @@ const ERROR_CODES = new Set(["offline", "feed", "download", "install"]);
 const PLATFORMS = new Set(["darwin", "win32", "linux"]);
 const LINK_STATUSES = new Set(["off", "connecting", "connected", "offline", "replaced"]);
 const BOT_LINK_STATUSES = new Set(["connecting", "connected", "offline", "replaced"]);
+/** The ready state's release notes: this many lines at most, each this long at most. */
+const NOTES_CAP = 5;
+const NOTE_CHARS = 200;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+/** The notes of a ready state as plain, trimmed, non-empty lines; undefined when none survive. */
+function parseNotes(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const notes: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const line = item.trim().slice(0, NOTE_CHARS).trimEnd();
+    if (line !== "") notes.push(line);
+    if (notes.length === NOTES_CAP) break;
+  }
+  return notes.length > 0 ? notes : undefined;
 }
 
 /** An UpdateState from the bridge, or null for anything else (a shell of another version). */
@@ -91,8 +115,10 @@ export function parseUpdateState(raw: unknown): UpdateState | null {
   if (status === "downloading" && typeof raw.percent === "number" && Number.isFinite(raw.percent)) {
     return { status, percent: raw.percent };
   }
-  if (status === "ready" && typeof raw.version === "string")
-    return { status, version: raw.version };
+  if (status === "ready" && typeof raw.version === "string") {
+    const notes = parseNotes(raw.notes);
+    return notes ? { status, version: raw.version, notes } : { status, version: raw.version };
+  }
   if (status === "error" && typeof raw.code === "string" && ERROR_CODES.has(raw.code)) {
     return { status, code: raw.code as "offline" | "feed" | "download" | "install" };
   }
@@ -185,6 +211,26 @@ export function canSetTextSize(): boolean {
 /** Zooms the desktop's windows to the text size; nothing happens elsewhere. */
 export function setDesktopTextSize(size: number): void {
   desktopBridge()?.setTextSize?.(size);
+}
+
+/** Whether the shell has a mascot to show or hide; a browser has none, nor has an older shell. */
+export function canSetMascot(): boolean {
+  return typeof desktopBridge()?.setMascot === "function";
+}
+
+/** Shows or hides the desktop's mascot; nothing happens elsewhere. */
+export function setDesktopMascot(enabled: boolean): void {
+  desktopBridge()?.setMascot?.(enabled);
+}
+
+/** Whether the shell checks for updates on its own and can be told not to; a browser never checks. */
+export function canSetAutoUpdate(): boolean {
+  return typeof desktopBridge()?.setAutoUpdate === "function";
+}
+
+/** Starts or stops the desktop's own update checks; nothing happens elsewhere. */
+export function setDesktopAutoUpdate(enabled: boolean): void {
+  desktopBridge()?.setAutoUpdate?.(enabled);
 }
 
 /** The release notes to show once after an update; null outside the desktop or when there are none. */

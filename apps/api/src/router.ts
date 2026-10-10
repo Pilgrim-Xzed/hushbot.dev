@@ -45,11 +45,13 @@ import {
   createBot,
   createBotSession,
   createPage,
+  createRule,
   createSchedule,
   createSpace,
   createTeam,
   createTeamInvite,
   deletePage,
+  deleteRule,
   deleteSchedule,
   deleteSpace,
   egressGrantBotId,
@@ -72,6 +74,7 @@ import {
   listBots,
   listChatPreviews,
   listPages,
+  listRules,
   listSchedules,
   listSkills,
   listSpaces,
@@ -112,6 +115,7 @@ import {
   updateSchedule,
   wireBot,
   wireMessage,
+  wireRule,
   wireRun,
 } from "@hush/core";
 import { implement, ORPCError } from "@orpc/server";
@@ -944,6 +948,22 @@ export function createRouter({
       }),
       remove: authed.skills.remove.handler(async ({ context, input }) => {
         await serviceCall(() => removeSkill(chat, { ...input, userId: context.user.id }));
+        return { ok: true as const };
+      }),
+    },
+    rules: {
+      list: authed.rules.list.handler(async ({ context }) => {
+        const rules = await serviceCall(() => listRules(services, context.user.id));
+        return { rules: rules.map(wireRule) };
+      }),
+      create: authed.rules.create.handler(async ({ context, input }) => {
+        const rule = await serviceCall(() =>
+          createRule(chat, { ...input, userId: context.user.id }),
+        );
+        return { rule: wireRule(rule) };
+      }),
+      delete: authed.rules.delete.handler(async ({ context, input }) => {
+        await serviceCall(() => deleteRule(services, context.user.id, input.ruleId));
         return { ok: true as const };
       }),
     },

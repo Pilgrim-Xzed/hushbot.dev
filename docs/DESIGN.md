@@ -289,14 +289,37 @@ focused on the current account, workspace, plan or bot choice.
 
 ### Settings and teams
 
-- Settings has a 56px header and three compact categories: `Appearance`, `Account` and
-  `Subscription`. Each opens its own section, with 24px body gutters and a reading width
-  up to 840px. Dividers establish groups without wrapping the page in large cards.
-- Appearance offers native `Light`, `Dark` and `System` radio choices with miniature
-  workspace previews, followed by the six Accent color choices. Theme and accent apply
-  independently on this device; a persistence failure is announced beside its own control.
-  Account keeps backup guidance and explicit sign-out. Subscription shows the actual
-  plan and existing management actions.
+- Settings has a 56px header and five horizontal tabs: `General`, `Appearance`, `Rules`,
+  `Account` and `Subscription`, with General open first. Each tab opens its own section at a
+  760px reading width, with 24px body gutters. One heading style names the tab and adds one
+  quiet line; below it, small muted group labels sit over hairline cards of rows, 28px apart.
+  A row carries a title, an optional muted description and its control at the end: the
+  schedule switch, a pill-shaped select, a composer-style field or a pill button. There are
+  no icon tiles in rows; glyphs stay inside buttons.
+- Appearance keeps the native `Light`, `Dark` and `System` cards with miniature workspace
+  previews, the six Accent color swatches, the interface font cards and the text-size track,
+  each in its own group; the desktop adds a `Desktop pet` switch. General holds the
+  language (English, 中文; the whole interface follows at once), the time zone (automatic,
+  or a chosen zone used for scheduled tasks and dates), then `This computer`, which names this
+  machine and offers `Let bots use this computer` (disabled in a browser), and, on a Mac with
+  a relay, `Routing` with the `Through your Mac` link state. On the desktop an `Updates`
+  region follows under a hairline: the installed version with its status line and action, a
+  switch for automatic updates and one for release notes, then what is new in the version
+  just installed. Language, time zone, pet, local-computer and automatic-update choices
+  stay on this device; a persistence failure is announced beside its control.
+- Rules is a form ("When a bot wants to… / It should Allow automatically or Ask first / Add
+  rule") over the list of the account's rules, each with its policy tag and a delete button.
+  Rules are stored per account, never per bot, and are injected into every bot's
+  instructions; rule text is user content and never appears in an error or a log.
+- Account shows the account-number row with its backup tag, the creation date and the
+  workspace, then `Sign out` on its own card; it never shows the number or an identifier.
+  Subscription opens with the `Plan` card: the status tag, the plan name, one line with the
+  price, term and access date, the action, then a 4px meter of the term elapsed with the days
+  left and the three catalog cells. `Included in your plan` lists `Bots` with `{used} of {max}`
+  over its own meter and `Confidential`; `Plans` shows the three catalog tiles with the current
+  one marked, each opening the plans page; `Renewal` keeps the no-renewal note. When an update
+  is downloaded, a bottom-right toast shows the version and up to three notes once per
+  version, with `Later` and `Restart`.
 - Teams is one open paper canvas, without an internal topbar or team directory. A small
   native `Select team` control keeps all joined and owned teams accessible and changes
   only the membership view, not the account's bot or billing workspace.

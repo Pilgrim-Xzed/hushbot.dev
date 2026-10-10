@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   formatStoredAppearance,
   MAX_APPEARANCE_BYTES,
+  parseEnabled,
   parseStoredAppearance,
   parseTextSize,
   parseTheme,
   TEXT_SIZES,
 } from "./appearance.js";
+
+const NONE = { theme: null, textSize: null, mascot: null, autoUpdate: null };
 
 describe("parseTheme", () => {
   it("accepts only the two literals", () => {
@@ -27,42 +30,75 @@ describe("parseTextSize", () => {
   });
 });
 
+describe("parseEnabled", () => {
+  it("accepts only a boolean", () => {
+    expect(parseEnabled(true)).toBe(true);
+    expect(parseEnabled(false)).toBe(false);
+    for (const raw of ["true", "false", "off", "", 0, 1, null, undefined, {}, [true]]) {
+      expect(parseEnabled(raw)).toBeNull();
+    }
+  });
+});
+
 describe("stored appearance", () => {
-  it("writes only the theme and the text size, and reads them back", () => {
+  it("writes only the four parts, and reads them back", () => {
     for (const theme of ["light", "dark"] as const) {
       for (const textSize of TEXT_SIZES) {
-        const text = formatStoredAppearance({ theme, textSize });
-        expect(Object.keys(JSON.parse(text))).toEqual(["theme", "textSize"]);
-        expect(text.length).toBeLessThanOrEqual(MAX_APPEARANCE_BYTES);
-        expect(parseStoredAppearance(text)).toEqual({ theme, textSize });
+        for (const mascot of [true, false]) {
+          for (const autoUpdate of [true, false]) {
+            const appearance = { theme, textSize, mascot, autoUpdate };
+            const text = formatStoredAppearance(appearance);
+            expect(Object.keys(JSON.parse(text))).toEqual([
+              "theme",
+              "textSize",
+              "mascot",
+              "autoUpdate",
+            ]);
+            expect(text.length).toBeLessThanOrEqual(MAX_APPEARANCE_BYTES);
+            expect(parseStoredAppearance(text)).toEqual(appearance);
+          }
+        }
       }
     }
   });
 
-  it("leaves out what is not known yet", () => {
-    expect(formatStoredAppearance({ theme: "dark", textSize: null })).toBe('{"theme":"dark"}');
-    expect(formatStoredAppearance({ theme: null, textSize: 1.25 })).toBe('{"textSize":1.25}');
+  it("leaves out what is not known yet, but keeps a switch that is off", () => {
+    expect(formatStoredAppearance({ ...NONE, theme: "dark" })).toBe('{"theme":"dark"}');
+    expect(formatStoredAppearance({ ...NONE, textSize: 1.25 })).toBe('{"textSize":1.25}');
+    expect(formatStoredAppearance({ ...NONE, mascot: false })).toBe('{"mascot":false}');
+    expect(formatStoredAppearance({ ...NONE, autoUpdate: false })).toBe('{"autoUpdate":false}');
+    expect(formatStoredAppearance(NONE)).toBe("{}");
   });
 
-  it("reads a theme-only file from before text sizes", () => {
-    expect(parseStoredAppearance('{"theme":"light"}')).toEqual({ theme: "light", textSize: null });
+  it("reads the files from before text sizes and before the switches", () => {
+    expect(parseStoredAppearance('{"theme":"light"}')).toEqual({ ...NONE, theme: "light" });
+    expect(parseStoredAppearance('{"theme":"dark","textSize":1.1}')).toEqual({
+      ...NONE,
+      theme: "dark",
+      textSize: 1.1,
+    });
   });
 
   it("drops unknown fields and rejects anything else, part by part", () => {
     expect(parseStoredAppearance('{"theme":"dark","accent":"rose"}')).toEqual({
+      ...NONE,
       theme: "dark",
-      textSize: null,
     });
     expect(parseStoredAppearance('{"theme":"sepia","textSize":1.1}')).toEqual({
-      theme: null,
+      ...NONE,
       textSize: 1.1,
     });
     expect(parseStoredAppearance('{"theme":"dark","textSize":9}')).toEqual({
+      ...NONE,
       theme: "dark",
-      textSize: null,
+    });
+    expect(parseStoredAppearance('{"mascot":"off","autoUpdate":0}')).toEqual(NONE);
+    expect(parseStoredAppearance('{"mascot":false,"autoUpdate":"true"}')).toEqual({
+      ...NONE,
+      mascot: false,
     });
     for (const text of [null, "", "not json", "null", '"dark"', "[]", "{}", '{"theme":null}']) {
-      expect(parseStoredAppearance(text)).toEqual({ theme: null, textSize: null });
+      expect(parseStoredAppearance(text)).toEqual(NONE);
     }
   });
 });

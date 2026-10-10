@@ -10,11 +10,13 @@ import {
   PROGRESS_INTERVAL_MS,
 } from "./updater-controller.js";
 
+type Found = { version: string; notes?: string[] };
+
 type Setup = {
   enabled?: boolean;
   currentVersion?: string;
-  found?: { version: string } | null;
-  check?: () => Promise<{ version: string } | null>;
+  found?: Found | null;
+  check?: () => Promise<Found | null>;
   download?: () => Promise<void>;
   install?: () => void;
   online?: boolean;
@@ -68,6 +70,18 @@ describe("updater controller", () => {
     expect(app.calls).toEqual(["check", "download"]);
     expect(app.statuses()).toEqual(["idle", "checking", "downloading", "ready"]);
     expect(app.controller.state()).toEqual({ status: "ready", version: "2.0.0" });
+  });
+
+  it("carries the feed's release notes into the ready state, and only when there are any", async () => {
+    const notes = ["Faster bots", "The pet remembers its spot"];
+    const noted = setup({ found: { version: "2.0.0", notes } });
+    await noted.controller.check();
+    expect(noted.controller.state()).toEqual({ status: "ready", version: "2.0.0", notes });
+
+    const bare = setup({ found: { version: "2.0.0", notes: [] } });
+    await bare.controller.check();
+    expect(bare.controller.state()).toEqual({ status: "ready", version: "2.0.0" });
+    expect(bare.controller.state()).not.toHaveProperty("notes");
   });
 
   it("is up to date when the feed has nothing newer or names the running version", async () => {
@@ -230,6 +244,15 @@ describe("updater controller", () => {
     app.controller.installFailed();
     app.controller.installStalled();
     expect(app.controller.state()).toEqual({ status: "error", code: "install" });
+  });
+
+  it("returns a stalled install to ready with the notes it found", async () => {
+    const notes = ["Faster bots"];
+    const app = setup({ found: { version: "2.0.0", notes } });
+    await app.controller.check();
+    await app.controller.install();
+    app.controller.installStalled();
+    expect(app.controller.state()).toEqual({ status: "ready", version: "2.0.0", notes });
   });
 
   it("replays the current state to a late subscriber and stops after unsubscribe", async () => {
