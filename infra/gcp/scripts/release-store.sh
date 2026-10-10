@@ -7,7 +7,8 @@
 # anything is written. The channel file goes up last, so a reader never finds
 # a version whose zip is not there yet, and it is the one file that is never
 # cached, so a new release shows up at once. Replacing is fine: a rerun writes
-# the same bytes. Usage: release-store.sh VERSION [DIR]
+# the same bytes. Copying an older release never takes "newest" back from a
+# later one. Usage: release-store.sh VERSION [DIR]
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need gcloud curl shasum python3
 
@@ -68,6 +69,15 @@ put "$dmg" application/x-apple-diskimage "$immutable" --content-disposition="att
 put "$dmg.sha256" text/plain "$immutable"
 put "$zip" application/zip "$immutable" --content-disposition="attachment; filename=\"$zip\""
 put "$zip.blockmap" application/octet-stream "$immutable"
-# Last, and never cached: it is what says which version is newest.
-put "$yml" text/yaml "no-cache, max-age=0"
+# Last, and never cached: it is what says which version is newest. A copy of
+# an older release (by hand, or a rerun) adds its files but never takes
+# "newest" back from a later one, so the download link only moves forward.
+current="$({ gcloud storage cat "gs://$bucket/desktop/$yml" 2>/dev/null || true; } \
+  | sed -n 's/^version:[[:space:]]*["'"'"']\{0,1\}\([0-9][0-9.]*\)["'"'"']\{0,1\}[[:space:]]*$/\1/p' | head -n 1 || true)"
+if [ -n "$current" ] && [ "$current" != "$version" ] \
+  && [ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -n 1)" = "$current" ]; then
+  echo "the store already names $current, newer than $version: $yml left as it is" >&2
+else
+  put "$yml" text/yaml "no-cache, max-age=0"
+fi
 echo "$(config releases_url)$dmg"
