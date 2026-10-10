@@ -91,7 +91,8 @@ releases nothing, but a dependency change anywhere updates the shared lockfile a
 - **Store:** once the release is public, a Linux job copies its five files into the release
   store, the public bucket `infra/gcp/terraform/releases.tf` makes
   (`infra/gcp/scripts/release-store.sh`: downloaded from the release, checked file against file,
-  versioned files first with a year of caching, the channel file last and never cached). A release
+  versioned files first with a year of caching, the channel file last and never cached, and never
+  over a newer release's). A release
   that predates the store, or whose copy failed, is copied by hand with the `release-store`
   workflow (Actions → release-store → Run workflow, on `dev`, with the version).
 - **Feed:** the API serves `/desktop/updates/latest-mac.yml` and the zip from the store

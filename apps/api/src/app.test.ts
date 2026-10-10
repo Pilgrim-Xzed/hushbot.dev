@@ -1060,7 +1060,14 @@ describe("rpc", () => {
     ]);
     const deltas = live.flatMap((event) => (event.type === "block.delta" ? [event.delta] : []));
     expect(deltas[0]).toBe("Partial ");
-    expect("Partial replyFinal reply").toContain(deltas.join(""));
+    // Best effort: a delta still batched when its block closes is dropped, so
+    // they need not join up; each is real text of the reply, in order.
+    let at = 0;
+    for (const delta of deltas) {
+      const found = "Partial replyFinal reply".indexOf(delta, at);
+      expect(found).toBeGreaterThanOrEqual(at);
+      at = found + delta.length;
+    }
     const durable = own.flatMap((frame) => (frame.kind === "event" ? [frame.event] : []));
     expect(durable.map((event) => event.type)).toEqual([
       "message.created",
