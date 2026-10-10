@@ -1,5 +1,5 @@
-import type { Bot, ChatPreview } from "@hush/contracts";
-import { BOT_CONTROL } from "@hush/contracts";
+import type { Bot, ChatPreview, QuestionBlock } from "@hush/contracts";
+import { BOT_CONTROL, introductionBlocks } from "@hush/contracts";
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { expect, test, vi } from "vitest";
 import { Dashboard } from "./Dashboard";
@@ -257,4 +257,66 @@ test("an unknown activity filter never claims everything is caught up", () => {
   fireEvent.click(screen.getByRole("button", { name: /^Needs attention / }));
   expect(screen.getByRole("status").textContent).toContain("Still catching up.");
   expect(screen.queryByText("You’re all caught up.")).toBeNull();
+});
+
+test("a bot waiting on its question needs its owner, previewed by the question", () => {
+  const question: QuestionBlock = {
+    kind: "question",
+    id: "question-start",
+    question: "Where should we **start**?",
+    options: [{ label: "Quick summary" }, { label: "Deep dive" }],
+  };
+  const asking = (block: QuestionBlock) =>
+    preview(BOT, {
+      message: {
+        id: "message-asking",
+        role: "bot",
+        seq: 2,
+        createdAt: "2026-10-07T09:00:00.000Z",
+        blocks: [block],
+      },
+      run: { id: "run-asking", status: "done", createdAt: "2026-10-07T09:00:00.000Z" },
+    });
+  const status = (bot: HTMLElement) =>
+    document.getElementById(bot.getAttribute("aria-describedby") ?? "")?.textContent;
+  renderDashboard({
+    bots: [BOT, OTHER],
+    previews: { [BOT.id]: asking(question), [OTHER.id]: preview(OTHER) },
+  });
+  const bot = screen.getByRole("button", { name: "Open Notebook" });
+  expect(within(bot).getByText("Where should we start?")).toBeTruthy();
+  expect(status(bot)).toBe("Needs you");
+  expect(within(bot).getByText("Answer question")).toBeTruthy();
+  // It leads the list, ahead of quiet conversations.
+  expect(
+    screen.getAllByRole("button", { name: /^Open / }).map((row) => row.getAttribute("aria-label")),
+  ).toEqual(["Open Notebook", "Open Scout"]);
+  cleanup();
+
+  // Answered, it no longer waits on anyone.
+  renderDashboard({ previews: { [BOT.id]: asking({ ...question, answer: { selected: [0] } }) } });
+  expect(status(screen.getByRole("button", { name: "Open Notebook" }))).toBe("Idle");
+});
+
+test("a new bot that has only introduced itself is new, previewed by its question", () => {
+  const intro = introductionBlocks({ name: BOT.name, character: BOT.character });
+  renderDashboard({
+    previews: {
+      [BOT.id]: preview(BOT, {
+        message: {
+          id: "message-intro",
+          role: "bot",
+          seq: 1,
+          createdAt: "2026-10-07T09:00:00.000Z",
+          blocks: intro,
+        },
+      }),
+    },
+  });
+  const bot = screen.getByRole("button", { name: "Open Notebook" });
+  expect(within(bot).getByText("What would you most like help with?")).toBeTruthy();
+  expect(document.getElementById(bot.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+    "New",
+  );
+  expect(screen.queryByText("Needs you")).toBeNull();
 });

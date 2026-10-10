@@ -46,6 +46,7 @@ type WorkspaceSidebarProps = {
   onHome: () => void;
   onArea: (area: WorkspaceArea) => void;
   onNewBot: () => void;
+  onSearch: () => void;
   onOpenConversation: (botId: string) => void;
   onSelectBot: (botId: string) => void;
   onOpenComputer: (botId: string) => void;
@@ -53,7 +54,6 @@ type WorkspaceSidebarProps = {
   onOpenStatus: (botId: string) => void;
   dpRef: (botId: string, element: HTMLButtonElement | null) => void;
   onView: (view: StageView) => void;
-  onSearch: () => void;
   onConnectApps: () => void;
   onWidth: (width: number) => void;
   onWidthCommit: (width: number) => void;
@@ -114,11 +114,21 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
             />
           )}
         </Show>
-        <button type="button" class="side-create-bot" onClick={() => props.onNewBot()}>
+        <button
+          type="button"
+          class="side-search"
+          aria-label="Search workspace"
+          aria-keyshortcuts="Meta+K Control+K"
+          data-motion="seek"
+          onClick={() => props.onSearch()}
+        >
           <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" />
+            <circle cx="10.5" cy="10.5" r="6.5" />
+            <path d="m16 16 4 4" />
           </svg>
-          New bot
+          <span>Search</span>
+          <kbd>{navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl"}</kbd>
+          <kbd>K</kbd>
         </button>
         <BotViewTabs
           view={props.area === "bots" && props.selected ? props.stageView : undefined}
@@ -133,20 +143,6 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
           disabled={!props.selected}
           onView={(view) => props.onView(view)}
         />
-        <button
-          type="button"
-          class="side-command-search"
-          aria-label="Search workspace"
-          aria-keyshortcuts="Meta+K Control+K"
-          onClick={() => props.onSearch()}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="10.5" cy="10.5" r="6.5" />
-            <path d="m16 16 4 4" />
-          </svg>
-          <span>Search workspace</span>
-          <kbd>{navigator.platform.startsWith("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
-        </button>
         <nav class="nav" aria-label="Bots">
           <Show when={props.orderedBots.length > 0}>
             <div class="nav-group">
@@ -196,6 +192,18 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
           <Show when={props.listFailed}>
             <p class="mt-2 text-sm text-danger">Something went wrong.</p>
           </Show>
+          <button
+            type="button"
+            class="side-fab"
+            aria-label="New bot"
+            title="New bot"
+            data-motion="turn"
+            onClick={() => props.onNewBot()}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
         </nav>
         <div class="side-private">
           <ConnectAppsButton busy={props.appBusy} onClick={() => props.onConnectApps()} />

@@ -46,6 +46,7 @@ function mount(
   handlers = { onDragChange: vi.fn(), onBoop: vi.fn() },
 ) {
   const view = renderWithProps(PetMascot, {
+    label: "Hush",
     expression: "idle",
     reducedMotion: false,
     ...handlers,
@@ -91,6 +92,25 @@ test("each expression draws its own overlay, decorative only, and the gif only w
   }
 });
 
+test("another bot's art stays put in every expression, and unnamed it is decoration", () => {
+  const view = renderWithProps(PetMascot, {
+    expression: "working",
+    reducedMotion: false,
+    art: "/assets/bots/scout-confidential.png",
+    onDragChange: vi.fn(),
+    onBoop: vi.fn(),
+  });
+  const stage = view.container.querySelector<HTMLElement>(".pet-stage");
+  if (!stage) throw new Error("Mascot is missing");
+  expect(image(stage)).toBe("/assets/bots/scout-confidential.png");
+  expect(stage.getAttribute("aria-hidden")).toBe("true");
+  expect(screen.queryByRole("img")).toBeNull();
+  // Curious is a chat's face: a question, in the alert's bubble.
+  view.setProps({ expression: "curious" });
+  expect(stage.dataset.expression).toBe("curious");
+  expect(stage.querySelectorAll(".pet-query")).toHaveLength(1);
+});
+
 test("under reduced motion nothing animates, yet every overlay still shows", () => {
   for (const expression of EXPRESSIONS) {
     const { stage, unmount } = mount({ expression, reducedMotion: true });
@@ -128,6 +148,7 @@ test("a cue rebuilt from changing state remounts only when its value changes", (
   const [moments, setMoments] = createSignal({ cheeredAt: 1 as number | undefined });
   render(() => (
     <PetMascot
+      label="Hush"
       expression="happy"
       reducedMotion={false}
       cue={`${moments().cheeredAt ?? 0}`}

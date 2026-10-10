@@ -1,4 +1,4 @@
-/* Workspace links share the sidebar's compact New bot menu. */
+/* Workspace links share the sidebar's compact menu rows. */
 .bot-view-tabs {
   display: grid;
   flex-shrink: 0;
@@ -22,7 +22,8 @@
   text-align: start;
   transition:
     background var(--motion-fast),
-    color var(--motion-fast);
+    color var(--motion-fast),
+    scale var(--duration) var(--ease-out);
 }
 .bot-view-tab svg {
   flex-shrink: 0;

@@ -1,0 +1,464 @@
+/* A question the bot put to its owner, attached under its words as one
+   message: the question, then one inset group of rows split by hairlines,
+   each with the key that picks it, and a last row for the owner's own words.
+   Answered, the rest folds away and the answer stays where it was. Timing
+   comes from tokens.css, so reduced motion keeps every state and drops the
+   travel. */
+.question-card {
+  /* Rows sit this far inside the card, and their group's corners follow its own. */
+  --question-inset: 4px;
+  --question-fold: calc(var(--motion-fast) * 2);
+  display: grid;
+  /* A column that never outgrows the card, whatever the width floor below asks. */
+  grid-template-columns: minmax(0, 1fr);
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  padding: 10px var(--question-inset) var(--question-inset);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  transition:
+    padding var(--question-fold) var(--ease-out),
+    box-shadow var(--duration) var(--ease);
+}
+
+.question-card:focus {
+  outline: none;
+}
+
+/* Open, it keeps a steady width for its rows; answered, the width eases in
+   with the fold to hug what stays, as it does arriving folded from the
+   history. The floor is a child's width, so the message grows to it and a
+   narrow one still holds the card. */
+.question-card::before {
+  content: "";
+  inline-size: 0;
+  max-inline-size: 100%;
+  transition: inline-size var(--question-fold) var(--ease-out);
+}
+
+.question-card[data-state="open"]::before {
+  inline-size: calc(440px - 2 * var(--question-inset));
+}
+
+/* Arriving open (asked live, or with an introduction), the card rises in and
+   its rows follow one by one; a caller that speaks first sets
+   --question-delay so the card waits its turn. The history sits still. */
+.question-card[data-state="open"][data-entering] {
+  animation: question-arrive var(--motion-enter) var(--ease-out) backwards;
+  animation-delay: var(--question-delay, 0ms);
+}
+
+/* One message: under the bot's words the card takes the same width, a hair
+   below, and the corners where the two meet draw in. */
+.msg-bot .msg-bubble:has(+ .question-card),
+.msg-bot .msg-bubble + .question-card {
+  align-self: stretch;
+}
+
+.msg-bot .msg-bubble:has(+ .question-card) {
+  border-end-start-radius: calc(var(--radius-small) / 2);
+  border-end-end-radius: calc(var(--radius-small) / 2);
+}
+
+.msg-bot .msg-bubble + .question-card {
+  inline-size: auto;
+  margin-block-start: 1px;
+  border-start-start-radius: calc(var(--radius-small) / 2);
+  border-start-end-radius: calc(var(--radius-small) / 2);
+}
+
+.msg-bot .chat-image + .question-card {
+  margin-block-start: 6px;
+}
+
+.question-text {
+  margin: 0;
+  padding-inline: 10px;
+  color: var(--ink);
+  font-size: var(--type-chat-size);
+  line-height: var(--type-chat-leading);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  transition: color var(--duration) var(--ease);
+}
+
+/* Settled: the question goes quiet and the card sits flat in the history. */
+.question-card:not([data-state="open"]) {
+  box-shadow: none;
+}
+
+.question-card:not([data-state="open"]) .question-text {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* Nothing stays under it (passed over, or not yet known): just the question. */
+.question-card[data-bare] {
+  padding-block-end: 10px;
+}
+
+.question-group {
+  margin-block-start: 8px;
+  overflow: hidden;
+  border-radius: calc(var(--radius-small) - var(--question-inset));
+  background: var(--canvas);
+  transition: margin-block-start var(--question-fold) var(--ease-out);
+}
+
+.question-card[data-bare] .question-group {
+  margin-block-start: 0;
+}
+
+/* Each row folds on its own, so what was picked stays where it was. The
+   hairline is drawn just above a row; the group clips the first one, and a
+   row folding to nothing takes its line with it. */
+.question-row {
+  display: grid;
+  grid-template-rows: 1fr;
+  box-shadow: 0 -1px 0 color-mix(in srgb, var(--line-strong) 40%, var(--line));
+  transition:
+    grid-template-rows var(--question-fold) var(--ease-out),
+    opacity var(--duration) var(--ease);
+}
+
+.question-row[data-folded] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows var(--question-fold) var(--ease-out),
+    opacity var(--duration) var(--ease),
+    visibility 0s linear var(--question-fold);
+}
+
+.question-card[data-state="open"][data-entering] .question-row {
+  animation: question-arrive var(--motion-enter) var(--ease-out) backwards;
+  animation-delay: calc(var(--question-delay, 0ms) + var(--motion-fast) * 0.25 * var(--row, 0));
+}
+
+/* What folds is clipped here; spacing lives one level in, so the fold closes all the way. */
+.question-option,
+.question-own-clip {
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.question-row-body {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-block-size: 40px;
+  padding: 7px 12px 7px 10px;
+}
+
+.question-option {
+  /* The key carries the press; the row stays put. */
+  --press: 1;
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background-color var(--duration) var(--ease),
+    opacity var(--duration) var(--ease);
+}
+
+.question-option:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.question-card[data-state="open"] .question-option[aria-checked="true"] {
+  background: var(--primary-soft);
+}
+
+.question-option[aria-disabled="true"] {
+  cursor: default;
+}
+
+:is(.question-option, .question-own-clip)[data-dim] {
+  opacity: 0.4;
+}
+
+.question-copy {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.question-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+
+.question-label {
+  min-inline-size: 0;
+  font-size: var(--type-ui-size);
+  line-height: 18px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.question-suggested {
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  color: var(--primary);
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 500;
+}
+
+.question-description {
+  color: var(--muted);
+  font-size: var(--type-caption-size);
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+/* The number that picks the row, on a soft tint of the ink with no border:
+   it deepens when pointed at, gives a little when pressed (pointer or
+   keyboard), and picked it fills and its number springs into a check. */
+.question-key {
+  --key-tint: 7%;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ink) var(--key-tint), transparent);
+  color: var(--muted);
+  font: 500 11px / 1 var(--font);
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease),
+    scale var(--duration) var(--ease-out);
+}
+
+.question-key > * {
+  grid-area: 1 / 1;
+  transition:
+    opacity var(--duration) var(--ease),
+    scale var(--duration) var(--ease-spring);
+}
+
+.question-key svg {
+  inline-size: 12px;
+  block-size: 12px;
+}
+
+.question-key-glyph svg {
+  stroke-width: 1.6;
+}
+
+.question-key-check {
+  stroke-width: 2.2;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  opacity: 0;
+  scale: 0.4;
+  transition:
+    opacity var(--duration) var(--ease),
+    scale var(--duration) var(--ease-spring),
+    stroke-dashoffset calc(var(--duration) * 1.5) var(--ease-out);
+}
+
+.question-key[data-picked] {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.question-key[data-picked] .question-key-glyph {
+  opacity: 0;
+  scale: 0.4;
+}
+
+.question-key[data-picked] .question-key-check {
+  stroke-dashoffset: 0;
+  opacity: 1;
+  scale: 1;
+}
+
+/* The last row: the owner's own answer, or anything they'd rather ask. */
+.question-own-clip {
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
+  transition:
+    background-color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease),
+    opacity var(--duration) var(--ease);
+}
+
+.question-own {
+  border-end-start-radius: calc(var(--radius-small) - var(--question-inset));
+  border-end-end-radius: calc(var(--radius-small) - var(--question-inset));
+}
+
+.question-card[data-state="open"] .question-own-clip:focus-within {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.question-own-clip:focus-within .question-key:not([data-picked]) {
+  --key-tint: 13%;
+  color: var(--ink);
+}
+
+.question-own .question-row-body {
+  align-items: flex-start;
+  padding-block: 10px;
+}
+
+.question-own-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.question-card[data-state="open"] .question-own-label {
+  cursor: text;
+}
+
+/* The field grows with its words, one to four lines, from a hidden copy of them. */
+.question-own-field {
+  display: grid;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.question-own-field > textarea,
+.question-own-field::after {
+  grid-area: 1 / 1;
+  max-block-size: calc(var(--type-ui-leading) * 4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  overflow-wrap: anywhere;
+}
+
+.question-own-field::after {
+  content: attr(data-replica) " ";
+  visibility: hidden;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+
+.question-own-field > textarea {
+  min-inline-size: 0;
+  background: transparent;
+  color: var(--ink);
+  resize: none;
+}
+
+.question-own-field > textarea:focus-visible {
+  outline: none;
+}
+
+.question-own-field > textarea::placeholder {
+  color: var(--muted);
+}
+
+/* Once sent, the words stay in the row, quiet and at most two lines. */
+.question-own-words {
+  display: -webkit-box;
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  color: var(--muted);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The composer's send, smaller; it pops in once there is something to send. */
+.question-own-send {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  inline-size: 26px;
+  block-size: 26px;
+  margin-block: -3px;
+  padding: 0;
+  border: 1px solid var(--primary);
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--on-primary);
+  animation: question-pop var(--duration) var(--ease-spring);
+}
+
+.question-own-send[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.question-own-send svg {
+  inline-size: 14px;
+  block-size: 14px;
+  stroke-width: 2;
+}
+
+.question-own-send:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.question-error {
+  margin: 8px 0 4px;
+  padding-inline: 10px;
+  color: var(--danger);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .question-option:not([aria-disabled="true"]):hover {
+    background: var(--primary-soft);
+  }
+
+  .question-option:not([aria-disabled="true"]):hover .question-key:not([data-picked]) {
+    --key-tint: 13%;
+    color: var(--ink);
+  }
+}
+
+/* The badge's give under a press is motion, which reduced motion leaves out. */
+@media (prefers-reduced-motion: no-preference) {
+  .question-option:not([aria-disabled="true"]):is(:active, [data-pressed])
+    .question-key:not([data-picked]) {
+    scale: 0.88;
+  }
+}
+
+@keyframes question-arrive {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+
+@keyframes question-pop {
+  from {
+    opacity: 0;
+    scale: 0.6;
+  }
+}

@@ -205,6 +205,12 @@
   animation: pet-pop calc(var(--pet-beat) * 0.6) cubic-bezier(0.3, 1.5, 0.5, 1) backwards;
 }
 
+/* Curious: a head tilt under a "?" bubble. */
+.pet-stage[data-expression="curious"] .pet-figure {
+  rotate: 5deg;
+  animation: pet-breathe var(--pet-breath) ease-in-out infinite;
+}
+
 /* Sending: a quick nod, with a flick of motion. */
 .pet-stage[data-expression="sending"] .pet-figure {
   animation: pet-nod var(--pet-beat) ease-in-out infinite;
@@ -437,7 +443,9 @@
   border-radius: 999px;
   background: transparent;
   color: var(--ink);
-  transition: background var(--duration);
+  transition:
+    background var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 
 .pet-btn:hover {

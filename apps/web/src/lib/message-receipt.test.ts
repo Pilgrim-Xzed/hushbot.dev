@@ -53,6 +53,22 @@ test("missing run ids and empty bot messages do not imply Read", () => {
   ).toBe("sent");
 });
 
+test("a reply that only asks a question proves Read", () => {
+  const asking: Message = {
+    ...reply,
+    blocks: [
+      {
+        kind: "question",
+        id: "question-start",
+        question: "Where should we start?",
+        options: [{ label: "Quick summary" }, { label: "Deep dive" }],
+      },
+    ],
+  };
+  expect(getMessageReceipt(user, [user, asking], null)?.delivery).toBe("read");
+  expect(getMessageReceipts([user, asking], null)[0]?.delivery).toBe("read");
+});
+
 test("durable tool activity proves Read while cancellation remains a separate fact", () => {
   const toolReply: Message = {
     ...reply,

@@ -18,6 +18,7 @@ import type { StoryItem } from "./lib/bot-status-story";
 import { formatUnread } from "./lib/chat-seen";
 import type { MessageReceipt } from "./lib/message-receipt";
 import { getMessageReceipt } from "./lib/message-receipt";
+import { messageSummary } from "./lib/question";
 import { createEventListener, createOutsidePointer } from "./lib/solid";
 
 export type { StageView, ViewCounts } from "./lib/types";
@@ -98,13 +99,10 @@ export function BotChatItem(rawProps: BotChatItemProps) {
     Boolean(props.live) || run()?.status === "queued" || run()?.status === "running";
   // A schedule's instruction was posted on the owner's behalf, not typed by them.
   const scheduled = () => message()?.role === "user" && message()?.scheduleId !== undefined;
-  const text = createMemo(() =>
-    message()
-      ?.blocks.flatMap((block) => (block.kind === "text" ? [block.text] : []))
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim(),
-  );
+  const text = createMemo(() => {
+    const current = message();
+    return current && messageSummary(current).replace(/\s+/g, " ");
+  });
   const summary = createMemo(() =>
     hasDraft()
       ? props.draft?.trim()

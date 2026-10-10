@@ -1,9 +1,12 @@
 import type { Bot, ChatPreview, Me, SystemStatus } from "@hush/contracts";
 import { Match, Show, Switch } from "solid-js";
+import { ChatMascot } from "./ChatMascot";
 import { ChatStarters } from "./ChatStarters";
+import type { AnswerQuestion } from "./ChatThread";
 import { ChatThread } from "./ChatThread";
 import { ChatWallpaper } from "./ChatWallpaper";
 import { Dashboard } from "./Dashboard";
+import { botArt } from "./lib/bot-identity";
 import { hasConversation, isRunActive } from "./lib/chat-state";
 import { Keyed } from "./lib/solid";
 import type { StageView, ViewCounts } from "./lib/types";
@@ -42,6 +45,10 @@ type WorkspaceStageProps = {
   onRetryChat: () => void;
   onSend: () => Promise<void>;
   onVoiceSend: (text: string) => Promise<void>;
+  onAnswer: AnswerQuestion;
+  /** The bot created moments ago here, whose introduction is still to arrive. */
+  revealIntro: string | undefined;
+  onIntroRevealed: () => void;
   onStop: () => void;
   onSkills: () => void;
   onConnectApps: () => void;
@@ -123,12 +130,41 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                     </div>
                   </Match>
                   <Match when={props.chat && hasConversation(props.chat) ? props.chat : undefined}>
-                    {(chat) => <ChatThread bot={bot()} chat={chat()} />}
+                    {(chat) => (
+                      <ChatThread
+                        bot={bot()}
+                        chat={chat()}
+                        // Without a model nothing could answer yet: the question waits.
+                        onAnswer={
+                          props.system?.modelConnected
+                            ? (messageId, blockId, answer) =>
+                                props.onAnswer(messageId, blockId, answer)
+                            : undefined
+                        }
+                        revealIntro={props.revealIntro === bot().id}
+                        onIntroRevealed={() => props.onIntroRevealed()}
+                      />
+                    )}
+                  </Match>
+                  <Match when={props.chat}>
+                    <div class="chat-empty">
+                      <Keyed by={() => bot().id}>
+                        {(botId) => (
+                          <ChatMascot art={botArt(bot())} heard={props.draftOf(botId) ?? ""} />
+                        )}
+                      </Keyed>
+                    </div>
                   </Match>
                 </Switch>
               </div>
               <div class="chat-compose-dock">
-                <Show when={!props.chatFailed && (!props.chat || !hasConversation(props.chat))}>
+                {/* A bot just created has its introduction on the way, not starters. */}
+                <Show
+                  when={
+                    !props.chatFailed &&
+                    (props.chat ? !hasConversation(props.chat) : props.revealIntro !== bot().id)
+                  }
+                >
                   <ChatStarters
                     onPick={(text) => {
                       if (!props.draftOf(bot().id)?.trim()) props.onDraft(bot().id, text);

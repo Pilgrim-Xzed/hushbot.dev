@@ -6,11 +6,11 @@ import type {
   StreamFrame,
   ToolStatus,
 } from "@hush/contracts";
-import { findSkill, SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
+import { findSkill, introductionBlocks, SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
-import { enqueueUserMessage, getChat, sendMessage } from "./chat.js";
+import { enqueueUserMessage, getChat, historyText, introduceBot, sendMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { validateChatImage } from "./chat-images.js";
 import type { Computer, ComputerAction, ComputerProvider } from "./computer.js";
@@ -2218,12 +2218,13 @@ describe("run executor — spaces", () => {
       text: "Keep the tides.",
       clientNonce: "n1",
     });
-    executor.start(runId);
+    executor.start(runId, { questions: true });
     await executor.wait(runId);
 
     expect(request?.tools.map((tool) => tool.name)).toEqual([
       ...spaceToolDefs().map((tool) => tool.name),
       "delegate",
+      "ask",
     ]);
     expect(request?.system).toContain("Your Spaces still work.");
     expect(results.map((result) => result.isError ?? false)).toEqual([
@@ -2280,13 +2281,14 @@ describe("run executor — spaces", () => {
       text: "go",
       clientNonce: "n1",
     });
-    executor.start(runId);
+    executor.start(runId, { questions: true });
     // The owner never hands the desktop back: a space tool must not wait for it.
     await executor.wait(runId);
 
     expect(request?.tools.map((tool) => tool.name)).toEqual([
       ...spaceToolDefs().map((tool) => tool.name),
       "delegate",
+      "ask",
       ...computerToolDefs({ local: false }).map((tool) => tool.name),
     ]);
     expect(toolResultText(results[0])).toContain("no spaces yet");
@@ -2353,12 +2355,12 @@ describe("run executor — scheduled runs", () => {
       text: "Thanks.",
       clientNonce: "n2",
     });
-    executor.start(sent.runId);
+    executor.start(sent.runId, { questions: true });
     await executor.wait(sent.runId);
     const second = requests[1];
     expect(second?.prompt).toBe("Thanks.");
     expect(second?.system).toBe(
-      agentInstructions(bot, { computer: true, local: true, delegate: true }),
+      agentInstructions(bot, { computer: true, local: true, delegate: true, ask: true }),
     );
     expect(second?.history[0]).toEqual({ role: "user", text: "Check the harbour." });
   });
@@ -2578,7 +2580,7 @@ describe("run executor — skills", () => {
         text: "go",
         clientNonce,
       });
-      executor.start(runId);
+      executor.start(runId, { questions: true });
       await executor.wait(runId);
     };
 
@@ -2586,9 +2588,10 @@ describe("run executor — skills", () => {
     expect(requests[0]?.tools.map((tool) => tool.name)).toEqual([
       ...spaceToolDefs().map((tool) => tool.name),
       "delegate",
+      "ask",
     ]);
     expect(requests[0]?.system).toBe(
-      agentInstructions(bot, { computer: false, local: false, delegate: true }),
+      agentInstructions(bot, { computer: false, local: false, delegate: true, ask: true }),
     );
     expect(requests[0]?.system).not.toContain("skill_read");
 
@@ -2603,6 +2606,7 @@ describe("run executor — skills", () => {
       ...spaceToolDefs().map((tool) => tool.name),
       "skill_read",
       "delegate",
+      "ask",
     ]);
     const researcher = findSkill("researcher");
     expect(request?.system).toContain(
@@ -2616,6 +2620,7 @@ describe("run executor — skills", () => {
         local: false,
         skills: researcher ? [researcher] : [],
         delegate: true,
+        ask: true,
       }),
     );
     expect(results.map((result) => [result.isError ?? false, toolResultText(result)])).toEqual([
@@ -2674,6 +2679,238 @@ describe("run executor — skills", () => {
     expect(log.execs).toEqual([]);
     expect(await computer.status()).toBe("off");
     expect((await repos.runs.findById(runId))?.status).toBe("done");
+  });
+});
+
+describe("run executor — questions", () => {
+  const where = {
+    question: "Where should we start?",
+    options: [{ label: "Quick summary", description: "A short overview" }, { label: "Deep dive" }],
+    recommended: 0,
+  };
+
+  it("puts one question on screen, last in the reply, and refuses a second", async () => {
+    const results: AgentToolResult[] = [];
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      requests.push(request);
+      if (requests.length > 1) {
+        yield { type: "done", text: "On it." };
+        return;
+      }
+      yield { type: "text", delta: "Checked your notes. " };
+      yield { type: "step.finished" };
+      // Too few options: refused, and the model may still ask properly.
+      yield* callTool(executeTool, results, "ask", {
+        question: "Which?",
+        options: [{ label: "Only" }],
+      });
+      yield* callTool(executeTool, results, "ask", where);
+      yield* callTool(executeTool, results, "ask", where);
+      yield { type: "done", text: "" };
+    });
+    const { repos, executor, deps, liveEvents } = await setup(runtime, null);
+    const { runId } = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Plan my week.",
+      clientNonce: "n1",
+    });
+    executor.start(runId, { questions: true });
+    await executor.wait(runId);
+
+    const ask = requests[0]?.tools.find((tool) => tool.name === "ask");
+    expect(ask?.endsTurn).toBe(true);
+    expect(requests[0]?.system).toContain("call ask");
+    expect(results.map((result) => [result.isError ?? false, toolResultText(result)])).toEqual([
+      [true, expect.stringContaining("A question needs two to four distinct options")],
+      [
+        false,
+        "Your question is on screen. End your reply now; your owner's answer arrives as their next message.",
+      ],
+      [true, "You already asked; end your reply."],
+    ]);
+    const question = {
+      kind: "question",
+      id: expect.any(String),
+      question: "Where should we start?",
+      options: [
+        { label: "Quick summary", description: "A short overview" },
+        { label: "Deep dive" },
+      ],
+      recommended: 0,
+    };
+    expect(await latestReply(repos)).toEqual([
+      textBlock("Checked your notes."),
+      toolBlock("ask", 1, "error"),
+      toolBlock("ask", 1),
+      toolBlock("ask", 1, "error"),
+      question,
+    ]);
+    expect((await repos.runs.findById(runId))?.status).toBe("done");
+    // Shown live the moment it is asked.
+    expect(
+      liveEvents().filter(
+        (event) => event.type === "block.updated" && event.block.kind === "question",
+      ),
+    ).toEqual([{ type: "block.updated", runId, messageId: expect.any(String), block: question }]);
+
+    // The owner's pick is their next message; the model reads its own question back.
+    const reply = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Deep dive",
+      clientNonce: "n2",
+    });
+    executor.start(reply.runId, { questions: true });
+    await executor.wait(reply.runId);
+    expect(requests[1]?.prompt).toBe("Deep dive");
+    expect(requests[1]?.history).toEqual([
+      { role: "user", text: "Plan my week." },
+      {
+        role: "assistant",
+        text: "Checked your notes.\n\nWhere should we start?\n1. Quick summary (recommended) — A short overview\n2. Deep dive",
+      },
+    ]);
+  });
+
+  it("keeps a reply that is only a question in the model's history", async () => {
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      requests.push(request);
+      if (requests.length === 1) await executeTool("ask", { ...where, multiple: true });
+      yield { type: "done", text: "" };
+    });
+    const { repos, executor, deps } = await setup(runtime, null);
+    for (const [text, clientNonce] of [
+      ["Plan my week.", "n1"],
+      ["Both", "n2"],
+    ] as const) {
+      const { runId } = await sendMessage(deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        text,
+        clientNonce,
+      });
+      executor.start(runId, { questions: true });
+      await executor.wait(runId);
+    }
+    expect((await repos.messages.listByBot("bot-1"))[1]?.blocks).toEqual([
+      { kind: "question", id: expect.any(String), ...where, multiple: true },
+    ]);
+    expect(requests[1]?.history).toEqual([
+      { role: "user", text: "Plan my week." },
+      {
+        role: "assistant",
+        text: "Where should we start?\n1. Quick summary (recommended) — A short overview\n2. Deep dive",
+      },
+    ]);
+  });
+
+  it("never offers ask where nobody watches: scheduled runs and sub tasks", async () => {
+    const results: AgentToolResult[] = [];
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      requests.push(request);
+      results.push(await executeTool("ask", where));
+      yield { type: "done", text: "ok" };
+    });
+    const { repos, bot, executor, deps } = await setup(runtime, null);
+    const scheduled = await enqueueUserMessage(deps, {
+      bot,
+      text: "Check the harbour.",
+      clientNonce: "sched:schedule-1:1",
+      scheduleId: "schedule-1",
+    });
+    executor.start(scheduled.runId, { questions: true });
+    await executor.wait(scheduled.runId);
+
+    const task: Bot = { ...bot, id: "bot-2", parentBotId: "bot-1", task: "Draft a plan." };
+    await repos.bots.create(task);
+    const delegated = await enqueueUserMessage(deps, {
+      bot: task,
+      text: "Draft a plan.",
+      clientNonce: "n1",
+    });
+    executor.start(delegated.runId, { questions: true });
+    await executor.wait(delegated.runId);
+
+    for (const request of requests) {
+      expect(request.tools.some((tool) => tool.name === "ask")).toBe(false);
+      expect(request.system).not.toContain("call ask");
+    }
+    expect(results.map((result) => [result.isError, toolResultText(result)])).toEqual([
+      [true, "Unknown tool: ask"],
+      [true, "Unknown tool: ask"],
+    ]);
+    for (const botId of ["bot-1", "bot-2"]) {
+      const blocks = (await repos.messages.listByBot(botId)).flatMap((message) => message.blocks);
+      expect(blocks.some((block) => block.kind === "question")).toBe(false);
+    }
+  });
+
+  it("tells a new bot its introduction as its opening, so the turns start with the owner", async () => {
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (_executeTool, _signal, request) {
+      requests.push(request);
+      yield { type: "done", text: "On it." };
+    });
+    const { bot, executor, deps } = await setup(runtime, null);
+    await introduceBot(deps, bot);
+    for (const [text, clientNonce] of [
+      ["Documents and notes", "n1"],
+      ["Start with my notes.", "n2"],
+    ] as const) {
+      const { runId } = await sendMessage(deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        text,
+        clientNonce,
+      });
+      executor.start(runId, { questions: true });
+      await executor.wait(runId);
+    }
+
+    const opening = historyText({ blocks: introductionBlocks(bot) });
+    expect(requests.map((request) => request.history)).toEqual([
+      [],
+      [
+        { role: "user", text: "Documents and notes" },
+        { role: "assistant", text: "On it." },
+      ],
+    ]);
+    for (const request of requests) {
+      expect(request.system).toBe(
+        agentInstructions(bot, { computer: false, delegate: true, ask: true, opening }),
+      );
+    }
+  });
+
+  it("never asks through a client that can't show the question", async () => {
+    const results: AgentToolResult[] = [];
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      requests.push(request);
+      results.push(await executeTool("ask", where));
+      yield { type: "done", text: "Went with a quick summary." };
+    });
+    const { repos, executor, deps } = await setup(runtime, null);
+    const { runId } = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Plan my week.",
+      clientNonce: "n1",
+    });
+    // A client from before questions says nothing about them.
+    executor.start(runId);
+    await executor.wait(runId);
+
+    expect(requests[0]?.tools.some((tool) => tool.name === "ask")).toBe(false);
+    expect(requests[0]?.system).not.toContain("call ask");
+    expect(results.map((result) => [result.isError, toolResultText(result)])).toEqual([
+      [true, "Unknown tool: ask"],
+    ]);
+    expect(await latestReply(repos)).toEqual([textBlock("Went with a quick summary.")]);
   });
 });
 

@@ -171,6 +171,20 @@ describe("CreateBotInput", () => {
       false,
     );
   });
+
+  it("asks for the stored introduction only when told to, never with its text", () => {
+    expect("introduce" in CreateBotInput.parse({ name: "Scout" })).toBe(false);
+    expect(CreateBotInput.parse({ name: "Scout", character: "scout", introduce: true })).toEqual({
+      name: "Scout",
+      description: "",
+      character: "scout",
+      introduce: true,
+    });
+    expect(
+      CreateBotInput.parse({ name: "Scout", introduce: true, introduction: "Hi, I'm Scout." }),
+    ).toEqual({ name: "Scout", description: "", character: "hush", introduce: true });
+    expect(CreateBotInput.safeParse({ name: "Scout", introduce: "yes" }).success).toBe(false);
+  });
 });
 
 describe("CreateBotSessionInput", () => {
@@ -662,13 +676,14 @@ describe("space.changed event", () => {
 });
 
 describe("toolLabel", () => {
-  it("labels the space and skill tools and falls back to spaced names", () => {
+  it("labels the space, skill and question tools and falls back to spaced names", () => {
     expect(toolLabel("spaces_list")).toBe("List spaces");
     expect(toolLabel("pages_search")).toBe("Search pages");
     expect(toolLabel("page_read")).toBe("Read page");
     expect(toolLabel("page_write")).toBe("Write page");
     expect(toolLabel("space_create")).toBe("Create space");
     expect(toolLabel("skill_read")).toBe("Read skill");
+    expect(toolLabel("ask")).toBe("Ask");
     expect(toolLabel("some_new_tool")).toBe("some new tool");
   });
 });

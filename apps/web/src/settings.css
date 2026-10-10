@@ -151,7 +151,8 @@
   background: var(--surface);
   transition:
     border-color var(--duration),
-    background var(--duration);
+    background var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 .settings-theme:hover .settings-theme-card {
   border-color: var(--line-strong);
@@ -278,14 +279,16 @@
   opacity: 1;
 }
 .settings-accents,
-.settings-typography {
+.settings-typography,
+.settings-text-size {
   min-inline-size: 0;
   margin: 0;
   padding: 0;
   border: 0;
 }
 .settings-accents legend,
-.settings-typography legend {
+.settings-typography legend,
+.settings-text-size legend {
   padding: 0;
   color: var(--ink);
   font-size: 13px;
@@ -374,6 +377,65 @@
 }
 .settings-font input:checked + .settings-font-control .settings-font-check {
   opacity: 1;
+}
+/* Five steps on one track, each an A drawn at its own size; the chosen one sits raised. */
+.settings-text-size-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-block-start: 12px;
+}
+.settings-text-size-options {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--canvas);
+}
+.settings-text-size-option {
+  position: relative;
+  cursor: pointer;
+}
+.settings-text-size-option input {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  opacity: 0;
+}
+.settings-text-size-sample {
+  display: grid;
+  place-items: end center;
+  inline-size: 44px;
+  block-size: 36px;
+  padding-block-end: 7px;
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-control) - 3px);
+  color: var(--ink-muted);
+  font: 500 calc(14px * var(--sample, 1)) / 1 var(--font-display);
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
+}
+.settings-text-size-option:hover .settings-text-size-sample {
+  color: var(--ink);
+}
+.settings-text-size-option input:checked + .settings-text-size-sample {
+  border-color: var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  color: var(--ink);
+}
+.settings-text-size-option input:focus-visible + .settings-text-size-sample {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.settings-text-size-value {
+  min-inline-size: 4ch;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 @container settings (max-width: 580px) {
   .settings-typography-options {

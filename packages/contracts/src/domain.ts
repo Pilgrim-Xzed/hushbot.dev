@@ -101,6 +101,11 @@ export const CreateBotInput = z.object({
   name: z.string().trim().min(1).max(BOT_NAME_MAX_LENGTH),
   description: BotDescriptionSchema.default(""),
   character: BotCharacterSchema.default(DEFAULT_BOT_CHARACTER),
+  /**
+   * Store the bot's introduction as its first message, so its new chat opens
+   * on a greeting and a question.
+   */
+  introduce: z.boolean().optional(),
 });
 export type CreateBotInput = z.input<typeof CreateBotInput>;
 

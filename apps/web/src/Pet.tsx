@@ -38,6 +38,7 @@ import {
   petExpression,
   petMoments,
 } from "./lib/pet-expression";
+import { unansweredQuestion } from "./lib/question";
 import { rpc } from "./lib/rpc";
 import { createEventListener, createMediaQuery } from "./lib/solid";
 import { activePlan, subscriptionRefusal } from "./lib/subscription";
@@ -401,6 +402,9 @@ export function Pet() {
     const botId = bot.id;
     const sent = text();
     const previousSeq = composePreview()?.message?.seq ?? 0;
+    // Sends wait for any reply under way, so words to the bot's open question
+    // answer it in the owner's own words, as the chat's composer does.
+    const open = unansweredQuestion(composePreview()?.message);
     const retry = attempt;
     const nonce =
       retry && retry.botId === botId && retry.text === sent ? retry.nonce : crypto.randomUUID();
@@ -414,7 +418,13 @@ export function Pet() {
     });
     let ok = false;
     try {
-      await rpc.chat.send({ botId, text: sent, clientNonce: nonce });
+      await rpc.chat.send({
+        botId,
+        text: sent,
+        clientNonce: nonce,
+        ...(open ? { answering: { blockId: open.id, selected: [] } } : {}),
+        questions: true,
+      });
       ok = true;
     } catch (error) {
       // The draft stays for another try; a plan refusal says why.
@@ -455,6 +465,7 @@ export function Pet() {
   return (
     <div ref={root} class="pet">
       <PetMascot
+        label="Hush"
         expression={expression()}
         reducedMotion={reducedMotion()}
         cue={`${moments().cheeredAt ?? 0}:${moments().oopsUntil ?? 0}`}

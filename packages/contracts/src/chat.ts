@@ -75,11 +75,45 @@ export const ImageBlockSchema = z.object({
   surface: z.enum(["own", "local"]).optional(),
 });
 
+export const QUESTION_TEXT_MAX_LENGTH = 300;
+export const QUESTION_LABEL_MAX_LENGTH = 60;
+export const QUESTION_DESCRIPTION_MAX_LENGTH = 160;
+export const QUESTION_OPTIONS_MIN = 2;
+export const QUESTION_OPTIONS_MAX = 4;
+
+const OptionIndex = z
+  .number()
+  .int()
+  .min(0)
+  .max(QUESTION_OPTIONS_MAX - 1);
+
+export const QuestionOptionSchema = z.object({
+  label: z.string().min(1).max(QUESTION_LABEL_MAX_LENGTH),
+  description: z.string().max(QUESTION_DESCRIPTION_MAX_LENGTH).optional(),
+});
+
+/**
+ * A question the bot put to its owner, ending its reply. The owner's next
+ * message answers it; `answer` records which options they picked (empty when
+ * they answered in their own words). No answer yet means still open.
+ */
+export const QuestionBlockSchema = z.object({
+  kind: z.literal("question"),
+  id: BlockId,
+  question: z.string().min(1).max(QUESTION_TEXT_MAX_LENGTH),
+  options: z.array(QuestionOptionSchema).min(QUESTION_OPTIONS_MIN).max(QUESTION_OPTIONS_MAX),
+  multiple: z.boolean().optional(),
+  recommended: OptionIndex.optional(),
+  answer: z.object({ selected: z.array(OptionIndex).max(QUESTION_OPTIONS_MAX) }).optional(),
+});
+export type QuestionBlock = z.infer<typeof QuestionBlockSchema>;
+
 export const MessageBlockSchema = z.discriminatedUnion("kind", [
   TextBlockSchema,
   ToolBlockSchema,
   StepsBlockSchema,
   ImageBlockSchema,
+  QuestionBlockSchema,
 ]);
 export type MessageBlock = z.infer<typeof MessageBlockSchema>;
 export type TextBlock = z.infer<typeof TextBlockSchema>;
@@ -399,6 +433,19 @@ export const SendMessageInput = z.object({
   text: z.string().trim().min(1).max(MESSAGE_TEXT_MAX_LENGTH),
   /** Client-generated idempotency key; retried sends return the same run. */
   clientNonce: z.string().min(1).max(64),
+  /**
+   * The open question this message answers (in the bot's latest message) and
+   * the options picked; empty when answered in the owner's own words.
+   */
+  answering: z
+    .object({ blockId: BlockId, selected: z.array(OptionIndex).max(QUESTION_OPTIONS_MAX) })
+    .optional(),
+  /**
+   * The sending client shows the bot's questions, so the reply may ask one.
+   * Clients from before questions leave it out and are never asked: they
+   * would drop the question and wait on an answer nobody can see.
+   */
+  questions: z.boolean().optional(),
 });
 export type SendMessageInput = z.input<typeof SendMessageInput>;
 
@@ -410,6 +457,7 @@ const TOOL_LABELS: Record<string, string> = {
   write_file: "Write file",
   list_files: "List files",
   ask_owner: "Ask owner",
+  ask: "Ask",
   spaces_list: "List spaces",
   pages_search: "Search pages",
   page_read: "Read page",

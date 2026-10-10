@@ -1,12 +1,13 @@
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "@hush/core";
-import { computerToolDefs, spaceToolDefs } from "@hush/core";
+import { computerToolDefs, normalizeQuestion, questionToolDefs, spaceToolDefs } from "@hush/core";
 import type { ModelMessage, streamText } from "ai";
 import { APICallError } from "ai";
-import { MockLanguageModelV4 } from "ai/test";
+import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { createGatewayRuntime } from "./gateway-runtime.js";
 import { createModelRuntime } from "./model-runtime.js";
 import { createNearRuntime, NEAR_AI_BASE_URL } from "./near-runtime.js";
+import type { ScriptedTurn } from "./scripted-runtime.js";
 import { createScriptedRuntime } from "./scripted-runtime.js";
 
 interface ToolCallLog {
@@ -145,6 +146,89 @@ describe("scripted runtime", () => {
     expect(calls.map((call) => call.name)).toEqual(["spaces_list", "shell", "computer_observe"]);
     const done = events.at(-1);
     if (done?.type === "done") expect(done.text).toContain("exit code 0");
+  });
+
+  it("asks a question when the prompt says ask me, only where ask is offered", async () => {
+    const tools = [...spaceToolDefs(), ...questionToolDefs({ enabled: true })];
+    const { request, calls } = makeRequest({ prompt: "Could you ASK ME first?", tools });
+    const events = await collect(createScriptedRuntime(), request);
+
+    expect(events.map((event) => event.type)).toEqual([
+      "text",
+      "step.finished",
+      "tool.called",
+      "tool.completed",
+      "step.finished",
+      "done",
+    ]);
+    assertToolPairing(events);
+    assertStepsFinished(events);
+    expect(events.at(-1)).toEqual({ type: "done", text: "Happy to help." });
+    expect(calls.map((call) => call.name)).toEqual(["ask"]);
+    // The demo's question is one the executor would put on screen.
+    expect(normalizeQuestion(calls[0]?.input)).toMatchObject({
+      ok: true,
+      question: { question: "Where should we start?", recommended: 0 },
+    });
+
+    // Without the tool (a scheduled run, a sub task), or without the words, the usual run.
+    const withoutTool = makeRequest({ prompt: "Ask me first.", tools: spaceToolDefs() });
+    await collect(createScriptedRuntime(), withoutTool.request);
+    expect(withoutTool.calls.map((call) => call.name)).toEqual(["spaces_list"]);
+    const withoutWords = makeRequest({ prompt: "Do the thing.", tools });
+    await collect(createScriptedRuntime(), withoutWords.request);
+    expect(withoutWords.calls.map((call) => call.name)).toEqual(["spaces_list"]);
+  });
+
+  it("ends a replay after a turn-ending tool succeeds, and carries on after a failed one", async () => {
+    const script: ScriptedTurn[] = [
+      { kind: "text", delta: "Checked the notes. " },
+      { kind: "tool", name: "ask", input: { question: "Which?" } },
+      { kind: "text", delta: "Picked the first." },
+      { kind: "done", text: "Checked the notes. Picked the first." },
+    ];
+    const tools = [...spaceToolDefs(), ...questionToolDefs({ enabled: true })];
+    const asked = makeRequest({ tools });
+    const events = await collect(createScriptedRuntime({ script }), asked.request);
+
+    expect(events.map((event) => event.type)).toEqual([
+      "text",
+      "step.finished",
+      "tool.called",
+      "tool.completed",
+      "step.finished",
+      "done",
+    ]);
+    assertToolPairing(events);
+    assertStepsFinished(events);
+    expect(events.at(-1)).toEqual({ type: "done", text: "Checked the notes." });
+    expect(asked.calls.map((call) => call.name)).toEqual(["ask"]);
+
+    const refused = makeRequest({
+      tools,
+      async executeTool() {
+        return { parts: [{ type: "text", text: "Pick the default." }], isError: true };
+      },
+    });
+    const carriedOn = await collect(createScriptedRuntime({ script }), refused.request);
+    expect(carriedOn.map((event) => event.type)).toEqual([
+      "text",
+      "step.finished",
+      "tool.called",
+      "tool.completed",
+      "text",
+      "step.finished",
+      "done",
+    ]);
+    expect(carriedOn.at(-1)).toEqual({
+      type: "done",
+      text: "Checked the notes. Picked the first.",
+    });
+
+    // A tool that doesn't end the turn never stops a replay.
+    const notEnding = makeRequest({ tools: spaceToolDefs() });
+    const ran = await collect(createScriptedRuntime({ script }), notEnding.request);
+    expect(ran.at(-1)).toEqual({ type: "done", text: "Checked the notes. Picked the first." });
   });
 
   it("replays a provided script", async () => {
@@ -586,6 +670,103 @@ describe("gateway runtime", () => {
 
     await collect(gatewayRuntime(impl), makeRequest({ maxSteps: 12 }).request);
     expect([stopsAfter(11), stopsAfter(12), stopsAfter(40)]).toEqual([false, true, false]);
+  });
+
+  it("also stops after a step in which a turn-ending tool succeeded", async () => {
+    const { impl, captured } = fakeStreamText(async function* () {
+      yield { type: "finish", finishReason: "stop" };
+    });
+    const tools = [...computerToolDefs({ local: false }), ...questionToolDefs({ enabled: true })];
+    await collect(gatewayRuntime(impl), makeRequest({ tools, maxSteps: 3 }).request);
+
+    type Step = { toolResults: { toolName: string; output: AgentToolResult }[] };
+    const conditions = captured.args?.stopWhen as ((options: { steps: Step[] }) => boolean)[];
+    const stops = (steps: Step[]): boolean => conditions.some((stop) => stop({ steps }));
+    const step = (toolName: string, isError?: boolean): Step => ({
+      toolResults: [
+        {
+          toolName,
+          output: { parts: [{ type: "text", text: "ok" }], ...(isError ? { isError } : {}) },
+        },
+      ],
+    });
+    const idle: Step = { toolResults: [] };
+
+    expect(stops([step("ask")])).toBe(true);
+    expect(stops([step("shell"), step("ask")])).toBe(true);
+    // A failed ask lets the model carry on, as its error tells it to.
+    expect(stops([step("ask", true)])).toBe(false);
+    expect(stops([step("shell")])).toBe(false);
+    // Only the latest step counts, and the step budget still holds.
+    expect(stops([step("ask"), idle])).toBe(false);
+    expect(stops([idle, idle, idle])).toBe(true);
+  });
+
+  it("ends the reply at a turn-ending tool through the real SDK", async () => {
+    const usage = {
+      inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 1, text: 1, reasoning: 0 },
+    };
+    const reply = (isError: boolean) => {
+      const model = new MockLanguageModelV4({
+        doStream: [
+          {
+            stream: convertArrayToReadableStream([
+              { type: "text-start", id: "t1" },
+              { type: "text-delta", id: "t1", delta: "Checked the notes." },
+              { type: "text-end", id: "t1" },
+              {
+                type: "tool-call",
+                toolCallId: "q1",
+                toolName: "ask",
+                input: JSON.stringify({
+                  question: "Which?",
+                  options: [{ label: "This" }, { label: "That" }],
+                }),
+              },
+              { type: "finish", finishReason: { unified: "tool-calls", raw: "tool_calls" }, usage },
+            ]),
+          },
+          {
+            stream: convertArrayToReadableStream([
+              { type: "text-start", id: "t2" },
+              { type: "text-delta", id: "t2", delta: "Went with this." },
+              { type: "text-end", id: "t2" },
+              { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
+            ]),
+          },
+        ],
+      });
+      const { request, calls } = makeRequest({
+        tools: [...spaceToolDefs(), ...questionToolDefs({ enabled: true })],
+        async executeTool(name, input) {
+          calls.push({ name, input });
+          return { parts: [{ type: "text", text: "noted" }], ...(isError ? { isError } : {}) };
+        },
+      });
+      return { model, request, calls };
+    };
+
+    const asked = reply(false);
+    const events = await collect(
+      createModelRuntime({ model: asked.model, inference: "standard" }),
+      asked.request,
+    );
+    expect(asked.model.doStreamCalls).toHaveLength(1);
+    expect(asked.calls.map((call) => call.name)).toEqual(["ask"]);
+    assertToolPairing(events);
+    expect(events.at(-1)).toEqual({ type: "done", text: "Checked the notes." });
+
+    const refused = reply(true);
+    const carriedOn = await collect(
+      createModelRuntime({ model: refused.model, inference: "standard" }),
+      refused.request,
+    );
+    expect(refused.model.doStreamCalls).toHaveLength(2);
+    expect(carriedOn.at(-1)).toEqual({
+      type: "done",
+      text: "Checked the notes.\n\nWent with this.",
+    });
   });
 
   it("ends quietly on an abort part", async () => {

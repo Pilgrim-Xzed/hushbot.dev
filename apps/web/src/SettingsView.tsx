@@ -4,7 +4,15 @@ import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } fr
 import type { Accent } from "./lib/accent";
 import { ACCENTS, accentPreference, setAccentPreference, subscribeAccent } from "./lib/accent";
 import type { UpdateState, WhatsNew } from "./lib/desktop";
+import { canSetTextSize } from "./lib/desktop";
 import { createExternalStore } from "./lib/solid";
+import type { TextSize } from "./lib/text-size";
+import {
+  setTextSizePreference,
+  subscribeTextSize,
+  TEXT_SIZES,
+  textSizePreference,
+} from "./lib/text-size";
 import type { ThemePreference } from "./lib/theme";
 import { setThemePreference, subscribeTheme, themePreference } from "./lib/theme";
 import type { Typography } from "./lib/typography";
@@ -54,6 +62,16 @@ const TYPOGRAPHY_LABELS: Record<Typography, { label: string; description: string
   opencode: { label: "Default", description: "Inter & IBM Plex" },
 };
 
+const TEXT_SIZE_LABELS: Record<TextSize, string> = {
+  0.9: "Small",
+  1: "Default",
+  1.1: "Large",
+  1.25: "Larger",
+  1.4: "Largest",
+};
+
+const percent = (size: number) => `${Math.round(size * 100)}%`;
+
 const WHATS_NEW_MAX = 5;
 
 export function SettingsView(props: SettingsViewProps) {
@@ -62,9 +80,11 @@ export function SettingsView(props: SettingsViewProps) {
   const preference = createExternalStore(subscribeTheme, themePreference);
   const accent = createExternalStore(subscribeAccent, accentPreference);
   const typography = createExternalStore(subscribeTypography, typographyPreference);
+  const textSize = createExternalStore(subscribeTextSize, textSizePreference);
   const [saveFailed, setSaveFailed] = createSignal(false);
   const [accentSaveFailed, setAccentSaveFailed] = createSignal(false);
   const [typographySaveFailed, setTypographySaveFailed] = createSignal(false);
+  const [textSizeSaveFailed, setTextSizeSaveFailed] = createSignal(false);
   const subscription = () => props.me.subscription;
   const plan = createMemo(() => {
     const current = subscription();
@@ -246,6 +266,48 @@ export function SettingsView(props: SettingsViewProps) {
               <p id={`${id}-typography-error`} class="settings-error" role="alert">
                 Font applied for this session. This device couldn’t save your preference.
               </p>
+            </Show>
+            {/* The desktop zooms every window; a browser already has its own zoom. */}
+            <Show when={canSetTextSize()}>
+              <fieldset
+                class="settings-text-size"
+                aria-describedby={textSizeSaveFailed() ? `${id}-text-size-error` : undefined}
+              >
+                <legend>Text size</legend>
+                <div class="settings-text-size-row">
+                  <div class="settings-text-size-options">
+                    <For each={TEXT_SIZES}>
+                      {(value) => (
+                        <label class="settings-text-size-option" title={TEXT_SIZE_LABELS[value]}>
+                          <input
+                            type="radio"
+                            name={`${id}-text-size`}
+                            value={value}
+                            checked={textSize() === value}
+                            onChange={() => setTextSizeSaveFailed(!setTextSizePreference(value))}
+                            aria-label={`${TEXT_SIZE_LABELS[value]}, ${percent(value)}`}
+                          />
+                          <span
+                            class="settings-text-size-sample"
+                            style={{ "--sample": value }}
+                            aria-hidden="true"
+                          >
+                            A
+                          </span>
+                        </label>
+                      )}
+                    </For>
+                  </div>
+                  <span class="settings-text-size-value" aria-hidden="true">
+                    {percent(textSize())}
+                  </span>
+                </div>
+              </fieldset>
+              <Show when={textSizeSaveFailed()}>
+                <p id={`${id}-text-size-error`} class="settings-error" role="alert">
+                  Size applied for this session. This device couldn’t save your preference.
+                </p>
+              </Show>
             </Show>
             <p class="settings-save-note">Changes apply instantly and stay on this device.</p>
           </section>

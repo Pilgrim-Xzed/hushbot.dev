@@ -129,7 +129,8 @@
   cursor: pointer;
   transition:
     background var(--duration),
-    color var(--duration);
+    color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 
 .composer-tool svg {

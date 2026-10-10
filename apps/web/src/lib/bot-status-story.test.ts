@@ -92,6 +92,26 @@ describe("buildStory", () => {
     expect(stepsOnly).toHaveLength(1);
   });
 
+  it("tells a reply that only asks by its question", () => {
+    const asking: Message = {
+      ...reply,
+      blocks: [
+        {
+          kind: "question",
+          id: "story-question",
+          question: "Where   should we\nstart?",
+          options: [{ label: "Quick summary" }, { label: "Deep dive" }],
+        },
+      ],
+    };
+    expect(buildStory({ bot: BOT, quip: "Q", preview: preview({ message: asking }) })[1]).toEqual({
+      id: "msg:7",
+      kind: "reply",
+      snippet: "Where should we start?",
+      createdAt: reply.createdAt,
+    });
+  });
+
   it("clamps the reply snippet", () => {
     const items = buildStory({
       bot: BOT,

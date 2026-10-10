@@ -4,7 +4,6 @@ import { createEffect, createSignal, on, Show } from "solid-js";
 import { AgentPanel } from "./AgentPanel";
 import { BotSessionBreadcrumb, SubTaskButton } from "./BotSessions";
 import { botArt } from "./lib/bot-identity";
-import { isRunActive } from "./lib/chat-state";
 import { Keyed } from "./lib/solid";
 import type { StageView } from "./lib/types";
 import type { BotChat } from "./lib/workspace-store";
@@ -14,7 +13,6 @@ type ChatTopbarProps = {
   /** The bot's parent for a task session; the bot itself otherwise. */
   parent: Bot | undefined;
   chat: BotChat | null;
-  chatFailed: boolean;
   system: SystemStatus | null;
   stageView: StageView;
   sessionCreating: boolean;
@@ -39,7 +37,7 @@ type ChatTopbarProps = {
   onScreenError: () => void;
 };
 
-/** The open chat's heading: who, how it is doing, and the bot's actions. */
+/** The open chat's heading: who it is, and the bot's actions. */
 export function ChatTopbar(props: ChatTopbarProps) {
   const [renameFailed, setRenameFailed] = createSignal(false);
   // A failed rename belongs to the bot it was for.
@@ -50,16 +48,6 @@ export function ChatTopbar(props: ChatTopbarProps) {
       { defer: true },
     ),
   );
-  const status = () =>
-    props.chatFailed
-      ? "Connection lost"
-      : !props.chat
-        ? "Connecting…"
-        : isRunActive(props.chat)
-          ? "Working…"
-          : props.system?.modelConnected
-            ? "Ready"
-            : "Not connected";
   return (
     <header class="topbar">
       <div class="agent-heading">
@@ -105,7 +93,7 @@ export function ChatTopbar(props: ChatTopbarProps) {
               )}
             </Show>
           </h2>
-          <Show when={renameFailed()} fallback={<span>{status()}</span>}>
+          <Show when={renameFailed()}>
             <span role="alert">Couldn’t rename. Try again.</span>
           </Show>
         </span>

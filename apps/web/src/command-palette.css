@@ -1,35 +1,3 @@
-.side-command-search {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  inline-size: auto;
-  min-block-size: 36px;
-  padding: 8px;
-  margin: 0 12px;
-  border: 0;
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--muted);
-  font-size: 13px;
-  text-align: start;
-  transition:
-    background var(--duration),
-    border-color var(--duration);
-}
-.side-command-search:hover {
-  background: var(--surface-hover);
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-.side-command-search svg {
-  inline-size: 15px;
-  block-size: 15px;
-}
-.side-command-search kbd {
-  margin-inline-start: auto;
-  color: var(--muted);
-  font: 10px var(--font-mono);
-}
 .command-palette {
   position: fixed;
   inset: 16vh 0 auto;

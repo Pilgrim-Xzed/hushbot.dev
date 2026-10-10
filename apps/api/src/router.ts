@@ -60,6 +60,7 @@ import {
   getEntitlement,
   getPage,
   getTeamDetails,
+  introduceBot,
   isComputerGone,
   isEgressGrantActive,
   isLocalGrantActive,
@@ -540,6 +541,10 @@ export function createRouter({
         const bot = await serviceCall(() =>
           createBot({ ...services, locks }, { ...input, userId: context.user.id }),
         );
+        // The bot's introduction, stored now so its new chat opens on it. A
+        // courtesy: the bot works without it, and failing the create here
+        // would only send the owner to make a second bot.
+        if (input.introduce) await introduceBot(chat, bot).catch(() => null);
         // Announced before its computer boots, so the boot's events find it known.
         events.publishBot(bot);
         autoStart(bot);
@@ -589,12 +594,13 @@ export function createRouter({
             botId: input.botId,
             text: input.text,
             clientNonce: input.clientNonce,
+            ...(input.answering ? { answering: input.answering } : {}),
           }),
         );
         // Unconditional: start() claims only queued runs, so a replayed send
         // whose run already finished (or is running) is a no-op, while one
         // whose driver died gets a new driver.
-        executor.start(runId);
+        executor.start(runId, { questions: input.questions === true });
         // A sub task's first message names it; every open client hears.
         if (bot) events.publishBot(bot);
         return { runId, ...(bot ? { bot: wireBot(bot) } : {}) };

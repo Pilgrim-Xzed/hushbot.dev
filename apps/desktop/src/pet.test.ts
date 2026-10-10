@@ -22,6 +22,7 @@ import {
   petBoundsAt,
   petSupported,
   petUrl,
+  scalePetSize,
 } from "./pet.js";
 import { DEFAULT_WEB_URL, isSameOrigin } from "./url-policy.js";
 
@@ -320,6 +321,15 @@ describe("stored position", () => {
     ]) {
       expect(parseStoredAnchor(text)).toBeNull();
     }
+  });
+});
+
+describe("scalePetSize", () => {
+  it("turns the reported CSS size into whole window DIPs at the text size", () => {
+    expect(scalePetSize({ width: 168, height: 140 }, 1)).toEqual({ width: 168, height: 140 });
+    expect(scalePetSize({ width: 168, height: 140 }, 1.25)).toEqual({ width: 210, height: 175 });
+    expect(scalePetSize({ width: 101, height: 77 }, 1.1)).toEqual({ width: 112, height: 85 });
+    expect(scalePetSize({ width: 168, height: 140 }, 0.9)).toEqual({ width: 152, height: 126 });
   });
 });
 
