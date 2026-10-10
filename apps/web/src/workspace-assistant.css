@@ -26,7 +26,8 @@
   background: var(--canvas);
   transition:
     background var(--duration),
-    border-color var(--duration);
+    border-color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 .workspace-assistant-portrait > img {
   inline-size: 38px;

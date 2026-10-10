@@ -1,0 +1,121 @@
+/* How controls answer the pointer, in one vocabulary: state changes fade, a
+   press settles the control, icon-only controls lift their icon, a few icons
+   act out what they do, and the bots notice you. Timing comes from tokens.css,
+   so reduced motion keeps the fades and drops the movement. A component's own
+   transition list replaces the default below, so those lists name `scale`. */
+
+:where(button) {
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    color var(--duration) var(--ease),
+    opacity var(--duration) var(--ease),
+    scale var(--duration) var(--ease-out);
+}
+
+/* Wide rows settle less and small icons more, so a press reads the same at any size. */
+:where(
+  .nav-group button,
+  .side-search,
+  .side-connect-apps,
+  [role="menuitem"],
+  [role="menuitemradio"],
+  [role="option"]
+) {
+  --press: 0.985;
+}
+:where(.bot-chat-dp, .bot-chat-more, .composer-tool, .workspace-bar-icon, .side-fab) {
+  --press: 0.92;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(button:not(:disabled)):active {
+    scale: var(--press, 0.97);
+  }
+
+  /* A chat row presses as one, portrait and all. */
+  .bot-chat-item:has(> .bot-chat-select:active) {
+    scale: 0.985;
+  }
+  .nav-group .bot-chat-select:active {
+    scale: none;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :is(
+      .side-rail-tool,
+      .workspace-bar-icon,
+      .icon-btn,
+      .composer-tool,
+      .msg-copy,
+      .chat-starters button,
+      [data-motion]
+    )
+    svg {
+    transition:
+      scale var(--duration) var(--ease-spring),
+      translate var(--duration) var(--ease-spring),
+      rotate calc(var(--duration) * 2) var(--ease-spring);
+  }
+
+  /* Icons that act out what they do. */
+  [data-motion="spin"]:hover svg {
+    rotate: 60deg;
+  }
+  [data-motion="seek"]:hover svg {
+    rotate: -12deg;
+  }
+  .chat-starters button:hover svg {
+    scale: 1.15;
+  }
+  [data-motion="turn"]:hover:not(:disabled) svg {
+    rotate: 90deg;
+  }
+  [data-motion="back"]:hover:not(:disabled) svg {
+    translate: -2px 0;
+  }
+  [data-motion="forward"]:hover:not(:disabled) svg {
+    translate: 2px 0;
+  }
+  [data-motion="lift"]:hover:not(:disabled) svg {
+    translate: 0 -2px;
+  }
+
+  /* Icon-only controls lift their icon toward the pointer. */
+  :is(.workspace-bar-icon, .side-fab, .icon-btn, .composer-tool, .msg-copy):hover:not(:disabled)
+  > svg,
+  .side-rail-tool:hover:not(:disabled) .side-rail-icon > svg {
+    scale: 1.1;
+  }
+
+  /* The bots notice you: a hop when pointed at. */
+  .bot-chat-item:hover .bot-chat-avatar img,
+  .side-rail-assistant:hover:not(:disabled) img {
+    animation: bot-hop calc(var(--duration) * 2.5) var(--ease-out);
+  }
+
+  /* Connect apps fans its stack open. */
+  .side-connect-apps .connect-app-stack > span {
+    transition:
+      translate var(--duration) var(--ease-spring),
+      rotate var(--duration) var(--ease-spring);
+  }
+  .side-connect-apps:hover:not(:disabled) .connect-app-stack > span:first-child {
+    translate: -3px 0;
+    rotate: -8deg;
+  }
+  .side-connect-apps:hover:not(:disabled) .connect-app-stack > span:nth-child(2) {
+    translate: 0 -2px;
+  }
+  .side-connect-apps:hover:not(:disabled) .connect-app-stack > span:last-child {
+    translate: 3px 0;
+    rotate: 8deg;
+  }
+}
+
+@keyframes bot-hop {
+  40% {
+    translate: 0 -3px;
+  }
+}

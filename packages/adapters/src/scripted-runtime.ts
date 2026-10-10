@@ -20,7 +20,8 @@ export interface ScriptedRuntimeOptions {
 /**
  * Deterministic, offline runtime for tests and first-run demos. Tool calls go
  * through `request.executeTool` exactly like a real runtime's would, and a
- * step ends before each tool call and at the end, like a model's would.
+ * step ends before each tool call and at the end, like a model's would. A
+ * turn-ending tool that succeeds ends the run there, as it ends a model's.
  */
 export function createScriptedRuntime(options: ScriptedRuntimeOptions = {}): AgentRuntime {
   const script = options.script;
@@ -41,15 +42,23 @@ async function* replay(
   script: readonly ScriptedTurn[],
   request: AgentRunRequest,
 ): AsyncGenerator<AgentRuntimeEvent> {
+  let text = "";
   for (const turn of script) {
     if (request.signal.aborted) return;
     switch (turn.kind) {
       case "text":
+        text += turn.delta;
         yield { type: "text", delta: turn.delta };
         break;
-      case "tool":
-        yield* callTool(request, turn.name, turn.input ?? {});
+      case "tool": {
+        const result = yield* callTool(request, turn.name, turn.input ?? {});
+        if (endsTurn(request, turn.name) && !result.isError) {
+          yield { type: "step.finished" };
+          yield { type: "done", text: text.trim() };
+          return;
+        }
         break;
+      }
       case "done":
         yield { type: "step.finished" };
         yield { type: "done", text: turn.text };
@@ -60,8 +69,26 @@ async function* replay(
 
 async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntimeEvent> {
   if (request.signal.aborted) return;
-  // Every bot has its Spaces; only a bot with a computer has the shell.
   const hasTool = (name: string) => request.tools.some((tool) => tool.name === name);
+  if (hasTool("ask") && /ask me/i.test(request.prompt)) {
+    // A question card to try offline: say so, ask, and end the reply.
+    yield { type: "text", delta: "Happy to help. " };
+    if (request.signal.aborted) return;
+    yield* callTool(request, "ask", {
+      question: "Where should we start?",
+      options: [
+        { label: "Quick summary", description: "A short overview" },
+        { label: "Deep dive", description: "Every detail, with sources" },
+        { label: "Just the steps" },
+      ],
+      recommended: 0,
+    });
+    if (request.signal.aborted) return;
+    yield { type: "step.finished" };
+    yield { type: "done", text: "Happy to help." };
+    return;
+  }
+  // Every bot has its Spaces; only a bot with a computer has the shell.
   const spaces = hasTool("spaces_list");
   if (!hasTool("shell")) {
     yield { type: "text", delta: "Hello. " };
@@ -111,6 +138,10 @@ async function* callTool(
     durationMs: Date.now() - startedAt,
   };
   return result;
+}
+
+function endsTurn(request: AgentRunRequest, name: string): boolean {
+  return request.tools.some((tool) => tool.name === name && tool.endsTurn);
 }
 
 function joinText(parts: readonly AgentToolResultPart[]): string {

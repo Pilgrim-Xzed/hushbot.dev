@@ -23,6 +23,7 @@ export * from "./local-grant.js";
 export * from "./locks.js";
 export * from "./mail-tools.js";
 export * from "./memory.js";
+export * from "./question-tool.js";
 export * from "./redact.js";
 export * from "./repos.js";
 export * from "./schedules.js";

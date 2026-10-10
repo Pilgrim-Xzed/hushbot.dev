@@ -294,6 +294,7 @@ export function MessageComposer(rawProps: MessageComposerProps) {
               class="btn message-composer-send"
               aria-label="Send message"
               aria-describedby="composer-status"
+              data-motion="lift"
               disabled={!canSend()}
               onClick={() => void send()}
             >

@@ -4,7 +4,7 @@
  * arguments and the state shapes mirror bridge.ts (bridge.test.ts keeps them
  * equal). It never exposes ipcRenderer itself; main validates the sender of
  * every call. No message text crosses this bridge: updater states, a theme
- * name, the release notes, this install's opaque device id and the status of
+ * name, a text size, the release notes, this install's opaque device id and the status of
  * its links (by bot) come through, nothing else; never a link credential or
  * the relay.
  */
@@ -25,6 +25,7 @@ const CHANNELS = {
   egressUnsubscribe: "desktop:egress-unsubscribe",
   egressState: "desktop:egress-state",
   egressSync: "desktop:egress-sync",
+  setTextSize: "desktop:set-text-size",
 } as const;
 
 const VERSION_ARGUMENT = "--hush-version=";
@@ -116,4 +117,5 @@ electron.contextBridge.exposeInMainWorld("hushDesktop", {
     electron.ipcRenderer.invoke(CHANNELS.whatsNew).then((value) => value ?? null),
   reportTheme: (theme: "light" | "dark"): void =>
     electron.ipcRenderer.send(CHANNELS.reportTheme, theme),
+  setTextSize: (size: number): void => electron.ipcRenderer.send(CHANNELS.setTextSize, size),
 });

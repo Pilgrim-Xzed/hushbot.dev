@@ -38,6 +38,7 @@ export function WorkspaceBar(rawProps: WorkspaceBarProps) {
             class="workspace-bar-icon"
             aria-label="Previous bot"
             title="Previous bot"
+            data-motion="back"
             disabled={!props.onPreviousBot}
             onClick={() => props.onPreviousBot?.()}
           >
@@ -50,6 +51,7 @@ export function WorkspaceBar(rawProps: WorkspaceBarProps) {
             class="workspace-bar-icon"
             aria-label="Next bot"
             title="Next bot"
+            data-motion="forward"
             disabled={!props.onNextBot}
             onClick={() => props.onNextBot?.()}
           >

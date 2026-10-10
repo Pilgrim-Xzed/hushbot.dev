@@ -2,6 +2,7 @@ import { createRoot } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { EgressLinkState, HushDesktop, UpdateState } from "./desktop";
 import {
+  canSetTextSize,
   createEgressLink,
   createUpdater,
   desktopBridge,
@@ -11,6 +12,7 @@ import {
   parseUpdateState,
   parseWhatsNew,
   reportTheme,
+  setDesktopTextSize,
   whatsNew,
 } from "./desktop";
 
@@ -60,6 +62,24 @@ function install(overrides: Partial<HushDesktop> = {}): Fake {
 
 afterEach(() => {
   delete (window as { hushDesktop?: unknown }).hushDesktop;
+});
+
+describe("text size", () => {
+  it("is the browser's own zoom outside the desktop and in shells older than the setting", () => {
+    expect(canSetTextSize()).toBe(false);
+    expect(() => setDesktopTextSize(1.25)).not.toThrow();
+    install();
+    expect(canSetTextSize()).toBe(false);
+    expect(() => setDesktopTextSize(1.25)).not.toThrow();
+  });
+
+  it("asks a shell that can to zoom its windows", () => {
+    const sizes: number[] = [];
+    install({ setTextSize: (size) => sizes.push(size) });
+    expect(canSetTextSize()).toBe(true);
+    setDesktopTextSize(1.1);
+    expect(sizes).toEqual([1.1]);
+  });
 });
 
 describe("desktopBridge", () => {

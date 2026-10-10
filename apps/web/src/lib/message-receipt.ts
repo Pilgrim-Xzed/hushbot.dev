@@ -50,7 +50,7 @@ function hasReplyContent(message: Message): boolean {
   return message.blocks.some((block) => {
     if (block.kind === "text") return block.text.trim().length > 0;
     if (block.kind === "steps") return block.steps.length > 0;
-    return block.kind === "image";
+    return block.kind === "image" || block.kind === "question";
   });
 }
 

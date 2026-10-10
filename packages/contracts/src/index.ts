@@ -4,6 +4,7 @@ export * from "./chat.js";
 export * from "./computer-apps.js";
 export * from "./computer-frame.js";
 export * from "./domain.js";
+export * from "./intro.js";
 export * from "./plans.js";
 export * from "./rpc.js";
 export * from "./schedules.js";

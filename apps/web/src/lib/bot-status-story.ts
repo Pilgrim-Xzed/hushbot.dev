@@ -1,4 +1,5 @@
 import type { Bot, ChatPreview, ComputerState } from "@hush/contracts";
+import { messageSummary } from "./question";
 
 /**
  * A bot's status story, derived on the device from data the sidebar already
@@ -32,11 +33,7 @@ export function buildStory({ bot, quip, preview, computer }: StoryInput): StoryI
   }
   const message = preview?.message;
   if (message && message.role === "bot") {
-    const text = message.blocks
-      .flatMap((block) => (block.kind === "text" ? [block.text] : []))
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim();
+    const text = messageSummary(message).replace(/\s+/g, " ");
     if (text) {
       items.push({
         id: `msg:${message.seq}`,

@@ -97,6 +97,8 @@
   --motion-fast: 160ms;
   --motion-enter: 500ms;
   --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+  /* A small overshoot, for icons that act out what they do. */
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 :root[data-theme="dark"] {

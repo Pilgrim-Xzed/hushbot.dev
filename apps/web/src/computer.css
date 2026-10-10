@@ -9,7 +9,8 @@
 button.computer-chip {
   transition:
     background var(--duration),
-    border-color var(--duration);
+    border-color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 
 button.computer-chip:hover {
@@ -114,7 +115,8 @@ button.computer-chip:hover {
   white-space: nowrap;
   transition:
     color var(--duration),
-    background var(--duration);
+    background var(--duration),
+    scale var(--duration) var(--ease-out);
   background: transparent;
   padding: 6px 10px;
   border-radius: var(--radius-pill);
@@ -229,7 +231,8 @@ button.computer-chip:hover {
   cursor: pointer;
   transition:
     color var(--duration),
-    background var(--duration);
+    background var(--duration),
+    scale var(--duration) var(--ease-out);
   inline-size: 30px;
   block-size: 30px;
   border-radius: var(--radius-pill);
@@ -517,7 +520,8 @@ button.computer-chip:hover {
   transition:
     color var(--duration),
     background var(--duration),
-    border-color var(--duration);
+    border-color var(--duration),
+    scale var(--duration) var(--ease-out);
   inline-size: 30px;
   block-size: 30px;
   border: 1px solid var(--line);
@@ -589,7 +593,8 @@ button.computer-chip:hover {
   transition:
     background var(--duration),
     border-color var(--duration),
-    filter var(--duration);
+    filter var(--duration),
+    scale var(--duration) var(--ease-out);
   font-size: 10px;
   white-space: nowrap;
   flex-shrink: 0;

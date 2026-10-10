@@ -21,6 +21,8 @@ export const BRIDGE_CHANNELS = {
   /** Main → renderer: an EgressLinkState after every change (and once on subscribe). */
   egressState: "desktop:egress-state",
   egressSync: "desktop:egress-sync",
+  /** Renderer → main: the text size to zoom every window to, one of TEXT_SIZES. */
+  setTextSize: "desktop:set-text-size",
 } as const;
 
 export type UpdateErrorCode = "offline" | "feed" | "download" | "install";

@@ -1,38 +1,48 @@
+/* A parent's tasks: compact rows on a thread. Scoped to the list so the
+   sidebar's general nav-button sizing never reaches them. */
 .bot-session-list {
   display: grid;
-  gap: 2px;
-  margin: 0 8px 8px 22px;
-  padding-inline-start: 8px;
+  gap: 1px;
+  margin: 0 8px 6px 22px;
+  padding-inline-start: 6px;
   padding-block: 0;
   padding-inline-end: 0;
   min-inline-size: 0;
   border: 0;
   border-inline-start: 1px solid var(--line);
 }
-.bot-session-row {
+/* Under a bot, the thread hangs from the center of its portrait. */
+.nav-group .bot-session-list {
+  margin-inline-start: 38px;
+}
+.bot-session-list .bot-session-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-inline-size: 0;
   inline-size: 100%;
-  min-block-size: 30px;
-  padding: 5px;
+  min-block-size: 26px;
+  margin: 0;
+  padding: 3px 8px;
   border: 0;
   border-radius: 6px;
   color: var(--muted);
   background: transparent;
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
   text-align: start;
   cursor: pointer;
 }
-.bot-session-row:hover {
+.bot-session-list .bot-session-row:hover {
   background: var(--surface-hover);
   color: var(--ink);
 }
-.bot-session-row[aria-current] {
+.bot-session-list .bot-session-row[aria-current] {
   color: var(--ink);
   background: var(--accent-soft);
+  font-weight: 500;
 }
 .bot-session-name {
   flex: 1;
@@ -173,7 +183,7 @@
   }
 }
 @media (max-width: 760px) {
-  .bot-session-row {
+  .bot-session-list .bot-session-row {
     min-block-size: 36px;
   }
   .bot-session-add {

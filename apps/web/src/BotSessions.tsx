@@ -1,12 +1,13 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
 import { For, Show } from "solid-js";
+import { awaitsAnswer } from "./lib/question";
 
 export function taskIsRunning(preview: ChatPreview | undefined): boolean {
   return preview?.run?.status === "queued" || preview?.run?.status === "running";
 }
 
 function taskStatus(preview: ChatPreview | undefined): string {
-  if (preview?.control?.request) return "Needs you";
+  if (preview?.control?.request || awaitsAnswer(preview)) return "Needs you";
   if (preview?.run?.status === "queued") return "Queued";
   if (preview?.run?.status === "running") return "Working";
   if (preview?.run?.status === "failed") return "Failed";

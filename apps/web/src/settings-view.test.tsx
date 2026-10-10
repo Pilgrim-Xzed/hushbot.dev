@@ -4,6 +4,7 @@ import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { initAccent, setAccentPreference } from "./lib/accent";
 import type { UpdateState } from "./lib/desktop";
+import { setTextSizePreference } from "./lib/text-size";
 import { initTheme, setThemePreference } from "./lib/theme";
 import { initTypography, setTypographyPreference } from "./lib/typography";
 import { SettingsView } from "./SettingsView";
@@ -49,6 +50,47 @@ afterEach(() => {
   setAccentPreference("violet");
   setTypographyPreference("hush");
   localStorage.clear();
+});
+
+test("text size is the desktop's to set, and a browser keeps its own zoom", () => {
+  renderSettings();
+  expect(screen.queryByRole("group", { name: "Text size" })).toBeNull();
+});
+
+test("text size steps zoom the desktop at once and show the size chosen", () => {
+  const setTextSize = vi.fn();
+  (window as { hushDesktop?: unknown }).hushDesktop = {
+    version: "0.1.0",
+    platform: "darwin",
+    updater: { subscribe: () => () => {}, check: async () => {}, install: async () => {} },
+    whatsNew: async () => null,
+    reportTheme: () => {},
+    setTextSize,
+  };
+  try {
+    setTextSizePreference(1);
+    renderSettings();
+    const sizes = within(screen.getByRole("group", { name: "Text size" }));
+    const radios = sizes.getAllByRole<HTMLInputElement>("radio");
+    expect(radios.map((radio) => radio.getAttribute("aria-label"))).toEqual([
+      "Small, 90%",
+      "Default, 100%",
+      "Large, 110%",
+      "Larger, 125%",
+      "Largest, 140%",
+    ]);
+    expect(sizes.getByRole<HTMLInputElement>("radio", { name: "Default, 100%" }).checked).toBe(
+      true,
+    );
+    fireEvent.click(sizes.getByRole("radio", { name: "Larger, 125%" }));
+    expect(setTextSize).toHaveBeenLastCalledWith(1.25);
+    expect(localStorage.getItem("hush-text-size")).toBe("1.25");
+    expect(sizes.getByRole<HTMLInputElement>("radio", { name: "Larger, 125%" }).checked).toBe(true);
+    expect(document.querySelector(".settings-text-size-value")?.textContent).toBe("125%");
+  } finally {
+    delete (window as { hushDesktop?: unknown }).hushDesktop;
+    setTextSizePreference(1);
+  }
 });
 
 test("font choices are native radios that apply immediately without changing theme or accent", () => {

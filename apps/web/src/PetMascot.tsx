@@ -1,6 +1,6 @@
 import type { JSX } from "solid-js";
 import { createMemo, onCleanup, Show } from "solid-js";
-import type { Expression } from "./lib/pet-expression";
+import type { MascotExpression } from "./lib/pet-expression";
 import { DRAG_THRESHOLD_PX, swingAngle } from "./lib/pet-expression";
 import { Keyed } from "./lib/solid";
 
@@ -175,7 +175,7 @@ const zed = (x: number, y: number, size: number) => `M${x} ${y}h${size}l${-size}
  * Overlays drawn on a 120×100 stage whose mascot fills the bottom-center
  * 72×72; the head spans about x 34–83, y 32–70.
  */
-function overlay(expression: Expression): JSX.Element {
+function overlay(expression: MascotExpression): JSX.Element {
   switch (expression) {
     case "listening":
       return (
@@ -204,6 +204,17 @@ function overlay(expression: Expression): JSX.Element {
             d="M75 3h12a5 5 0 0 1 5 5v8a5 5 0 0 1-5 5h-6l-7 6 1.5-6H75a5 5 0 0 1-5-5V8a5 5 0 0 1 5-5Z"
           />
           <path class="pet-mark-line" d="M81 7.2v5.8" />
+          <circle class="pet-mark" cx="81" cy="16.8" r="1.4" />
+        </g>
+      );
+    case "curious":
+      return (
+        <g class="pet-bubble pet-query">
+          <path
+            class="pet-paper"
+            d="M75 3h12a5 5 0 0 1 5 5v8a5 5 0 0 1-5 5h-6l-7 6 1.5-6H75a5 5 0 0 1-5-5V8a5 5 0 0 1 5-5Z"
+          />
+          <path class="pet-mark-line" d="M78.6 8.9a2.6 2.6 0 1 1 3.6 2.4c-.8.4-1.2.9-1.2 1.7v.3" />
           <circle class="pet-mark" cx="81" cy="16.8" r="1.4" />
         </g>
       );
@@ -255,8 +266,12 @@ function overlay(expression: Expression): JSX.Element {
 }
 
 interface PetMascotProps {
-  readonly expression: Expression;
+  readonly expression: MascotExpression;
   readonly reducedMotion: boolean;
+  /** Another bot's art; it has no working animation, so it holds still while working. */
+  readonly art?: string;
+  /** Names the mascot; without one, the mascot is decoration. */
+  readonly label?: string;
   /** Changes whenever a cheer or an oops starts again, replaying its motion. */
   readonly cue?: string;
   readonly onDragChange: (dragging: boolean) => void;
@@ -281,7 +296,8 @@ export function PetMascot(props: PetMascotProps) {
     <div
       class="pet-stage"
       role="img"
-      aria-label="Hush"
+      aria-label={props.label}
+      aria-hidden={props.label === undefined || undefined}
       data-expression={props.expression}
       data-still={props.reducedMotion || undefined}
       data-movable={window.hushPet?.dragBy ? true : undefined}
@@ -308,7 +324,10 @@ export function PetMascot(props: PetMascotProps) {
                 <div class="pet-swing">
                   <img
                     class="pet-mascot"
-                    src={props.expression === "working" && !props.reducedMotion ? WORKING : STILL}
+                    src={
+                      props.art ??
+                      (props.expression === "working" && !props.reducedMotion ? WORKING : STILL)
+                    }
                     alt=""
                     width={72}
                     height={72}

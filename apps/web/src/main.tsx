@@ -1,6 +1,7 @@
 import { render } from "solid-js/web";
 import { App } from "./App";
 import { initAccent } from "./lib/accent";
+import { initTextSize } from "./lib/text-size";
 import { initTheme } from "./lib/theme";
 import { initTypography } from "./lib/typography";
 import { Pet } from "./Pet";
@@ -20,6 +21,8 @@ if (pet) document.documentElement.dataset.view = "pet";
 initTheme(pet ? "dark" : undefined);
 initAccent();
 initTypography();
+// The main window sets the size for every window; the pet just follows.
+if (!pet) initTextSize();
 if (navigator.userAgent.includes("Electron") || window.hushDesktop !== undefined) {
   document.documentElement.classList.add("is-desktop");
 }

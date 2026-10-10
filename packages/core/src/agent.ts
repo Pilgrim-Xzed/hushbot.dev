@@ -44,6 +44,11 @@ export interface AgentToolDef {
   name: string;
   description: string;
   inputSchema: z.ZodType;
+  /**
+   * Calling it ends the reply once that step finishes. Only a call that
+   * succeeded does: after a failed one the model carries on.
+   */
+  endsTurn?: boolean;
 }
 
 export type AgentToolResultPart =

@@ -66,7 +66,8 @@
   font-weight: 500;
   transition:
     background var(--duration),
-    border-color var(--duration);
+    border-color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 
 .thread-latest:hover {
@@ -173,6 +174,24 @@
 
 .msg-bot .msg-bubble:empty {
   display: none;
+}
+
+/* A bot created moments ago says hello as a message would: once its typing
+   ends, the words rise in and its question follows a beat later. Reduced
+   motion zeroes the timing tokens, so everything simply appears. */
+.msg[data-arriving] {
+  --question-delay: var(--motion-fast);
+}
+
+.msg[data-arriving] :is(.msg-bubble, .msg-footer) {
+  animation: msg-arrive var(--motion-enter) var(--ease-out) backwards;
+}
+
+@keyframes msg-arrive {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
 }
 
 .msg-user .msg-bubble {
@@ -309,7 +328,8 @@
   color: var(--muted);
   transition:
     color var(--duration),
-    background var(--duration);
+    background var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 
 .msg-copy:hover,
@@ -344,8 +364,7 @@
 }
 
 .thread-latest:focus-visible,
-.msg-copy:focus-visible,
-.steps summary:focus-visible {
+.msg-copy:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
@@ -387,91 +406,6 @@
   color: var(--danger);
 }
 
-/* Recorded activity is separate from the reply, with a compact history on demand. */
-.steps {
-  min-inline-size: 0;
-  max-inline-size: 100%;
-  color: var(--muted);
-  font-size: var(--type-caption-size);
-  line-height: var(--type-caption-leading);
-}
-.steps summary {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  inline-size: fit-content;
-  max-inline-size: 100%;
-  min-block-size: 26px;
-  padding-block: 3px;
-  cursor: pointer;
-  list-style: none;
-  transition: color var(--duration);
-}
-.steps summary::-webkit-details-marker {
-  display: none;
-}
-.steps summary:hover {
-  color: var(--ink);
-}
-.steps-outcome,
-.steps-duration,
-.step-status,
-.step-duration {
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
-}
-.steps-outcome::before,
-.steps-duration::before {
-  content: "·";
-  margin-inline-end: 7px;
-  color: var(--muted);
-}
-.steps-outcome[data-status="error"],
-.step[data-status="error"] .step-status {
-  color: var(--danger);
-}
-.steps-chevron {
-  inline-size: 12px;
-  block-size: 12px;
-  transition: transform var(--duration);
-}
-.steps[open] .steps-chevron {
-  transform: rotate(90deg);
-}
-.steps-list {
-  display: grid;
-  inline-size: 360px;
-  max-inline-size: 100%;
-  max-block-size: 180px;
-  overflow-y: auto;
-  margin: 2px 0 7px;
-  padding: 0;
-  list-style: none;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
-}
-.step {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-inline-size: 0;
-  padding-block: 4px;
-}
-.step + .step {
-  border-block-start: 1px solid var(--line);
-}
-.step-label {
-  flex: 1;
-  min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink-muted);
-}
-.step-duration {
-  min-inline-size: 28px;
-  text-align: end;
-}
 .chat-image {
   position: relative;
   inline-size: 320px;
@@ -482,6 +416,8 @@
   border-radius: var(--radius-control);
   background: var(--canvas);
 }
+/* Separate pieces of one reply keep apart, prose or picture alike. */
+.msg-bot .msg-bubble + .msg-bubble,
 .msg-bot .msg-bubble + .chat-image,
 .msg-bot .chat-image + .msg-bubble,
 .msg-bot .chat-image + .chat-image {
@@ -520,7 +456,9 @@
   background: var(--surface);
   color: var(--ink);
   opacity: 0;
-  transition: opacity var(--duration);
+  transition:
+    opacity var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 .chat-image-open:hover .chat-image-expand,
 .chat-image-open:focus-visible .chat-image-expand {
@@ -623,8 +561,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .thread-latest,
-  .msg-copy,
-  .steps summary {
+  .msg-copy {
     transition: none;
   }
 }

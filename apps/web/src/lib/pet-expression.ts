@@ -13,6 +13,8 @@ export const EXPRESSIONS = [
   "idle",
 ] as const;
 export type Expression = (typeof EXPRESSIONS)[number];
+/** Every face the mascot can draw: the pet's, plus those only a chat's mascot makes. */
+export type MascotExpression = Expression | "curious";
 
 /** A failed send, or a feed that keeps failing. */
 export const OOPS_MS = 3_000;

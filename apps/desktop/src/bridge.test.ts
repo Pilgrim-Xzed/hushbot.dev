@@ -39,6 +39,7 @@ describe("main preload", () => {
       egressUnsubscribe: "desktop:egress-unsubscribe",
       egressState: "desktop:egress-state",
       egressSync: "desktop:egress-sync",
+      setTextSize: "desktop:set-text-size",
     });
     const literals = [...code.matchAll(/["'`](desktop:[^"'`]*)["'`]/g)].map((match) => match[1]);
     expect(literals.sort()).toEqual(Object.values(BRIDGE_CHANNELS).sort());
@@ -67,7 +68,15 @@ describe("main preload", () => {
   it("exposes exactly the calls apps/web/src/lib/desktop.ts expects", () => {
     const exposed = code.slice(code.indexOf('exposeInMainWorld("hushDesktop"'));
     const keys = [...exposed.matchAll(/^ {2}(\w+)[:,]/gm)].map((match) => match[1]);
-    expect(keys).toEqual(["version", "platform", "updater", "egress", "whatsNew", "reportTheme"]);
+    expect(keys).toEqual([
+      "version",
+      "platform",
+      "updater",
+      "egress",
+      "whatsNew",
+      "reportTheme",
+      "setTextSize",
+    ]);
     const members = (name: string) => {
       const start = exposed.indexOf(`\n  ${name}: {`);
       expect(start).toBeGreaterThan(-1);

@@ -2,6 +2,7 @@ import type { ComputerEgress } from "@hush/adapters";
 import {
   createFakeComputerProvider,
   createFakeHostComputerProvider,
+  createScriptedRuntime,
   relayDesktopPasswordFor,
 } from "@hush/adapters";
 import type {
@@ -18,6 +19,8 @@ import {
   BOT_CONTROL,
   BOT_SESSION_LIMIT,
   findSkill,
+  INTRO_QUESTION_BLOCK_ID,
+  introductionBlocks,
   PAGE_DEPTH_MAX,
   PAGE_SEARCH_RESULTS_MAX,
   PAGES_PER_SPACE_MAX,
@@ -407,6 +410,116 @@ describe("rpc", () => {
       character: "lens",
     });
     expect(await client.bots.list()).toEqual({ bots: [bot] });
+  });
+
+  it("stores a new bot's introduction, and the option its first message picks", async () => {
+    const requests: AgentRunRequest[] = [];
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run(request) {
+        requests.push(request);
+        yield { type: "done", text: "On it." };
+      },
+    };
+    const { client } = createHarness({ runtime });
+    await signIn(client);
+
+    const { bot } = await client.bots.create({
+      name: "Scout",
+      character: "scout",
+      introduce: true,
+    });
+    const intro = introductionBlocks({ name: "Scout", character: "scout" });
+    expect((await client.chat.get({ botId: bot.id })).messages).toEqual([
+      { id: expect.any(String), seq: 1, role: "bot", blocks: intro, createdAt: expect.any(String) },
+    ]);
+
+    await client.chat.send({
+      botId: bot.id,
+      text: "Documents and notes",
+      clientNonce: "intro-pick",
+      answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [2] },
+    });
+    await untilSettled(client, bot.id, 3);
+    const { messages } = await client.chat.get({ botId: bot.id });
+    expect(messages.map((message) => [message.seq, message.role])).toEqual([
+      [1, "bot"],
+      [2, "user"],
+      [3, "bot"],
+    ]);
+    expect(messages[0]?.blocks).toEqual([intro[0], { ...intro[1], answer: { selected: [2] } }]);
+    expect(messages[1]?.blocks).toEqual([{ kind: "text", text: "Documents and notes" }]);
+    // The model is told the introduction, question and all, as its own opening:
+    // the conversation it reads starts with the owner, as every model accepts.
+    expect(requests[0]?.history).toEqual([]);
+    expect(requests[0]?.prompt).toBe("Documents and notes");
+    expect(requests[0]?.system).toContain(
+      "You opened this chat, before your owner said anything, with:\n\nHi, I'm Scout! Ready to explore.",
+    );
+    expect(requests[0]?.system).toContain(
+      "What would you most like help with?\n1. Research and summaries",
+    );
+
+    // Without it, a new bot's chat starts empty.
+    const { bot: plain } = await client.bots.create({ name: "Plain" });
+    expect((await client.chat.get({ botId: plain.id })).messages).toEqual([]);
+  });
+
+  it("the offline runtime asks when told to, and the pick reaches its next turn", async () => {
+    const scripted = createScriptedRuntime();
+    const requests: AgentRunRequest[] = [];
+    const runtime: AgentRuntime = {
+      inference: scripted.inference,
+      run(request) {
+        requests.push(request);
+        return scripted.run(request);
+      },
+    };
+    const { client } = createHarness({ runtime });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+
+    // A client from before questions is never asked one: it couldn't show it.
+    await client.chat.send({ botId: bot.id, text: "Ask me first.", clientNonce: "ask-0" });
+    await untilSettled(client, bot.id, 2);
+    const unasked = (await client.chat.get({ botId: bot.id })).messages[1];
+    expect(unasked?.blocks.some((block) => block.kind === "question")).toBe(false);
+    expect(requests[0]?.tools.some((tool) => tool.name === "ask")).toBe(false);
+
+    await client.chat.send({
+      botId: bot.id,
+      text: "Ask me first.",
+      clientNonce: "ask-1",
+      questions: true,
+    });
+    await untilSettled(client, bot.id, 4);
+    const asked = (await client.chat.get({ botId: bot.id })).messages[3];
+    // The reply ends on its question, open until the owner answers.
+    const question = asked?.blocks.at(-1);
+    expect(asked?.blocks[0]).toMatchObject({ kind: "text", text: "Happy to help." });
+    expect(question).toMatchObject({
+      kind: "question",
+      question: "Where should we start?",
+      recommended: 0,
+    });
+    expect(question).not.toHaveProperty("answer");
+    if (question?.kind !== "question") throw new Error("expected a question");
+
+    await client.chat.send({
+      botId: bot.id,
+      text: "Deep dive",
+      clientNonce: "ask-2",
+      answering: { blockId: question.id, selected: [1] },
+      questions: true,
+    });
+    await untilSettled(client, bot.id, 6);
+    const { messages } = await client.chat.get({ botId: bot.id });
+    expect(messages[3]?.blocks.at(-1)).toMatchObject({ answer: { selected: [1] } });
+    expect(requests[2]?.prompt).toBe("Deep dive");
+    expect(requests[2]?.history.at(-1)).toEqual({
+      role: "assistant",
+      text: expect.stringContaining("Where should we start?\n1. Quick summary (recommended)"),
+    });
   });
 
   it("renames only the owner's bot", async () => {

@@ -14,11 +14,12 @@ import {
   shell,
   utilityProcess,
 } from "electron";
-import type { Theme } from "./appearance.js";
+import type { TextSize, Theme } from "./appearance.js";
 import {
-  formatStoredTheme,
+  formatStoredAppearance,
   MAX_APPEARANCE_BYTES,
-  parseStoredTheme,
+  parseStoredAppearance,
+  parseTextSize,
   parseTheme,
 } from "./appearance.js";
 import type { WhatsNew } from "./bridge.js";
@@ -51,6 +52,7 @@ import {
   petBoundsAt,
   petSupported,
   petUrl,
+  scalePetSize,
 } from "./pet.js";
 import { createRendererHandler } from "./renderer-bundle.js";
 import { rendererBundled } from "./renderer-policy.js";
@@ -128,6 +130,8 @@ let petRetry: ReturnType<typeof setTimeout> | undefined;
 let petSave: ReturnType<typeof setTimeout> | undefined;
 let quitting = false;
 let lastTheme: Theme | null = null;
+/** The zoom every window shares: the owner's text size, read from the last session at startup. */
+let textSize: TextSize = 1;
 let changelog: Release[] | undefined;
 
 const subscriptions = createSubscriptions();
@@ -172,10 +176,23 @@ function liveMain(): BrowserWindow | null {
   return main && !main.isDestroyed() ? main : null;
 }
 
-/** The theme of the last session, else the OS scheme, for the first paint. */
+/**
+ * The last session's appearance, for the first paint: its text size, kept for
+ * every window, and its theme, else the OS scheme.
+ */
 function startupTheme(): Theme {
-  const stored = parseStoredTheme(readSmallFile(userFile("appearance.json"), MAX_APPEARANCE_BYTES));
-  return stored ?? (nativeTheme.shouldUseDarkColors ? "dark" : "light");
+  const stored = parseStoredAppearance(
+    readSmallFile(userFile("appearance.json"), MAX_APPEARANCE_BYTES),
+  );
+  textSize = stored.textSize ?? textSize;
+  return stored.theme ?? (nativeTheme.shouldUseDarkColors ? "dark" : "light");
+}
+
+function saveAppearance() {
+  writeSmallFile(
+    userFile("appearance.json"),
+    formatStoredAppearance({ theme: lastTheme, textSize }),
+  );
 }
 
 /** A failed load (offline, in development) is retried when the machine wakes or the window is focused. */
@@ -198,6 +215,7 @@ function createMainWindow(url: string) {
         deviceId,
       },
       windowIcon,
+      textSize,
     ),
   );
   keepTitle(window);
@@ -259,7 +277,7 @@ function workAreaAt(anchor: PetAnchor): Rectangle {
 }
 
 function defaultAnchor(): PetAnchor {
-  return defaultPetAnchor(screen.getPrimaryDisplay().workArea, petSize);
+  return defaultPetAnchor(screen.getPrimaryDisplay().workArea, petWindowSize());
 }
 
 function positionFile(): string {
@@ -270,7 +288,7 @@ function positionFile(): string {
 function restoreAnchor(): PetAnchor {
   const text = readSmallFile(positionFile(), MAX_POSITION_BYTES);
   const stored = text === null ? null : parseStoredAnchor(text);
-  return stored ? clampAnchor(stored, petSize, workAreaAt(stored)) : defaultAnchor();
+  return stored ? clampAnchor(stored, petWindowSize(), workAreaAt(stored)) : defaultAnchor();
 }
 
 /** Atomic and only `{cx, bottom}`. Best effort and never logged. */
@@ -286,15 +304,22 @@ function scheduleSave() {
   petSave = setTimeout(savePosition, PET_SAVE_DELAY_MS);
 }
 
+/** The pet reports its content in CSS pixels; at a larger text size it covers more screen. */
+function petWindowSize(): PetSize {
+  return scalePetSize(petSize, textSize);
+}
+
 /** Bottom-center stays on the anchor, so growing or shrinking never moves the mascot. */
 function place() {
   const window = livePet();
-  if (window && petAnchor) window.setBounds(petBoundsAt(petAnchor, petSize, workAreaAt(petAnchor)));
+  if (window && petAnchor) {
+    window.setBounds(petBoundsAt(petAnchor, petWindowSize(), workAreaAt(petAnchor)));
+  }
 }
 
 /** After a display change, pull the pet onto the nearest remaining work area. */
 function reclamp() {
-  if (petAnchor) petAnchor = clampAnchor(petAnchor, petSize, workAreaAt(petAnchor));
+  if (petAnchor) petAnchor = clampAnchor(petAnchor, petWindowSize(), workAreaAt(petAnchor));
   place();
 }
 
@@ -316,7 +341,9 @@ function retryPet() {
 }
 
 function createPet() {
-  const window = new BrowserWindow(petWindowOptions(join(import.meta.dirname, "pet-preload.cjs")));
+  const window = new BrowserWindow(
+    petWindowOptions(join(import.meta.dirname, "pet-preload.cjs"), textSize),
+  );
   keepTitle(window);
   // Follows Spaces on macOS; a no-op on Windows. Not visibleOnFullScreen: that hides the Dock icon.
   window.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true });
@@ -386,9 +413,9 @@ function onPetDrag(event: IpcMainEvent, dx: unknown, dy: unknown) {
   if (!isPetSender(event) || !petAnchor) return;
   const delta = parseDragDelta(dx, dy);
   if (!delta) return;
-  const from = dragAnchor ?? clampAnchor(petAnchor, petSize, workAreaAt(petAnchor));
+  const from = dragAnchor ?? clampAnchor(petAnchor, petWindowSize(), workAreaAt(petAnchor));
   dragAnchor = moveAnchor(from, delta);
-  petAnchor = clampAnchor(dragAnchor, petSize, workAreaAt(dragAnchor));
+  petAnchor = clampAnchor(dragAnchor, petWindowSize(), workAreaAt(dragAnchor));
   place();
 }
 
@@ -412,9 +439,26 @@ function onReportTheme(event: IpcMainEvent, raw: unknown) {
   const theme = parseTheme(raw);
   if (theme === null || theme === lastTheme) return;
   lastTheme = theme;
-  writeSmallFile(userFile("appearance.json"), formatStoredTheme(theme));
+  saveAppearance();
   const color = paper[theme];
   if (color) liveMain()?.setBackgroundColor(color);
+}
+
+/**
+ * The renderer's text size, sent on every load and on every change: each
+ * window zooms to it (zoom is per origin, so the pet would follow anyway), the
+ * pet's window resizes around its content, and the next launch opens at it.
+ */
+function onSetTextSize(event: IpcMainEvent, raw: unknown) {
+  if (!isMainSender(event)) return;
+  const size = parseTextSize(raw);
+  if (size === null) return;
+  liveMain()?.webContents.setZoomFactor(size);
+  livePet()?.webContents.setZoomFactor(size);
+  if (size === textSize) return;
+  textSize = size;
+  saveAppearance();
+  place();
 }
 
 /**
@@ -627,6 +671,7 @@ function start() {
   ipcMain.on(PET_CHANNELS.dragEnd, onPetDragEnd);
   ipcMain.on(PET_CHANNELS.reset, onPetReset);
   ipcMain.on(BRIDGE_CHANNELS.reportTheme, onReportTheme);
+  ipcMain.on(BRIDGE_CHANNELS.setTextSize, onSetTextSize);
   ipcMain.handle(BRIDGE_CHANNELS.updaterSubscribe, onUpdaterSubscribe);
   ipcMain.handle(BRIDGE_CHANNELS.updaterUnsubscribe, onUpdaterUnsubscribe);
   ipcMain.handle(BRIDGE_CHANNELS.updaterCheck, onUpdaterCheck);

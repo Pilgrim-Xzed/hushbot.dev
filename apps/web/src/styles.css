@@ -9,6 +9,7 @@
 @import "./choice.css";
 @import "./composer.css";
 @import "./chat.css";
+@import "./question.css";
 @import "./chat-activity.css";
 @import "./workspace.css";
 @import "./dashboard.css";
@@ -33,6 +34,7 @@
 @import "./bot-status.css";
 @import "./pet.css";
 @import "./plans.css";
+@import "./motion.css";
 
 @source "./";
 

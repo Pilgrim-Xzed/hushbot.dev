@@ -170,10 +170,13 @@ export async function createBot(
   return deps.locks.withLock(`user:${input.userId}`, async () => {
     // Gate before anything is written: plan and bot limit.
     await requireEntitlement(deps, input.userId, { kind: "create_bot" });
+    // Settings only: `introduce` is the caller's to act on (`introduceBot`).
     const bot: Bot = {
       id: randomUUID(),
       userId: input.userId,
-      ...parsed.data,
+      name: parsed.data.name,
+      description: parsed.data.description,
+      character: parsed.data.character,
       createdAt: deps.now(),
     };
     await deps.repos.bots.create(bot);

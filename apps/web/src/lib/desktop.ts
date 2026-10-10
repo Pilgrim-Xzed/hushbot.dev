@@ -50,6 +50,8 @@ export type HushDesktop = {
     /** Re-read this Mac's links after a bot was switched on or off. */
     sync(): Promise<void>;
   };
+  /** Zooms every window to the text size; absent in shells older than the setting. */
+  setTextSize?(size: number): void;
 };
 
 /** One status for every link this Mac holds; "off" when it holds none. */
@@ -173,6 +175,16 @@ export function isDesktop(): boolean {
 /** Tells the shell the theme in use; nothing happens outside the desktop. */
 export function reportTheme(theme: "light" | "dark"): void {
   desktopBridge()?.reportTheme(theme);
+}
+
+/** Whether the shell can zoom its windows to a text size; a browser has its own zoom. */
+export function canSetTextSize(): boolean {
+  return typeof desktopBridge()?.setTextSize === "function";
+}
+
+/** Zooms the desktop's windows to the text size; nothing happens elsewhere. */
+export function setDesktopTextSize(size: number): void {
+  desktopBridge()?.setTextSize?.(size);
 }
 
 /** The release notes to show once after an update; null outside the desktop or when there are none. */

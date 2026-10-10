@@ -13,7 +13,7 @@ type BotViewTabsProps = {
   spacesActive?: boolean;
 };
 
-/** The selected bot's schedule and shared workspace pages live below New bot. */
+/** The selected bot's schedule and shared workspace pages live below the assistant. */
 export function BotViewTabs(rawProps: BotViewTabsProps) {
   const props = mergeProps({ mailboxActive: false, spacesActive: false }, rawProps);
   return (

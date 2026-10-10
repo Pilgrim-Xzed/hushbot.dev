@@ -67,6 +67,7 @@ export function WorkspaceRail(props: WorkspaceRailProps) {
           class="side-rail-tool"
           aria-label="Settings"
           title="Settings"
+          data-motion="spin"
           aria-current={props.area === "settings" ? "page" : undefined}
           onClick={() => props.onArea("settings")}
         >

@@ -28,7 +28,8 @@
   cursor: pointer;
   transition:
     border-color var(--duration),
-    color var(--duration);
+    color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 
 .team-suggestion:hover:not(:disabled) {
@@ -390,7 +391,8 @@
   letter-spacing: 0;
   transition:
     border-color var(--duration),
-    color var(--duration);
+    color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 
 .side-plan:hover {

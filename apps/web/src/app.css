@@ -86,16 +86,13 @@ h1 {
   font-weight: 500;
   transition:
     background var(--duration),
-    transform var(--duration);
+    border-color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 
 .btn:hover {
   border-color: var(--primary-strong);
   background: var(--primary-strong);
-}
-
-.btn:active {
-  transform: translateY(1px);
 }
 
 .btn.quiet {
@@ -114,7 +111,9 @@ h1 {
   background: none;
   border: none;
   padding: 8px;
-  transition: color var(--duration);
+  transition:
+    color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 
 .icon-btn {
@@ -201,6 +200,13 @@ h1 {
   inline-size: 30px;
   block-size: 30px;
   flex-shrink: 0;
+  stroke: none;
+}
+.brand-icon-tile {
+  fill: var(--ink);
+}
+.brand-icon-glyph {
+  fill: var(--paper);
 }
 
 .wordmark {
