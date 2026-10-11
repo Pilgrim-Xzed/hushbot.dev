@@ -44,7 +44,7 @@ test("both FAQ answers flip with the release, and say coming soon until then", (
   const release = publishedRelease(ORIGIN, "0.1.5");
   expect(availabilityAnswerHtml(release)).toContain(`href="${ORIGIN}/desktop/download/mac"`);
   expect(availabilityAnswerHtml(release)).not.toContain("opening soon");
-  expect(downloadAnswerHtml(release)).toContain("Version 0.1.5 is ready");
+  expect(downloadAnswerHtml(release)).toContain("v0.1.5 is ready");
   expect(downloadAnswerHtml(release)).toContain(`href="${ORIGIN}/desktop/download/mac"`);
 });
 

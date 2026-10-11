@@ -9,6 +9,7 @@ the latest release names the next version; without one, a release is the next pa
 
 - A cleaner computer view, with more room for the screen.
 - Manage the shared Mac connection from Settings.
+- Computer controls recover when a connection is interrupted.
 
 ## 0.4.2
 

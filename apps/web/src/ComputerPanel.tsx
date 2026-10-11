@@ -205,7 +205,8 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
     return step ? BOOT_STEP_LABELS[step.id] : "Getting your desktop ready…";
   };
   // A handoff request is in flight; the bar's button waits for the server's answer.
-  const [pending, setPending] = createSignal(false);
+  const [pending, setPending] = createSignal<{ holder: ComputerControl["holder"] } | null>(null);
+  const [handoffFailed, setHandoffFailed] = createSignal(false);
   let expandButton: HTMLButtonElement | undefined;
   let controlButton: HTMLButtonElement | undefined;
   // Set by the keyboard release so focus lands on the bar once its button is enabled again.
@@ -233,19 +234,37 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
     onCleanup(() => document.removeEventListener("keydown", onKeyDown));
   });
 
-  const handoff = async (request: () => Promise<void>) => {
-    setPending(true);
+  // The account stream can confirm a handoff before its HTTP response arrives.
+  // An older response must not clear the next handoff's loading/error state.
+  createEffect(() => {
+    const request = pending();
+    if (request && props.control.holder === request.holder) {
+      setPending(null);
+      setHandoffFailed(false);
+    }
+  });
+  createEffect(
+    on(
+      () => props.control.holder,
+      () => setHandoffFailed(false),
+    ),
+  );
+  const handoff = async (holder: ComputerControl["holder"], request: () => Promise<void>) => {
+    if (pending()) return;
+    const asked = { holder };
+    setHandoffFailed(false);
+    setPending(asked);
     try {
       await request();
     } catch {
-      // The control state stays whatever the server last reported.
+      if (pending() === asked) setHandoffFailed(true);
     } finally {
-      setPending(false);
+      if (pending() === asked) setPending(null);
     }
   };
   const returnControl = () => {
     refocus = true;
-    return handoff(() => props.onReturnControl());
+    return handoff("bot", () => props.onReturnControl());
   };
 
   createEffect(() => {
@@ -463,7 +482,7 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                         interactive={interactive()}
                         pointer={props.pointer}
                         onInput={(actions) => props.onInput(actions)}
-                        onInputRefused={() => void handoff(() => props.onReturnControl())}
+                        onInputRefused={() => void handoff("bot", () => props.onReturnControl())}
                         onReleaseControl={() => void returnControl()}
                         onScreenError={() => props.onScreenError?.()}
                       />
@@ -491,18 +510,26 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                     ref={controlButton}
                     type="button"
                     class="computer-bar-button"
-                    disabled={pending() || (props.locked && props.control.holder !== "owner")}
+                    disabled={
+                      pending() !== null || (props.locked && props.control.holder !== "owner")
+                    }
+                    aria-busy={pending() !== null}
                     aria-keyshortcuts={interactive() ? "Shift+Escape" : undefined}
                     onClick={() =>
                       void (props.control.holder === "owner"
                         ? returnControl()
-                        : handoff(() => props.onTakeOver()))
+                        : handoff("owner", () => props.onTakeOver()))
                     }
                   >
                     {props.control.holder === "owner" ? "Return control" : "Take over"}
                   </button>
                 </div>
               </Show>
+            </Show>
+            <Show when={handoffFailed()}>
+              <p class="computer-side-notice" role="alert">
+                Couldn’t confirm control. Try again.
+              </p>
             </Show>
             <Show when={props.state === "starting"}>
               <details class="computer-boot-details">

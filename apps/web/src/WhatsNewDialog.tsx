@@ -48,7 +48,7 @@ export function WhatsNewDialog(props: WhatsNewDialogProps) {
       {(notes) => (
         <dialog ref={setDialog} class="whats-new" aria-labelledby={titleId}>
           <h2 id={titleId}>{t("whatsNew.title")}</h2>
-          <span class="whats-new-version">{notes().version}</span>
+          <span class="whats-new-version">v{notes().version}</span>
           <ul>
             <For each={notes().items.slice(0, WHATS_NEW_MAX)}>{(item) => <li>{item}</li>}</For>
           </ul>

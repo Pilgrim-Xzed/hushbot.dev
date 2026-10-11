@@ -1,6 +1,6 @@
 import type { ChangelogRelease } from "../../desktop/scripts/changelog.mjs";
 import { parseChangelog } from "../../desktop/scripts/changelog.mjs";
-import { compareVersions, formatSeenVersion } from "../../desktop/src/whats-new.ts";
+import { compareVersions } from "../../desktop/src/whats-new.ts";
 import { escapeHtml } from "./plans.ts";
 
 /**
@@ -40,8 +40,6 @@ const STATUS_PILLS: Record<"latest" | "unreleased", string> = {
 /**
  * Every release on one timeline in file order. With the published version, each section
  * is marked against it; without one (local builds, before the first release), none is.
- * The current entry, the published one or else the first, also shows the one line the
- * app keeps once it is installed.
  */
 export function releaseListHtml(
   releases: readonly ChangelogRelease[],
@@ -68,9 +66,6 @@ export function releaseListHtml(
             `<li><span class="release-index" aria-hidden="true">${String(n + 1).padStart(2, "0")}</span><span>${escapeHtml(item)}</span></li>`,
         )
         .join("");
-      const kept = isCurrent
-        ? `<p class="release-kept"><span>Once installed, the app keeps one line about it</span><code>${escapeHtml(formatSeenVersion(version))}</code></p>`
-        : "";
       const classes = [
         "release",
         isCurrent ? "is-current" : "",
@@ -80,14 +75,13 @@ export function releaseListHtml(
         .join(" ");
       return `<li class="${classes}" id="${id}">
   <div class="release-meta">
-    <h2 class="release-version"><a href="#${id}">${escapeHtml(version)}<span class="release-hash" aria-hidden="true">#</span></a></h2>
+    <h2 class="release-version"><a href="#${id}">v${escapeHtml(version)}<span class="release-hash" aria-hidden="true">#</span></a></h2>
     <p class="release-platform">Hush for Mac</p>
     ${state ? STATUS_PILLS[state] : ""}
   </div>
   <div class="release-body">
     <p class="release-count">${count}</p>
     <ol class="release-lines">${lines}</ol>
-    ${kept}
   </div>
 </li>`;
     })

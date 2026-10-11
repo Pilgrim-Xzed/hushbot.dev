@@ -891,7 +891,7 @@ test("the update button follows the updater state and drives check and install",
   const button = () => updates.getByRole<HTMLButtonElement>("button");
   expect(button().textContent).toBe("Check for updates");
   expect(button().disabled).toBe(false);
-  expect(updates.getByText("0.3.0")).toBeTruthy();
+  expect(updates.getByText("v0.3.0")).toBeTruthy();
   expect(updates.getByText("Checks run in the background.")).toBeTruthy();
   fireEvent.click(button());
   expect(onCheckForUpdates).toHaveBeenCalledOnce();
@@ -918,7 +918,7 @@ test("the update button follows the updater state and drives check and install",
   setProps({ update: { status: "ready", version: "1.4.0" } });
   expect(button().textContent).toBe("Restart to update");
   expect(button().disabled).toBe(false);
-  expect(updates.getByText("Version 1.4.0")).toBeTruthy();
+  expect(updates.getByText("Version v1.4.0")).toBeTruthy();
   expect(updates.getByText("· Ready to install")).toBeTruthy();
   fireEvent.click(button());
   expect(onInstallUpdate).toHaveBeenCalledOnce();
@@ -994,7 +994,7 @@ test("what's new lists at most five plain-text lines for the installed version",
       items: ["One", "Two", "<b>Three</b>", "Four", "Five", "Six"],
     },
   });
-  const notes = within(screen.getByRole("region", { name: "What’s new in 1.4.0" }));
+  const notes = within(screen.getByRole("region", { name: "What’s new in v1.4.0" }));
   expect(notes.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
     "One",
     "Two",

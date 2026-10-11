@@ -69,6 +69,6 @@ export function downloadAnswerHtml(release: PublishedRelease | null): string {
     return `<p>Not yet. The Mac app is coming soon.</p>
 <a class="text-link" href="/pricing.html">Explore plans ${arrow}</a>`;
   }
-  return `<p>Yes. Version ${escapeHtml(release.version)} is ready for macOS 13 or later, on Apple silicon and Intel.</p>
+  return `<p>Yes. v${escapeHtml(release.version)} is ready for macOS 13 or later, on Apple silicon and Intel.</p>
 <a class="text-link" href="${downloadUrl(release)}">Download for Mac ${arrow}</a>`;
 }

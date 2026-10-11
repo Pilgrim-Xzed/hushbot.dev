@@ -528,7 +528,7 @@ export function SettingsView(props: SettingsViewProps) {
                           <div class="settings-row-heading">
                             <h3>{t("settings.updates.app")}</h3>
                             <Show when={props.version}>
-                              {(version) => <span class="settings-value">{version()}</span>}
+                              {(version) => <span class="settings-value">v{version()}</span>}
                             </Show>
                           </div>
                           <Show when={readyVersion()}>

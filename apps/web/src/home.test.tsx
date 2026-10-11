@@ -857,7 +857,10 @@ test("the owner takes over a running computer, operates it, and hands it back", 
     `${EXISTING_BOT.name} has control`,
   );
   fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-  expect(computer.takeOver).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id });
+  expect(computer.takeOver).toHaveBeenCalledExactlyOnceWith(
+    { botId: EXISTING_BOT.id },
+    { signal: expect.any(AbortSignal) },
+  );
   // Under control the frame is a focusable application surface.
   const desktop = await screen.findByRole("application", { name: "Desktop" });
   expect(desktop.getAttribute("tabindex")).toBe("0");
@@ -882,7 +885,10 @@ test("the owner takes over a running computer, operates it, and hands it back", 
   computer.input.mockRejectedValueOnce(new ORPCError("CONFLICT"));
   fireEvent.keyDown(desktop, { key: "a" });
   await waitFor(() =>
-    expect(computer.returnControl).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id }),
+    expect(computer.returnControl).toHaveBeenCalledExactlyOnceWith(
+      { botId: EXISTING_BOT.id },
+      { signal: expect.any(AbortSignal) },
+    ),
   );
   await waitFor(() => expect(screen.queryByRole("application", { name: "Desktop" })).toBeNull());
   expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
@@ -908,6 +914,81 @@ test("the owner takes over a running computer, operates it, and hands it back", 
   expect(computer.input.mock.calls.length).toBe(callsBefore);
   // The shared default survives the handoffs: the store replaces control, never merges into it.
   expect(BOT_CONTROL).toEqual({ holder: "bot", request: null });
+});
+
+test("a missing handoff response expires, refreshes control and permits a retry", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  let finish: ((result: { control: ComputerControl }) => void) | undefined;
+  computer.takeOver.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await openComputer();
+  await screen.findByRole("button", { name: "Take over" });
+  vi.useFakeTimers();
+  fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+  const signal = computer.takeOver.mock.calls[0]?.[1]?.signal as AbortSignal;
+  expect(signal.aborted).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Take over" }).disabled).toBe(true);
+
+  await vi.advanceTimersByTimeAsync(15_000);
+  await flushAsyncWork();
+  expect(signal.aborted).toBe(true);
+  expect(screen.getByRole("alert").textContent).toBe("Couldn’t confirm control. Try again.");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Take over" }).disabled).toBe(false);
+  expect(computer.status.mock.calls.length).toBeGreaterThan(1);
+  expect(screen.queryByRole("application", { name: "Desktop" })).toBeNull();
+
+  // Even a transport that ignores cancellation cannot apply an expired reply.
+  finish?.({ control: OWNER_CONTROL });
+  await flushAsyncWork();
+  expect(screen.queryByRole("application", { name: "Desktop" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+  await flushAsyncWork();
+  expect(screen.getByRole("application", { name: "Desktop" })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a control event confirms a lost response and an older reply cannot undo the next handoff", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  const emit = streamEvents();
+  let finishTakeOver: ((result: { control: ComputerControl }) => void) | undefined;
+  let finishReturn: ((result: { control: ComputerControl }) => void) | undefined;
+  computer.takeOver.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishTakeOver = resolve;
+      }),
+  );
+  computer.returnControl.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishReturn = resolve;
+      }),
+  );
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await openComputer();
+  fireEvent.click(await screen.findByRole("button", { name: "Take over" }));
+  await emit({ type: "computer.control", surface: "own", seq: 1, control: OWNER_CONTROL });
+  const returnButton = screen.getByRole<HTMLButtonElement>("button", { name: "Return control" });
+  expect(returnButton.disabled).toBe(false);
+  fireEvent.click(returnButton);
+  expect(returnButton.disabled).toBe(true);
+
+  finishTakeOver?.({ control: OWNER_CONTROL });
+  await settle();
+  expect(returnButton.disabled).toBe(true);
+  await emit({ type: "computer.control", surface: "own", seq: 2, control: BOT_CONTROL });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Take over" }).disabled).toBe(false);
+  finishReturn?.({ control: BOT_CONTROL });
+  await settle();
+  expect(screen.queryByRole("application", { name: "Desktop" })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("leaving the desktop hands it back: closing the panel and switching bots return control", async () => {
@@ -4158,6 +4239,41 @@ async function openLocalComputerForPolling() {
   return view;
 }
 
+test("newer local control events win over a delayed takeover reply", async () => {
+  vi.useFakeTimers();
+  const emit = streamEvents();
+  computer.status.mockImplementation(({ surface }: { surface?: string }) =>
+    Promise.resolve(
+      surface === "local"
+        ? { ...LOCAL_STATUS, control: BOT_CONTROL }
+        : { status: { state: "unavailable" }, control: BOT_CONTROL },
+    ),
+  );
+  let finish: ((result: { control: ComputerControl }) => void) | undefined;
+  computer.takeOver.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await openLocalComputerForPolling();
+  fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+  expect(computer.takeOver).toHaveBeenCalledExactlyOnceWith(
+    { botId: EXISTING_BOT.id, surface: "local" },
+    { signal: expect.any(AbortSignal) },
+  );
+  await emit({ type: "computer.control", surface: "local", seq: 1, control: OWNER_CONTROL });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Return control" }).disabled).toBe(
+    false,
+  );
+  await emit({ type: "computer.control", surface: "local", seq: 2, control: BOT_CONTROL });
+  finish?.({ control: OWNER_CONTROL });
+  await flushAsyncWork();
+  expect(screen.queryByRole("application", { name: "Desktop" })).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Take over" }).disabled).toBe(false);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("local status polling waits for an outstanding request before scheduling the next", async () => {
   vi.useFakeTimers();
   let localReads = 0;
@@ -4367,7 +4483,7 @@ test("the desktop update pill asks once per downloaded version and Later remembe
   const notes = ["Settings is redesigned.", "Rules for your bots."];
   desktop.emit({ status: "ready", version: "0.3.0", notes });
   const toast = screen.getByRole("dialog", { name: "Update ready" });
-  expect(within(toast).getByText("Hush bot 0.3.0")).toBeTruthy();
+  expect(within(toast).getByText("Hush bot v0.3.0")).toBeTruthy();
   expect(
     within(toast)
       .getAllByRole("listitem")
@@ -4426,7 +4542,7 @@ test("What’s new shows once after an update, with Done closing it", async () =
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const dialog = await screen.findByRole("dialog", { name: "What’s new" });
-  expect(within(dialog).getByText("0.2.0")).toBeTruthy();
+  expect(within(dialog).getByText("v0.2.0")).toBeTruthy();
   expect(
     within(dialog)
       .getAllByRole("listitem")

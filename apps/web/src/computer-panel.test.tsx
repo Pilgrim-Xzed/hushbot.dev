@@ -510,6 +510,7 @@ test("the control bar names the holder, relays the bot's request, and waits on a
     ),
   );
   expect(barText()).toBe("Archive has control");
+  expect(screen.getByRole("alert").textContent).toBe("Couldn’t confirm control. Try again.");
 });
 
 test("inline expansion preserves one canvas and stream, restores focus, and respects owner control", async () => {

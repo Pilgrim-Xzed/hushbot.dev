@@ -21,7 +21,7 @@ test("the notes read in the chosen language, and Done still closes them", () => 
   setLanguagePreference("zh");
   expect(document.documentElement.lang).toBe("zh-CN");
   const dialog = screen.getByRole("dialog", { name: "更新内容" });
-  expect(dialog.textContent).toContain("0.2.0");
+  expect(dialog.textContent).toContain("v0.2.0");
   expect(screen.queryByRole("dialog", { name: "What’s new" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "完成" }));
   expect(onClose).toHaveBeenCalledOnce();
