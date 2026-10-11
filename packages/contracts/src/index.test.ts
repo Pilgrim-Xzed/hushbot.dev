@@ -487,6 +487,31 @@ describe("EgressStateSchema and the egress link", () => {
     expect(TRANSIENT_EVENT_TYPES.has("computer.egress")).toBe(false);
   });
 
+  it("accepts workspace consent and shared-link bot membership without exposing credentials in state", () => {
+    const input = appContract.computer.allowEgress["~orpc"].inputSchema;
+    expect(
+      input?.safeParse({ botId: "bot-1", deviceId: "device-1", scope: "workspace" }).success,
+    ).toBe(true);
+    expect(
+      input?.safeParse({ botId: "bot-1", deviceId: "device-1", scope: "everyone" }).success,
+    ).toBe(false);
+    const parsed = EgressStateSchema.parse({
+      on: false,
+      since: null,
+      scope: "workspace",
+      deviceId: "device-1",
+      linkId: "link-1",
+    });
+    expect(parsed).toEqual({ on: false, since: null, scope: "workspace" });
+  });
+
+  it("can initialize the workspace default before any bot exists", () => {
+    const input = appContract.computer.initializeEgress["~orpc"].inputSchema;
+    expect(input?.safeParse({ deviceId: "device-1" }).success).toBe(true);
+    expect(input?.safeParse({}).success).toBe(false);
+    expect(input?.safeParse({ deviceId: "" }).success).toBe(false);
+  });
+
   it("accepts only well-formed link credentials", () => {
     const output = appContract.computer.egressLink["~orpc"].outputSchema;
     const link = {
@@ -497,6 +522,10 @@ describe("EgressStateSchema and the egress link", () => {
     };
     const relay = { host: "34.19.49.85", port: 443, fingerprint: "b".repeat(64) };
     expect(output?.safeParse({ relay, links: [link] }).success).toBe(true);
+    expect(
+      output?.safeParse({ relay, links: [{ ...link, botIds: ["bot-1", "bot-2"] }] }).success,
+    ).toBe(true);
+    expect(output?.safeParse({ relay, links: [{ ...link, botIds: [] }] }).success).toBe(false);
     expect(output?.safeParse({ relay: null, links: [] }).success).toBe(true);
     expect(
       output?.safeParse({ relay, links: [{ ...link, password: "A".repeat(64) }] }).success,
@@ -1175,6 +1204,7 @@ describe("appContract", () => {
       "input",
       "allowLocal",
       "revokeLocal",
+      "initializeEgress",
       "allowEgress",
       "revokeEgress",
       "egressLink",

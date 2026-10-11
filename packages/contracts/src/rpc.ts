@@ -260,15 +260,24 @@ export const appContract = {
       .input(botTarget.extend({ deviceId: DeviceIdInput }))
       .output(z.object({ grant: LocalGrantStateSchema })),
     revokeLocal: oc.input(botTarget).output(z.object({ grant: LocalGrantStateSchema })),
+    /** Set the first workspace routing default without replacing any existing choice. */
+    initializeEgress: oc.input(z.object({ deviceId: DeviceIdInput })).output(ok),
     /**
      * Route this bot's browser through the owner's own Mac, the device named by
      * its opaque, device-generated `deviceId`. Sites then see the Mac's address.
-     * Revocable and immediate.
+     * Workspace scope applies to every current and future bot owned by the caller.
      */
     allowEgress: oc
-      .input(botTarget.extend({ deviceId: DeviceIdInput }))
+      .input(
+        botTarget.extend({
+          deviceId: DeviceIdInput,
+          scope: z.enum(["bot", "workspace"]).optional(),
+        }),
+      )
       .output(z.object({ egress: EgressStateSchema })),
-    revokeEgress: oc.input(botTarget).output(z.object({ egress: EgressStateSchema })),
+    revokeEgress: oc
+      .input(botTarget.extend({ scope: z.enum(["bot", "workspace"]).optional() }))
+      .output(z.object({ egress: EgressStateSchema })),
     /**
      * The only response that carries link credentials: for the calling device's
      * granted bots only, short-lived, to be held in memory by the desktop app
@@ -287,6 +296,8 @@ export const appContract = {
           z.object({
             /** The owner's own bot this link carries, so this Mac can say which bots it serves. */
             botId: Id,
+            /** All owned bot screens carried by a shared workspace link. */
+            botIds: z.array(Id).min(1).max(512).optional(),
             link: z.string().uuid(),
             /** Unix seconds after which the relay drops the link unless re-authenticated. */
             exp: z.number().int().positive(),

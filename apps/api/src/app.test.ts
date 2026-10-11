@@ -45,6 +45,7 @@ import {
   ComputerFrameUnsupportedError,
   createMemoryRepos,
   egressGrantState,
+  egressRoutesFor,
   hashSessionToken,
   IDLE_SWEEP_MS,
   SCHEDULED_PROMPT_PREFIX,
@@ -2013,6 +2014,189 @@ describe("through your Mac", () => {
     );
   }
 
+  it("initializes before any bot or subscription and has routes ready at the first boot", async () => {
+    const repos = createMemoryRepos();
+    const inner = createFakeComputerProvider();
+    const bootRoutes: string[][] = [];
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        const computer = inner.computer(screen);
+        return {
+          ...computer,
+          async ensureRunning(options) {
+            bootRoutes.push((await egressRoutesFor(repos, screen)).map((route) => route.screenId));
+            await computer.ensureRunning(options);
+          },
+        } satisfies Computer;
+      },
+    };
+    const { client } = createHarness({ repos, computers: provider, egress: EGRESS });
+    await client.auth.onboard();
+    const { userId } = await client.auth.me();
+    expect(await client.computer.initializeEgress({ deviceId: DEVICE })).toEqual({ ok: true });
+    expect(await repos.egressGrants.findByWorkspace(userId)).toMatchObject({
+      userId,
+      deviceId: DEVICE,
+      revokedAt: null,
+    });
+    expect((await client.bots.list()).bots).toEqual([]);
+    expect(bootRoutes).toEqual([]);
+    expect((await client.computer.egressLink({ deviceId: DEVICE })).links).toEqual([]);
+
+    await client.auth.confirmBackup();
+    await client.teams.create({ name: TEAM_NAME });
+    await client.billing.subscribe({ planId: "top_secret", term: "month" });
+    const { bot } = await client.bots.create({ name: "First" });
+    await vi.waitFor(() => expect(bootRoutes.length).toBeGreaterThan(0));
+    expect(bootRoutes.every((routes) => routes.includes(bot.id))).toBe(true);
+    expect((await client.computer.status({ botId: bot.id })).egress).toMatchObject({
+      on: true,
+      scope: "workspace",
+    });
+  });
+
+  it("initializes existing bots once and never replaces workspace off or another device", async () => {
+    const { provider, refreshed } = createRefreshingProvider();
+    const { client, repos } = createHarness({ computers: provider, egress: EGRESS });
+    await signIn(client);
+    const { userId } = await client.auth.me();
+    const { bot: first } = await client.bots.create({ name: "First" });
+    const { bot: second } = await client.bots.create({ name: "Second" });
+    await client.computer.initializeEgress({ deviceId: DEVICE });
+    const created = await repos.egressGrants.findByWorkspace(userId);
+    const eventsBefore = await egressEvents(repos, second.id);
+    expect(eventsBefore).toHaveLength(1);
+    expect(eventsBefore[0]).toMatchObject({ on: true, scope: "workspace" });
+    for (const deviceId of [DEVICE, "another-device"]) {
+      expect(await client.computer.initializeEgress({ deviceId })).toEqual({ ok: true });
+      expect(await repos.egressGrants.findByWorkspace(userId)).toEqual(created);
+      expect(await egressEvents(repos, second.id)).toEqual(eventsBefore);
+    }
+    expect(refreshed).toHaveLength(3);
+    expect((await client.computer.egressLink({ deviceId: "another-device" })).links).toEqual([]);
+    await client.computer.revokeEgress({ botId: first.id, scope: "workspace" });
+    const revoked = await repos.egressGrants.findByWorkspace(userId);
+    await client.computer.initializeEgress({ deviceId: DEVICE });
+    expect(await repos.egressGrants.findByWorkspace(userId)).toEqual(revoked);
+    expect(refreshed).toHaveLength(5);
+    expect((await client.computer.status({ botId: second.id })).egress).toEqual({
+      ...EGRESS_OFF,
+      scope: "workspace",
+    });
+  });
+
+  it.each(["same-device", "other-device", "revoked"] as const)(
+    "preserves a legacy %s choice instead of silently expanding its scope",
+    async (choice) => {
+      const { provider, refreshed } = createRefreshingProvider();
+      const { client, repos } = createHarness({ computers: provider, egress: EGRESS });
+      await signIn(client);
+      const { userId } = await client.auth.me();
+      const { bot: first } = await client.bots.create({ name: "First" });
+      const { bot: second } = await client.bots.create({ name: "Second" });
+      await client.computer.allowEgress({
+        botId: first.id,
+        deviceId: choice === "other-device" ? "another-device" : DEVICE,
+      });
+      if (choice === "revoked") await client.computer.revokeEgress({ botId: first.id });
+      const before = await repos.egressGrants.findByBot(first.id);
+      const refreshCount = refreshed.length;
+      const eventsBefore = await egressEvents(repos, first.id);
+      expect(await client.computer.initializeEgress({ deviceId: DEVICE })).toEqual({ ok: true });
+      expect(await repos.egressGrants.findByWorkspace(userId)).toBeNull();
+      expect(await repos.egressGrants.findByBot(first.id)).toEqual(before);
+      expect(await egressEvents(repos, first.id)).toEqual(eventsBefore);
+      expect(refreshed).toHaveLength(refreshCount);
+      expect((await client.computer.status({ botId: second.id })).egress).toEqual(EGRESS_OFF);
+    },
+  );
+
+  it("retries failed route application without replacing the saved workspace choice", async () => {
+    const repos = createMemoryRepos();
+    const inner = createFakeComputerProvider();
+    let unreachable = true;
+    let attempts = 0;
+    const applied: string[][] = [];
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        return {
+          ...inner.computer(screen),
+          async refreshEgress() {
+            attempts += 1;
+            if (unreachable) throw new Error("Computer unavailable");
+            applied.push((await egressRoutesFor(repos, screen)).map((route) => route.linkId));
+          },
+        } satisfies Computer;
+      },
+    };
+    const { client } = createHarness({ repos, computers: provider, egress: EGRESS });
+    await signIn(client);
+    const { userId } = await client.auth.me();
+    const { bot } = await client.bots.create({ name: "First" });
+    await expect(client.computer.initializeEgress({ deviceId: DEVICE })).rejects.toMatchObject({
+      code: "INTERNAL_SERVER_ERROR",
+    });
+    const saved = await repos.egressGrants.findByWorkspace(userId);
+    const eventsBefore = await egressEvents(repos, bot.id);
+    // A second device may retry applying the choice, but never take it over.
+    await expect(
+      client.computer.initializeEgress({ deviceId: "another-device" }),
+    ).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+    expect(attempts).toBe(2);
+    expect(await repos.egressGrants.findByWorkspace(userId)).toEqual(saved);
+    expect(applied).toEqual([]);
+    unreachable = false;
+    expect(await client.computer.initializeEgress({ deviceId: "another-device" })).toEqual({
+      ok: true,
+    });
+    expect(applied).toEqual([[saved?.linkId]]);
+    expect(await egressEvents(repos, bot.id)).toEqual(eventsBefore);
+    expect((await client.computer.egressLink({ deviceId: "another-device" })).links).toEqual([]);
+
+    // A failed revoke is also reapplied on initialization, without re-enabling it.
+    unreachable = true;
+    await expect(
+      client.computer.revokeEgress({ botId: bot.id, scope: "workspace" }),
+    ).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+    const revoked = await repos.egressGrants.findByWorkspace(userId);
+    unreachable = false;
+    await client.computer.initializeEgress({ deviceId: DEVICE });
+    expect(applied.at(-1)).toEqual([]);
+    expect(await repos.egressGrants.findByWorkspace(userId)).toEqual(revoked);
+  });
+
+  it("lets only the first concurrent initializer choose the workspace device", async () => {
+    const { client, repos } = createHarness({
+      computers: createFakeComputerProvider(),
+      egress: EGRESS,
+    });
+    await client.auth.onboard();
+    const { userId } = await client.auth.me();
+    await Promise.all([
+      client.computer.initializeEgress({ deviceId: DEVICE }),
+      client.computer.initializeEgress({ deviceId: "another-device" }),
+    ]);
+    const first = await repos.egressGrants.findByWorkspace(userId);
+    expect([DEVICE, "another-device"]).toContain(first?.deviceId);
+    expect(first?.revokedAt).toBeNull();
+    await client.computer.initializeEgress({ deviceId: "third-device" });
+    expect(await repos.egressGrants.findByWorkspace(userId)).toEqual(first);
+  });
+
+  it("requires authentication and a configured relay for workspace initialization", async () => {
+    const { client } = createHarness({ computers: createFakeComputerProvider(), egress: EGRESS });
+    await expect(client.computer.initializeEgress({ deviceId: DEVICE })).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+    const disabled = createHarness({ computers: createFakeComputerProvider() });
+    await disabled.client.auth.onboard();
+    await expect(
+      disabled.client.computer.initializeEgress({ deviceId: DEVICE }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
   it("routes a bot through the consenting Mac until revoked, and hands only that Mac its link", async () => {
     const { provider, refreshed } = createRefreshingProvider();
     const { client, repos, app, clock } = clockedHarness({ computers: provider, egress: EGRESS });
@@ -2138,6 +2322,235 @@ describe("through your Mac", () => {
     for (const botId of [parent.id, session.id]) {
       expect((await client.computer.status({ botId })).egress).toEqual(EGRESS_OFF);
       expect((await egressEvents(repos, botId)).at(-1)).toEqual(EGRESS_OFF);
+    }
+  });
+
+  it("persists a workspace default for existing and future bots with only one device link", async () => {
+    const { provider, refreshed } = createRefreshingProvider();
+    const { client, repos, app } = createHarness({ computers: provider, egress: EGRESS });
+    const { accountNumber } = await signIn(client);
+    const { userId } = await client.auth.me();
+    const { bot: first } = await client.bots.create({ name: "First" });
+    const { bot: second } = await client.bots.create({ name: "Second" });
+    const { bot: session } = await client.bots.createSession({ botId: first.id });
+    await client.computer.allowEgress({ botId: second.id, deviceId: "older-mac" });
+    const { egress: allowed } = await client.computer.allowEgress({
+      botId: session.id,
+      deviceId: DEVICE,
+      scope: "workspace",
+    });
+    expect(allowed).toMatchObject({ on: true, scope: "workspace" });
+    for (const botId of [first.id, second.id, session.id]) {
+      expect((await client.computer.status({ botId })).egress).toEqual(allowed);
+      expect((await egressEvents(repos, botId)).at(-1)).toEqual(allowed);
+    }
+    expect(refreshed.at(-1)?.screenId).toBe(first.id);
+    const grant = await repos.egressGrants.findByWorkspace(userId);
+    expect(grant).toMatchObject({ userId, deviceId: DEVICE, revokedAt: null });
+    expect((await client.computer.egressLink({ deviceId: "older-mac" })).links).toEqual([]);
+    expect((await client.computer.egressLink({ deviceId: "other-mac" })).links).toEqual([]);
+
+    const { bot: future } = await client.bots.create({ name: "Future" });
+    const { bot: futureSession } = await client.bots.createSession({ botId: future.id });
+    const ids = [first.id, second.id, session.id, future.id, futureSession.id];
+    for (const botId of ids) {
+      expect((await client.computer.status({ botId })).egress).toEqual(allowed);
+    }
+    const { links } = await client.computer.egressLink({ deviceId: DEVICE });
+    expect(links).toHaveLength(1);
+    expect(links[0]?.link).toBe(grant?.linkId);
+    expect(new Set(links[0]?.botIds)).toEqual(new Set(ids));
+    expect(
+      await egressRoutesFor(repos, {
+        machineId: sharedMachineId(userId),
+        screenId: future.id,
+      }),
+    ).toEqual(expect.arrayContaining(ids.map((screenId) => ({ screenId, linkId: grant?.linkId }))));
+
+    // A new API process reads the default; no client-side re-grant is needed.
+    const restarted = createHarness({ repos, computers: provider, egress: EGRESS }).client;
+    await restarted.auth.login({ accountNumber });
+    expect((await restarted.computer.status({ botId: future.id })).egress).toEqual(allowed);
+    await restarted.computer.allowEgress({
+      botId: future.id,
+      deviceId: DEVICE,
+      scope: "workspace",
+    });
+    expect((await repos.egressGrants.findByWorkspace(userId))?.linkId).toBe(grant?.linkId);
+
+    const other = connect(app).client;
+    await signIn(other);
+    await expect(
+      other.computer.allowEgress({
+        botId: second.id,
+        deviceId: DEVICE,
+        scope: "workspace",
+      }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      other.computer.revokeEgress({
+        botId: second.id,
+        scope: "workspace",
+      }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect((await other.computer.egressLink({ deviceId: DEVICE })).links).toEqual([]);
+
+    // Revoking the default never revives second's older per-bot grant.
+    const disabled = { ...EGRESS_OFF, scope: "workspace" };
+    expect(await client.computer.revokeEgress({ botId: second.id, scope: "workspace" })).toEqual({
+      egress: disabled,
+    });
+    for (const botId of [second.id, future.id, futureSession.id]) {
+      expect((await client.computer.status({ botId })).egress).toEqual(disabled);
+      expect((await egressEvents(repos, botId)).at(-1)).toEqual(disabled);
+    }
+    expect((await client.computer.egressLink({ deviceId: DEVICE })).links).toEqual([]);
+    expect((await client.computer.egressLink({ deviceId: "older-mac" })).links).toEqual([]);
+    await client.computer.allowEgress({
+      botId: second.id,
+      deviceId: "replacement-mac",
+      scope: "workspace",
+    });
+    expect((await repos.egressGrants.findByWorkspace(userId))?.linkId).not.toBe(grant?.linkId);
+    expect((await client.computer.egressLink({ deviceId: DEVICE })).links).toEqual([]);
+    expect((await client.computer.egressLink({ deviceId: "replacement-mac" })).links).toHaveLength(
+      1,
+    );
+  });
+
+  it("remembers off for the whole workspace before any grant and applies it to future bots", async () => {
+    const { client } = createHarness({ computers: createFakeComputerProvider(), egress: EGRESS });
+    await signIn(client);
+    const { bot: first } = await client.bots.create({ name: "First" });
+    const disabled = { ...EGRESS_OFF, scope: "workspace" };
+    expect(await client.computer.revokeEgress({ botId: first.id, scope: "workspace" })).toEqual({
+      egress: disabled,
+    });
+    const { bot: later } = await client.bots.create({ name: "Later" });
+    expect((await client.computer.status({ botId: later.id })).egress).toEqual(disabled);
+    expect((await client.computer.egressLink({ deviceId: DEVICE })).links).toEqual([]);
+  });
+
+  it("never broadens a legacy per-bot request into a workspace change", async () => {
+    const { provider, refreshed } = createRefreshingProvider();
+    const { client, repos } = createHarness({ computers: provider, egress: EGRESS });
+    await signIn(client);
+    const { userId } = await client.auth.me();
+    const { bot: first } = await client.bots.create({ name: "First" });
+    const { bot: second } = await client.bots.create({ name: "Second" });
+    await client.computer.allowEgress({ botId: first.id, deviceId: DEVICE, scope: "workspace" });
+    const original = await repos.egressGrants.findByWorkspace(userId);
+    const existingEvents = await egressEvents(repos, second.id);
+    for (const scope of [undefined, "bot"] as const) {
+      for (const deviceId of [DEVICE, "different-device"]) {
+        await expect(
+          client.computer.allowEgress({ botId: second.id, deviceId, scope }),
+        ).rejects.toMatchObject({ code: "CONFLICT" });
+      }
+      await expect(client.computer.revokeEgress({ botId: second.id, scope })).rejects.toMatchObject(
+        { code: "CONFLICT" },
+      );
+    }
+    expect(await repos.egressGrants.findByWorkspace(userId)).toEqual(original);
+    expect(await repos.egressGrants.findByBot(second.id)).toBeNull();
+    expect(await egressEvents(repos, second.id)).toEqual(existingEvents);
+    expect(refreshed).toHaveLength(1);
+    expect((await client.computer.egressLink({ deviceId: "different-device" })).links).toEqual([]);
+
+    // An explicit workspace revoke also cannot be undone by an older client.
+    await client.computer.revokeEgress({ botId: first.id, scope: "workspace" });
+    const revoked = await repos.egressGrants.findByWorkspace(userId);
+    await expect(
+      client.computer.allowEgress({ botId: first.id, deviceId: DEVICE }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await repos.egressGrants.findByWorkspace(userId)).toEqual(revoked);
+    expect((await client.computer.egressLink({ deviceId: DEVICE })).links).toEqual([]);
+  });
+
+  it("keeps workspace consent authoritative but reports a failed route synchronization", async () => {
+    const inner = createFakeComputerProvider();
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        return {
+          ...inner.computer(screen),
+          async refreshEgress() {
+            throw new Error("Route update unavailable");
+          },
+        } satisfies Computer;
+      },
+    };
+    const { client, repos } = createHarness({ computers: provider, egress: EGRESS });
+    await signIn(client);
+    const { bot: first } = await client.bots.create({ name: "First" });
+    const { bot: second } = await client.bots.create({ name: "Second" });
+    await expect(
+      client.computer.allowEgress({
+        botId: first.id,
+        deviceId: DEVICE,
+        scope: "workspace",
+      }),
+    ).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+    for (const botId of [first.id, second.id]) {
+      expect((await client.computer.status({ botId })).egress).toMatchObject({
+        on: true,
+        scope: "workspace",
+      });
+      expect((await egressEvents(repos, botId)).at(-1)).toMatchObject({
+        on: true,
+        scope: "workspace",
+      });
+    }
+    await expect(
+      client.computer.revokeEgress({
+        botId: second.id,
+        scope: "workspace",
+      }),
+    ).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+    expect((await client.computer.egressLink({ deviceId: DEVICE })).links).toEqual([]);
+  });
+
+  it("announces workspace consent before a slow refresh and serializes changes from different bots", async () => {
+    const inner = createFakeComputerProvider();
+    const held = gate();
+    let refreshes = 0;
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        return {
+          ...inner.computer(screen),
+          async refreshEgress() {
+            refreshes += 1;
+            if (refreshes === 1) await held.opened;
+          },
+        } satisfies Computer;
+      },
+    };
+    const { client, repos } = createHarness({ computers: provider, egress: EGRESS });
+    await signIn(client);
+    const { bot: first } = await client.bots.create({ name: "First" });
+    const { bot: second } = await client.bots.create({ name: "Second" });
+    const allowing = client.computer.allowEgress({
+      botId: first.id,
+      deviceId: DEVICE,
+      scope: "workspace",
+    });
+    await vi.waitFor(() => expect(refreshes).toBe(1));
+    // The desktop can establish the shared link before the machine refresh resolves.
+    expect((await client.computer.egressLink({ deviceId: DEVICE })).links).toHaveLength(1);
+    for (const botId of [first.id, second.id]) {
+      expect((await egressEvents(repos, botId)).at(-1)).toMatchObject({
+        on: true,
+        scope: "workspace",
+      });
+    }
+    const revoking = client.computer.revokeEgress({ botId: second.id, scope: "workspace" });
+    held.open();
+    expect((await allowing).egress.on).toBe(true);
+    expect((await revoking).egress.on).toBe(false);
+    for (const botId of [first.id, second.id]) {
+      expect((await egressEvents(repos, botId)).map((state) => state.on)).toEqual([true, false]);
+      expect((await client.computer.status({ botId })).egress?.on).toBe(false);
     }
   });
 

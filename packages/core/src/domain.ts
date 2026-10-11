@@ -94,6 +94,15 @@ export interface EgressGrant {
   revokedAt: Date | null;
 }
 
+/** The owner's routing choice for all current and future bots in their workspace. */
+export interface WorkspaceEgressGrant {
+  userId: string;
+  linkId: string;
+  deviceId: string;
+  createdAt: Date;
+  revokedAt: Date | null;
+}
+
 /**
  * A bot's recurring task: the bot runs `instruction` on its own at local
  * `time` on `days` in `timeZone`, at most once a day. The instruction is user

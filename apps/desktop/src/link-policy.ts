@@ -31,6 +31,8 @@ export const ALLOWED_PORTS: ReadonlySet<number> = new Set([80, 443]);
 export const DIAL_TIMEOUT_MS = 10_000;
 /** Name resolution alone, waiting for a turn included, so the connect keeps the rest. */
 export const LOOKUP_TIMEOUT_MS = 5_000;
+/** Give the resolver's preferred family a head start, not the entire dial deadline. */
+export const ADDRESS_FALLBACK_MS = 250;
 
 const V4_REFUSED: readonly (readonly [string, number])[] = [
   ["0.0.0.0", 8], // "this" network
@@ -270,6 +272,8 @@ export interface DialOptions {
   lookup?: Lookup;
   timeoutMs?: number;
   lookupTimeoutMs?: number;
+  /** Test seam for an unreachable address family; production connects with node:net. */
+  connect?: (host: string, port: number, signal: AbortSignal) => Promise<Socket>;
 }
 
 /** The reply for a failed connect; a failed lookup is always REFUSE.HOST. */
@@ -327,6 +331,72 @@ function connectTo(host: string, port: number, signal: AbortSignal): Promise<Soc
       signal.removeEventListener("abort", onAbort);
       resolve(socket);
     });
+  });
+}
+
+/**
+ * At most one checked address from each family. A stalled preferred family
+ * must not keep the other waiting until the shared deadline has expired.
+ * Losing attempts are cancelled; a late success is closed, never leaked.
+ */
+function connectCandidates(
+  addresses: readonly string[],
+  port: number,
+  signal: AbortSignal,
+  dial: NonNullable<DialOptions["connect"]>,
+): Promise<Socket> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const attempts = addresses.map(() => new AbortController());
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let started = 0;
+    let failed = 0;
+    let settled = false;
+    const clean = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clean();
+      for (const attempt of attempts) attempt.abort(signal.reason);
+      reject(signal.reason);
+    };
+    const start = (index: number) => {
+      const address = addresses[index];
+      const attempt = attempts[index];
+      if (settled || address === undefined || !attempt) return;
+      started += 1;
+      dial(address, port, AbortSignal.any([signal, attempt.signal])).then(
+        (socket) => {
+          if (settled) {
+            socket.destroy();
+            return;
+          }
+          settled = true;
+          clean();
+          for (const other of attempts) if (other !== attempt) other.abort();
+          resolve(socket);
+        },
+        (error: unknown) => {
+          if (settled) return;
+          failed += 1;
+          // An immediate refusal needs no head start: try the other family now.
+          if (started < addresses.length) {
+            clearTimeout(timer);
+            start(started);
+          } else if (failed === addresses.length) {
+            settled = true;
+            clean();
+            reject(error);
+          }
+        },
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    start(0);
+    if (addresses.length > 1) timer = setTimeout(() => start(1), ADDRESS_FALLBACK_MS);
   });
 }
 
@@ -388,22 +458,18 @@ export async function dialDestination(
       options.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS,
     );
     if (typeof addresses === "number") return addresses;
-    let failure: unknown;
-    for (const address of addresses) {
-      try {
-        const socket = await connectTo(address, destination.port, signal);
-        // Second gate: the peer actually reached must pass too.
-        if (!policy.allowsAddress(socket.remoteAddress ?? "")) {
-          socket.destroy();
-          return isName(destination) ? REFUSE.HOST : REFUSE.RULESET;
-        }
-        return socket;
-      } catch (error) {
-        if (signal.aborted) throw error;
-        failure = error;
-      }
+    const socket = await connectCandidates(
+      addresses,
+      destination.port,
+      signal,
+      options.connect ?? connectTo,
+    );
+    // Second gate: the peer actually reached must pass too.
+    if (!policy.allowsAddress(socket.remoteAddress ?? "")) {
+      socket.destroy();
+      return isName(destination) ? REFUSE.HOST : REFUSE.RULESET;
     }
-    return replyForError(failure);
+    return socket;
   } catch (error) {
     return deadline.aborted && !options.signal.aborted ? REFUSE.TTL : replyForError(error);
   }

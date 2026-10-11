@@ -3,8 +3,10 @@ import { findPlan, PLAN_CURRENCY, termPrice } from "@hush/contracts";
 import { createMemo, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
 import { EntranceArtwork } from "../AuthEntrance";
 import { Brand } from "../Brand";
+import { createEgressLink } from "../lib/desktop";
 import { rpc } from "../lib/rpc";
 import { activePlan, subscriptionRefusal } from "../lib/subscription";
+import { createEgressInitializer } from "../lib/workspace/egress-initializer";
 import { formatPlanPrice, PlanPicker } from "../PlanPicker";
 import { SetupChrome } from "../SetupChrome";
 
@@ -18,6 +20,7 @@ type QuickSetupProps = {
 /** One explicit choice starts the selected plan; the first bot is made in chat. */
 export function QuickSetup(props: QuickSetupProps) {
   const id = createUniqueId();
+  const initializeEgress = createEgressInitializer({ link: createEgressLink() });
   const currentPlan = () => activePlan(props.me);
   const [planId, setPlanId] = createSignal<PlanId>(currentPlan()?.id ?? "classified");
   const [term, setTerm] = createSignal<PlanTerm>(props.me.subscription?.term ?? "month");
@@ -102,6 +105,8 @@ export function QuickSetup(props: QuickSetupProps) {
     setBusy(true);
     setError("");
     try {
+      await initializeEgress();
+      if (!mounted) return;
       const result = await rpc.bots.workspaceAssistant();
       finish(result.bot);
     } catch {

@@ -219,6 +219,8 @@ export type LocalGrantState = z.infer<typeof LocalGrantStateSchema>;
  * whether that Mac is connected right now is known only to the Mac itself.
  */
 export const EgressStateSchema = z.object({
+  /** Absent on older per-bot grants. Workspace choices cover current and future bots. */
+  scope: z.enum(["bot", "workspace"]).optional(),
   on: z.boolean(),
   since: IsoDate.nullable(),
 });

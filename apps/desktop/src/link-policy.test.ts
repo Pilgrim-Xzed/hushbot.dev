@@ -3,9 +3,10 @@ import type { AddressInfo, Server, Socket } from "node:net";
 import { createServer } from "node:net";
 import type { NetworkInterfaceInfo } from "node:os";
 import { networkInterfaces } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DestinationPolicy, Interfaces, Lookup } from "./link-policy.js";
 import {
+  ADDRESS_FALLBACK_MS,
   ALLOWED_PORTS,
   createDestinationPolicy,
   DIAL_TIMEOUT_MS,
@@ -259,6 +260,7 @@ describe("dialDestination", () => {
   const servers: Server[] = [];
   const sockets: Socket[] = [];
   afterEach(() => {
+    vi.useRealTimers();
     for (const socket of sockets.splice(0)) socket.destroy();
     for (const server of servers.splice(0)) server.close();
   });
@@ -284,6 +286,142 @@ describe("dialDestination", () => {
       if (!found) throw Object.assign(new Error("not found"), { code: "ENOTFOUND" });
       return found;
     };
+
+  /** No network: the test decides when each checked address connects or fails. */
+  function manualConnections() {
+    const calls: {
+      host: string;
+      signal: AbortSignal;
+      resolve: (socket: Socket) => void;
+      reject: (error: unknown) => void;
+    }[] = [];
+    const connect = (host: string, _port: number, signal: AbortSignal): Promise<Socket> =>
+      new Promise((resolve, reject) => calls.push({ host, signal, resolve, reject }));
+    const connected = (remoteAddress: string) =>
+      ({ remoteAddress, destroy: vi.fn() }) as unknown as Socket;
+    return { calls, connect, connected };
+  }
+
+  it.each([
+    ["2606:4700:4700::1111", "1.1.1.1"],
+    ["1.1.1.1", "2606:4700:4700::1111"],
+  ])(
+    "tries the other family while %s is stalled, and closes late connections",
+    async (first, second) => {
+      vi.useFakeTimers();
+      const { calls, connect, connected } = manualConnections();
+      const result = dialDestination(named("site.test"), {
+        policy: createDestinationPolicy(() => [], NO_INTERFACES),
+        lookup: answers({ "site.test": [first, second] }),
+        connect,
+        signal: signal(),
+      });
+      await vi.advanceTimersByTimeAsync(ADDRESS_FALLBACK_MS - 1);
+      expect(calls.map((call) => call.host)).toEqual([first]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls.map((call) => call.host)).toEqual([first, second]);
+      const winner = connected(second);
+      calls[1]?.resolve(winner);
+      expect(await result).toBe(winner);
+      expect(calls[0]?.signal.aborted).toBe(true);
+      expect(calls[1]?.signal.aborted).toBe(false);
+      const late = connected(first);
+      calls[0]?.resolve(late);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(late.destroy).toHaveBeenCalledOnce();
+      expect(winner.destroy).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the preferred family when it connects before the fallback starts", async () => {
+    vi.useFakeTimers();
+    const { calls, connect, connected } = manualConnections();
+    const result = dialDestination(named("site.test"), {
+      policy: OPEN,
+      lookup: answers({ "site.test": ["2606:4700:4700::1111", "1.1.1.1"] }),
+      connect,
+      signal: signal(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const winner = connected("2606:4700:4700::1111");
+    calls[0]?.resolve(winner);
+    expect(await result).toBe(winner);
+    await vi.advanceTimersByTimeAsync(ADDRESS_FALLBACK_MS);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("tries the other family immediately after a refusal", async () => {
+    vi.useFakeTimers();
+    const { calls, connect, connected } = manualConnections();
+    const result = dialDestination(named("site.test"), {
+      policy: OPEN,
+      lookup: answers({ "site.test": ["2606:4700:4700::1111", "1.1.1.1"] }),
+      connect,
+      signal: signal(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    calls[0]?.reject(Object.assign(new Error("refused"), { code: "ECONNREFUSED" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.map((call) => call.host)).toEqual(["2606:4700:4700::1111", "1.1.1.1"]);
+    const winner = connected("1.1.1.1");
+    calls[1]?.resolve(winner);
+    expect(await result).toBe(winner);
+  });
+
+  it.each([0, ADDRESS_FALLBACK_MS])(
+    "cancels every attempt on reset after %i ms",
+    async (elapsed) => {
+      vi.useFakeTimers();
+      const { calls, connect, connected } = manualConnections();
+      const abort = new AbortController();
+      const result = dialDestination(named("site.test"), {
+        policy: OPEN,
+        lookup: answers({ "site.test": ["2606:4700:4700::1111", "1.1.1.1"] }),
+        connect,
+        signal: abort.signal,
+      });
+      await vi.advanceTimersByTimeAsync(elapsed);
+      expect(calls).toHaveLength(elapsed === 0 ? 1 : 2);
+      abort.abort();
+      expect(await result).toBe(REFUSE.GENERAL);
+      expect(calls.every((call) => call.signal.aborted)).toBe(true);
+      const late = connected("1.1.1.1");
+      calls.at(-1)?.resolve(late);
+      await vi.advanceTimersByTimeAsync(ADDRESS_FALLBACK_MS);
+      expect(late.destroy).toHaveBeenCalledOnce();
+      expect(calls).toHaveLength(elapsed === 0 ? 1 : 2);
+    },
+  );
+
+  it("keeps the shared deadline while a connection attempt is stalled", async () => {
+    const { calls, connect } = manualConnections();
+    const result = await dialDestination(named("site.test"), {
+      policy: OPEN,
+      lookup: answers({ "site.test": ["2606:4700:4700::1111", "1.1.1.1"] }),
+      connect,
+      signal: signal(),
+      timeoutMs: 20,
+    });
+    expect(result).toBe(REFUSE.TTL);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.signal.aborted).toBe(true);
+  });
+
+  it("returns a refusal after both families fail without waiting for the deadline", async () => {
+    vi.useFakeTimers();
+    const { calls, connect } = manualConnections();
+    const result = dialDestination(named("site.test"), {
+      policy: OPEN,
+      lookup: answers({ "site.test": ["2606:4700:4700::1111", "1.1.1.1"] }),
+      connect,
+      signal: signal(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    calls[0]?.reject(Object.assign(new Error("unreachable"), { code: "ENETUNREACH" }));
+    await vi.advanceTimersByTimeAsync(0);
+    calls[1]?.reject(Object.assign(new Error("refused"), { code: "ECONNREFUSED" }));
+    expect(await result).toBe(REFUSE.REFUSED);
+  });
 
   it("refuses a port other than 80 or 443 before anything else", async () => {
     let looked = false;

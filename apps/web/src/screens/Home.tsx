@@ -80,6 +80,7 @@ import {
   freshAnswer,
 } from "../lib/workspace/chat-session";
 import { workspaceCommands } from "../lib/workspace/commands";
+import { createEgressInitializer } from "../lib/workspace/egress-initializer";
 import { createNavigation } from "../lib/workspace/navigation";
 import { derivePreviews, seedPreviews } from "../lib/workspace/previews";
 import { createSeenMarks } from "../lib/workspace/seen";
@@ -254,6 +255,8 @@ export function Home(rawProps: HomeProps) {
   // The one previews answer, for bots whose chats the store has not seen yet.
   const [seeded, setSeeded] = createSignal<Record<string, ChatPreview>>({});
   const [system, setSystem] = createSignal<SystemStatus | null>(null);
+  const [egressInitializationFailed, setEgressInitializationFailed] = createSignal(false);
+  let egressInitialized = false;
   // Bumped by reselecting a failed bot; re-runs the snapshot and revives the stream.
   const [chatAttempt, setChatAttempt] = createSignal(0);
   // Starting a computer never opens it. Only an explicit viewer action does.
@@ -411,7 +414,7 @@ export function Home(rawProps: HomeProps) {
   // The computer as shown: still unknown while the chat loads, but a chat that
   // failed to load will not learn it, so it reads as not connected.
   const computerState = (): ComputerState | null =>
-    reported() ?? (chatFailed() ? "unavailable" : null);
+    egressInitializationFailed() ? "error" : (reported() ?? (chatFailed() ? "unavailable" : null));
   // An open panel connects the screen of a computer last seen running at once,
   // alongside the status call; one that stopped just answers 404. Only the
   // screen guesses: the chip and the panel wait for the answer.
@@ -511,9 +514,32 @@ export function Home(rawProps: HomeProps) {
       { defer: true },
     ),
   );
-  // "Through your Mac" is offered once the server has a relay for it. A task
-  // session follows its parent's switch, through its parent's link.
+  // One explicit choice covers this workspace's existing and future bots.
   const egressOffered = () => egressLink !== null && system()?.computers.egress === true;
+  // One first-run decision per signed-in Home. The server preserves an
+  // existing off, other-Mac, or per-bot choice; this is never a forced toggle.
+  // Every action that could start a bot waits for the same promise, including
+  // a first bot created before system.status has finished loading.
+  const initializeEgress = createEgressInitializer({
+    link: egressLink,
+    status: system,
+    onStatus: setSystem,
+    onReady: () => {
+      egressInitialized = true;
+      setEgressInitializationFailed(false);
+      session.refreshComputer();
+    },
+    onError: () => setEgressInitializationFailed(true),
+  });
+  createEffect(
+    on(egressOffered, (offered) => {
+      if (offered) void initializeEgress().catch(() => {});
+    }),
+  );
+  const startComputer = async (botId: string): Promise<void> => {
+    if (egressLink) await initializeEgress();
+    await session.startComputer(botId);
+  };
   const setEgress = async (botId: string, on: boolean) => {
     if (!egressLink) return;
     if (on && locked()) {
@@ -521,9 +547,23 @@ export function Home(rawProps: HomeProps) {
       return;
     }
     const asked = seqs.of(botId);
-    const { egress } = on
-      ? await rpc.computer.allowEgress({ botId, deviceId: egressLink.deviceId })
-      : await rpc.computer.revokeEgress({ botId });
+    let result: Awaited<ReturnType<typeof rpc.computer.allowEgress>>;
+    try {
+      const options = { signal: AbortSignal.timeout(20_000) };
+      result = on
+        ? await rpc.computer.allowEgress(
+            { botId, deviceId: egressLink.deviceId, scope: "workspace" },
+            options,
+          )
+        : await rpc.computer.revokeEgress({ botId, scope: "workspace" }, options);
+    } catch (error) {
+      // Consent can persist even if updating a running computer times out.
+      // Re-read it and the shell's link; never present a silent refusal.
+      void session.refreshComputer();
+      void egressLink.sync(botId);
+      throw error;
+    }
+    const { egress } = result;
     // A switch from another Mac may have overtaken this answer on the stream.
     const fresh = freshAnswer(asked, seqs.of(botId), { egress });
     batch(() => {
@@ -534,6 +574,13 @@ export function Home(rawProps: HomeProps) {
   };
   // A sign-in since launch: the shell re-reads this Mac's links with the new session.
   onMount(() => void egressLink?.sync());
+  // New bots inherit the workspace grant on the server. Refresh the single
+  // shared link's display mapping when selecting one without reconnecting it.
+  createEffect(
+    on(selectedId, (botId, previous) => {
+      if (egressInitialized && botId && botId !== previous) void egressLink?.sync(botId);
+    }),
+  );
   // The snapshot must exist before applying a local grant; the details panel re-reads it.
   const loadedBotId = () => (chat() ? selectedId() : undefined);
   createEffect(
@@ -710,7 +757,7 @@ export function Home(rawProps: HomeProps) {
     const connection = appConnection();
     if (connection?.botId === current.id && connection.phase === "opening") return;
     if (state !== "off" && state !== "error") return;
-    void session.startComputer(current.id).catch(() => {
+    void startComputer(current.id).catch(() => {
       // The computer's real status remains available from its manual viewer.
     });
   });
@@ -855,6 +902,7 @@ export function Home(rawProps: HomeProps) {
     setSessionCreating(true);
     setSessionError(null);
     try {
+      if (egressLink) await initializeEgress();
       const { bot } = await rpc.bots.createSession({ botId: parentId, clientNonce: nonce });
       sessionNonces.delete(parentId);
       store.apply([{ kind: "bot", bot }]);
@@ -901,6 +949,7 @@ export function Home(rawProps: HomeProps) {
       showComputer();
     });
     try {
+      if (egressLink) await initializeEgress();
       const result = await rpc.computer.openApp({ botId, appId });
       // The server owns startup and takeover; only mirror its confirmed result.
       store.applyComputerStatus(botId, result.status, result.control);
@@ -934,6 +983,7 @@ export function Home(rawProps: HomeProps) {
     }
     setFailed(false);
     const generation = draftGeneration();
+    if (egressLink) await initializeEgress();
     const { bot } = await rpc.bots
       .create({ name: identity.name, character: identity.character, introduce: true })
       .catch((error: unknown) => {
@@ -986,6 +1036,7 @@ export function Home(rawProps: HomeProps) {
     const areaBefore = area();
     const creatingBefore = creating();
     try {
+      if (egressLink) await initializeEgress();
       const { bot } = await rpc.bots.workspaceAssistant();
       store.apply([{ kind: "bot", bot }]);
       // A slow first open must not pull the owner away from a newer destination.
@@ -1035,6 +1086,7 @@ export function Home(rawProps: HomeProps) {
     // Clear before awaiting so a draft typed while the send is in flight is never wiped.
     if (given === undefined && (drafts[botId] ?? "") === sent) setDrafts(botId, "");
     try {
+      if (egressLink) await initializeEgress();
       const result = await rpc.chat.send({
         botId,
         text,
@@ -1587,7 +1639,12 @@ export function Home(rawProps: HomeProps) {
                     onStop={stop}
                     locked={locked()}
                     onPlans={() => props.onPlans()}
-                    onStart={() => (locked() ? Promise.resolve() : session.startComputer(botId))}
+                    onStart={() => (locked() ? Promise.resolve() : startComputer(botId))}
+                    connectionError={
+                      egressInitializationFailed()
+                        ? "Couldn’t prepare your Mac connection. Try starting again."
+                        : undefined
+                    }
                     onTakeOver={() => {
                       if (locked()) return Promise.resolve();
                       const generation = session.generation();
@@ -1629,14 +1686,15 @@ export function Home(rawProps: HomeProps) {
                       const egress = chat()?.egress;
                       if (!egressLink || !egressOffered() || !egress) return null;
                       return {
-                        on: egress.on,
-                        link: egressLink.linkOf(bot().parentBotId ?? botId),
+                        on: egress.on && egress.scope === "workspace",
+                        link: egressLink.linkOf(
+                          bot().parentBotId ?? botId,
+                          egress.scope === "workspace",
+                        ),
                       };
                     })()}
                     onEgressChange={
-                      egressOffered() && !bot().parentBotId
-                        ? (on: boolean) => setEgress(botId, on)
-                        : undefined
+                      egressOffered() ? (on: boolean) => setEgress(botId, on) : undefined
                     }
                   />
                 )}

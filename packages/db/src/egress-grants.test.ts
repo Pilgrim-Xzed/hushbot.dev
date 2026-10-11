@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import type { EgressGrant, EgressGrantRepo } from "@hush/core";
+import type { EgressGrant, EgressGrantRepo, WorkspaceEgressGrant } from "@hush/core";
 import { createMemoryRepos } from "@hush/core";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PrismaClient } from "./generated/client.js";
@@ -13,6 +13,15 @@ const createdAt = new Date("2026-01-02T03:04:05.000Z");
 const grant = (over: Partial<EgressGrant> = {}): EgressGrant => ({
   botId: "bot-a",
   linkId: "00000000-0000-4000-8000-000000000001",
+  deviceId: "device-1",
+  createdAt,
+  revokedAt: null,
+  ...over,
+});
+
+const workspaceGrant = (over: Partial<WorkspaceEgressGrant> = {}): WorkspaceEgressGrant => ({
+  userId: "owner-a",
+  linkId: "00000000-0000-4000-8000-000000000002",
   deviceId: "device-1",
   createdAt,
   revokedAt: null,
@@ -54,6 +63,52 @@ async function databaseRepo(db?: PGlite): Promise<EgressGrantRepo> {
   const rows = async (text: string, parameters: unknown[]) =>
     (await database.query<EgressGrant>(text, parameters)).rows;
   const client = {
+    workspaceEgressGrant: {
+      async findUnique({ where, ...rest }: { where: { userId: string } }) {
+        expect(rest).toEqual({});
+        const result = await database.query<WorkspaceEgressGrant>(
+          `SELECT "userId", "linkId", "deviceId", "createdAt" AT TIME ZONE 'UTC' AS "createdAt",
+           "revokedAt" AT TIME ZONE 'UTC' AS "revokedAt" FROM "WorkspaceEgressGrant" WHERE "userId" = $1`,
+          [where.userId],
+        );
+        return result.rows[0] ?? null;
+      },
+      async upsert({
+        where,
+        create,
+        update,
+      }: {
+        where: { userId: string };
+        create: WorkspaceEgressGrant;
+        update: Omit<WorkspaceEgressGrant, "userId">;
+      }) {
+        expect(create).toEqual({ userId: where.userId, ...update });
+        await database.query(
+          `INSERT INTO "WorkspaceEgressGrant" ("userId", "linkId", "deviceId", "createdAt", "revokedAt")
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT ("userId") DO UPDATE SET "linkId" = $2, "deviceId" = $3, "createdAt" = $4, "revokedAt" = $5`,
+          [
+            where.userId,
+            update.linkId,
+            update.deviceId,
+            utc(update.createdAt),
+            utc(update.revokedAt),
+          ],
+        );
+      },
+      async updateMany(args: unknown) {
+        const { where, data } = args as {
+          where: { userId: string; revokedAt: null };
+          data: { revokedAt: Date };
+        };
+        expect(args).toEqual({ where: { userId: where.userId, revokedAt: null }, data });
+        const updated = await database.query(
+          `UPDATE "WorkspaceEgressGrant" SET "revokedAt" = $2 WHERE "userId" = $1 AND "revokedAt" IS NULL RETURNING 1`,
+          [where.userId, utc(data.revokedAt)],
+        );
+        return { count: updated.rows.length };
+      },
+    },
     egressGrant: {
       async findUnique({ where, ...rest }: { where: { botId: string } }) {
         expect(rest).toEqual({});
@@ -144,6 +199,27 @@ for (const [name, make] of [
   ["Prisma/PostgreSQL", () => databaseRepo()],
 ] as const) {
   describe(`${name} egress grants`, () => {
+    it("persists an independent workspace choice, revokes once and rotates on re-allow", async () => {
+      const repo = await make();
+      expect(await repo.findByWorkspace("owner-a")).toBeNull();
+      await repo.upsertWorkspace(workspaceGrant());
+      expect(await repo.findByWorkspace("owner-a")).toEqual(workspaceGrant());
+      expect(await repo.findByWorkspace("owner-b")).toBeNull();
+      const revokedAt = new Date("2026-02-01T00:00:00.000Z");
+      await repo.revokeWorkspace("owner-a", revokedAt);
+      await repo.revokeWorkspace("owner-a", new Date("2026-03-01T00:00:00.000Z"));
+      await repo.revokeWorkspace("owner-b", revokedAt);
+      expect(await repo.findByWorkspace("owner-a")).toEqual(workspaceGrant({ revokedAt }));
+      expect(await repo.findByWorkspace("owner-b")).toBeNull();
+      const again = workspaceGrant({
+        linkId: "new-workspace-link",
+        deviceId: "device-2",
+        createdAt: revokedAt,
+      });
+      await repo.upsertWorkspace(again);
+      expect(await repo.findByWorkspace("owner-a")).toEqual(again);
+      expect(await repo.findByBot("bot-a")).toBeNull();
+    });
     it("round-trips a grant, revokes it once and re-allows it with a new link", async () => {
       const repo = await make();
       expect(await repo.findByBot("bot-a")).toBeNull();
@@ -189,6 +265,29 @@ for (const [name, make] of [
 }
 
 describe("egress grant migration", () => {
+  it("stores only opaque identifiers and timestamps for workspace routing", async () => {
+    const db = await migrated();
+    const columns = await db.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns WHERE table_name = 'WorkspaceEgressGrant' ORDER BY ordinal_position`,
+    );
+    expect(columns.rows.map((row) => row.column_name)).toEqual([
+      "userId",
+      "linkId",
+      "deviceId",
+      "createdAt",
+      "revokedAt",
+    ]);
+    const repo = await databaseRepo(db);
+    await repo.upsertWorkspace(workspaceGrant());
+    await expect(repo.upsertWorkspace(workspaceGrant({ userId: "owner-b" }))).rejects.toThrow();
+    await expect(
+      repo.upsertWorkspace(workspaceGrant({ userId: "missing", linkId: "missing-link" })),
+    ).rejects.toThrow();
+    await db.exec(`DELETE FROM "Bot" WHERE "id" = 'bot-a'`);
+    expect(await repo.findByWorkspace("owner-a")).toEqual(workspaceGrant());
+    await db.exec(`DELETE FROM "User" WHERE "id" = 'owner-a'`);
+    expect(await repo.findByWorkspace("owner-a")).toBeNull();
+  });
   it("adds the table with one grant per bot and no column for an address or name", async () => {
     const db = await migrated();
     const columns = await db.query<{ column_name: string }>(

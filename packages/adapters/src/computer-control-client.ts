@@ -196,16 +196,15 @@ export const MAX_EGRESS_ROUTES = 512;
 
 /** A request on a screen routed through its owner's Mac that its machine cannot route. */
 export const EGRESS_UNROUTED_MESSAGE =
-  "This computer cannot browse through your Mac. Turn off Through your Mac to use it.";
+  "This computer cannot use your Mac connection. Update its desktop and try again.";
 
 /**
  * Hands a machine's control server the screens whose browsers leave through
  * their owner's Mac, replacing every route it held; any other screen keeps
  * the machine's login. Never sends more than MAX_EGRESS_ROUTES. Resolves with
- * the screens the machine holds no route for: those past the cap, or every
- * one on a control server from before routes (404). Each would browse through
- * hush while its owner is told it browses through their Mac, so the caller
- * fails their requests closed and only theirs. Any other failure throws.
+ * the screens past the cap. An old control server (404) rejects active owner
+ * routes rather than accepting a connection that would browse through hush.
+ * An empty table keeps compatibility with static-only legacy computers.
  */
 export async function configureEgressRoutes(
   client: ComputerControlClient,
@@ -229,7 +228,8 @@ export async function configureEgressRoutes(
     );
   } catch (error) {
     if (error instanceof ComputerControlStatusError && error.status === 404) {
-      return new Set(routes.map((route) => route.screenId));
+      if (routes.length > 0) throw new Error(EGRESS_UNROUTED_MESSAGE);
+      return new Set();
     }
     const message = error instanceof Error ? error.message : "Computer control failed.";
     throw new Error(
@@ -249,8 +249,8 @@ export interface EgressSender {
    */
   ready(screen: ScreenRef, key: string, client: () => ComputerControlClient): Promise<void>;
   /**
-   * A boot or a grant change: sends them again. A screen the machine holds
-   * no route for fails at its own requests, never the boot or another's.
+   * A boot or a grant change: sends them again. Rejects unsupported owner
+   * routes, so a caller never acknowledges a connection it could not apply.
    */
   send(screen: ScreenRef, key: string, client: () => ComputerControlClient): Promise<void>;
   /** The machine's control server may hold none of it: its next request sends again. */
@@ -294,9 +294,28 @@ export function createEgressSender(
       .catch(() => {})
       .then(async () => {
         const control = client();
+        let unrouted: ReadonlySet<string> = new Set();
+        if (routes) {
+          // A fresh desktop has no login. Put its owner routes in place
+          // before enabling the machine login, so its browsers cannot start
+          // using cloud egress while the route lookup is pending.
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          const timedOut = new Promise<never>((_resolve, reject) => {
+            timeout = setTimeout(
+              () =>
+                reject(new Error("The computer connection could not be configured. Try again.")),
+              REQUEST_TIMEOUT_MS,
+            );
+          });
+          try {
+            const table = await Promise.race([routes(screen), timedOut]);
+            unrouted = await configureEgressRoutes(control, login, table);
+          } finally {
+            clearTimeout(timeout);
+          }
+        }
         await configureEgress(control, login, machineId);
-        if (!routes) return new Set<string>();
-        return configureEgressRoutes(control, login, await routes(screen));
+        return unrouted;
       })
       .catch((error: unknown) => {
         if (sent.get(machineId)?.unrouted === unrouted) sent.delete(machineId);

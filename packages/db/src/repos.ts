@@ -40,6 +40,7 @@ import type {
   TeamInvite,
   TeamMember,
   User,
+  WorkspaceEgressGrant,
 } from "@hush/core";
 import { TeamExistsError } from "@hush/core";
 import type { Inference as DbInference, Prisma, PrismaClient } from "./generated/client.js";
@@ -913,6 +914,23 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
       },
     },
     egressGrants: {
+      async findByWorkspace(userId: string): Promise<WorkspaceEgressGrant | null> {
+        return prisma.workspaceEgressGrant.findUnique({ where: { userId } });
+      },
+      async upsertWorkspace(grant: WorkspaceEgressGrant): Promise<void> {
+        const { userId, ...fields } = grant;
+        await prisma.workspaceEgressGrant.upsert({
+          where: { userId },
+          create: { userId, ...fields },
+          update: fields,
+        });
+      },
+      async revokeWorkspace(userId: string, revokedAt: Date): Promise<void> {
+        await prisma.workspaceEgressGrant.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt },
+        });
+      },
       async findByBot(botId: string): Promise<EgressGrant | null> {
         const row = await prisma.egressGrant.findUnique({ where: { botId } });
         return row ? toEgressGrant(row) : null;

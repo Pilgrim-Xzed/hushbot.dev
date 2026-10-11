@@ -109,15 +109,18 @@ function EgressRow(props: {
 }) {
   const id = createUniqueId();
   const lineId = createUniqueId();
-  // The switch holds its state until the server answers; a refusal leaves it as it was.
+  // The switch holds its state until the server answers. A timeout may still
+  // have saved consent, so report uncertainty rather than claiming nothing changed.
   const [pending, setPending] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
   const toggle = async () => {
     if (pending() || !props.onChange) return;
+    setFailed(false);
     setPending(true);
     try {
       await props.onChange(!props.on);
     } catch {
-      // Nothing changed on the server.
+      setFailed(true);
     } finally {
       setPending(false);
     }
@@ -141,7 +144,11 @@ function EgressRow(props: {
           aria-live="polite"
           data-state={line()}
         >
-          {EGRESS_LABELS[line()]}
+          {pending()
+            ? "Updating all bots…"
+            : failed()
+              ? "Couldn’t confirm the connection. Try again."
+              : EGRESS_LABELS[line()]}
         </span>
       </div>
       <Show when={props.onChange}>
@@ -207,6 +214,8 @@ type ComputerSidePanelProps = {
   onPlans?: () => void;
   /** Rejects with the server's refusal; a plan refusal (402) shows its line. */
   onStart: () => Promise<void> | void;
+  /** A connection prerequisite failed before the computer could start. */
+  connectionError?: string;
   onStop: () => void;
   onTakeOver: () => Promise<void>;
   onReturnControl: () => Promise<void>;
@@ -493,7 +502,16 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
               </Show>
             </p>
           </Show>
-          <Show when={!props.locked && startFailed() && props.surface === "own"}>
+          <Show when={props.connectionError && props.surface === "own"}>
+            <p class="computer-side-notice" role="alert">
+              {props.connectionError}
+            </p>
+          </Show>
+          <Show
+            when={
+              !props.locked && !props.connectionError && startFailed() && props.surface === "own"
+            }
+          >
             <p class="computer-side-notice" role="alert">
               Couldn’t start the computer. Try again.
             </p>

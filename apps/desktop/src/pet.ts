@@ -16,6 +16,7 @@ export const PET_CHANNELS = {
   drag: "pet:drag",
   dragEnd: "pet:drag-end",
   reset: "pet:reset",
+  prepareConnection: "pet:prepare-connection",
 } as const;
 
 export const PET_MARGIN = 16;

@@ -19,6 +19,7 @@ import type {
   TeamInvite,
   TeamMember,
   User,
+  WorkspaceEgressGrant,
 } from "./domain.js";
 import type { Repos } from "./repos.js";
 import { TeamExistsError } from "./repos.js";
@@ -40,6 +41,7 @@ export function createMemoryRepos(): Repos {
   const events = new Map<string, { seq: number; runId?: string; event: BotEvent }[]>();
   const localGrants = new Map<string, LocalComputerGrant>();
   const egressGrants = new Map<string, EgressGrant>();
+  const workspaceEgressGrants = new Map<string, WorkspaceEgressGrant>();
   const schedules = new Map<string, Schedule>();
   const spaces = new Map<string, Space>();
   const pages = new Map<string, Page>();
@@ -510,6 +512,19 @@ export function createMemoryRepos(): Repos {
       },
     },
     egressGrants: {
+      async findByWorkspace(userId) {
+        const grant = workspaceEgressGrants.get(userId);
+        return grant ? { ...grant } : null;
+      },
+      async upsertWorkspace(grant) {
+        workspaceEgressGrants.set(grant.userId, { ...grant });
+      },
+      async revokeWorkspace(userId, revokedAt) {
+        const grant = workspaceEgressGrants.get(userId);
+        if (grant && grant.revokedAt === null) {
+          workspaceEgressGrants.set(userId, { ...grant, revokedAt });
+        }
+      },
       async findByBot(botId) {
         const grant = egressGrants.get(botId);
         return grant ? { ...grant } : null;

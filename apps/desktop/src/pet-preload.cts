@@ -14,4 +14,5 @@ electron.contextBridge.exposeInMainWorld("hushPet", {
   dragBy: (dx: number, dy: number) => electron.ipcRenderer.send("pet:drag", dx, dy),
   dragEnd: () => electron.ipcRenderer.send("pet:drag-end"),
   resetPosition: () => electron.ipcRenderer.send("pet:reset"),
+  prepareConnection: (): Promise<void> => electron.ipcRenderer.invoke("pet:prepare-connection"),
 });

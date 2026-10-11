@@ -54,6 +54,7 @@ import {
   deleteRule,
   deleteSchedule,
   deleteSpace,
+  effectiveEgressGrant,
   egressGrantBotId,
   egressGrantState,
   ensureWorkspaceAssistant,
@@ -388,27 +389,35 @@ export function createRouter({
       ? serviceCall(() => requireBot(chat, userId, egressGrantBotId(bot)))
       : Promise.resolve(bot);
   /**
-   * Changes the bot's grant, one change per bot at a time, then hands the
-   * owner's running machine its screens' routes as the grants now stand and
-   * tells their clients, on the bot and on each task session that follows
-   * it, the grant as read after that: the last event is always the stored
-   * grant. A machine that misses the routes is handed them before its next
-   * request.
+   * Hands the owner's clients the stored choice, then hands the running machine its
+   * routes. Announcing consent first lets the Mac connect its link while the
+   * machine refreshes. A machine that misses the routes must apply them before
+   * its next request; the state event describes consent, not link readiness.
    */
+  const syncEgress = async (root: Bot, state: EgressState): Promise<EgressState> => {
+    const workspace = state.scope === "workspace";
+    const affected = (await repos.bots.listByUserId(root.userId)).filter(
+      (each) => workspace || each.id === root.id || each.parentBotId === root.id,
+    );
+    for (const each of affected) {
+      await events.append(each.id, (seq) => ({ type: "computer.egress", seq, egress: state }));
+    }
+    let refreshFailed = false;
+    await botComputerFor(computers, root)
+      ?.computer.refreshEgress?.()
+      .catch(() => {
+        refreshFailed = true;
+      });
+    // Consent stays authoritative when the machine is unreachable. Its next
+    // request must apply these routes; the caller must not mistake this for
+    // a successful connection switch.
+    if (workspace && refreshFailed) throw new ORPCError("INTERNAL_SERVER_ERROR");
+    return state;
+  };
   const changeEgress = (root: Bot, change: () => Promise<void>): Promise<EgressState> =>
-    locks.withLock(`egress:${root.id}`, async () => {
+    locks.withLock(`egress:${root.userId}`, async () => {
       await change();
-      await botComputerFor(computers, root)
-        ?.computer.refreshEgress?.()
-        .catch(() => {});
-      const state = egressGrantState(await repos.egressGrants.findByBot(root.id));
-      const sessions = (await repos.bots.listByUserId(root.userId)).filter(
-        (each) => each.parentBotId === root.id,
-      );
-      for (const each of [root, ...sessions]) {
-        await events.append(each.id, (seq) => ({ type: "computer.egress", seq, egress: state }));
-      }
-      return state;
+      return syncEgress(root, egressGrantState(await effectiveEgressGrant(repos, root)));
     });
   const os = implement(appContract).$context<RequestContext>();
   const authed = os.use(async ({ context, next }) => {
@@ -654,7 +663,7 @@ export function createRouter({
         // Only an authoritatively stopped desktop loses its holder; transient
         // "starting"/"error" probes never revoke an owner's hold.
         if (status.state === "off") await control.reset(input.botId, "own");
-        const grant = await repos.egressGrants.findByBot(egressGrantBotId(bot)).catch(() => null);
+        const grant = await effectiveEgressGrant(repos, bot);
         return {
           status,
           control: control.snapshot(input.botId, "own"),
@@ -792,12 +801,67 @@ export function createRouter({
         const grant = await repos.localGrants.findByBot(input.botId).catch(() => null);
         return { grant: localGrantState(grant) };
       }),
+      initializeEgress: authed.computer.initializeEgress.handler(async ({ context, input }) => {
+        if (!egress || !computers) throw new ORPCError("NOT_FOUND");
+        await locks.withLock(`egress:${context.user.id}`, async () => {
+          const workspace = await repos.egressGrants.findByWorkspace(context.user.id);
+          const roots = (await repos.bots.listByUserId(context.user.id)).filter(
+            (bot) => !bot.parentBotId,
+          );
+          if (workspace) {
+            // Reopening never undoes off or transfers another Mac's link.
+            // Reapply that same choice: an earlier attempt may have persisted
+            // it but failed to reach an already-running computer. Retrying must
+            // not acknowledge success while its old routes remain in place.
+            if (roots[0]) {
+              await botComputerFor(computers, roots[0])
+                ?.computer.refreshEgress?.()
+                .catch(() => {
+                  throw new ORPCError("INTERNAL_SERVER_ERROR");
+                });
+            }
+            return;
+          }
+          const legacy = await Promise.all(
+            roots.map((bot) => repos.egressGrants.findByBot(bot.id)),
+          );
+          // Any recorded per-bot decision needs an explicit scope change.
+          if (legacy.some((grant) => grant !== null)) return;
+          const grant = {
+            userId: context.user.id,
+            linkId: randomUUID(),
+            deviceId: input.deviceId,
+            createdAt: now(),
+            revokedAt: null,
+          };
+          await repos.egressGrants.upsertWorkspace(grant);
+          // With no bots, consent is already in place before the first boot.
+          // Existing screens are updated without starting an idle computer.
+          if (roots[0]) await syncEgress(roots[0], egressGrantState(grant));
+        });
+        return { ok: true as const };
+      }),
       allowEgress: authed.computer.allowEgress.handler(async ({ context, input }) => {
         const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
         // Only a machine whose browsers already leave through the relay can be routed.
         if (!egress || !computers) throw new ORPCError("NOT_FOUND");
         const root = await egressRootOf(context.user.id, bot);
         const state = await changeEgress(root, async () => {
+          const workspace = await repos.egressGrants.findByWorkspace(root.userId);
+          // A legacy per-bot click never authorizes changing every bot's route
+          // or transferring the workspace connection to a different device.
+          if (workspace && input.scope !== "workspace") throw new ORPCError("CONFLICT");
+          if (input.scope === "workspace") {
+            if (isEgressGrantActive(workspace) && workspace.deviceId === input.deviceId) return;
+            await repos.egressGrants.upsertWorkspace({
+              userId: root.userId,
+              linkId: randomUUID(),
+              deviceId: input.deviceId,
+              createdAt: now(),
+              revokedAt: null,
+            });
+            return;
+          }
           const current = await repos.egressGrants.findByBot(root.id);
           // The same Mac allowing again keeps its link; any other consent gets a new one.
           if (isEgressGrantActive(current) && current.deviceId === input.deviceId) return;
@@ -815,16 +879,61 @@ export function createRouter({
         const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
         const root = await egressRootOf(context.user.id, bot);
         return {
-          egress: await changeEgress(root, () => repos.egressGrants.revoke(root.id, now())),
+          egress: await changeEgress(root, async () => {
+            const workspace = await repos.egressGrants.findByWorkspace(root.userId);
+            if (workspace && input.scope !== "workspace") throw new ORPCError("CONFLICT");
+            if (workspace) {
+              await repos.egressGrants.revokeWorkspace(root.userId, now());
+            } else if (input.scope === "workspace") {
+              // Remember an explicit "off for all" even before first consent.
+              // These unused opaque ids never authorize a device or a link.
+              const at = now();
+              await repos.egressGrants.upsertWorkspace({
+                userId: root.userId,
+                deviceId: randomUUID(),
+                linkId: randomUUID(),
+                createdAt: at,
+                revokedAt: at,
+              });
+            } else {
+              await repos.egressGrants.revoke(root.id, now());
+            }
+          }),
         };
       }),
       egressLink: authed.computer.egressLink.handler(async ({ context, input }) => {
         if (!egress) return { relay: null, links: [] };
         const exp = Math.floor(now().getTime() / 1000) + EGRESS_LINK_TTL_S;
+        const relay = { host: egress.host, port: egress.port, fingerprint: egress.fingerprint };
+        const workspace = await repos.egressGrants.findByWorkspace(context.user.id);
+        if (workspace) {
+          if (!isEgressGrantActive(workspace) || workspace.deviceId !== input.deviceId) {
+            return { relay, links: [] };
+          }
+          const bots = await repos.bots.listByUserId(context.user.id);
+          const representative = bots.find((bot) => !bot.parentBotId);
+          // One shared link serves every screen, avoiding duplicate relay
+          // connections fighting over the same identity. A future bot appears
+          // here automatically; deleting the first bot never deletes consent.
+          return {
+            relay,
+            links: representative
+              ? [
+                  {
+                    botId: representative.id,
+                    botIds: bots.map((bot) => bot.id),
+                    link: workspace.linkId,
+                    exp,
+                    password: relayDesktopPasswordFor(egress.secret, workspace.linkId, exp),
+                  },
+                ]
+              : [],
+          };
+        }
         // Only the Mac that consented gets a link login, for its own grants.
         const grants = await repos.egressGrants.listActiveByUser(context.user.id);
         return {
-          relay: { host: egress.host, port: egress.port, fingerprint: egress.fingerprint },
+          relay,
           links: grants
             .filter((grant) => grant.deviceId === input.deviceId)
             .map((grant) => ({

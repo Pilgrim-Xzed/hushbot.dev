@@ -293,7 +293,7 @@ export type EgressLink = {
   /** Null until the shell first reports. */
   state: Accessor<EgressLinkState | null>;
   /** How this Mac carries one switched-on bot; null while not known yet. */
-  linkOf(botId: string): EgressBotLink | null;
+  linkOf(botId: string, workspace?: boolean): EgressBotLink | null;
   /**
    * Resolves once the shell re-read its links; never rejects. With a bot, that
    * bot reads as not known yet until then; the others keep their lines.
@@ -332,7 +332,16 @@ export function createEgressLink(): EgressLink | null {
   return {
     deviceId: egress.deviceId,
     state,
-    linkOf: (botId) => egressBotLink(state(), botId, !synced() || pending().has(botId)),
+    linkOf: (botId, workspace) => {
+      const current = state();
+      if (workspace && (!synced() || pending().has(botId))) return null;
+      // Older desktop shells name only the representative bot of the shared
+      // workspace link. Its connection still carries every workspace screen.
+      if (workspace && synced() && current && current.status !== "off" && current.bots?.size) {
+        return current.status;
+      }
+      return egressBotLink(current, botId, !synced() || pending().has(botId));
+    },
     sync: async (botId) => {
       if (botId) settle(botId, 1);
       try {

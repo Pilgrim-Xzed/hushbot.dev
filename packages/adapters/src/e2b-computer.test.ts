@@ -1284,20 +1284,20 @@ describe("e2b computer owner routes", () => {
     return harness.seen.map((request) => request.pathname);
   }
 
-  it("hands a booted machine its screens' routes right after its login", async () => {
+  it("hands a booted machine its screens' routes before enabling its login", async () => {
     const { table, resolve } = routeTable([{ screenId: "bot-1", linkId: LINK_A }]);
     const harness = await startHarness({ egress: EGRESS, egressRoutes: resolve });
     try {
       const machineId = "m-routes-boot";
       const computer = harness.provider.computer(screenOn(machineId));
       await computer.ensureRunning();
-      expect(routes(harness)).toEqual(["/healthz", "/v1/egress", "/v1/egress/routes"]);
+      expect(routes(harness)).toEqual(["/healthz", "/v1/egress/routes", "/v1/egress"]);
       expect(table.asked).toEqual([screenOn(machineId)]);
       const sandbox = harness.fake.find("sbx-1");
       expect(sandbox?.egress).toEqual(egressLogin(machineId));
       expect(sandbox?.routes).toEqual(egressRoutesBody([{ screenId: "bot-1", linkId: LINK_A }]));
       // The route table is the machine's: it names its screens itself.
-      expect(harness.seen.at(-1)?.screen).toBeUndefined();
+      expect(harness.seen.at(-2)?.screen).toBeUndefined();
       expect(JSON.stringify(harness.fake.routesPosts)).not.toContain(EGRESS.secret);
 
       // Sent with the login, once per boot, not on every request.
@@ -1320,8 +1320,8 @@ describe("e2b computer owner routes", () => {
       const before = harness.seen.length;
       await restarted.exec("echo after restart");
       expect(routes(harness).slice(before)).toEqual([
-        "/v1/egress",
         "/v1/egress/routes",
+        "/v1/egress",
         "/v1/shell",
       ]);
       expect(table.asked.at(-1)).toEqual(screenOn(machineId, "bot-2"));
@@ -1348,7 +1348,7 @@ describe("e2b computer owner routes", () => {
       expect(harness.fake.find("sbx-1")?.routes).toEqual({ routes: [] });
       table.routes = [{ screenId: "bot-1", linkId: LINK_A }];
       await computer.refreshEgress?.();
-      expect(routes(harness).slice(-2)).toEqual(["/v1/egress", "/v1/egress/routes"]);
+      expect(routes(harness).slice(-2)).toEqual(["/v1/egress/routes", "/v1/egress"]);
       expect(harness.fake.find("sbx-1")?.routes).toEqual(
         egressRoutesBody([{ screenId: "bot-1", linkId: LINK_A }]),
       );
@@ -1426,18 +1426,16 @@ describe("e2b computer owner routes", () => {
     }
   });
 
-  it("fails only the routed screens closed on an image from before routes", async () => {
+  it("fails a route refresh and boot closed on an image from before owner routes", async () => {
     const { resolve } = routeTable([{ screenId: "bot-1", linkId: LINK_A }]);
     const harness = await startHarness({ egress: EGRESS, egressRoutes: resolve });
     try {
       const machineId = "m-routes-legacy-routed";
       harness.fake.control.routesReply = { status: 404, body: '{"error": "not found"}' };
       const routed = harness.provider.computer(screenOn(machineId));
-      // The machine still boots, with its login, and every other bot keeps its computer.
-      await routed.ensureRunning();
-      expect(harness.fake.find("sbx-1")?.egress).toEqual(egressLogin(machineId));
-      const other = harness.provider.computer(screenOn(machineId, "bot-2"));
-      expect((await other.exec("echo other")).stdout).toContain("echo other");
+      await expect(routed.ensureRunning()).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
+      await expect(routed.refreshEgress?.()).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
+      expect(harness.fake.find("sbx-1")?.egress).toBeUndefined();
       // Nothing reaches the routed screen, which would browse through hush instead of the Mac.
       await expect(routed.exec("echo leaked")).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
       await expect(routed.observe()).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
@@ -1464,8 +1462,8 @@ describe("e2b computer owner routes", () => {
       const before = harness.seen.length;
       await session.exec("echo session");
       expect(routes(harness).slice(before)).toEqual([
-        "/v1/egress",
         "/v1/egress/routes",
+        "/v1/egress",
         "/v1/shell",
       ]);
       expect(harness.fake.find("sbx-1")?.routes).toEqual(egressRoutesBody(table.routes));
@@ -1491,8 +1489,8 @@ describe("e2b computer owner routes", () => {
       const before = harness.seen.length;
       await computer.exec("echo routed");
       expect(routes(harness).slice(before)).toEqual([
-        "/v1/egress",
         "/v1/egress/routes",
+        "/v1/egress",
         "/v1/shell",
       ]);
       expect(harness.fake.find("sbx-1")?.routes).toEqual(egressRoutesBody(table.routes));

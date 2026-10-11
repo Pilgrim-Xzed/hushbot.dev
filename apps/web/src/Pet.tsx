@@ -50,6 +50,8 @@ declare global {
     hushPet?: {
       resize: (width: number, height: number) => void;
       open: (intent: DeepLink) => void;
+      /** Initializes the signed-in account's browser route without exposing credentials. */
+      prepareConnection?: () => Promise<void>;
       /** Moves the window by a screen-pixel delta; main clamps it to the display. */
       dragBy?: (dx: number, dy: number) => void;
       /** A drag ended: main remembers the spot. */
@@ -107,6 +109,7 @@ export function Pet() {
   let planNote: HTMLParagraphElement | undefined;
   let refresh: () => void = () => {};
   let inFlight = false;
+  let authGeneration = 0;
   let imeActive = false;
   let focusPencil = false;
   // The last failed submission: retrying the same text reuses its idempotency key.
@@ -132,6 +135,7 @@ export function Pet() {
       failures = 0;
       if (state === "out") return;
       state = "out";
+      authGeneration += 1;
       session += 1;
       botIds = null;
       listing = false;
@@ -252,9 +256,13 @@ export function Pet() {
     refresh = tick;
     tick();
     // The main window signed in or out: ask now instead of at the next tick.
-    const stopListening = onAuthChange(tick);
+    const stopListening = onAuthChange(() => {
+      authGeneration += 1;
+      tick();
+    });
     onCleanup(() => {
       cancelled = true;
+      authGeneration += 1;
       stopListening();
       if (timer !== undefined) window.clearTimeout(timer);
       refresh = () => {};
@@ -417,7 +425,18 @@ export function Pet() {
       setRefused(false);
     });
     let ok = false;
+    const generation = authGeneration;
     try {
+      const bridge = window.hushPet;
+      if (bridge?.prepareConnection) {
+        await bridge.prepareConnection();
+      } else if (bridge && system()?.computers.egress) {
+        // Old pet shells cannot prepare the route. Keep the draft and hand
+        // off to the main window instead of starting through cloud egress.
+        openMain({ botId, view: "chat" });
+        throw new Error("Open Hush to prepare the connection.");
+      }
+      if (generation !== authGeneration || !signedIn()) throw new Error("The account changed.");
       await rpc.chat.send({
         botId,
         text: sent,

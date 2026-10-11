@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { botScreen, sharedMachineId } from "./computer.js";
-import type { Bot, EgressGrant } from "./domain.js";
+import type { Bot, EgressGrant, WorkspaceEgressGrant } from "./domain.js";
 import {
+  effectiveEgressGrant,
   egressGrantBotId,
   egressGrantState,
   egressRoutesFor,
@@ -14,6 +15,15 @@ const createdAt = new Date("2026-01-02T03:04:05.000Z");
 const grant = (over: Partial<EgressGrant> = {}): EgressGrant => ({
   botId: "b1",
   linkId: "00000000-0000-4000-8000-000000000001",
+  deviceId: "device-1",
+  createdAt,
+  revokedAt: null,
+  ...over,
+});
+
+const workspaceGrant = (over: Partial<WorkspaceEgressGrant> = {}): WorkspaceEgressGrant => ({
+  userId: "u1",
+  linkId: "00000000-0000-4000-8000-000000000002",
   deviceId: "device-1",
   createdAt,
   revokedAt: null,
@@ -103,6 +113,59 @@ describe("egressRoutesFor", () => {
     const repos = await owned();
     await repos.egressGrants.upsert(grant({ botId: "s1", linkId: "link-s1" }));
     expect(await egressRoutesFor(repos, botScreen(bot("b1")))).toEqual([]);
+  });
+
+  it("routes existing and future bots and sessions through one workspace link", async () => {
+    const repos = await owned();
+    const workspace = workspaceGrant();
+    await repos.egressGrants.upsertWorkspace(workspace);
+    await repos.egressGrants.upsert(grant({ botId: "b2", linkId: "older-bot-link" }));
+    await repos.bots.create(bot("future", { createdAt: new Date(createdAt.getTime() + 3) }));
+    await repos.bots.create(
+      bot("future-session", {
+        parentBotId: "future",
+        createdAt: new Date(createdAt.getTime() + 4),
+      }),
+    );
+    const routes = await egressRoutesFor(repos, botScreen(bot("future")));
+    expect(routes).toEqual(
+      ["b1", "b2", "s1", "future", "future-session"].map((screenId) => ({
+        screenId,
+        linkId: workspace.linkId,
+      })),
+    );
+    expect(await effectiveEgressGrant(repos, bot("b2"))).toEqual(workspace);
+    expect(egressGrantState(workspace)).toEqual({
+      on: true,
+      since: createdAt.toISOString(),
+      scope: "workspace",
+    });
+    expect(await egressRoutesFor(repos, botScreen(bot("x1", { userId: "u2" })))).toEqual([]);
+  });
+
+  it("never revives a legacy bot grant after the workspace default is revoked", async () => {
+    const repos = await owned();
+    await repos.egressGrants.upsert(grant());
+    await repos.egressGrants.upsertWorkspace(workspaceGrant());
+    const revokedAt = new Date(createdAt.getTime() + 1_000);
+    await repos.egressGrants.revokeWorkspace("u1", revokedAt);
+    expect(await egressRoutesFor(repos, botScreen(bot("b1")))).toEqual([]);
+    expect(egressGrantState(await effectiveEgressGrant(repos, bot("b1")))).toEqual({
+      on: false,
+      since: null,
+      scope: "workspace",
+    });
+    // The old grant still exists, so this proves workspace precedence.
+    expect(isEgressGrantActive(await repos.egressGrants.findByBot("b1"))).toBe(true);
+  });
+
+  it("fails closed when the workspace routing choice cannot be read", async () => {
+    const repos = await owned();
+    repos.egressGrants.findByWorkspace = async () => {
+      throw new Error("unavailable");
+    };
+    await expect(egressRoutesFor(repos, botScreen(bot("b1")))).rejects.toThrow("unavailable");
+    await expect(effectiveEgressGrant(repos, bot("b1"))).rejects.toThrow("unavailable");
   });
 
   it("throws for a screen whose owner it cannot tell or that is on another machine", async () => {

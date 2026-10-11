@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { COMPUTER_FRAME_MAX_BYTES } from "@hush/contracts";
+import type { EgressRoute } from "@hush/core";
 import { ComputerFrameUnsupportedError } from "@hush/core";
 import { describe, expect, it, vi } from "vitest";
 import type { ComputerControlClientOptions } from "./computer-control-client.js";
@@ -8,6 +9,9 @@ import {
   configureEgressRoutes,
   controlTokenFor,
   createComputerControlClient,
+  createEgressSender,
+  EGRESS_UNROUTED_MESSAGE,
+  REQUEST_TIMEOUT_MS,
   egressPasswordFor,
   ListFilesResponseSchema,
   LooseResponseSchema,
@@ -378,18 +382,18 @@ describe("configureEgressRoutes", () => {
     expect(sent.map((request) => request.body)).toEqual([{ routes: [] }]);
   });
 
-  it("names every routed screen of a control server from before routes (404) as unrouted", async () => {
+  it("rejects active owner routes on a control server from before routes (404)", async () => {
     const missing = () => Response.json({ error: "not found" }, { status: 404 });
     await expect(configureEgressRoutes(routesClient(missing).client, egress, [])).resolves.toEqual(
       new Set(),
     );
-    // Only those screens fail closed, not the whole machine.
+    // A route change must fail visibly rather than acknowledge the cloud route.
     await expect(
       configureEgressRoutes(routesClient(missing).client, egress, [
         route,
         { screenId: "bot-2", linkId: link },
       ]),
-    ).resolves.toEqual(new Set(["bot-1", "bot-2"]));
+    ).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
   });
 
   it("never sends more routes than a control server takes, naming the rest unrouted", async () => {
@@ -433,6 +437,84 @@ describe("configureEgressRoutes", () => {
     );
     expect(error?.message).toContain("[redacted]");
     expect(error?.message).not.toContain(sandboxPassword);
+  });
+});
+
+describe("createEgressSender", () => {
+  const egress = {
+    host: "203.0.113.10",
+    port: 443,
+    fingerprint: "0123456789abcdef".repeat(4),
+    secret: "test-egress-secret",
+  };
+  const screen = { machineId: "machine-1", screenId: "bot-1" };
+  const table = [{ screenId: "bot-1", linkId: "00000000-0000-4000-8000-000000000001" }];
+
+  it("does not enable cloud egress while owner routes are pending or fail", async () => {
+    let release: (routes: EgressRoute[]) => void = () => {};
+    const pending = new Promise<EgressRoute[]>((resolve) => {
+      release = resolve;
+    });
+    const recorder = recordingFetch();
+    const client = createComputerControlClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetchImpl: recorder.fetchImpl,
+    });
+    const sender = createEgressSender(egress, async () => pending);
+    const sending = sender.send(screen, "desktop-1", () => client);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(recorder.sent).toEqual([]);
+    release(table);
+    await sending;
+    expect(recorder.sent.map((request) => new URL(request.url).pathname)).toEqual([
+      "/v1/egress/routes",
+      "/v1/egress",
+    ]);
+
+    recorder.sent.length = 0;
+    const failed = createEgressSender(egress, async () => {
+      throw new Error("Route lookup failed.");
+    });
+    await expect(failed.send(screen, "desktop-2", () => client)).rejects.toThrow(
+      "Route lookup failed.",
+    );
+    expect(recorder.sent).toEqual([]);
+  });
+
+  it("bounds a stalled lookup and lets the next send recover without a late stale write", async () => {
+    vi.useFakeTimers();
+    try {
+      let release: (routes: EgressRoute[]) => void = () => {};
+      const stalled = new Promise<EgressRoute[]>((resolve) => {
+        release = resolve;
+      });
+      const resolve = vi.fn().mockReturnValueOnce(stalled).mockResolvedValue(table);
+      const recorder = recordingFetch();
+      const client = createComputerControlClient({
+        baseUrl: BASE_URL,
+        token: TOKEN,
+        fetchImpl: recorder.fetchImpl,
+      });
+      const sender = createEgressSender(egress, resolve);
+      const failed = expect(sender.send(screen, "desktop-1", () => client)).rejects.toThrow(
+        "The computer connection could not be configured. Try again.",
+      );
+      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+      await failed;
+      expect(recorder.sent).toEqual([]);
+      await sender.send(screen, "desktop-1", () => client);
+      release([]);
+      await Promise.resolve();
+      expect(recorder.sent.map((request) => new URL(request.url).pathname)).toEqual([
+        "/v1/egress/routes",
+        "/v1/egress",
+      ]);
+      expect(recorder.sent[0]?.body).toMatchObject({ routes: [{ screen: "bot-1" }] });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

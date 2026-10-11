@@ -21,7 +21,7 @@ export type RelayAddress = { host: string; port: number; fingerprint: string };
 /** One bot's link: its id, the deadline in unix seconds, and the password for it. */
 export type LinkCredential = { link: string; exp: number; password: string };
 /** A link as the API names it: with the owner's bot it carries, which only main keeps. */
-export type GrantedLink = LinkCredential & { botId: string };
+export type GrantedLink = LinkCredential & { botId: string; botIds?: string[] };
 
 export type EgressLinkResult =
   | { kind: "links"; relay: RelayAddress | null; links: GrantedLink[] }
@@ -68,8 +68,18 @@ function parseLink(raw: unknown): LinkCredential | null {
 function parseGrantedLink(raw: unknown): GrantedLink | null {
   const link = parseLink(raw);
   if (!link || !isRecord(raw)) return null;
-  const { botId } = raw;
-  return typeof botId === "string" && BOT_ID.test(botId) ? { botId, ...link } : null;
+  const { botId, botIds } = raw;
+  if (typeof botId !== "string" || !BOT_ID.test(botId)) return null;
+  if (botIds === undefined) return { botId, ...link };
+  if (
+    !Array.isArray(botIds) ||
+    botIds.length === 0 ||
+    botIds.length > 512 ||
+    !botIds.every((id) => typeof id === "string" && BOT_ID.test(id)) ||
+    !botIds.includes(botId)
+  )
+    return null;
+  return { botId, botIds: [...new Set(botIds)], ...link };
 }
 
 /**
@@ -169,6 +179,38 @@ export async function fetchEgressLink(
     return parsed ? { kind: "links", ...parsed } : { kind: "failed" };
   } catch {
     return { kind: "failed" };
+  }
+}
+
+/** Prepare the pet's first message without handing it a device id or credentials. */
+export async function prepareEgress(
+  fetch: Fetch,
+  appOrigin: string,
+  deviceId: string,
+): Promise<boolean> {
+  const { init } = egressLinkRequest(appOrigin, deviceId);
+  const post = async (path: string, body: unknown): Promise<unknown> => {
+    const response = await fetch(`${appOrigin}/rpc/${path}`, {
+      ...init,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) return null;
+    const text = await readCapped(response, MAX_RESPONSE_BYTES);
+    return text === null ? null : JSON.parse(text);
+  };
+  try {
+    const status = await post("system/status", { json: {} });
+    if (!isRecord(status) || !isRecord(status.json) || !isRecord(status.json.computers)) {
+      return false;
+    }
+    const enabled = status.json.computers.egress;
+    if (enabled === false) return true;
+    if (enabled !== true) return false;
+    const result = await post("computer/initializeEgress", { json: { deviceId } });
+    return isRecord(result) && isRecord(result.json) && result.json.ok === true;
+  } catch {
+    return false;
   }
 }
 
