@@ -14,6 +14,7 @@ from cookies import (
     fingerprint,
     from_extension,
     index_cookies,
+    is_device_bound,
     merge,
     remove_details,
     set_details,
@@ -438,6 +439,36 @@ class DetailsTest(unittest.TestCase):
     def test_remove_names_the_cookie_by_url_and_name(self):
         details = remove_details(cookie("sid", "1", domain="app.example.test", path="/inbox"))
         self.assertEqual(details, {"url": "https://app.example.test/inbox", "name": "sid"})
+
+
+class CloudflareCookieTest(unittest.TestCase):
+    NAMES = ["cf_clearance", "__cf_bm", "__cflb", "_cfuvid", "__cfruid", "cf_chl_rc_ni", "__cf_chl_tk"]
+
+    def test_device_bound_names(self):
+        for name in self.NAMES:
+            self.assertTrue(is_device_bound(name), name)
+        for name in ("sid", "cf", "my_cf_clearance", "session", None):
+            self.assertFalse(is_device_bound(name), name)
+
+    def test_index_skips_cloudflare(self):
+        cookies = [cookie(name, "v", domain=".shop.example.test") for name in self.NAMES]
+        cookies.append(cookie("sid", "v", domain=".shop.example.test"))
+        self.assertEqual([key[0] for key in index_cookies(cookies)], ["sid"])
+
+    def test_from_extension_skips_cloudflare(self):
+        raw = {"name": "cf_clearance", "value": "x", "domain": ".shop.example.test", "path": "/",
+               "hostOnly": False, "session": True}
+        self.assertIsNone(from_extension(raw))
+        self.assertIsNotNone(from_extension({**raw, "name": "sid"}))
+
+    def test_merge_never_copies_or_deletes_clearance(self):
+        a = index_cookies([cookie("cf_clearance", "A", domain=".shop.example.test"),
+                           cookie("sid", "s", domain=".shop.example.test")])
+        b = index_cookies([cookie("cf_clearance", "B", domain=".shop.example.test")])
+        shared, _, plans = merge({}, {}, {}, [("a", a), ("b", b)], NOW)
+        self.assertEqual([key[0] for key in shared], ["sid"])
+        for plan in plans.values():
+            self.assertFalse([c for c in plan.set + plan.delete if c["name"] == "cf_clearance"])
 
 
 if __name__ == "__main__":

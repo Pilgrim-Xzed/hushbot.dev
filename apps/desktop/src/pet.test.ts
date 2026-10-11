@@ -477,6 +477,7 @@ describe("pet preload", () => {
       drag: "pet:drag",
       dragEnd: "pet:drag-end",
       reset: "pet:reset",
+      prepareConnection: "pet:prepare-connection",
     });
   });
 
@@ -490,11 +491,18 @@ describe("pet preload", () => {
     expect(code).toMatch(/exposeInMainWorld\("hushPet",/);
     const uses = code.match(/ipcRenderer[^\n]*/g) ?? [];
     expect(uses.length).toBe(Object.keys(PET_CHANNELS).length);
-    for (const use of uses) expect(use).toMatch(/^ipcRenderer\.send\("pet:/);
+    for (const use of uses) expect(use).toMatch(/^ipcRenderer\.(?:send|invoke)\("pet:/);
   });
 
   it("exposes exactly the calls the pet page uses", () => {
     const calls = [...code.matchAll(/^\s+(\w+): \(/gm)].map((match) => match[1]);
-    expect(calls).toEqual(["resize", "open", "dragBy", "dragEnd", "resetPosition"]);
+    expect(calls).toEqual([
+      "resize",
+      "open",
+      "dragBy",
+      "dragEnd",
+      "resetPosition",
+      "prepareConnection",
+    ]);
   });
 });

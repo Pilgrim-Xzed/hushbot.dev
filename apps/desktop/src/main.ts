@@ -34,7 +34,7 @@ import type {
 } from "./link-controller.js";
 import { createLinkController, parseChildState } from "./link-controller.js";
 import type { EgressLinkResult } from "./link-rpc.js";
-import { fetchEgressLink, isSessionCookie } from "./link-rpc.js";
+import { fetchEgressLink, isSessionCookie, prepareEgress } from "./link-rpc.js";
 import { menuTemplate } from "./menu.js";
 import { permissionAllowed } from "./permissions.js";
 import type { PetAnchor, PetIntent, PetSize } from "./pet.js";
@@ -395,6 +395,19 @@ function isPetSender(event: IpcMainEvent): boolean {
   return isSenderOf(livePet(), event);
 }
 
+/** The pet can only prepare this account's existing network choice, never supply a device. */
+async function onPetPrepareConnection(event: Sender): Promise<void> {
+  if (!isSenderOf(livePet(), event)) throw new Error("Connection unavailable.");
+  const ready = await prepareEgress(
+    (url, init) =>
+      session.defaultSession.fetch(url, { ...init, bypassCustomProtocolHandlers: true }),
+    new URL(webUrl).origin,
+    deviceId,
+  );
+  if (!ready) throw new Error("Connection unavailable.");
+  await egress?.sync();
+}
+
 /** The main window's bridge channels; the pet, with its own preload, never qualifies. */
 function isMainSender(event: Sender): boolean {
   return isSenderOf(liveMain(), event);
@@ -725,6 +738,7 @@ function start() {
   ipcMain.on(PET_CHANNELS.drag, onPetDrag);
   ipcMain.on(PET_CHANNELS.dragEnd, onPetDragEnd);
   ipcMain.on(PET_CHANNELS.reset, onPetReset);
+  ipcMain.handle(PET_CHANNELS.prepareConnection, onPetPrepareConnection);
   ipcMain.on(BRIDGE_CHANNELS.reportTheme, onReportTheme);
   ipcMain.on(BRIDGE_CHANNELS.setTextSize, onSetTextSize);
   ipcMain.on(BRIDGE_CHANNELS.setMascot, onSetMascot);

@@ -38,6 +38,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm test
+      - name: Check computer input, cookie bridge, and browser flags
+        run: |
+          python3 -m venv /tmp/hush-computer-tests
+          /tmp/hush-computer-tests/bin/python -m pip install Pillow==12.3.0
+          /tmp/hush-computer-tests/bin/python -m unittest discover -s infra/computer -p 'test_*.py'
+          sh -n infra/computer/desktop/etc/chromium.d/90-hush
+          dash -n infra/computer/desktop/etc/chromium.d/90-hush
 
   deploy:
     needs: check

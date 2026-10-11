@@ -37,10 +37,10 @@ export const EGRESS_SWITCH_LABEL = "Through your Mac";
 export type EgressLine = "off" | EgressBotLink;
 
 export const EGRESS_LABELS: Record<EgressLine, string> = {
-  off: "Sites will see your Mac’s address.",
+  off: "All bots · Sites will see your Mac’s address.",
   connecting: COMPUTER_CONNECTING_LABEL,
-  connected: "Browsing through your Mac",
-  offline: "Your Mac is offline",
+  connected: "Mac connected · Default for all bots",
+  offline: "Browsing paused · Connection unavailable",
   replaced: "In use on another Mac",
   elsewhere: "On another Mac",
 };

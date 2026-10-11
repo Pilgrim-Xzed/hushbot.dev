@@ -8,6 +8,7 @@ import {
   MAX_LINKS,
   parseEgressLink,
   parseLinks,
+  prepareEgress,
 } from "./link-rpc.js";
 
 const ORIGIN = "https://app.example";
@@ -19,7 +20,7 @@ const LINK = {
   exp: 1_800_000_000,
   password: "cae751b5017b14cfb161c77ee8aa02033be7a944bfcf73a1b56299aec63a126f",
 };
-const RELAY = { host: "34.19.49.85", port: 443, fingerprint: FINGERPRINT };
+const RELAY = { host: "203.0.113.9", port: 443, fingerprint: FINGERPRINT };
 
 function respond(status: number, body: unknown): Fetch {
   return async () =>
@@ -43,6 +44,17 @@ describe("egressLinkRequest", () => {
 });
 
 describe("parseEgressLink", () => {
+  it("maps a shared workspace link to its bots without duplicating credentials", () => {
+    const shared = { ...LINK, botIds: [LINK.botId, "second-bot", "subtask"] };
+    expect(parseEgressLink({ json: { relay: RELAY, links: [shared] } })?.links).toEqual([shared]);
+    const { botId: _bot, ...credential } = LINK;
+    expect(parseLinks([shared])).toEqual([credential]);
+    for (const botIds of [[], ["__proto__"], ["wrong-owner"], [LINK.botId, 7]]) {
+      expect(
+        parseEgressLink({ json: { relay: RELAY, links: [{ ...LINK, botIds }] } })?.links,
+      ).toEqual([]);
+    }
+  });
   it("reads the procedure's output from oRPC's envelope", () => {
     expect(parseEgressLink({ json: { relay: RELAY, links: [LINK] } })).toEqual({
       relay: RELAY,
@@ -165,5 +177,68 @@ describe("isSessionCookie", () => {
     for (const name of ["hush_session", "hush_session_x", "__Host-other", "theme", ""]) {
       expect(isSessionCookie(name)).toBe(false);
     }
+  });
+});
+
+describe("prepareEgress", () => {
+  it("initializes through the app session before the pet can send", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const fetch: Fetch = async (url, init) => {
+      calls.push({ url, init });
+      return new Response(
+        JSON.stringify({
+          json: calls.length === 1 ? { computers: { egress: true } } : { ok: true },
+        }),
+      );
+    };
+    expect(await prepareEgress(fetch, ORIGIN, DEVICE)).toBe(true);
+    expect(calls.map(({ url }) => url)).toEqual([
+      `${ORIGIN}/rpc/system/status`,
+      `${ORIGIN}/rpc/computer/initializeEgress`,
+    ]);
+    expect(JSON.parse(String(calls[1]?.init.body))).toEqual({ json: { deviceId: DEVICE } });
+    for (const { init } of calls) {
+      expect(init.credentials).toBe("include");
+      expect(init.redirect).toBe("error");
+      expect(init.headers).toEqual({ "content-type": "application/json", origin: ORIGIN });
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+
+  it("keeps self-hosting independent of the optional relay", async () => {
+    let count = 0;
+    const fetch: Fetch = async () => {
+      count++;
+      return new Response(JSON.stringify({ json: { computers: { egress: false } } }));
+    };
+    expect(await prepareEgress(fetch, ORIGIN, DEVICE)).toBe(true);
+    expect(count).toBe(1);
+  });
+
+  it("refuses unknown, missing, refused, and malformed preparation responses", async () => {
+    for (const second of [
+      new Response("{}"),
+      new Response("", { status: 404 }),
+      new Response("", { status: 401 }),
+      new Response("not json"),
+      new Response(JSON.stringify({ json: { ok: false } })),
+    ]) {
+      let count = 0;
+      const fetch: Fetch = async () =>
+        ++count === 1
+          ? new Response(JSON.stringify({ json: { computers: { egress: true } } }))
+          : second;
+      expect(await prepareEgress(fetch, ORIGIN, DEVICE)).toBe(false);
+    }
+    expect(await prepareEgress(respond(200, {}), ORIGIN, DEVICE)).toBe(false);
+    expect(
+      await prepareEgress(
+        async () => {
+          throw new Error("offline");
+        },
+        ORIGIN,
+        DEVICE,
+      ),
+    ).toBe(false);
   });
 });

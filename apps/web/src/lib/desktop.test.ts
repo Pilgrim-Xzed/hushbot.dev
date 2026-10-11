@@ -374,6 +374,8 @@ describe("createEgressLink", () => {
       reads.shift()?.();
       await first;
       expect(link.linkOf("bot-b")).toBe("elsewhere");
+      // One shared workspace link also covers bots unnamed by older shells.
+      expect(link.linkOf("bot-b", true)).toBe("connected");
       // A re-read for another bot leaves this one's line alone...
       const other = link.sync("bot-c");
       expect(link.linkOf("bot-b")).toBe("elsewhere");

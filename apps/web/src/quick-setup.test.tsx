@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   workspaceAssistant: vi.fn(),
   systemStatus: vi.fn(),
+  initializeEgress: vi.fn(),
 }));
 
 vi.mock("./lib/rpc", () => ({
@@ -18,6 +19,7 @@ vi.mock("./lib/rpc", () => ({
     billing: { subscribe: mocks.subscribe },
     bots: { create: mocks.create, workspaceAssistant: mocks.workspaceAssistant },
     system: { status: mocks.systemStatus },
+    computer: { initializeEgress: mocks.initializeEgress },
   },
 }));
 
@@ -67,6 +69,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete (window as { hushDesktop?: unknown }).hushDesktop;
   vi.restoreAllMocks();
 });
 
@@ -308,4 +311,43 @@ test("a failed Set up later stays on setup and can be retried", async () => {
   await settle();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(props.onComplete).toHaveBeenCalledExactlyOnceWith(ASSISTANT);
+});
+
+test("skipping setup on desktop initializes routing before creating the first assistant", async () => {
+  const initialization = deferred<{ ok: true }>();
+  Object.assign(window, {
+    hushDesktop: {
+      version: "0.1.0",
+      platform: "darwin",
+      updater: { subscribe: () => () => {}, check: async () => {}, install: async () => {} },
+      whatsNew: async () => null,
+      reportTheme: () => {},
+      egress: { deviceId: "test-device", subscribe: () => () => {}, sync: async () => {} },
+    },
+  });
+  mocks.systemStatus.mockResolvedValue({
+    computers: { cloud: "e2b", host: "none", egress: true },
+    modelConnected: true,
+    model: "test/model",
+  });
+  mocks.initializeEgress.mockReturnValueOnce(initialization.promise);
+  const props = await renderSetup();
+  fireEvent.click(button("Set up later"));
+  await settle();
+  expect(mocks.initializeEgress).toHaveBeenCalledExactlyOnceWith(
+    { deviceId: "test-device" },
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+  expect(mocks.workspaceAssistant).not.toHaveBeenCalled();
+  initialization.reject(new Error("Offline"));
+  await settle();
+  expect(props.onComplete).not.toHaveBeenCalled();
+  expect(mocks.workspaceAssistant).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toBe("Couldn’t open chat. Try again.");
+  mocks.initializeEgress.mockResolvedValue({ ok: true });
+  fireEvent.click(button("Set up later"));
+  await settle();
+  expect(mocks.initializeEgress).toHaveBeenCalledTimes(2);
+  expect(mocks.workspaceAssistant).toHaveBeenCalledOnce();
+  expect(props.onComplete).toHaveBeenCalledWith(ASSISTANT);
 });

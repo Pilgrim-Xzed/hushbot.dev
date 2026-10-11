@@ -33,9 +33,12 @@ packaged builds carry the web app and serve it themselves under the real app ori
 - **What's new.** After an update, the first launch returns the lines from `CHANGELOG.md` for the
   versions in between (at most five), once; `whats-new.json` in the profile remembers the last
   version seen.
-- **Through your Mac.** When the owner routes a bot's browser through this Mac, the shell holds one
-  outbound link per such bot to the hush relay. `device.json` in the profile holds this install's
-  random id (`{"id": <uuid>}`), the only name the API has for the Mac. Main asks the API for its
+- **Through your Mac.** Fresh desktop accounts initialize a workspace routing choice before the
+  first bot is created. One shared outbound link to the Hush relay carries every current and
+  future bot and subtask. Initialization preserves an explicit off setting, a connection assigned
+  to another Mac, and older per-bot choices; changing those requires an explicit workspace switch.
+  `device.json` in the profile holds this install's random id (`{"id": <uuid>}`), the only name
+  the API has for the Mac. Main asks the API for its
   links (`computer.egressLink`, through the window session) at start, on wake, when the session
   cookie changes and when the web app switches a bot, and renews the thirty-minute credentials at
   two thirds of their life (`src/link-controller.ts`, `src/link-rpc.ts`). A utility process
@@ -45,11 +48,15 @@ packaged builds carry the web app and serve it themselves under the real app ori
   the Mac's own addresses or any network it is on (read from its interfaces on every check), or
   the relay itself, checked after resolution and again on the connected socket; names only a LAN
   knows (one label, `.local`, `.lan`, `.home.arpa`, `.internal`, `.localhost`) are never looked up,
-  and a refused name reads as one that does not exist (`src/link-policy.ts`). Per link: at most 64
+  and a refused name reads as one that does not exist (`src/link-policy.ts`). Native connection
+  attempts try checked public addresses from both IPv6 and IPv4 when available, so an unreachable
+  address family does not stall the whole request. The same network checks apply to both attempts
+  and the connected socket. Per link: at most 64
   streams, 20 new a second (bursts of 60), 4 name lookups at once, and 8 Mbit/s up the owner's
   uplink each way, to the relay and to sites (`src/link-limits.ts`). Sleep, quit and signing out
-  close the links, so the bot's browser fails closed; nothing falls back to another route. A link
-  another Mac took over stays down here until the bot is allowed again. The frame format and mux
+  close the links. While the selected Mac is offline, routed browser traffic pauses or fails
+  closed; it never falls back to cloud egress. A link another Mac took over stays down here until
+  the owner explicitly changes the workspace connection. The frame format and mux
   (`src/link-protocol.ts`) are a copy of the relay's in `apps/egress`, held to the same vectors.
 - **The bridge.** The main window's preload exposes `window.hushDesktop` (`version`, `platform`,
   `updater.subscribe/check/install`, `egress.deviceId/subscribe/sync`, `whatsNew`, `reportTheme`,

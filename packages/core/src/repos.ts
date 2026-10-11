@@ -18,6 +18,7 @@ import type {
   TeamInvite,
   TeamMember,
   User,
+  WorkspaceEgressGrant,
 } from "./domain.js";
 
 /** Thrown by `TeamRepo.create` when the owner already has a team. */
@@ -140,6 +141,10 @@ export interface LocalGrantRepo {
 }
 
 export interface EgressGrantRepo {
+  /** A workspace choice overrides older per-bot grants, even when revoked. */
+  findByWorkspace(userId: string): Promise<WorkspaceEgressGrant | null>;
+  upsertWorkspace(grant: WorkspaceEgressGrant): Promise<void>;
+  revokeWorkspace(userId: string, revokedAt: Date): Promise<void>;
   /** The bot's grant, revoked or not, or null when it was never granted. */
   findByBot(botId: string): Promise<EgressGrant | null>;
   /** The owner's unrevoked grants across their bots, by createdAt ascending, then bot id. */

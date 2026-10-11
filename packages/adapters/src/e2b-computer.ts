@@ -453,6 +453,17 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
 
     return {
       async status(): Promise<ComputerState> {
+        // A reachable cached desktop is stronger evidence than a control-plane
+        // listing. Keep handoff/status checks off E2B's slower API while live.
+        const cached = sandboxes.get(machineId);
+        if (cached) {
+          const healthy = await clientFor(cached).probeHealth();
+          // stop() or a failed request can invalidate the handle mid-probe.
+          if (healthy && sandboxes.get(machineId) === cached) return "running";
+          // Reconnect a still-running sandbox after an expired traffic token,
+          // instead of probing that same stale handle a second time.
+          if (sandboxes.get(machineId) === cached) sandboxes.delete(machineId);
+        }
         let handle: E2bSandboxHandle;
         try {
           const row = await findSandbox();

@@ -132,7 +132,7 @@ function shapeOf(relay: RelayAddress, links: readonly LinkCredential[]): string 
 }
 
 /** One link the API names for this install. */
-type Carried = { botId: string; status: ChildStatus };
+type Carried = { botIds: string[]; status: ChildStatus };
 
 export function createLinkController(options: LinkControllerOptions): LinkController {
   const clock = options.clock ?? SYSTEM_CLOCK;
@@ -158,8 +158,8 @@ export function createLinkController(options: LinkControllerOptions): LinkContro
   /** Tells the listeners when a bot's status or the Mac's has changed. */
   const publish = (): void => {
     const byBot = new Map<string, ChildStatus[]>();
-    for (const { botId, status } of carried.values()) {
-      byBot.set(botId, [...(byBot.get(botId) ?? []), status]);
+    for (const { botIds, status } of carried.values()) {
+      for (const botId of botIds) byBot.set(botId, [...(byBot.get(botId) ?? []), status]);
     }
     const bots = Object.fromEntries(
       [...byBot].map(([botId, statuses]) => [botId, combinedStatus(statuses) ?? "offline"]),
@@ -263,10 +263,10 @@ export function createLinkController(options: LinkControllerOptions): LinkContro
     for (const id of replaced) if (!named.has(id)) replaced.delete(id);
     const previous = carried;
     carried = new Map(
-      links.map(({ botId, link }): [string, Carried] => [
+      links.map(({ botId, botIds, link }): [string, Carried] => [
         link,
         {
-          botId,
+          botIds: botIds ?? [botId],
           status: replaced.has(link)
             ? "replaced"
             : child

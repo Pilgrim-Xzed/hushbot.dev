@@ -102,6 +102,28 @@ function setup(results: EgressLinkResult[]) {
 }
 
 describe("link controller", () => {
+  it("uses one workspace connection for every bot, including newly added bots", async () => {
+    const shared = { ...link(1), botIds: ["bot-1", "bot-2"] };
+    const app = setup([links(shared)]);
+    await app.controller.sync();
+    app.children[0]?.events.state(report({ 1: "connected" }));
+    expect(app.controller.state()).toEqual(state("connected", { 1: "connected", 2: "connected" }));
+    app.results.push(links({ ...shared, botIds: [...shared.botIds, "bot-3"] }));
+    await app.controller.sync();
+    expect(app.children).toHaveLength(1);
+    expect(app.children[0]?.messages.at(-1)).toEqual({
+      type: "reauth",
+      links: [credential(shared)],
+    });
+    expect(app.controller.state()).toEqual(
+      state("connected", { 1: "connected", 2: "connected", 3: "connected" }),
+    );
+    app.children[0]?.events.state(report({ 1: "offline" }));
+    expect(app.controller.state()).toEqual(
+      state("offline", { 1: "offline", 2: "offline", 3: "offline" }),
+    );
+    app.controller.stop();
+  });
   it("starts the child with the links, reports their status, and is off with none", async () => {
     const app = setup([links(link(1))]);
     expect(app.controller.state()).toEqual(state("off"));

@@ -5,6 +5,14 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
+## 0.4.2
+
+- New desktop workspaces browse through your Mac by default, from the first bot.
+- One connection setting covers every bot and subtask, including new ones.
+- Existing connection choices are preserved, including another Mac or switching it off.
+- Browsing pauses when the chosen Mac is unavailable instead of silently changing networks.
+- Smoother computer viewing when switching apps, and faster control handoff.
+
 ## 0.4.0
 
 - Settings is redesigned: General, Appearance, Rules, Account and Subscription.

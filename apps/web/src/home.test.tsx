@@ -34,7 +34,12 @@ import { flush, renderWithProps } from "./test-solid";
 import { createTestStream, delivered } from "./test-stream";
 import { ENTITLED_ME, HOME_PROPS } from "./test-support";
 
-const bots = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), rename: vi.fn() }));
+const bots = vi.hoisted(() => ({
+  list: vi.fn(),
+  create: vi.fn(),
+  rename: vi.fn(),
+  workspaceAssistant: vi.fn(),
+}));
 const chat = vi.hoisted(() => ({
   get: vi.fn(),
   send: vi.fn(),
@@ -50,6 +55,7 @@ const computer = vi.hoisted(() => ({
   returnControl: vi.fn(),
   revokeLocal: vi.fn(),
   allowEgress: vi.fn(),
+  initializeEgress: vi.fn(),
   revokeEgress: vi.fn(),
 }));
 const teams = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }));
@@ -186,6 +192,7 @@ beforeEach(() => {
   computer.status.mockResolvedValue({ status: { state: "unavailable" }, control: BOT_CONTROL });
   computer.start.mockResolvedValue({ status: { state: "running" } });
   computer.input.mockResolvedValue({ ok: true });
+  computer.initializeEgress.mockResolvedValue({ ok: true });
   computer.takeOver.mockResolvedValue({ control: OWNER_CONTROL });
   computer.returnControl.mockResolvedValue({ control: BOT_CONTROL });
   system.status.mockResolvedValue({
@@ -4457,7 +4464,7 @@ test("release notes turned off stay quiet but are still marked seen, and the web
   expect(whatsNew).toHaveBeenCalledOnce();
 });
 
-const EGRESS_ON = { on: true, since: "2026-10-09T00:00:00.000Z" };
+const EGRESS_ON = { on: true, since: "2026-10-09T00:00:00.000Z", scope: "workspace" as const };
 const EGRESS_OFF = { on: false, since: null };
 
 /**
@@ -4513,7 +4520,7 @@ const egressSwitch = () =>
   screen.queryByRole<HTMLInputElement>("switch", { name: "Through your Mac" });
 const egressLine = () => document.querySelector(".computer-egress-state")?.textContent;
 
-const CONSENT = "Sites will see your Mac’s address.";
+const CONSENT = "All bots · Sites will see your Mac’s address.";
 
 async function findEgressSwitch(): Promise<HTMLInputElement> {
   return waitFor(() => {
@@ -4534,28 +4541,36 @@ test("Through your Mac asks the server with this Mac's id, then the shell syncs 
   // The consent is read with the switch, before it is turned on.
   const describedBy = toggle.getAttribute("aria-describedby") ?? "";
   expect(document.getElementById(describedBy)?.textContent).toBe(CONSENT);
-  // Home asks the shell once on its own: a sign-in since launch brings the links up.
-  expect(shell.syncs).toEqual(["sync"]);
+  // Sign-in and successful initialization both refresh the native link.
+  await settle();
+  expect(shell.syncs).toEqual(["sync", "sync"]);
 
   shell.afterSync = { status: "connecting", bots: { [EXISTING_BOT.id]: "connecting" } };
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
-  expect(computer.allowEgress).toHaveBeenCalledExactlyOnceWith({
-    botId: EXISTING_BOT.id,
-    deviceId: "test-device",
-  });
-  expect(shell.syncs).toEqual(["sync", "sync"]);
+  expect(computer.allowEgress).toHaveBeenCalledExactlyOnceWith(
+    {
+      botId: EXISTING_BOT.id,
+      deviceId: "test-device",
+      scope: "workspace",
+    },
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+  expect(shell.syncs).toEqual(["sync", "sync", "sync"]);
   expect(egressLine()).toBe("Connecting…");
   shell.emit({ status: "connected", bots: { [EXISTING_BOT.id]: "connected" } });
-  expect(egressLine()).toBe("Browsing through your Mac");
+  expect(egressLine()).toBe("Mac connected · Default for all bots");
   shell.emit({ status: "offline", bots: { [EXISTING_BOT.id]: "offline" } });
-  expect(egressLine()).toBe("Your Mac is offline");
+  expect(egressLine()).toBe("Browsing paused · Connection unavailable");
 
   shell.afterSync = { status: "off", bots: {} };
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
-  expect(computer.revokeEgress).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id });
-  expect(shell.syncs).toEqual(["sync", "sync", "sync"]);
+  expect(computer.revokeEgress).toHaveBeenCalledExactlyOnceWith(
+    { botId: EXISTING_BOT.id, scope: "workspace" },
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+  expect(shell.syncs).toEqual(["sync", "sync", "sync", "sync"]);
   expect(egressLine()).toBe(CONSENT);
 });
 
@@ -4566,22 +4581,22 @@ test("a switch from another Mac makes this Mac re-read its links, and a bot it d
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openComputer();
   const toggle = await findEgressSwitch();
-  expect(shell.syncs).toEqual(["sync"]);
+  expect(shell.syncs).toEqual(["sync", "sync"]);
 
   // Turned on from another Mac: the switch moves, and this Mac learns it holds no link for it.
   await emit({ type: "computer.egress", seq: 1, egress: EGRESS_ON });
   expect(toggle.getAttribute("aria-checked")).toBe("true");
-  expect(shell.syncs).toEqual(["sync", "sync"]);
+  expect(shell.syncs).toEqual(["sync", "sync", "sync"]);
   await settle();
   expect(egressLine()).toBe("On another Mac");
-  // Another bot's link here says nothing about this one.
+  // Older shells name one representative bot for the shared workspace link.
   shell.emit({ status: "connected", bots: { "test-other-bot": "connected" } });
-  expect(egressLine()).toBe("On another Mac");
+  expect(egressLine()).toBe("Mac connected · Default for all bots");
 
   // Turned off elsewhere: this Mac re-reads again, so a revoked link goes at once.
   await emit({ type: "computer.egress", seq: 2, egress: EGRESS_OFF });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
-  expect(shell.syncs).toEqual(["sync", "sync", "sync"]);
+  expect(shell.syncs).toEqual(["sync", "sync", "sync", "sync"]);
   expect(egressLine()).toBe(CONSENT);
 });
 
@@ -4624,10 +4639,10 @@ test("an older shell's one status covers the bots it carries, and none means ano
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(egressLine()).toBe("On another Mac");
   shell.emit({ status: "connected" });
-  expect(egressLine()).toBe("Browsing through your Mac");
+  expect(egressLine()).toBe("Mac connected · Default for all bots");
 });
 
-test("a refused Through your Mac leaves the switch off and the shell alone", async () => {
+test("a refused Through your Mac shows failure and refreshes the saved consent", async () => {
   const shell = installEgressDesktop();
   offerEgress();
   computer.allowEgress.mockRejectedValue(new ORPCError("NOT_FOUND"));
@@ -4643,7 +4658,8 @@ test("a refused Through your Mac leaves the switch off and the shell alone", asy
   await settle();
   expect(toggle.disabled).toBe(false);
   expect(toggle.getAttribute("aria-checked")).toBe("false");
-  expect(shell.syncs).toEqual(["sync"]);
+  expect(shell.syncs).toEqual(["sync", "sync", "sync"]);
+  expect(egressLine()).toBe("Couldn’t confirm the connection. Try again.");
 });
 
 test("without a plan, turning Through your Mac on opens the plans instead", async () => {
@@ -4685,9 +4701,10 @@ test.each([
   await settle();
   expect(egressSwitch()).toBeNull();
   expect(document.querySelector(".computer-egress")).toBeNull();
+  expect(computer.initializeEgress).not.toHaveBeenCalled();
 });
 
-test("a sub-task shows its parent's routing through its parent's link, and no switch of its own", async () => {
+test("a sub-task uses the workspace routing and can change the shared default", async () => {
   const shell = installEgressDesktop(
     {},
     { status: "offline", bots: { [EXISTING_BOT.id]: "offline" } },
@@ -4705,11 +4722,161 @@ test("a sub-task shows its parent's routing through its parent's link, and no sw
   await openComputer();
   await screen.findByRole("button", { name: "Start" });
   await settle();
-  expect(egressSwitch()).toBeNull();
-  expect(egressLine()).toBe("Your Mac is offline");
+  expect(egressSwitch()?.getAttribute("aria-checked")).toBe("true");
+  expect(egressLine()).toBe("Browsing paused · Connection unavailable");
   shell.emit({ status: "connected", bots: { [EXISTING_BOT.id]: "connected" } });
-  expect(egressLine()).toBe("Browsing through your Mac");
-  // The parent turned off: a task session has nothing to say then.
+  expect(egressLine()).toBe("Mac connected · Default for all bots");
+  // The workspace turned off: the shared setting remains available.
   await emit({ type: "computer.egress", seq: 1, egress: EGRESS_OFF }, task.id);
-  expect(document.querySelector(".computer-egress")).toBeNull();
+  expect(egressSwitch()?.getAttribute("aria-checked")).toBe("false");
+});
+
+test("desktop initialization precedes the first bot even when creation races setup", async () => {
+  const shell = installEgressDesktop();
+  offerEgress();
+  bots.list.mockResolvedValue({ bots: [] });
+  let finish: (result: { ok: true }) => void = () => {};
+  computer.initializeEgress.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  fireEvent.input(screen.getByRole("textbox", { name: "Bot name" }), {
+    target: { value: SAVED_BOT.name },
+  });
+  await createNewBot();
+  expect(computer.initializeEgress).toHaveBeenCalledExactlyOnceWith(
+    { deviceId: "test-device" },
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+  expect(bots.create).not.toHaveBeenCalled();
+  expect(computer.start).not.toHaveBeenCalled();
+  finish({ ok: true });
+  await waitFor(() => expect(bots.create).toHaveBeenCalledOnce());
+  await screen.findByRole("heading", { name: SAVED_BOT.name });
+  await settle();
+  // The first newly-created bot gets a native link refresh after it exists.
+  expect(shell.syncs.length).toBeGreaterThanOrEqual(3);
+  expect(computer.initializeEgress).toHaveBeenCalledOnce();
+  expect(computer.allowEgress).not.toHaveBeenCalled();
+});
+
+test("a first send and background boot share initialization and wait for it", async () => {
+  installEgressDesktop();
+  offerEgress();
+  let finish: (result: { ok: true }) => void = () => {};
+  computer.initializeEgress.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: `Message ${EXISTING_BOT.name}`,
+  });
+  await waitFor(() => expect(input.disabled).toBe(false));
+  fireEvent.input(input, { target: { value: "Open the project notes." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await settle();
+  expect(computer.initializeEgress).toHaveBeenCalledOnce();
+  expect(chat.send).not.toHaveBeenCalled();
+  expect(computer.start).not.toHaveBeenCalled();
+  finish({ ok: true });
+  await waitFor(() => expect(chat.send).toHaveBeenCalledOnce());
+  await waitFor(() => expect(computer.start).toHaveBeenCalledOnce());
+  expect(chat.send).toHaveBeenCalledWith(
+    expect.objectContaining({ questions: true, text: "Open the project notes." }),
+  );
+  expect(computer.initializeEgress).toHaveBeenCalledOnce();
+});
+
+test("workspace assistant provisioning also waits for the default connection", async () => {
+  installEgressDesktop();
+  offerEgress();
+  bots.list.mockResolvedValue({ bots: [] });
+  bots.workspaceAssistant.mockResolvedValue({ bot: { ...SAVED_BOT, isWorkspaceAssistant: true } });
+  let finish: (result: { ok: true }) => void = () => {};
+  computer.initializeEgress.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Open Hush workspace assistant" }));
+  await settle();
+  expect(bots.workspaceAssistant).not.toHaveBeenCalled();
+  finish({ ok: true });
+  await waitFor(() => expect(bots.workspaceAssistant).toHaveBeenCalledOnce());
+  expect(computer.initializeEgress).toHaveBeenCalledOnce();
+});
+
+test("failed initialization prevents boot and sending, preserves the draft, and can be retried", async () => {
+  installEgressDesktop();
+  offerEgress();
+  computer.initializeEgress.mockRejectedValue(new Error("Offline"));
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await settle();
+  await openComputer();
+  expect(
+    await screen.findByText("Couldn’t prepare your Mac connection. Try starting again."),
+  ).toBeTruthy();
+  expect(computer.start).not.toHaveBeenCalled();
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: `Message ${EXISTING_BOT.name}`,
+  });
+  await waitFor(() => expect(input.disabled).toBe(false));
+  fireEvent.input(input, { target: { value: "Keep this message." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await settle();
+  expect(chat.send).not.toHaveBeenCalled();
+  expect(input.value).toBe("Keep this message.");
+  computer.initializeEgress.mockResolvedValue({ ok: true });
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(computer.start).toHaveBeenCalledOnce());
+  expect(
+    screen.queryByText("Couldn’t prepare your Mac connection. Try starting again."),
+  ).toBeNull();
+});
+
+test("initialization never carries a pending creation into a later account mount", async () => {
+  installEgressDesktop();
+  offerEgress();
+  bots.list.mockResolvedValue({ bots: [] });
+  let finish: (result: { ok: true }) => void = () => {};
+  computer.initializeEgress.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const first = render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  fireEvent.input(screen.getByRole("textbox", { name: "Bot name" }), {
+    target: { value: "Old account bot" },
+  });
+  await createNewBot();
+  expect(computer.initializeEgress).toHaveBeenCalledOnce();
+  first.unmount();
+  computer.initializeEgress.mockResolvedValue({ ok: true });
+  render(() => (
+    <Home
+      {...HOME_PROPS}
+      me={{ ...HOME_PROPS.me, userId: "test-next-account" }}
+      initialCreating
+      onSignOut={() => {}}
+    />
+  ));
+  finish({ ok: true });
+  await settle();
+  expect(computer.initializeEgress).toHaveBeenCalledTimes(2);
+  expect(bots.create).not.toHaveBeenCalled();
+  fireEvent.input(screen.getByRole("textbox", { name: "Bot name" }), {
+    target: { value: SAVED_BOT.name },
+  });
+  await createNewBot();
+  expect(bots.create).toHaveBeenCalledOnce();
+  expect(bots.create).toHaveBeenCalledWith(expect.objectContaining({ name: SAVED_BOT.name }));
 });

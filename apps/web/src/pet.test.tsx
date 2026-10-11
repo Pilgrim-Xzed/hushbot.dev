@@ -813,3 +813,81 @@ test("the pet waits for subscription confirmation and fails closed until a later
   expect(send.disabled).toBe(false);
   expect(input.value).toBe("Save this draft.");
 });
+
+test("the native pet waits for its connection and preserves a failed draft for retry", async () => {
+  let finish: () => void = () => {};
+  let fail: (error: Error) => void = () => {};
+  const prepareConnection = vi.fn(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        finish = resolve;
+        fail = reject;
+      }),
+  );
+  window.hushPet = { resize: vi.fn(), open: vi.fn(), prepareConnection };
+  render(() => <Pet />);
+  await flush();
+  fireEvent.click(screen.getByRole("button", { name: `Message ${FIELD.name}` }));
+  const input = screen.getByRole<HTMLInputElement>("textbox", { name: `Message ${FIELD.name}` });
+  fireEvent.input(input, { target: { value: "Read my notes." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flush();
+  expect(prepareConnection).toHaveBeenCalledOnce();
+  expect(chat.send).not.toHaveBeenCalled();
+  fail(new Error("Connection unavailable"));
+  await flush();
+  expect(input.value).toBe("Read my notes.");
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flush();
+  finish();
+  await flush();
+  expect(prepareConnection).toHaveBeenCalledTimes(2);
+  expect(chat.send).toHaveBeenCalledOnce();
+});
+
+test("an older native pet opens Hush instead of sending without its required connection", async () => {
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: { ...NO_COMPUTERS, egress: true },
+  });
+  render(() => <Pet />);
+  await flush();
+  fireEvent.click(screen.getByRole("button", { name: `Message ${FIELD.name}` }));
+  const input = screen.getByRole<HTMLInputElement>("textbox", { name: `Message ${FIELD.name}` });
+  fireEvent.input(input, { target: { value: "Save this draft." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flush();
+  expect(chat.send).not.toHaveBeenCalled();
+  expect(input.value).toBe("Save this draft.");
+  expect(window.hushPet?.open).toHaveBeenCalledWith({ botId: FIELD.id, view: "chat" });
+});
+
+test("a pet send waiting on connection is abandoned when the account changes", async () => {
+  FakeChannel.open = [];
+  vi.stubGlobal("BroadcastChannel", FakeChannel);
+  const main = new FakeChannel("hush-auth");
+  let finish: () => void = () => {};
+  window.hushPet = {
+    resize: vi.fn(),
+    open: vi.fn(),
+    prepareConnection: () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  };
+  render(() => <Pet />);
+  await flush();
+  fireEvent.click(screen.getByRole("button", { name: `Message ${FIELD.name}` }));
+  fireEvent.input(screen.getByRole("textbox", { name: `Message ${FIELD.name}` }), {
+    target: { value: "Old account task." },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flush();
+  main.postMessage("changed");
+  finish();
+  await flush();
+  expect(chat.send).not.toHaveBeenCalled();
+  main.close();
+});

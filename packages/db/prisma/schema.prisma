@@ -20,6 +20,7 @@ model User {
   cardAccounts      AgentCardAccount[]
   mailBinding       AgentMailBinding?
   rules             OwnerRule[]
+  workspaceEgress   WorkspaceEgressGrant?
 }
 
 model Session {
@@ -236,6 +237,17 @@ model EgressGrant {
   createdAt DateTime
   revokedAt DateTime?
   bot       Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+}
+
+// One explicit routing choice covers all the owner's current and future bots.
+// Revoked choices remain authoritative over any older per-bot grants.
+model WorkspaceEgressGrant {
+  userId    String    @id
+  linkId    String    @unique
+  deviceId  String
+  createdAt DateTime
+  revokedAt DateTime?
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 // A bot's recurring task, fired at most once a day. The instruction is user

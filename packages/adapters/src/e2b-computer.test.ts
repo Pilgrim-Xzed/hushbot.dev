@@ -686,6 +686,129 @@ describe("e2b computer provider", () => {
     }
   });
 
+  it("checks a cached live desktop without waiting for the provider API", async () => {
+    const harness = await startHarness();
+    try {
+      const machineId = "m-live-status";
+      const computer = harness.provider.computer(screenOn(machineId));
+      await computer.ensureRunning();
+      const lists = harness.fake.counters.lists;
+      harness.fake.control.failure = new Error("provider unavailable");
+      expect(await computer.status()).toBe("running");
+      expect(harness.fake.counters.lists).toBe(lists);
+      expect(harness.fake.connects).toEqual([]);
+      expect(harness.seen.at(-1)).toMatchObject({
+        pathname: "/healthz",
+        traffic: "traffic-sbx-1",
+        authorization: `Bearer ${expectedToken(machineId)}`,
+      });
+      // Another machine cannot inherit the healthy cached handle.
+      expect(await harness.provider.computer(screenOn("m-other-owner")).status()).toBe("error");
+      expect(harness.fake.creates).toHaveLength(1);
+      expect(harness.fake.starts).toHaveLength(1);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("refreshes an expired cached traffic token without restarting the desktop", async () => {
+    const harness = await startHarness();
+    try {
+      const computer = harness.provider.computer(screenOn("m-expired-handle"));
+      await computer.ensureRunning();
+      const sandbox = harness.fake.find("sbx-1");
+      if (!sandbox) throw new Error("missing sandbox");
+      sandbox.trafficToken = "renewed-test-traffic-token";
+      const before = harness.seen.length;
+      expect(await computer.status()).toBe("running");
+      expect(harness.seen.slice(before).map((request) => request.traffic)).toEqual([
+        "traffic-sbx-1",
+        "renewed-test-traffic-token",
+      ]);
+      expect(harness.fake.connects).toEqual([
+        { sandboxId: "sbx-1", timeoutMs: DEFAULT_TIMEOUT_MS },
+      ]);
+      expect(harness.fake.starts).toHaveLength(1);
+      expect(harness.fake.creates).toHaveLength(1);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it.each(["paused", "missing"] as const)(
+    "does not resume or recreate a cached desktop that became %s",
+    async (state) => {
+      const harness = await startHarness();
+      try {
+        const computer = harness.provider.computer(screenOn("m-stale-status"));
+        await computer.ensureRunning();
+        const sandbox = harness.fake.find("sbx-1");
+        if (!sandbox) throw new Error("missing sandbox");
+        if (state === "paused") sandbox.state = "paused";
+        else harness.fake.sandboxes.splice(harness.fake.sandboxes.indexOf(sandbox), 1);
+        expect(await computer.status()).toBe("off");
+        await expect(computer.exec("ls")).rejects.toThrow("The computer is off.");
+        expect(harness.fake.connects).toEqual([]);
+        expect(harness.fake.creates).toHaveLength(1);
+        expect(harness.fake.starts).toHaveLength(1);
+      } finally {
+        await harness.cleanup();
+      }
+    },
+  );
+
+  it("does not report a failed cached desktop healthy when the provider is also unavailable", async () => {
+    const harness = await startHarness();
+    try {
+      const computer = harness.provider.computer(screenOn("m-failed-status"));
+      await computer.ensureRunning();
+      const sandbox = harness.fake.find("sbx-1");
+      if (!sandbox) throw new Error("missing sandbox");
+      sandbox.booted = false;
+      harness.fake.control.failure = new Error("provider unavailable");
+      expect(await computer.status()).toBe("error");
+      expect(harness.fake.connects).toEqual([]);
+      expect(harness.fake.starts).toHaveLength(1);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("does not let a late successful health probe undo a stop", async () => {
+    const fake = createFakeE2b();
+    let answer: (response: Response) => void = () => {};
+    const held = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    let started: () => void = () => {};
+    const probing = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let delay = false;
+    const provider = createE2bComputerProvider({
+      apiKey: API_KEY,
+      template: TEMPLATE,
+      controlSecret: CONTROL_SECRET,
+      sandboxApi: fake.api,
+      controlFetch: async () => {
+        if (!delay) return new Response("{}", { status: 200 });
+        started();
+        return held;
+      },
+    });
+    const computer = provider.computer(screenOn("m-stop-during-probe"));
+    await computer.ensureRunning();
+    delay = true;
+    const status = computer.status();
+    await probing;
+    await computer.stop();
+    answer(new Response("{}", { status: 200 }));
+    expect(await status).toBe("off");
+    expect(fake.connects).toEqual([]);
+    expect(fake.pauses).toEqual(["sbx-1"]);
+    expect(fake.starts).toHaveLength(1);
+  });
+
   it("starts the desktop on its region's clock", async () => {
     const harness = await startHarness({ timezone: "America/Los_Angeles" });
     try {
@@ -1284,20 +1407,20 @@ describe("e2b computer owner routes", () => {
     return harness.seen.map((request) => request.pathname);
   }
 
-  it("hands a booted machine its screens' routes right after its login", async () => {
+  it("hands a booted machine its screens' routes before enabling its login", async () => {
     const { table, resolve } = routeTable([{ screenId: "bot-1", linkId: LINK_A }]);
     const harness = await startHarness({ egress: EGRESS, egressRoutes: resolve });
     try {
       const machineId = "m-routes-boot";
       const computer = harness.provider.computer(screenOn(machineId));
       await computer.ensureRunning();
-      expect(routes(harness)).toEqual(["/healthz", "/v1/egress", "/v1/egress/routes"]);
+      expect(routes(harness)).toEqual(["/healthz", "/v1/egress/routes", "/v1/egress"]);
       expect(table.asked).toEqual([screenOn(machineId)]);
       const sandbox = harness.fake.find("sbx-1");
       expect(sandbox?.egress).toEqual(egressLogin(machineId));
       expect(sandbox?.routes).toEqual(egressRoutesBody([{ screenId: "bot-1", linkId: LINK_A }]));
       // The route table is the machine's: it names its screens itself.
-      expect(harness.seen.at(-1)?.screen).toBeUndefined();
+      expect(harness.seen.at(-2)?.screen).toBeUndefined();
       expect(JSON.stringify(harness.fake.routesPosts)).not.toContain(EGRESS.secret);
 
       // Sent with the login, once per boot, not on every request.
@@ -1320,8 +1443,8 @@ describe("e2b computer owner routes", () => {
       const before = harness.seen.length;
       await restarted.exec("echo after restart");
       expect(routes(harness).slice(before)).toEqual([
-        "/v1/egress",
         "/v1/egress/routes",
+        "/v1/egress",
         "/v1/shell",
       ]);
       expect(table.asked.at(-1)).toEqual(screenOn(machineId, "bot-2"));
@@ -1348,7 +1471,7 @@ describe("e2b computer owner routes", () => {
       expect(harness.fake.find("sbx-1")?.routes).toEqual({ routes: [] });
       table.routes = [{ screenId: "bot-1", linkId: LINK_A }];
       await computer.refreshEgress?.();
-      expect(routes(harness).slice(-2)).toEqual(["/v1/egress", "/v1/egress/routes"]);
+      expect(routes(harness).slice(-2)).toEqual(["/v1/egress/routes", "/v1/egress"]);
       expect(harness.fake.find("sbx-1")?.routes).toEqual(
         egressRoutesBody([{ screenId: "bot-1", linkId: LINK_A }]),
       );
@@ -1426,18 +1549,16 @@ describe("e2b computer owner routes", () => {
     }
   });
 
-  it("fails only the routed screens closed on an image from before routes", async () => {
+  it("fails a route refresh and boot closed on an image from before owner routes", async () => {
     const { resolve } = routeTable([{ screenId: "bot-1", linkId: LINK_A }]);
     const harness = await startHarness({ egress: EGRESS, egressRoutes: resolve });
     try {
       const machineId = "m-routes-legacy-routed";
       harness.fake.control.routesReply = { status: 404, body: '{"error": "not found"}' };
       const routed = harness.provider.computer(screenOn(machineId));
-      // The machine still boots, with its login, and every other bot keeps its computer.
-      await routed.ensureRunning();
-      expect(harness.fake.find("sbx-1")?.egress).toEqual(egressLogin(machineId));
-      const other = harness.provider.computer(screenOn(machineId, "bot-2"));
-      expect((await other.exec("echo other")).stdout).toContain("echo other");
+      await expect(routed.ensureRunning()).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
+      await expect(routed.refreshEgress?.()).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
+      expect(harness.fake.find("sbx-1")?.egress).toBeUndefined();
       // Nothing reaches the routed screen, which would browse through hush instead of the Mac.
       await expect(routed.exec("echo leaked")).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
       await expect(routed.observe()).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
@@ -1464,8 +1585,8 @@ describe("e2b computer owner routes", () => {
       const before = harness.seen.length;
       await session.exec("echo session");
       expect(routes(harness).slice(before)).toEqual([
-        "/v1/egress",
         "/v1/egress/routes",
+        "/v1/egress",
         "/v1/shell",
       ]);
       expect(harness.fake.find("sbx-1")?.routes).toEqual(egressRoutesBody(table.routes));
@@ -1491,8 +1612,8 @@ describe("e2b computer owner routes", () => {
       const before = harness.seen.length;
       await computer.exec("echo routed");
       expect(routes(harness).slice(before)).toEqual([
-        "/v1/egress",
         "/v1/egress/routes",
+        "/v1/egress",
         "/v1/shell",
       ]);
       expect(harness.fake.find("sbx-1")?.routes).toEqual(egressRoutesBody(table.routes));

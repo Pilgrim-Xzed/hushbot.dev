@@ -484,7 +484,7 @@ test("Through your Mac waits on the server, then its line follows the Mac's link
   const toggle = screen.getByRole<HTMLInputElement>("switch", { name: "Through your Mac" });
   const line = () => document.querySelector(".computer-egress-state");
   expect(toggle.getAttribute("aria-checked")).toBe("false");
-  expect(line()?.textContent).toBe("Sites will see your Mac’s address.");
+  expect(line()?.textContent).toBe("All bots · Sites will see your Mac’s address.");
   expect(line()?.getAttribute("role")).toBe("status");
   // The consent is read with the switch, before it is turned on.
   const describedBy = toggle.getAttribute("aria-describedby");
@@ -496,9 +496,12 @@ test("Through your Mac waits on the server, then its line follows the Mac's link
   expect(changes.map((change) => change.on)).toEqual([true]);
   expect(toggle.disabled).toBe(true);
   expect(toggle.checked).toBe(false);
+  expect(line()?.textContent).toBe("Updating all bots…");
   changes[0]?.fail();
   await waitFor(() => expect(toggle.disabled).toBe(false));
   expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+  expect(line()?.textContent).toBe("Couldn’t confirm the connection. Try again.");
 
   // The switch holds its state until the server answers.
   fireEvent.click(toggle);
@@ -509,8 +512,8 @@ test("Through your Mac waits on the server, then its line follows the Mac's link
   expect(line()?.textContent).toBe("Connecting…");
   for (const [status, text] of [
     ["connecting", "Connecting…"],
-    ["connected", "Browsing through your Mac"],
-    ["offline", "Your Mac is offline"],
+    ["connected", "Mac connected · Default for all bots"],
+    ["offline", "Browsing paused · Connection unavailable"],
     ["replaced", "In use on another Mac"],
     ["elsewhere", "On another Mac"],
   ] as const) {
@@ -522,7 +525,7 @@ test("Through your Mac waits on the server, then its line follows the Mac's link
   expect(changes[2]?.on).toBe(false);
   changes[2]?.finish();
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
-  expect(line()?.textContent).toBe("Sites will see your Mac’s address.");
+  expect(line()?.textContent).toBe("All bots · Sites will see your Mac’s address.");
 });
 
 test("Through your Mac shows only on the bot's own computer, offered and reported", () => {
@@ -576,7 +579,7 @@ test("a task session's routing reads alone, without a switch, and only while on"
   const line = () => document.querySelector(".computer-egress-state");
   expect(screen.queryByRole("switch")).toBeNull();
   expect(screen.getByText("Through your Mac").tagName).toBe("SPAN");
-  expect(line()?.textContent).toBe("Your Mac is offline");
+  expect(line()?.textContent).toBe("Browsing paused · Connection unavailable");
   expect(line()?.getAttribute("role")).toBe("status");
   setProps({ egress: { on: true, link: "elsewhere" } });
   expect(line()?.textContent).toBe("On another Mac");
@@ -878,7 +881,7 @@ test("the live screen streams over fetch, asks for a status re-check when refuse
   expect([canvas().width, canvas().height]).toEqual([1280, 800]);
   expect(stream.drawImage).toHaveBeenCalledOnce();
 
-  // A hidden tab drops the stream; showing it again reconnects.
+  // Background capture pauses without turning the healthy frame into a warning.
   Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
   try {
     fireEvent(document, new Event("visibilitychange"));
@@ -886,10 +889,15 @@ test("the live screen streams over fetch, asks for a status re-check when refuse
     expect(stream.connections[0]?.cancelled).toBe(true);
     await advance(RECONNECT_MIN_MS * 10);
     expect(stream.fetch).toHaveBeenCalledTimes(3);
+    expect(pill().textContent).toBe("");
+    expect(canvas().hasAttribute("data-dim")).toBe(false);
     Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
     fireEvent(document, new Event("visibilitychange"));
     await settle();
     expect(stream.fetch).toHaveBeenCalledTimes(4);
+    await advance(400);
+    expect(pill().textContent).toBe("");
+    expect(canvas().hasAttribute("data-dim")).toBe(false);
   } finally {
     // The own property shadowed the prototype accessor; dropping it restores jsdom's.
     Reflect.deleteProperty(document, "visibilityState");

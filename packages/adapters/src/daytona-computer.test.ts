@@ -1836,7 +1836,7 @@ describe("daytona computer owner routes", () => {
     return harness.seen.map((request) => request.pathname);
   }
 
-  it("hands every start its screens' routes after the login, and refreshes them without starting", async () => {
+  it("hands every start its screens' routes before the login, and refreshes them without starting", async () => {
     let table: EgressRoute[] = routed;
     const asked: ScreenRef[] = [];
     const harness = await startHarness({
@@ -1854,7 +1854,7 @@ describe("daytona computer owner routes", () => {
       expect(harness.seen).toEqual([]);
 
       await computer.ensureRunning();
-      expect(routes(harness)).toEqual(["/healthz", "/v1/egress", "/v1/egress/routes"]);
+      expect(routes(harness)).toEqual(["/healthz", "/v1/egress/routes", "/v1/egress"]);
       expect(asked).toEqual([screenOn(machineId)]);
       const sandbox = harness.fake.byId("sbx-1");
       expect(sandbox?.routes).toEqual(routedBody);
@@ -1876,16 +1876,15 @@ describe("daytona computer owner routes", () => {
     }
   });
 
-  it("fails only the routed screens closed on an image from before routes", async () => {
+  it("fails a route refresh and boot closed on an image from before owner routes", async () => {
     const harness = await startHarness({ egress: EGRESS, egressRoutes: async () => routed });
     try {
       const machineId = "m-routes-legacy";
       harness.fake.control.routesReply = { status: 404, body: '{"error": "not found"}' };
       const computer = harness.provider.computer(screenOn(machineId));
-      // The machine still starts, and every other bot keeps its computer.
-      await computer.ensureRunning();
-      const other = harness.provider.computer(screenOn(machineId, "bot-2"));
-      expect((await other.exec("echo other")).stdout).toContain("echo other");
+      await expect(computer.ensureRunning()).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
+      await expect(computer.refreshEgress?.()).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
+      expect(harness.fake.byId("sbx-1")?.egress).toBeUndefined();
       await expect(computer.exec("echo leaked")).rejects.toThrow(EGRESS_UNROUTED_MESSAGE);
       expect(screensOf(harness.fake, machineId).get("bot-1")?.execs ?? []).toEqual([]);
     } finally {
@@ -1905,8 +1904,8 @@ describe("daytona computer owner routes", () => {
       const before = harness.seen.length;
       await session.exec("echo session");
       expect(routes(harness).slice(before)).toEqual([
-        "/v1/egress",
         "/v1/egress/routes",
+        "/v1/egress",
         "/v1/shell",
       ]);
       expect(harness.fake.byId("sbx-1")?.routes).toEqual({
@@ -1933,8 +1932,8 @@ describe("daytona computer owner routes", () => {
       const before = harness.seen.length;
       await computer.exec("echo routed");
       expect(routes(harness).slice(before)).toEqual([
-        "/v1/egress",
         "/v1/egress/routes",
+        "/v1/egress",
         "/v1/shell",
       ]);
       expect(harness.fake.byId("sbx-1")?.routes).toEqual(routedBody);
