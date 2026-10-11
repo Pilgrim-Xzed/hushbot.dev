@@ -1124,7 +1124,7 @@ renderers.workspace = () =>
   "</span>" +
   btn("Reset example", "إعادة المثال", "reset-chat", "ghost sm") +
   "</div>" +
-  '<div class="workspace-frame"><aside class="workspace-side"><div class="brand"><img class="brand-icon" src="assets/brand/app-icon.svg" alt=""><span class="wordmark">hush<span>.ai</span></span></div>' +
+  '<div class="workspace-frame"><aside class="workspace-side"><div class="brand"><img class="brand-icon" src="assets/brand/app-icon.svg" alt=""><span class="wordmark">hush</span></div>' +
   btn("New conversation", "محادثة جديدة", "reset-chat", "secondary sm", "plus") +
   "<small>" +
   t("WORKSPACE", "مساحة العمل") +

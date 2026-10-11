@@ -123,7 +123,7 @@ export function QuickSetup(props: QuickSetupProps) {
       <SetupChrome busy={busy()} />
       <main class="quick-setup-main">
         <div class="entrance-identity">
-          <Brand />
+          <Brand variant="signature" />
         </div>
         <div class="quick-setup-intro">
           <div>

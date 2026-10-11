@@ -268,9 +268,9 @@ function render() {
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
   document.documentElement.dataset.theme = theme;
-  document.title = "hush.ai — " + t(pageInfo(route)[1], pageInfo(route)[2]);
+  document.title = "hush — " + t(pageInfo(route)[1], pageInfo(route)[2]);
   $("#app").innerHTML =
-    '<div class="mobile-backdrop" data-action="close-nav"></div><aside class="sidebar"><a class="brand" href="#overview"><img class="brand-icon" src="assets/brand/app-icon.svg" alt=""><span class="wordmark">hush<span>.ai</span></span></a><nav class="nav" aria-label="' +
+    '<div class="mobile-backdrop" data-action="close-nav"></div><aside class="sidebar"><a class="brand" href="#overview"><img class="brand-icon" src="assets/brand/app-icon.svg" alt=""><span class="wordmark">hush</span></a><nav class="nav" aria-label="' +
     t("Design system", "نظام التصميم") +
     '">' +
     groups

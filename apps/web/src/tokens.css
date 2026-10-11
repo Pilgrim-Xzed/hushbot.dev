@@ -55,6 +55,9 @@
   --profile-ink: #555555;
   --artwork-scrim: #080808;
   --artwork-ink: #ffffff;
+  /* The product signature stays consistent across application themes. */
+  --brand-icon-background: #080808;
+  --brand-icon-foreground: #ffffff;
   --overlay: var(--artwork-scrim);
   --emphasis: #e6e6e6;
   --line: #e5e5e5;

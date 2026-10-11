@@ -691,7 +691,11 @@ function restrictPermissions() {
 }
 
 function installMenu() {
-  app.setAboutPanelOptions({ applicationName: APP_NAME, applicationVersion: app.getVersion() });
+  app.setAboutPanelOptions({
+    applicationName: APP_NAME,
+    applicationVersion: app.getVersion(),
+    iconPath: join(app.getAppPath(), "assets", "icon.png"),
+  });
   const template = menuTemplate(process.platform, updater.state().status !== "disabled", {
     checkForUpdates: () => void checkFromMenu(updater),
     showAbout: () => app.showAboutPanel(),

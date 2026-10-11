@@ -16,7 +16,7 @@ export function SetupChrome(rawProps: SetupChromeProps) {
   const props = mergeProps({ backLabel: "Back", busy: false }, rawProps);
   return (
     <header class="setup-chrome">
-      <Brand />
+      <Brand variant="signature" />
       <div class="setup-chrome-tools">
         <Show when={props.onBack}>
           <button

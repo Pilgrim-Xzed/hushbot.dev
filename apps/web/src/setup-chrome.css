@@ -36,15 +36,16 @@
 }
 .setup-chrome .brand {
   padding: 0;
-  gap: 7px;
+  gap: 9px;
 }
 .setup-chrome .brand-icon {
   inline-size: 22px;
-  block-size: 22px;
+  block-size: 26px;
 }
 .setup-chrome .wordmark {
-  font-size: 18px;
-  letter-spacing: -0.04em;
+  font-size: 23px;
+  line-height: 26px;
+  letter-spacing: -0.055em;
 }
 .setup-chrome-tools {
   display: flex;

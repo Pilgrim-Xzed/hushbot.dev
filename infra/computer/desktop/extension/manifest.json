@@ -3,6 +3,12 @@
   "name": "hush",
   "description": "Shares sign-ins between the screens of this computer.",
   "version": "1.0.0",
+  "icons": {
+    "16": "icons/hush-16.png",
+    "32": "icons/hush-32.png",
+    "48": "icons/hush-48.png",
+    "128": "icons/hush-128.png"
+  },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuLBI943ibPPIQ33DSm/In0DDA5J3TakkXbZO9q9X6QPoPdES8hbc6Ce+q/2eZi8BcsLnsaFnZlkKFFbxBK7IVRGUtgDlGznbdWk0dxBEKLUGl0lDufXhk/i5BrSUBF2lJlcFvu+Wke19Ga4ozy0TWgsWsrdtu3r6rCHbR9/g4V3VvrWbfQA5OD8g7jA6KN/LdchYw+UyqIM4HZpAoP//Ty6tK7I8/kgR4kbQcc+czjo00nLAZsMrREzsy9d0PC4g2KIAEtrEttS/GNWEnXqzTwEAFJL5lpCKwnIWVbs6L6Q/7Fb4CLJ3h9vvbM8my+28BoMj1iTWVzLEuXAlJF91jQIDAQAB",
   "minimum_chrome_version": "120",
   "permissions": ["alarms", "cookies", "nativeMessaging", "tabs"],

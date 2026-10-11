@@ -19,7 +19,7 @@ export function AuthEntrance(rawProps: AuthEntranceProps) {
       <section class="entrance-content" aria-label="Hush">
         <div class="entrance-room">
           <div class="entrance-identity">
-            <Brand />
+            <Brand variant="signature" />
           </div>
           <div class="entrance-controls">{props.children}</div>
           <p class="entrance-assurances">
