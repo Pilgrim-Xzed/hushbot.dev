@@ -1,28 +1,28 @@
 renderers.brand = () =>
   heading(
-    "hush.ai",
-    "hush.ai",
-    "A quiet mark with a little pixel in its bones. The product signature and app icon, built to live alongside HUSH.",
-    "علامة هادئة، وفي بنيتها قليل من البكسل. توقيع المنتج وأيقونة التطبيق، إلى جانب هاش.",
+    "hush",
+    "hush",
+    "Quiet Fold. Two curved ribbons, a private conversation, and a hint of h. The product signature lives alongside HUSH.",
+    "الطية الهادئة. شريطان منحنيان، ومحادثة خاصة، وتلميح إلى حرف h. توقيع المنتج إلى جانب هاش.",
     '<a class="btn secondary" href="hush-brand-kit.zip" download>' +
       icon("download") +
       t("Download brand kit", "تنزيل حزمة العلامة") +
       "</a>",
   ) +
   '<div class="specimen-preview" style="padding-block:50px"><div class="brand-lockup"><img src="assets/brand/app-icon.svg" alt="' +
-  t("hush.ai app icon", "أيقونة تطبيق hush.ai") +
-  '"><span class="wordmark">hush<span>.ai</span></span></div></div>' +
+  t("hush app icon", "أيقونة تطبيق hush") +
+  '"><span class="wordmark">hush</span></div></div>' +
   section(
     "The signature",
     "التوقيع",
     '<div class="grid-2"><div><div class="brand-preview light"><img src="assets/brand/logo-light.svg" alt="' +
-      t("hush.ai wordmark for light backgrounds", "شعار hush.ai للخلفيات الفاتحة") +
+      t("hush wordmark for light backgrounds", "شعار hush للخلفيات الفاتحة") +
       '"></div><div class="row spread gap"><small class="muted">' +
       t("On paper", "على الورق") +
       '</small><a class="btn ghost sm" href="assets/brand/logo-light.svg" download>' +
       t("Download SVG", "تنزيل SVG") +
       '</a></div></div><div><div class="brand-preview dark"><img src="assets/brand/logo-dark.svg" alt="' +
-      t("hush.ai wordmark for dark backgrounds", "شعار hush.ai للخلفيات الداكنة") +
+      t("hush wordmark for dark backgrounds", "شعار hush للخلفيات الداكنة") +
       '"></div><div class="row spread gap"><small class="muted">' +
       t("On graphite", "على الغرافيت") +
       '</small><a class="btn ghost sm" href="assets/brand/logo-dark.svg" download>' +
@@ -32,8 +32,8 @@ renderers.brand = () =>
   specimen(
     "The app icon",
     "أيقونة التطبيق",
-    "A strong H, with pixel-stepped terminals. Recognizable from a dock to a browser tab.",
-    "حرف H واضح بأطراف بكسلية متدرجة. يُعرف في شريط التطبيقات وتبويب المتصفح.",
+    "Two asymmetrical ribbons separated by a narrow diagonal seam. A monochrome silhouette for the Dock and browser tab.",
+    "شريطان غير متماثلين يفصل بينهما فراغ قطري ضيق. شكل أحادي اللون لشريط التطبيقات وتبويب المتصفح.",
     '<div class="app-icon-preview">' +
       [192, 64, 32, 16]
         .map(
@@ -86,13 +86,13 @@ renderers.brand = () =>
       [
         "Let the companion be a companion.",
         "دع الرفيق يبقى رفيقًا.",
-        "The H mark identifies the product. HUSH adds personality. Neither implies a security certification.",
-        "حرف H يعرّف المنتج. هاش يضيف الشخصية. لا يدل أي منهما على شهادة أمان.",
+        "Quiet Fold identifies the product. HUSH adds personality. Neither implies a security certification.",
+        "الطية الهادئة تعرّف المنتج. هاش يضيف الشخصية. لا يدل أي منهما على شهادة أمان.",
       ],
     ]),
   ) +
   note(
-    "The SVG wordmarks use the same system-monospace font stack as this site. Their lettering follows the installed platform font. The icon is entirely vector geometry.",
-    "تستخدم شعارات SVG مجموعة الخطوط أحادية المسافة نفسها في الموقع. تتبع الحروف خط المنصة المثبت. الأيقونة هندسة متجهية بالكامل.",
+    "The wordmark keeps the system-monospace font stack. Quiet Fold is hand-tuned SVG geometry, developed from image-generation explorations.",
+    "يحافظ الشعار النصي على مجموعة الخطوط أحادية المسافة. الطية الهادئة هندسة SVG مضبوطة يدوياً، طُوّرت من تجارب توليد الصور.",
   );
 render();

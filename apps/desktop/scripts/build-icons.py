@@ -6,6 +6,7 @@ Output, in apps/desktop/assets:
              other Dock icons); the macOS Dock loads it at runtime, Linux puts it on the window.
   icon.icns  the same artwork for the macOS bundle.
   icon.ico   full-bleed, as Windows expects, at 16 to 256 px.
+Also exports the computer's browser-extension icons at 16, 32, 48 and 128 px.
 
 Needs Pillow: python3 -m pip install pillow
 """
@@ -19,6 +20,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "design" / "assets" / "brand" / "app-icon-1024.png"
 OUT = ROOT / "apps" / "desktop" / "assets"
+EXTENSION_OUT = ROOT / "infra" / "computer" / "desktop" / "extension" / "icons"
 CANVAS = 1024
 MARK = 824
 ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
@@ -66,6 +68,9 @@ def main() -> None:
     inset.save(OUT / "icon.png")
     write_icns(inset, OUT / "icon.icns")
     mark.save(OUT / "icon.ico", sizes=[(size, size) for size in ICO_SIZES])
+    EXTENSION_OUT.mkdir(exist_ok=True)
+    for size in (16, 32, 48, 128):
+        (EXTENSION_OUT / f"hush-{size}.png").write_bytes(png_bytes(mark, size))
     print(f"wrote icon.png, icon.icns, icon.ico to {OUT.relative_to(ROOT)}")
 
 

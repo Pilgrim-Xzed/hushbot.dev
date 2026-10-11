@@ -1,14 +1,19 @@
-hush.ai — HTML design system, v1.0
+hush — HTML design system, v1.0
 
 Open index.html or serve this folder with any static HTTP server.
 The site has no third-party runtime dependencies and makes no AI API calls.
+Run python3 package-assets.py to rebuild the brand, bot-family, and complete HTML kits.
+The packager uses an explicit public-file list and stable ZIP metadata. It
+rebuilds every nested archive from source and excludes temporary files,
+exploration images, build directories, and the complete archive itself.
+Both kits include the native desktop icons and Quiet Fold's generation notes.
 
 Contents
 - tokens.css: semantic colors, typography, spacing, radius, and motion tokens.
 - system.css: shared responsive component and pattern styles.
 - app.js: navigation, search, theme, language, dialogs, and overview.
 - patterns.js: interactive HTML specimens and scripted AI workspace.
-- brand.js: hush.ai logo and app-icon guidelines.
+- brand.js: hush Quiet Fold logo and app-icon guidelines.
 - bots.js: character gallery, eight profile variants, and session-local bot studio.
 - activity.js: HUSH working-state animation and motion preview.
 - assets/brand: SVG wordmarks and icon; PNG sizes 16–1024.
@@ -27,10 +32,13 @@ response validation, source mapping, cancellation, and data-handling controls.
 Brand font stack:
 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace.
 SVG wordmark lettering follows installed system fonts. No font is bundled.
-All symbols and the H mark are original SVG geometry.
+Quiet Fold uses two asymmetrical curved ribbons and a narrow diagonal
+negative-space seam, suggesting a private conversation and a subtle h.
+The monochrome mark is hand-tuned SVG geometry developed from built-in
+image-generation explorations. The product wordmark is lowercase hush.
 
-Built from the user's HUSH concept and original generated artwork.
-No external reference designs or repository product code were used.
+Built from the user's HUSH concept and generated artwork. The HUSH bot
+mascot and its companion characters remain separate from the product mark.
 
 Bot family: HUSH, LENS, SCOUT, PATCH. Each has confidential/open art.
 These profiles are visual examples, not enforced security presets.

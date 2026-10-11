@@ -203,10 +203,17 @@ h1 {
   stroke: none;
 }
 .brand-icon-tile {
-  fill: var(--ink);
+  fill: var(--brand-icon-background);
 }
 .brand-icon-glyph {
-  fill: var(--paper);
+  fill: var(--brand-icon-foreground);
+}
+.brand[data-variant="signature"] {
+  padding: 0;
+  color: var(--ink-strong);
+}
+.brand[data-variant="signature"] .brand-icon-glyph {
+  fill: currentColor;
 }
 
 .wordmark {

@@ -28,19 +28,22 @@
   box-shadow: none;
 }
 .entrance-identity {
-  margin-block-end: 32px;
+  margin-block-end: 40px;
 }
 .entrance-identity .brand {
-  gap: 7px;
+  gap: 15px;
   padding: 0;
+  inline-size: fit-content;
 }
 .entrance-identity .brand-icon {
-  inline-size: 23px;
-  block-size: 23px;
+  inline-size: 40px;
+  block-size: 48px;
 }
 .entrance-identity .wordmark {
-  font-size: 21px;
-  line-height: 28px;
+  font-size: 40px;
+  line-height: 48px;
+  font-weight: 600;
+  letter-spacing: -0.055em;
 }
 .entrance-artwork {
   position: absolute;
@@ -494,6 +497,9 @@
   }
 }
 @media (max-height: 650px) {
+  .entrance-identity {
+    margin-block-end: 28px;
+  }
   .entrance-content {
     align-items: start;
     padding-block: 72px 28px;

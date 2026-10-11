@@ -21,7 +21,7 @@
   inline-size: 48%;
 }
 .quick-setup .entrance-identity {
-  margin-block-end: 24px;
+  margin-block-end: 32px;
 }
 .quick-setup-intro {
   display: flex;
@@ -147,7 +147,7 @@
     padding-block: 64px 20px;
   }
   .quick-setup .entrance-identity {
-    margin-block-end: 16px;
+    margin-block-end: 24px;
   }
   .quick-setup-intro {
     margin-block-end: 16px;

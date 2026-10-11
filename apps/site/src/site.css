@@ -213,7 +213,7 @@ a {
   inline-size: 44px;
   block-size: 44px;
   background: currentColor;
-  mask: url("/assets/brand/hush-mark.svg") center / contain no-repeat;
+  mask: url("/assets/brand/hush-mark.svg?quiet-fold") center / contain no-repeat;
 }
 .site-nav {
   display: flex;
