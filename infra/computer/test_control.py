@@ -70,6 +70,15 @@ class InputLatencyTests(unittest.TestCase):
             ["key", "--clearmodifiers", "--delay", "35", "ctrl+l", "Return"], self.env,
         )
 
+    def test_long_typing_budget_covers_the_injection_delay(self):
+        # At 35ms per character, 2,000 characters need at least 70 seconds.
+        # Stop at the desktop boundary: no real display or slow typing needed.
+        def paced_injection(args, env, timeout):
+            self.assertGreaterEqual(timeout, 70, "typing would be cut off")
+
+        self.inject.side_effect = paced_injection
+        control.run_action({"type": "type", "text": "x" * 2000}, self.env)
+
     def test_invalid_commands_never_start_an_input_process(self):
         invalid = [
             {"type": "click", "x": "1 click 1", "y": 0},

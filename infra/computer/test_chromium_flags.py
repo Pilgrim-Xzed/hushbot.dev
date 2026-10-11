@@ -30,6 +30,12 @@ class ChromiumFlagsTest(unittest.TestCase):
         self.assertIn("--proxy-server=socks5://127.0.0.1:1080", got)
         self.assertFalse([f for f in got if f.startswith("--proxy-bypass")])
 
+    def test_ipv6_proxy_and_port_boundaries(self):
+        for proxy in ("socks5://[::1]:1080", "https://[2001:db8::1]:65535",
+                      "http://proxy.example:1", "http://proxy.example:65535"):
+            with self.subTest(proxy=proxy):
+                self.assertIn("--proxy-server=" + proxy, flags(HUSH_BROWSER_PROXY=proxy))
+
     def test_proxy_custom_bypass(self):
         got = flags(HUSH_BROWSER_PROXY="http://proxy.example:3128",
                     HUSH_BROWSER_PROXY_BYPASS="*.internal,10.0.0.0/8")
@@ -44,6 +50,22 @@ class ChromiumFlagsTest(unittest.TestCase):
                 self.assertFalse([f for f in got if f.startswith("--proxy")])
                 self.assertNotIn("secret", " ".join(got))
                 self.assertNotIn("--remote-debugging-port=9", got)
+
+    def test_ipv6_scope_cannot_inject_flags_or_credentials(self):
+        for proxy in ("socks5://[::1%eth0 --disable-web-security x]:1080",
+                      "socks5://[::1%user:secret@host]:1080"):
+            with self.subTest(proxy=proxy):
+                got = flags(HUSH_BROWSER_PROXY=proxy)
+                self.assertFalse([f for f in got if f.startswith("--proxy")])
+                self.assertNotIn("--disable-web-security", got)
+                self.assertNotIn("secret", " ".join(got))
+
+    def test_rejects_invalid_proxy_authority_and_port(self):
+        for bad in ("http://proxy.example/path:8080", "http://proxy.example:80:8080",
+                    "http://proxy.example:0", "http://proxy.example:65536",
+                    "http://proxy.example:99999999999999999999", "socks5://[:::1]:1080"):
+            with self.subTest(proxy=bad):
+                self.assertFalse([f for f in flags(HUSH_BROWSER_PROXY=bad) if f.startswith("--proxy")])
 
     def test_bad_bypass_is_dropped(self):
         got = flags(HUSH_BROWSER_PROXY="socks5://127.0.0.1:1080", HUSH_BROWSER_PROXY_BYPASS="a b")

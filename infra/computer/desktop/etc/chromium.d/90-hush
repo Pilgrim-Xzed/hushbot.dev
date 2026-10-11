@@ -6,27 +6,59 @@
 # 1720x1000 at (100,52) on the 1.5x screen.
 export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --force-device-scale-factor=1.5 --no-sandbox --test-type --no-first-run --no-default-browser-check --hide-crash-restore-bubble --disable-background-networking --disable-component-update --disable-sync --password-store=basic --window-size=1147,667 --window-position=67,35"
 
-# Opt-in, owner-configured egress for the browser only. Cloudflare challenges
-# datacenter egress IPs on sight, so a site behind it only loads
-# without a "Verify you are human" step when the browser leaves through the
-# owner's own or a residential connection. HUSH_BROWSER_PROXY is a proxy URL
+# Opt-in, owner-configured egress for the browser only. Changing the network
+# path does not guarantee a site will stop issuing challenges.
+# HUSH_BROWSER_PROXY is a proxy URL
 # Chromium understands: scheme://host:port with scheme http, https, socks4 or
 # socks5 (e.g. socks5://127.0.0.1:1080, an SSH SOCKS tunnel to the owner's
 # machine). Chromium takes no credentials in --proxy-server, so a user:pass@
 # value is ignored rather than leaked into `ps`. HUSH_BROWSER_PROXY_BYPASS is
 # an optional --proxy-bypass-list (loopback is always bypassed by Chromium).
 # Anything malformed is ignored, never spliced into the flags.
+# Validate the authority separately so paths, multiple ports and invalid port
+# numbers cannot reach Chromium. Bracketed IPv6 uses the computer's Python
+# stdlib parser; no proxy value is printed on validation failure.
+hush_proxy_valid() (
+  case "$1" in
+    http://* | https://* | socks4://* | socks5://*) ;;
+    *) return 1 ;;
+  esac
+  authority=${1#*://}
+  host=${authority%:*}
+  port=${authority##*:}
+  case "$host" in
+    \[*\])
+      literal=${host#\[}; literal=${literal%\]}
+      # No zone IDs or whitespace: ipaddress accepts arbitrary scope text,
+      # which must not turn into extra flags when Chromium splits this string.
+      case "$literal" in "" | *[!A-Fa-f0-9:.]*) return 1 ;; esac
+      python3 - "$literal" <<'PY' || return 1
+import ipaddress
+import sys
+try:
+    ipaddress.IPv6Address(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+PY
+      ;;
+    "" | *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  case "$port" in "" | *[!0-9]*) return 1 ;; esac
+  # Avoid arithmetic overflow and shell-specific treatment of leading zeroes.
+  while [ "${port#0}" != "$port" ]; do port=${port#0}; done
+  [ -n "$port" ] && [ "${#port}" -le 5 ] && [ "$port" -le 65535 ]
+)
 case "${HUSH_BROWSER_PROXY:-}" in
-  *@* | *[!A-Za-z0-9.:/_-]*) ;;
   http://?*:[0-9]* | https://?*:[0-9]* | socks4://?*:[0-9]* | socks5://?*:[0-9]*)
     case "${HUSH_BROWSER_PROXY##*:}" in
       "" | *[!0-9]*) ;;
-      *)
+      *) if hush_proxy_valid "$HUSH_BROWSER_PROXY"; then
         export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --proxy-server=$HUSH_BROWSER_PROXY"
         case "${HUSH_BROWSER_PROXY_BYPASS:-}" in
           "" | *[!A-Za-z0-9.:,*/_\<\>-]*) ;;
           *) export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --proxy-bypass-list=$HUSH_BROWSER_PROXY_BYPASS" ;;
         esac
+        fi
         ;;
     esac
     ;;

@@ -94,8 +94,7 @@ ACTION_TIMEOUT_SEC = 10
 STREAM_FPS = 24
 STREAM_KEEPALIVE_SEC = 2.0
 STREAM_JPEG_QUALITY = 80
-# Keystrokes at 1ms apart read as scripted input to bot detection (Cloudflare,
-# Turnstile); ~35ms is a fast but human typing cadence.
+# Pace text entry; this is not a guarantee that a site will accept automation.
 INPUT_KEY_DELAY_MS = 35
 INPUT_SCROLL_DELAY_MS = 1
 # Live frames are scaled to this width: half the bytes of the full 1920 screen,
@@ -595,9 +594,8 @@ def run_action(action, env):
         if not isinstance(text, str) or len(text) > MAX_TEXT_LEN or "\0" in text:
             raise RequestError("invalid text")
         if text:
-            # Keep the conservative timeout for busy applications. The short
-            # injection delay avoids making a queued typing batch feel pasted slowly.
-            budget = ACTION_TIMEOUT_SEC + len(text) * 0.024
+            # Budget the actual per-character delay plus application headroom.
+            budget = ACTION_TIMEOUT_SEC + len(text) * max(0.024, INPUT_KEY_DELAY_MS / 1000)
             _xdotool(
                 ["type", "--clearmodifiers", "--delay", str(INPUT_KEY_DELAY_MS), "--", text],
                 env,

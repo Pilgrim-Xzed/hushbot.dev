@@ -40,8 +40,8 @@ _UNSAFE_DOMAIN = set(" \t\r\n/\\?#@")
 
 # Cloudflare's bot-management cookies. cf_clearance is bound to the browser
 # (and IP) that solved the challenge, so a copy on another screen is at best
-# useless and at worst marks that screen as tampered, which loops challenges.
-# The bridge leaves them where Cloudflare set them: never read, set or deleted.
+# unreliable. The bridge filters them out of browser snapshots and never
+# copies or deletes them. The extension still reads all cookies on each tick.
 CLOUDFLARE_COOKIE_NAMES = frozenset({"cf_clearance", "__cf_bm", "__cflb", "_cfuvid", "__cfruid", "__cfwaitingroom"})
 CLOUDFLARE_COOKIE_PREFIXES = ("cf_chl_", "__cf_chl_")
 
