@@ -38,6 +38,21 @@ SAME_SITE_EXTENSION = {stored: given for given, stored in EXTENSION_SAME_SITE.it
 # Characters that would break the URL a cookie is re-set through.
 _UNSAFE_DOMAIN = set(" \t\r\n/\\?#@")
 
+# Cloudflare's bot-management cookies. cf_clearance is bound to the browser
+# (and IP) that solved the challenge, so a copy on another screen is at best
+# unreliable. The bridge filters them out of browser snapshots and never
+# copies or deletes them. The extension still reads all cookies on each tick.
+CLOUDFLARE_COOKIE_NAMES = frozenset({"cf_clearance", "__cf_bm", "__cflb", "_cfuvid", "__cfruid", "__cfwaitingroom"})
+CLOUDFLARE_COOKIE_PREFIXES = ("cf_chl_", "__cf_chl_")
+
+
+def is_device_bound(name):
+    """A cookie that belongs to one browser alone and must not be bridged."""
+    return isinstance(name, str) and (
+        name in CLOUDFLARE_COOKIE_NAMES or name.startswith(CLOUDFLARE_COOKIE_PREFIXES)
+    )
+
+
 # The fingerprint of a cookie a browser should not hold.
 ABSENT = ("absent",)
 
@@ -87,6 +102,8 @@ def _carriable(cookie):
     name, value = cookie.get("name"), cookie.get("value")
     domain, path = cookie.get("domain"), cookie.get("path")
     if not (isinstance(name, str) and isinstance(value, str)):
+        return False
+    if is_device_bound(name):
         return False
     if not isinstance(domain, str) or domain.lstrip(".") == "" or _UNSAFE_DOMAIN & set(domain):
         return False
@@ -198,6 +215,8 @@ def from_extension(cookie):
     not carry: malformed, or partitioned (third-party embeds, not sign-ins).
     hostOnly decides the leading dot, whatever the domain string says."""
     if not isinstance(cookie, dict) or cookie.get("partitionKey") is not None:
+        return None
+    if is_device_bound(cookie.get("name")):
         return None
     domain = cookie.get("domain")
     if not isinstance(domain, str):

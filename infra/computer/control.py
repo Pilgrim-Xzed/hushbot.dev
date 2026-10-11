@@ -101,6 +101,7 @@ ACTION_TIMEOUT_SEC = 10
 STREAM_FPS = 24
 STREAM_KEEPALIVE_SEC = 2.0
 STREAM_JPEG_QUALITY = 80
+# Keep text entry responsive; human verification is handled by the owner.
 INPUT_KEY_DELAY_MS = 1
 INPUT_SCROLL_DELAY_MS = 1
 # Live frames are scaled to this width: half the bytes of the full 1920 screen,
@@ -175,8 +176,8 @@ def _keysym_allowed(token):
     return len(token) == 1 and token.isalnum()
 
 
-# Conservative batch bound: retain the old 12ms-per-character budget even
-# though input now uses a shorter delay, leaving room for a busy desktop.
+# Conservative batch bound: at least 12ms per character leaves room for a
+# busy desktop, and must also cover the configured injection delay.
 MAX_BATCH_SECONDS = 60
 
 
@@ -188,7 +189,7 @@ def _batch_seconds(actions):
         kind = action.get("type")
         if kind == "type":
             text = action.get("text")
-            total += 0.2 + (len(text) if isinstance(text, str) else 0) * 0.012
+            total += 0.2 + (len(text) if isinstance(text, str) else 0) * max(0.012, INPUT_KEY_DELAY_MS / 1000)
         elif kind == "wait":
             ms = action.get("ms")
             total += (ms if _is_int(ms) else 0) / 1000
@@ -616,9 +617,8 @@ def run_action(action, env):
         if not isinstance(text, str) or len(text) > MAX_TEXT_LEN or "\0" in text:
             raise RequestError("invalid text")
         if text:
-            # Keep the conservative timeout for busy applications. The short
-            # injection delay avoids making a queued typing batch feel pasted slowly.
-            budget = ACTION_TIMEOUT_SEC + len(text) * 0.024
+            # Budget the actual per-character delay plus application headroom.
+            budget = ACTION_TIMEOUT_SEC + len(text) * max(0.024, INPUT_KEY_DELAY_MS / 1000)
             _xdotool(
                 ["type", "--clearmodifiers", "--delay", str(INPUT_KEY_DELAY_MS), "--", text],
                 env,
