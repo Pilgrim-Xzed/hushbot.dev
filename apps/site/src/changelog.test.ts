@@ -1,8 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { formatSeenVersion } from "../../desktop/src/whats-new";
 import { readReleases, releaseListHtml } from "./changelog";
-import { escapeHtml } from "./plans";
 
 const ONE = `# Hush bot desktop
 
@@ -32,19 +30,18 @@ const THREE = `# Hush bot desktop
 - Oldest.
 `;
 
-test("one release renders as the first entry, with the app's seen file", () => {
+test("one release renders as the first entry with a prefixed version", () => {
   const releases = readReleases(ONE);
   const list = releaseListHtml(releases);
   expect(list.match(/<li class="release/g)).toHaveLength(1);
   expect(list).toContain('<li class="release is-current" id="v0.1.0">');
   expect(list).toContain(
-    '<a href="#v0.1.0">0.1.0<span class="release-hash" aria-hidden="true">#</span></a>',
+    '<a href="#v0.1.0">v0.1.0<span class="release-hash" aria-hidden="true">#</span></a>',
   );
   expect(list).toContain("3 changes");
   for (const [n, line] of ["First line.", "Second line.", "Third line."].entries()) {
     expect(list).toContain(`>${String(n + 1).padStart(2, "0")}</span><span>${line}</span>`);
   }
-  expect(list).toContain(escapeHtml(formatSeenVersion("0.1.0")));
   // The site can deploy a section before its release is out, so nothing claims one is.
   expect(list).not.toMatch(/newest|latest/i);
 });
@@ -59,8 +56,8 @@ test("every release is on the timeline in file order, only the first marked", ()
   const list = releaseListHtml(readReleases(THREE));
   const ids = [...list.matchAll(/<li class="release[^"]*" id="([^"]+)"/g)].map((match) => match[1]);
   expect(ids).toEqual(["v0.1.0", "v0.0.9", "v0.0.8"]);
+  for (const id of ids) expect(list).toContain(`href="#${id}">${id}<span`);
   expect(list.match(/is-current/g)).toHaveLength(1);
-  expect(list.match(/release-kept/g)).toHaveLength(1);
   expect(list).toContain("2 changes");
   expect(list).toContain("1 change<");
 });
@@ -73,9 +70,7 @@ test("with a published version, newer sections are Unreleased and the published 
   expect(list).toContain('<li class="release is-unreleased" id="v0.1.0">');
   expect(entry("v0.0.9")).toContain("Latest");
   expect(list).toContain('<li class="release is-current" id="v0.0.9">');
-  expect(entry("v0.0.9")).toContain(escapeHtml(formatSeenVersion("0.0.9")));
   expect(entry("v0.0.8")).not.toMatch(/Latest|Unreleased|release-kept/);
-  expect(list.match(/release-kept/g)).toHaveLength(1);
 });
 
 test("before anything is published, no section claims a status", () => {

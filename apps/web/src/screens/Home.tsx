@@ -31,7 +31,6 @@ import { CommandPalette } from "../CommandPalette";
 import { ComputerAccount } from "../ComputerAccount";
 import { ComputerResizeHandle, ComputerSidePanel } from "../ComputerPanel";
 import { ConnectApps } from "../ConnectApps";
-import { botArt } from "../lib/bot-identity";
 import { BOT_PINS_STORAGE_KEY, loadPinnedBots, storePinnedBots } from "../lib/bot-pins";
 import { createBotStatuses } from "../lib/bot-status";
 import type { StoryItem } from "../lib/bot-status-story";
@@ -571,6 +570,16 @@ export function Home(rawProps: HomeProps) {
       // The shell fetches or drops this Mac's links itself.
       void egressLink.sync(botId);
     });
+  };
+  // Settings uses the same saved workspace grant as the selected conversation.
+  const workspaceEgress = () => {
+    const bot = selected();
+    const egress = bot ? store.state.chats[bot.id]?.egress : null;
+    if (!bot || !egress || !egressLink || !egressOffered()) return null;
+    return {
+      on: egress.on && egress.scope === "workspace",
+      link: egressLink.linkOf(bot.parentBotId ?? bot.id, egress.scope === "workspace"),
+    };
   };
   // A sign-in since launch: the shell re-reads this Mac's links with the new session.
   onMount(() => void egressLink?.sync());
@@ -1195,6 +1204,50 @@ export function Home(rawProps: HomeProps) {
   const panelShown = () => props.active && panelOpen() && area() === "bots";
   const handoffTarget = (botId: string, surface: ComputerSurface) =>
     surface === "local" ? { botId, surface } : { botId };
+  let handoffSequence = 0;
+  const handoffs = new Map<string, number>();
+  const changeControl = (botId: string, surface: ComputerSurface, takeOver: boolean) => {
+    const generation = session.generation();
+    const sequence = ++handoffSequence;
+    const key = `${botId}:${surface}`;
+    handoffs.set(key, sequence);
+    const isCurrent = () => handoffs.get(key) === sequence;
+    const controlSeq = seqs.of(botId).control;
+    const target = handoffTarget(botId, surface);
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error("Control confirmation timed out"));
+      }, 15_000);
+    });
+    const request = (takeOver ? rpc.computer.takeOver : rpc.computer.returnControl)(target, {
+      signal: controller.signal,
+    }).then((result) => {
+      if (!isCurrent()) return;
+      // Keep the existing cleanup for a takeover that lands after navigation.
+      if (takeOver && (generation !== session.generation() || !panelShown())) {
+        void rpc.computer
+          .returnControl(target)
+          .then(session.applyHandoff(botId, generation, surface))
+          .catch(() => {});
+        return;
+      }
+      if (controller.signal.aborted || seqs.of(botId).control > controlSeq) return;
+      session.applyHandoff(botId, generation, surface)(result);
+    });
+    return Promise.race([request, deadline])
+      .catch((error: unknown) => {
+        // A timeout is uncertain: reconcile from the server without inventing a holder.
+        if (isCurrent() && generation === session.generation() && panelShown()) {
+          if (surface === "local") session.refreshLocal(botId);
+          else void session.refreshComputer();
+        }
+        throw error;
+      })
+      .finally(() => clearTimeout(timer));
+  };
 
   return (
     <div
@@ -1572,6 +1625,16 @@ export function Home(rawProps: HomeProps) {
               onSignOut={() => props.onSignOut()}
               hostAvailable={hostOffered()}
               egress={egressLink && egressOffered() ? egressLink.state() : null}
+              egressDefault={workspaceEgress()}
+              onEgressChange={
+                workspaceEgress()
+                  ? (on: boolean) => {
+                      const bot = selected();
+                      if (!bot) return Promise.reject(new Error("No computer selected"));
+                      return setEgress(bot.id, on);
+                    }
+                  : undefined
+              }
               version={desktopBridge()?.version}
               botCount={companionBots().length}
               update={updater.state()}
@@ -1603,7 +1666,6 @@ export function Home(rawProps: HomeProps) {
                   <ComputerSidePanel
                     botId={botId}
                     botName={bot().name}
-                    botAvatar={<img src={botArt(bot())} alt="" />}
                     account={
                       <ComputerAccount
                         bot={selectedParent() ?? bot()}
@@ -1645,31 +1707,14 @@ export function Home(rawProps: HomeProps) {
                         ? "Couldn’t prepare your Mac connection. Try starting again."
                         : undefined
                     }
-                    onTakeOver={() => {
-                      if (locked()) return Promise.resolve();
-                      const generation = session.generation();
-                      const surface: ComputerSurface = localActive() ? "local" : "own";
-                      // Own stays surface-free on the wire (the server defaults to it).
-                      const target = handoffTarget(botId, surface);
-                      return rpc.computer.takeOver(target).then((result) => {
-                        // A takeover landing after the panel closed or the chat
-                        // moved on has no UI to return it: hand it straight back.
-                        if (generation !== session.generation() || !panelShown()) {
-                          void rpc.computer
-                            .returnControl(target)
-                            .then(session.applyHandoff(botId, generation, surface))
-                            .catch(() => {});
-                          return;
-                        }
-                        session.applyHandoff(botId, generation, surface)(result);
-                      });
-                    }}
-                    onReturnControl={() => {
-                      const surface: ComputerSurface = localActive() ? "local" : "own";
-                      return rpc.computer
-                        .returnControl(handoffTarget(botId, surface))
-                        .then(session.applyHandoff(botId, session.generation(), surface));
-                    }}
+                    onTakeOver={() =>
+                      locked()
+                        ? Promise.resolve()
+                        : changeControl(botId, localActive() ? "local" : "own", true)
+                    }
+                    onReturnControl={() =>
+                      changeControl(botId, localActive() ? "local" : "own", false)
+                    }
                     onInput={(actions) =>
                       locked()
                         ? Promise.resolve()
@@ -1682,20 +1727,6 @@ export function Home(rawProps: HomeProps) {
                             .then(() => undefined)
                     }
                     onScreenError={() => session.refreshComputer()}
-                    egress={(() => {
-                      const egress = chat()?.egress;
-                      if (!egressLink || !egressOffered() || !egress) return null;
-                      return {
-                        on: egress.on && egress.scope === "workspace",
-                        link: egressLink.linkOf(
-                          bot().parentBotId ?? botId,
-                          egress.scope === "workspace",
-                        ),
-                      };
-                    })()}
-                    onEgressChange={
-                      egressOffered() ? (on: boolean) => setEgress(botId, on) : undefined
-                    }
                   />
                 )}
               </Keyed>

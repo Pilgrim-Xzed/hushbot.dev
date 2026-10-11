@@ -113,27 +113,6 @@
   color: var(--site-muted);
   font-size: 10px;
 }
-.release-kept {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  margin-block-start: 28px;
-  padding-block-start: 18px;
-  border-block-start: 1px dashed var(--site-line-strong);
-  color: var(--site-muted);
-  font-size: 10px;
-}
-.release-kept code {
-  padding: 4px 10px;
-  border: 1px solid var(--site-line);
-  border-radius: 999px;
-  background: var(--site-surface);
-  color: var(--site-ink);
-  font: inherit;
-  font-size: 11px;
-}
-
 /* Where the rail begins: the oldest entry is always the start of the file. */
 .release-start {
   display: flex;

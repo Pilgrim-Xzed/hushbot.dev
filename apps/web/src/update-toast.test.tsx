@@ -30,7 +30,7 @@ test("asks once per downloaded version: Later remembers, and the same version ne
   setProps({ update: READY });
   const toast = dialog();
   expect(toast).toBeTruthy();
-  expect(within(toast!).getByText("Hush bot 0.4.0").tagName).toBe("STRONG");
+  expect(within(toast!).getByText("Hush bot v0.4.0").tagName).toBe("STRONG");
   expect(within(toast!).getByText("Update ready")).toBeTruthy();
   // The mascot still is decoration: it carries the asset and no name.
   const still = toast!.querySelector("img");
@@ -62,7 +62,7 @@ test("a version answered on an earlier launch never asks again, but a newer one 
   const { setProps } = renderToast(READY);
   expect(dialog()).toBeNull();
   setProps({ update: { status: "ready", version: "0.5.0" } });
-  expect(within(dialog()!).getByText("Hush bot 0.5.0")).toBeTruthy();
+  expect(within(dialog()!).getByText("Hush bot v0.5.0")).toBeTruthy();
 });
 
 test("lists the update's notes, three at most, in order", () => {
