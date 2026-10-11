@@ -4,6 +4,7 @@ import { ORPCError } from "@orpc/client";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { deviceTimeZone, formatNextRun, zoneLabel } from "./lib/schedule-format";
+import { setTimeZonePreference } from "./lib/time-zone";
 import { ScheduleView } from "./ScheduleView";
 
 const schedules = vi.hoisted(() => ({
@@ -95,6 +96,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  setTimeZonePreference(null);
 });
 
 test("an empty schedule says so and reports no tasks", async () => {
@@ -647,4 +649,25 @@ test("a failed load offers Try again", async () => {
   expect(screen.queryByText("Couldn’t load tasks.")).toBeNull();
   expect(schedules.list).toHaveBeenCalledTimes(2);
   await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(1));
+});
+
+test("a zone chosen in Settings reaches a new task instead of this device's", async () => {
+  setTimeZonePreference("Asia/Tokyo");
+  const saved = schedule({ id: "schedule-tokyo", instruction: "Read the sample digest." });
+  schedules.create.mockResolvedValue({ schedule: saved });
+  renderView();
+  await screen.findByText("No tasks yet.");
+
+  fireEvent.click(screen.getByRole("button", { name: "New task" }));
+  const dialog = dialogNamed("Schedule a task");
+  expect(dialog.getByText(zoneLabel("Asia/Tokyo"))).toBeTruthy();
+  fireEvent.input(dialog.getByLabelText("Instructions"), {
+    target: { value: "Read the sample digest." },
+  });
+  fireEvent.click(dialog.getByRole("button", { name: "Create" }));
+
+  await screen.findByRole("button", { name: "Read the sample digest." });
+  expect(schedules.create).toHaveBeenCalledWith(
+    expect.objectContaining({ botId: BOT.id, timeZone: "Asia/Tokyo" }),
+  );
 });

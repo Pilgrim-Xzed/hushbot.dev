@@ -418,6 +418,15 @@ describe("bots", () => {
     expect(await listBots(deps, "another-user")).toEqual([]);
   });
 
+  it("stores a bot's settings only: introducing it is the caller's step", async () => {
+    const deps = makeDeps();
+    const user = await entitledUser(deps);
+    const bot = await createBot(deps, { userId: user.id, name: "Scout", introduce: true });
+    expect(bot).not.toHaveProperty("introduce");
+    expect(await listBots(deps, user.id)).toEqual([bot]);
+    expect(await deps.repos.messages.listByBot(bot.id)).toEqual([]);
+  });
+
   it("rejects overlong descriptions before persisting any bot", async () => {
     const deps = makeDeps();
     const user = await entitledUser(deps);

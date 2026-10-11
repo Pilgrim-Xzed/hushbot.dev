@@ -2,11 +2,17 @@ import { randomUUID } from "node:crypto";
 import type {
   LiveRun,
   MessageBlock,
+  QuestionBlock,
   Bot as WireBot,
   Message as WireMessage,
   Run as WireRun,
 } from "@hush/contracts";
-import { BOT_TASK_MAX_LENGTH, DEFAULT_TASK_SESSION_NAME } from "@hush/contracts";
+import {
+  BOT_TASK_MAX_LENGTH,
+  DEFAULT_TASK_SESSION_NAME,
+  introductionBlocks,
+  questionText,
+} from "@hush/contracts";
 import type { Bot, Message, Run } from "./domain.js";
 import { requireEntitlement } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
@@ -86,6 +92,19 @@ export function messageText(message: Pick<Message, "blocks">): string {
     .trim();
 }
 
+/**
+ * A message as the model reads it in later turns: its prose and any question
+ * it asked, in order, so a reply that was only a question still counts.
+ */
+export function historyText(message: Pick<Message, "blocks">): string {
+  return message.blocks
+    .flatMap((block) =>
+      block.kind === "text" ? [block.text] : block.kind === "question" ? [questionText(block)] : [],
+    )
+    .join("\n\n")
+    .trim();
+}
+
 export async function requireBot(
   deps: Pick<ChatDeps, "repos">,
   userId: string,
@@ -159,7 +178,13 @@ export async function listChatPreviews(
  */
 export async function sendMessage(
   deps: ChatDeps,
-  input: { userId: string; botId: string; text: string; clientNonce: string },
+  input: {
+    userId: string;
+    botId: string;
+    text: string;
+    clientNonce: string;
+    answering?: QuestionAnswer;
+  },
 ): Promise<{ runId: string; replayed: boolean; bot?: Bot }> {
   // Ownership first, so someone else's bot stays indistinguishable from a missing one.
   const bot = await requireBot(deps, input.userId, input.botId);
@@ -167,6 +192,7 @@ export async function sendMessage(
     bot,
     text: input.text,
     clientNonce: input.clientNonce,
+    ...(input.answering ? { answering: input.answering } : {}),
   });
   const updated = bot.parentBotId ? await deps.repos.bots.findById(bot.id) : null;
   return { ...result, ...(updated ? { bot: updated } : {}) };
@@ -206,15 +232,82 @@ async function initializeSessionFromMessage(deps: ChatDeps, bot: Bot, message: M
   await deps.repos.bots.initializeTaskSession(bot.id, name, task.slice(0, BOT_TASK_MAX_LENGTH));
 }
 
+/** The open question an owner's message answers, and the options it picked (none: own words). */
+export interface QuestionAnswer {
+  blockId: string;
+  selected: readonly number[];
+}
+
+/** The bot's message asking the question an owner's message answers, and that question. */
+interface AnsweredQuestion {
+  message: Message;
+  block: QuestionBlock;
+  selected: readonly number[];
+}
+
+/**
+ * The question `answering` names, when it is still open in the bot's latest
+ * message and the picks fit it. Anything else (a stale or answered question,
+ * picks it doesn't offer, a failed read) is null: the owner's message sends
+ * either way, and only the card's record of the pick is lost.
+ */
+async function questionAnswered(
+  deps: ChatDeps,
+  botId: string,
+  answering: QuestionAnswer,
+): Promise<AnsweredQuestion | null> {
+  const latest = await deps.repos.messages.findLatestByBot(botId).catch(() => null);
+  if (latest?.role !== "bot") return null;
+  const block = latest.blocks.find(
+    (candidate): candidate is QuestionBlock =>
+      candidate.kind === "question" && candidate.id === answering.blockId,
+  );
+  if (!block || block.answer || !picksFit(block, answering.selected)) return null;
+  return { message: latest, block, selected: answering.selected };
+}
+
+/** Marks the question answered and announces it; a failed write only loses the card's record. */
+async function recordAnswer(deps: ChatDeps, botId: string, answered: AnsweredQuestion) {
+  const { message, block } = answered;
+  try {
+    block.answer = { selected: [...answered.selected] };
+    await deps.repos.messages.update(message);
+    await deps.events.append(botId, (seq) => ({
+      type: "message.updated",
+      seq,
+      message: wireMessage(message),
+    }));
+  } catch {
+    // Never a reason to refuse the owner's message.
+  }
+}
+
+/** Distinct options the question offers: at most one unless it allows several. */
+function picksFit(block: QuestionBlock, selected: readonly number[]): boolean {
+  if (!block.multiple && selected.length > 1) return false;
+  if (new Set(selected).size !== selected.length) return false;
+  return selected.every(
+    (index) => Number.isInteger(index) && index >= 0 && index < block.options.length,
+  );
+}
+
 /**
  * The one path a user-role message takes into a bot's chat, whether its owner
  * sent it (`sendMessage`) or a schedule fired it (`scheduleId` set). Callers
  * resolve the bot first; ownership is theirs to check. Throws
  * SubscriptionRequiredError or RunActiveError. The caller starts the executor.
+ * `answering` marks the open question the message answers; it never makes the
+ * send fail.
  */
 export async function enqueueUserMessage(
   deps: ChatDeps,
-  input: { bot: Bot; text: string; clientNonce: string; scheduleId?: string },
+  input: {
+    bot: Bot;
+    text: string;
+    clientNonce: string;
+    scheduleId?: string;
+    answering?: QuestionAnswer;
+  },
 ): Promise<{ runId: string; replayed: boolean }> {
   const { bot } = input;
   // Gated on the bot owner's plan before anything is written, replays and heals included.
@@ -243,6 +336,12 @@ export async function enqueueUserMessage(
       return { runId: existing.runId, replayed: true };
     }
     if (await deps.repos.runs.findActiveByBot(bot.id)) throw new RunActiveError();
+    // A fresh send only: a replay's answer was recorded when it first arrived.
+    // Found now, while the question is still the latest message, and marked
+    // only once the owner's message and its run are stored: a send that fails
+    // leaves the question open for the next try, never showing a pick that no
+    // message in the chat made.
+    const answered = input.answering ? await questionAnswered(deps, bot.id, input.answering) : null;
 
     const runId = randomUUID();
     const createdAt = deps.now();
@@ -259,12 +358,42 @@ export async function enqueueUserMessage(
     }));
     await initializeSessionFromMessage(deps, bot, message);
     await deps.repos.runs.create({ id: runId, botId: bot.id, status: "queued", createdAt });
+    // Announced just ahead of the message, so the card is answered as it arrives.
+    if (answered) await recordAnswer(deps, bot.id, answered);
     await deps.events.append(bot.id, (seq) => ({
       type: "message.created",
       seq,
       message: wireMessage(message),
     }));
     return { runId, replayed: false };
+  });
+}
+
+/**
+ * Stores a new bot's introduction as its first message when the bot is
+ * created: the greeting and open question its new chat opens on, built here
+ * from the shared template and never from client text. No run and no model.
+ * Root bots only, and only into an empty chat, so a retry never doubles it.
+ * Null when nothing was stored.
+ */
+export async function introduceBot(deps: ChatDeps, bot: Bot): Promise<Message | null> {
+  if (bot.parentBotId || isWorkspaceAssistant(bot)) return null;
+  return deps.locks.withLock(bot.id, async () => {
+    if (await deps.repos.messages.findLatestByBot(bot.id)) return null;
+    const message = await deps.repos.messages.append(bot.id, (seq) => ({
+      id: randomUUID(),
+      botId: bot.id,
+      seq,
+      role: "bot",
+      blocks: introductionBlocks(bot),
+      createdAt: deps.now(),
+    }));
+    await deps.events.append(bot.id, (seq) => ({
+      type: "message.created",
+      seq,
+      message: wireMessage(message),
+    }));
+    return message;
   });
 }
 

@@ -4,6 +4,8 @@ import type {
   ComputerAppId,
   ComputerState,
   Me,
+  QuestionBlock,
+  SendMessageInput,
   SystemStatus,
 } from "@hush/contracts";
 import { BOT_CHARACTERS, BOT_CONTROL, COMPUTER_APPS } from "@hush/contracts";
@@ -42,13 +44,25 @@ import {
 import { isRunActive, OWNER_CONTROL } from "../lib/chat-state";
 import { COMPUTER_SHARE_DEFAULT, storedShare, storeShare } from "../lib/computer-share";
 import type { WhatsNew } from "../lib/desktop";
-import { createUpdater, isDesktop, reportTheme, whatsNew } from "../lib/desktop";
+import {
+  createEgressLink,
+  createUpdater,
+  desktopBridge,
+  isDesktop,
+  reportTheme,
+  whatsNew,
+} from "../lib/desktop";
+import { createTranslator } from "../lib/i18n";
+import { localComputerAllowed, subscribeLocalComputer } from "../lib/local-computer";
 import { localDeviceId, localDeviceLabel } from "../lib/local-device";
+import type { QuestionAnswer } from "../lib/question";
+import { answerMessage, messageText, openQuestion } from "../lib/question";
 import { rpc } from "../lib/rpc";
 import { SIDEBAR_WIDTH_DEFAULT, storedSidebarWidth, storeSidebarWidth } from "../lib/sidebar-width";
 import {
   createDocumentVisibility,
   createEventListener,
+  createExternalStore,
   createMediaQuery,
   Keyed,
 } from "../lib/solid";
@@ -63,6 +77,7 @@ import {
   createChatSession,
   createComputerSeqs,
   createLocalPoll,
+  freshAnswer,
 } from "../lib/workspace/chat-session";
 import { workspaceCommands } from "../lib/workspace/commands";
 import { createNavigation } from "../lib/workspace/navigation";
@@ -70,12 +85,12 @@ import { derivePreviews, seedPreviews } from "../lib/workspace/previews";
 import { createSeenMarks } from "../lib/workspace/seen";
 import { createWorkspaceCards } from "../lib/workspace-cards";
 import { createWorkspaceStore } from "../lib/workspace-store";
-import type { NewBotStart } from "../NewBotChat";
+import type { NewBot } from "../NewBotChat";
 import { NewBotChat } from "../NewBotChat";
 import { SettingsView } from "../SettingsView";
 import { SpacesView } from "../SpacesView";
 import { TeamView } from "../TeamView";
-import { UpdatePopover } from "../UpdatePopover";
+import { UpdateToast } from "../UpdateToast";
 import { releaseNotesEnabled, storeReleaseNotes, WhatsNewDialog } from "../WhatsNewDialog";
 import { WorkspaceBar } from "../WorkspaceBar";
 import { WorkspaceMailbox } from "../WorkspaceMailbox";
@@ -127,6 +142,9 @@ export function Home(rawProps: HomeProps) {
   const plan = createMemo(() => activePlan(props.me));
   const workspaceCards = createWorkspaceCards(() => props.me.userId);
   const updater = createUpdater();
+  const t = createTranslator();
+  // "Through your Mac": only the macOS desktop can carry a bot's browser.
+  const egressLink = createEgressLink();
 
   // Bots in list order: the saved list first, then those that appeared since.
   const bots = createMemo(() => Object.values(store.state.bots));
@@ -189,6 +207,16 @@ export function Home(rawProps: HomeProps) {
    * save only lands in the chat it came from.
    */
   const [draftGeneration, setDraftGeneration] = createSignal(0);
+  /**
+   * The bot just created here, until its introduction has arrived on screen.
+   * Only this session's own creation plays it; any other visit shows it at once.
+   */
+  const [revealIntro, setRevealIntro] = createSignal<string>();
+  // Leaving the new bot before its introduction arrived spends the reveal.
+  createEffect(() => {
+    const botId = revealIntro();
+    if (botId !== undefined && (creating() || selectedId() !== botId)) setRevealIntro(undefined);
+  });
   const [assistantOpening, setAssistantOpening] = createSignal(false);
   const [assistantFailed, setAssistantFailed] = createSignal(false);
   let assistantRequest = false;
@@ -303,6 +331,10 @@ export function Home(rawProps: HomeProps) {
       if (frame.kind === "event" && frame.event.type === "space.changed") {
         setSpaceChanges((current) => current + 1);
       }
+      // Switched on or off anywhere, perhaps for another Mac: this Mac re-reads its links.
+      if (frame.kind === "event" && frame.event.type === "computer.egress") {
+        void egressLink?.sync(frame.botId);
+      }
     },
     onReconnected: () => session.resnapshot(),
   });
@@ -312,16 +344,11 @@ export function Home(rawProps: HomeProps) {
   // Reselecting a failed bot, or Try again, also brings a dead stream back.
   createEffect(on([selectedId, chatAttempt], () => account.retry(), { defer: true }));
 
+  // A reply that asks is read out question and all, or voice would wait on it forever.
   const voiceReply = createMemo(() => {
     const message = chat()?.messages.findLast((entry) => entry.role === "bot");
     if (!message) return undefined;
-    return {
-      id: message.id,
-      text: message.blocks
-        .filter((block) => block.kind === "text")
-        .map((block) => block.text)
-        .join("\n\n"),
-    };
+    return { id: message.id, text: messageText(message) };
   });
 
   // Sidebar previews by bot id: the store's where it knows the chat, the seed otherwise.
@@ -398,7 +425,10 @@ export function Home(rawProps: HomeProps) {
     );
   };
   // The owner's own machine ("your computer"), additive to the bot's computer.
-  const hostAvailable = () => system()?.computers.host === "macos";
+  // The server must have a host adapter, and this device's switch must be on.
+  const hostOffered = () => system()?.computers.host === "macos";
+  const localAllowed = createExternalStore(subscribeLocalComputer, localComputerAllowed);
+  const hostAvailable = () => hostOffered() && localAllowed();
   const localConnected = () => chat()?.local.grant?.connected ?? false;
   // The pane sits on local only while that surface is granted; otherwise own.
   const localActive = () => computerSurface() === "local" && localConnected();
@@ -462,6 +492,48 @@ export function Home(rawProps: HomeProps) {
       () => {},
     );
   };
+  // Switching this computer off takes it back from every bot of the account,
+  // not only the ones opened this session: a grant given on another day holds
+  // server-side until it is revoked. A bot whose loaded chat already says it
+  // holds none is skipped; the server answers a bot without one with a no-op.
+  createEffect(
+    on(
+      localAllowed,
+      (allowed) => {
+        if (allowed) return;
+        setComputerSurface("own");
+        for (const bot of bots()) {
+          const grant = store.state.chats[bot.id]?.local.grant;
+          if (grant && !grant.connected) continue;
+          revokeLocal(bot.id);
+        }
+      },
+      { defer: true },
+    ),
+  );
+  // "Through your Mac" is offered once the server has a relay for it. A task
+  // session follows its parent's switch, through its parent's link.
+  const egressOffered = () => egressLink !== null && system()?.computers.egress === true;
+  const setEgress = async (botId: string, on: boolean) => {
+    if (!egressLink) return;
+    if (on && locked()) {
+      props.onPlans();
+      return;
+    }
+    const asked = seqs.of(botId);
+    const { egress } = on
+      ? await rpc.computer.allowEgress({ botId, deviceId: egressLink.deviceId })
+      : await rpc.computer.revokeEgress({ botId });
+    // A switch from another Mac may have overtaken this answer on the stream.
+    const fresh = freshAnswer(asked, seqs.of(botId), { egress });
+    batch(() => {
+      if (fresh.egress) store.applyEgress(botId, fresh.egress);
+      // The shell fetches or drops this Mac's links itself.
+      void egressLink.sync(botId);
+    });
+  };
+  // A sign-in since launch: the shell re-reads this Mac's links with the new session.
+  onMount(() => void egressLink?.sync());
   // The snapshot must exist before applying a local grant; the details panel re-reads it.
   const loadedBotId = () => (chat() ? selectedId() : undefined);
   createEffect(
@@ -849,8 +921,11 @@ export function Home(rawProps: HomeProps) {
     }
   };
 
-  /** Saves a new bot, opens its chat and sends its first message there. */
-  const startBot = async (start: NewBotStart) => {
+  /**
+   * Saves a new bot and opens its chat, where its introduction arrives as a
+   * message would. The owner's first message answers it.
+   */
+  const createBot = async (identity: NewBot) => {
     if (plan() === null) {
       throw new ORPCError("SUBSCRIPTION_REQUIRED", {
         status: 402,
@@ -860,7 +935,7 @@ export function Home(rawProps: HomeProps) {
     setFailed(false);
     const generation = draftGeneration();
     const { bot } = await rpc.bots
-      .create({ name: start.name, character: start.character })
+      .create({ name: identity.name, character: identity.character, introduce: true })
       .catch((error: unknown) => {
         // The plan may have changed underneath this screen; ask again.
         if (subscriptionRefusal(error)) props.onRefreshMe();
@@ -875,18 +950,9 @@ export function Home(rawProps: HomeProps) {
         setSelectedId(bot.id);
         setViews({ botId: bot.id, stageView: "chat" });
         setCreating(false);
+        setRevealIntro(bot.id);
       }
     });
-    try {
-      await rpc.chat.send({ botId: bot.id, text: start.text, clientNonce: crypto.randomUUID() });
-    } catch (error) {
-      // The bot is saved: its first message waits in its composer rather than vanishing.
-      if (!drafts[bot.id]?.trim()) setDrafts(bot.id, start.text);
-      if (subscriptionRefusal(error)) {
-        setSendRefused(true);
-        props.onRefreshMe();
-      }
-    }
   };
 
   const renameBot = async (botId: string, name: string) => {
@@ -940,11 +1006,16 @@ export function Home(rawProps: HomeProps) {
     }
   };
 
-  const send = async (voiceText?: string) => {
+  /**
+   * Sends the composer's draft, or words given directly: a voice reply, or an
+   * answer from a question's card. Anything else the owner says answers the
+   * open question in their own words.
+   */
+  const send = async (given?: { text: string; answering?: SendMessageInput["answering"] }) => {
     const bot = selected();
     const current = chat();
     if (
-      voiceText !== undefined &&
+      given !== undefined &&
       (!bot ||
         locked() ||
         !current ||
@@ -956,13 +1027,21 @@ export function Home(rawProps: HomeProps) {
     }
     if (!bot || locked()) return;
     const botId = bot.id;
-    const sent = voiceText ?? drafts[botId] ?? "";
+    const sent = given?.text ?? drafts[botId] ?? "";
     const text = sent.trim();
     if (!text) return;
+    const open = current ? openQuestion(current) : undefined;
+    const answering = given?.answering ?? (open && { blockId: open.id, selected: [] });
     // Clear before awaiting so a draft typed while the send is in flight is never wiped.
-    if (voiceText === undefined && (drafts[botId] ?? "") === sent) setDrafts(botId, "");
+    if (given === undefined && (drafts[botId] ?? "") === sent) setDrafts(botId, "");
     try {
-      const result = await rpc.chat.send({ botId, text, clientNonce: crypto.randomUUID() });
+      const result = await rpc.chat.send({
+        botId,
+        text,
+        clientNonce: crypto.randomUUID(),
+        answering,
+        questions: true,
+      });
       // The accepted first message can name its sub task without another model call.
       if (result.bot) {
         store.apply([{ kind: "bot", bot: result.bot }]);
@@ -978,13 +1057,35 @@ export function Home(rawProps: HomeProps) {
       }
     } catch (error) {
       // Restore the sent text unless a newer draft was typed meanwhile.
-      if (voiceText === undefined && (drafts[botId] ?? "") === "") setDrafts(botId, sent);
+      if (given === undefined && (drafts[botId] ?? "") === "") setDrafts(botId, sent);
       if (subscriptionRefusal(error)) {
         setSendRefused(true);
         props.onRefreshMe();
       }
       throw error;
     }
+  };
+
+  /**
+   * Answers a question from its card: the labels picked, then any words of the
+   * owner's own, are their message.
+   */
+  const answerQuestion = async (messageId: string, blockId: string, answer: QuestionAnswer) => {
+    if (locked()) {
+      props.onPlans();
+      return false;
+    }
+    const block = chat()
+      ?.messages.find((message) => message.id === messageId)
+      ?.blocks.find(
+        (item): item is QuestionBlock => item.kind === "question" && item.id === blockId,
+      );
+    if (!block) throw new Error("The question is gone.");
+    await send({
+      text: answerMessage(block, answer),
+      answering: { blockId, selected: answer.selected },
+    });
+    return true;
   };
 
   const stop = () => {
@@ -1042,11 +1143,9 @@ export function Home(rawProps: HomeProps) {
   const panelShown = () => props.active && panelOpen() && area() === "bots";
   const handoffTarget = (botId: string, surface: ComputerSurface) =>
     surface === "local" ? { botId, surface } : { botId };
-  let workspaceRoot: HTMLDivElement | undefined;
 
   return (
     <div
-      ref={workspaceRoot}
       class="hush-workspace"
       data-sidebar-collapsed={sidebarCollapsed() || undefined}
       style={{ "--sidebar": `${sidebarWidth()}px` }}
@@ -1061,13 +1160,13 @@ export function Home(rawProps: HomeProps) {
         }
         contextLabel={
           area() === "settings"
-            ? "Settings"
+            ? t("area.settings")
             : area() === "team"
-              ? "Teams"
+              ? t("area.teams")
               : area() === "spaces"
-                ? "Spaces"
+                ? t("area.spaces")
                 : area() === "mailbox"
-                  ? "Mailbox"
+                  ? t("area.mailbox")
                   : undefined
         }
         computerState={creating() ? null : computerState()}
@@ -1110,11 +1209,7 @@ export function Home(rawProps: HomeProps) {
         update={updater.state()}
         onInstallUpdate={() => void updater.install()}
       />
-      <UpdatePopover
-        update={updater.state()}
-        anchor={() => workspaceRoot?.querySelector<HTMLElement>(".workspace-bar-update")}
-        onInstall={() => void updater.install()}
-      />
+      <UpdateToast update={updater.state()} onInstall={() => void updater.install()} />
       <WorkspaceSidebar
         area={area()}
         selectedId={creating() ? undefined : selectedId()}
@@ -1145,6 +1240,7 @@ export function Home(rawProps: HomeProps) {
         onHome={openOverview}
         onArea={openArea}
         onNewBot={newBot}
+        onSearch={() => setCommandOpen(true)}
         onOpenConversation={openConversation}
         onSelectBot={selectBot}
         onOpenComputer={(botId) => {
@@ -1168,7 +1264,6 @@ export function Home(rawProps: HomeProps) {
           setNavigationOpen(false);
           if (overlay() && panelOpen()) closeComputer();
         }}
-        onSearch={() => setCommandOpen(true)}
         onConnectApps={connectAppsOrPlans}
         onWidth={setSidebarWidth}
         onWidthCommit={storeSidebarWidth}
@@ -1283,9 +1378,8 @@ export function Home(rawProps: HomeProps) {
                   {() => (
                     <NewBotChat
                       plan={plan()}
-                      modelConnected={system()?.modelConnected ?? false}
                       character={newBotCharacter()}
-                      onStart={startBot}
+                      onCreate={createBot}
                       onPlans={() => props.onPlans()}
                     />
                   )}
@@ -1298,7 +1392,6 @@ export function Home(rawProps: HomeProps) {
                     bot={bot()}
                     parent={selectedParent()}
                     chat={chat()}
-                    chatFailed={chatFailed()}
                     system={system()}
                     stageView={stageView()}
                     sessionCreating={sessionCreating()}
@@ -1385,7 +1478,10 @@ export function Home(rawProps: HomeProps) {
                 onSpaces={() => setArea("spaces")}
                 onRetryChat={() => setChatAttempt((attempt) => attempt + 1)}
                 onSend={() => send()}
-                onVoiceSend={(text) => send(text)}
+                onVoiceSend={(text) => send({ text })}
+                onAnswer={answerQuestion}
+                revealIntro={revealIntro()}
+                onIntroRevealed={() => setRevealIntro(undefined)}
                 onStop={stop}
                 onSkills={() => {
                   showView("skills");
@@ -1422,6 +1518,10 @@ export function Home(rawProps: HomeProps) {
               me={props.me}
               onPlans={() => props.onPlans()}
               onSignOut={() => props.onSignOut()}
+              hostAvailable={hostOffered()}
+              egress={egressLink && egressOffered() ? egressLink.state() : null}
+              version={desktopBridge()?.version}
+              botCount={companionBots().length}
               update={updater.state()}
               onCheckForUpdates={() => void updater.check()}
               onInstallUpdate={() => void updater.install()}
@@ -1525,6 +1625,19 @@ export function Home(rawProps: HomeProps) {
                             .then(() => undefined)
                     }
                     onScreenError={() => session.refreshComputer()}
+                    egress={(() => {
+                      const egress = chat()?.egress;
+                      if (!egressLink || !egressOffered() || !egress) return null;
+                      return {
+                        on: egress.on,
+                        link: egressLink.linkOf(bot().parentBotId ?? botId),
+                      };
+                    })()}
+                    onEgressChange={
+                      egressOffered() && !bot().parentBotId
+                        ? (on: boolean) => setEgress(botId, on)
+                        : undefined
+                    }
                   />
                 )}
               </Keyed>

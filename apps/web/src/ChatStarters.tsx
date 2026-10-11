@@ -18,7 +18,7 @@ const STARTERS = [
   },
 ] as const;
 
-export function focusComposer(): void {
+function focusComposer(): void {
   document.querySelector<HTMLTextAreaElement>(".message-composer-input")?.focus();
 }
 

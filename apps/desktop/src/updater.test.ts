@@ -32,6 +32,13 @@ describe("updater wiring", () => {
     expect(settle).toContain("else controller.installStalled()");
   });
 
+  it("hands the feed's release notes to the parser and nothing else of the update info", () => {
+    const check = body(updater, "async check() {");
+    expect(check).toContain("const { version, releaseNotes } = result.updateInfo;");
+    expect(check).toContain("notes: parseReleaseNotes(releaseNotes)");
+    expect(check).not.toMatch(/updateInfo\.(?!version|releaseNotes)\w/);
+  });
+
   it("never un-flags the quit once quitAndInstall has been invoked", () => {
     expect(updater).not.toContain("onInstallFailed");
     expect(main).not.toContain("onInstallFailed");
@@ -45,9 +52,16 @@ describe("updater wiring", () => {
 
   it("hooks the renderer's destroyed event once per window, not once per subscribe", () => {
     expect(main.match(/once\("destroyed"/g)).toHaveLength(1);
-    expect(body(main, "function createMainWindow(")).toContain(
-      'window.webContents.once("destroyed", () => subscriptions.delete(contentsId))',
-    );
-    expect(body(main, "function onUpdaterSubscribe(")).not.toContain('destroyed"');
+    const window = body(main, "function createMainWindow(");
+    const hook = window.slice(window.indexOf('window.webContents.once("destroyed", () => {'));
+    expect(hook).toMatch(/^[^}]*subscriptions\.delete\(contentsId\);/);
+    expect(hook).toMatch(/^[^}]*egressSubscriptions\.delete\(contentsId\);/);
+    for (const subscribe of [
+      "function forward<",
+      "function onUpdaterSubscribe(",
+      "function onEgressSubscribe(",
+    ]) {
+      expect(body(main, subscribe)).not.toContain('destroyed"');
+    }
   });
 });

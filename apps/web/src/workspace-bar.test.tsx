@@ -1,6 +1,7 @@
 import { fireEvent, screen } from "@solidjs/testing-library";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { UpdateState } from "./lib/desktop";
+import { setLanguagePreference } from "./lib/i18n";
 import { renderWithProps } from "./test-solid";
 import { WorkspaceBar } from "./WorkspaceBar";
 
@@ -18,6 +19,11 @@ function bar(update: UpdateState | null, onInstallUpdate = vi.fn()) {
 }
 
 const pill = () => document.querySelector<HTMLButtonElement>(".workspace-bar-update");
+
+afterEach(() => {
+  setLanguagePreference("en");
+  localStorage.clear();
+});
 
 test("the update pill stays hidden until a version is ready", () => {
   const view = bar(null);
@@ -60,4 +66,30 @@ test("an installing update shows a disabled Updating pill, then leaves", () => {
   expect(onInstallUpdate).not.toHaveBeenCalled();
   view.setProps({ update: { status: "idle" } });
   expect(pill()).toBeNull();
+});
+
+test("the bar reads in the chosen language, and the document declares it", () => {
+  const view = bar({ status: "ready", version: "1.2.3" });
+  expect(screen.getByRole("button", { name: "Previous bot" })).toBeTruthy();
+
+  setLanguagePreference("zh");
+  expect(document.documentElement.lang).toBe("zh-CN");
+  expect(screen.getByRole("button", { name: "重启以更新" })).toBe(pill());
+  expect(screen.getByRole("button", { name: "上一个机器人" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "下一个机器人" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "隐藏侧栏" }).title).toBe("隐藏侧栏");
+  expect(screen.getByRole("button", { name: "显示电脑" }).title).toMatch(/^显示电脑 · /);
+  expect(screen.getByRole("navigation", { name: "工作区导航" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Restart to update" })).toBeNull();
+  view.setProps({ update: { status: "installing" } });
+  expect(screen.getByRole("button", { name: "更新中…" })).toBe(pill());
+  view.setProps({ botName: undefined, sidebarCollapsed: true, computerOpen: true });
+  expect(screen.getByText("工作区")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "显示侧栏" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "隐藏电脑" })).toBeTruthy();
+
+  setLanguagePreference("en");
+  expect(document.documentElement.lang).toBe("en");
+  expect(screen.getByText("Workspace")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Updating…" })).toBe(pill());
 });

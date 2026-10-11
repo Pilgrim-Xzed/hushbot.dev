@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Builds one image (api: the app and API; site: the landing page) for
-# linux/amd64 from infra/<name>/Dockerfile and pushes it to Artifact Registry.
-# Prints its digest reference (repo/<name>@sha256:...) for deploy.sh, so what
-# runs is exactly what was built even though tags can move.
-# Usage: build-push.sh <api|site> [tag]
+# Builds one image (api: the app and API; site: the landing page; egress: the
+# browser egress proxy) for linux/amd64 from infra/<name>/Dockerfile and pushes
+# it to Artifact Registry. Prints its digest reference (repo/<name>@sha256:...)
+# for deploy.sh (or, for egress, terraform's egress_image), so what runs is
+# exactly what was built even though tags can move.
+# Usage: build-push.sh <api|site|egress> [tag]
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need gcloud docker git curl
 load_config
 
 name="${1:-}"
 case "$name" in
-  api | site) ;;
-  *) echo "usage: build-push.sh <api|site> [tag]" >&2; exit 1 ;;
+  api | site | egress) ;;
+  *) echo "usage: build-push.sh <api|site|egress> [tag]" >&2; exit 1 ;;
 esac
 
 repo="$(config image_repository)"
@@ -21,9 +22,12 @@ use_project "$(config project_id)"
 # The landing page bakes in where the app lives (its Download for Mac link
 # points at the app's /desktop/download/mac, which always serves the newest
 # release) and which version is published right now, read from the public
-# release store's channel file; empty before the first release, which keeps
+# release store's channel file (the bucket terraform/releases.tf makes, which
+# scripts/release-store.sh fills); empty before the first release, which keeps
 # the button "Coming soon". Both reach Vite as build args (infra/site/Dockerfile).
-RELEASES_LATEST="https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest/download"
+RELEASES_LATEST="$(config releases_url 2>/dev/null || true)"
+RELEASES_LATEST="${RELEASES_LATEST%/}"
+[ -n "$RELEASES_LATEST" ] || RELEASES_LATEST="https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest/download"
 site_args=()
 if [ "$name" = site ]; then
   app_origin="https://$(config render_values.APP_HOSTNAME)"

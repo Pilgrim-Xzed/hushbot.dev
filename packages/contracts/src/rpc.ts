@@ -9,6 +9,7 @@ import {
   ComputerInputInput,
   ComputerStatusSchema,
   ComputerSurfaceSchema,
+  EgressStateSchema,
   LiveRunSchema,
   LocalGrantStateSchema,
   MessageSchema,
@@ -35,6 +36,7 @@ import {
   TeamNameInput,
   TeamSchema,
 } from "./domain.js";
+import { CreateRuleInput, RuleSchema } from "./rules.js";
 import { CreateScheduleInput, ScheduleSchema, UpdateScheduleInput } from "./schedules.js";
 import { AddSkillInput, AddSkillResultSchema, BotSkillSchema, SkillIdSchema } from "./skills.js";
 import {
@@ -58,6 +60,8 @@ const ok = z.object({ ok: z.literal(true) });
 /** The longest access code onboarding accepts; the API refuses to boot with a longer one. */
 export const ACCESS_CODE_MAX = 200;
 const botTarget = z.object({ botId: Id });
+/** An opaque, device-generated id: never a hostname or anything name-like. */
+const DeviceIdInput = z.string().min(1).max(128);
 /**
  * A bot plus which computer surface the call targets ("own" default, "local"
  * for the owner's own machine). Kept separate from `botTarget` so the chat
@@ -71,6 +75,7 @@ const workspaceTarget = z.object({});
 const spaceTarget = z.object({ spaceId: Id });
 const pageTarget = spaceTarget.extend({ pageId: Id });
 const skillTarget = botTarget.extend({ skillId: SkillIdSchema });
+const ruleTarget = z.object({ ruleId: Id });
 const teamTarget = z.object({ teamId: Id });
 
 /**
@@ -85,8 +90,8 @@ export const subscriptionErrors = {
   },
 };
 
-/** Per-bot caps a write can hit; "depth" is how deep pages nest. */
-export const LIMITS = ["schedules", "spaces", "pages", "depth", "sessions"] as const;
+/** Caps a write can hit; "depth" is how deep pages nest, "rules" is per account. */
+export const LIMITS = ["schedules", "spaces", "pages", "depth", "sessions", "rules"] as const;
 export const LimitSchema = z.enum(LIMITS);
 export type Limit = z.infer<typeof LimitSchema>;
 
@@ -223,6 +228,8 @@ export const appContract = {
         control: ComputerControlSchema,
         /** Present only for surface "local": the owner's grant state. */
         grant: LocalGrantStateSchema.optional(),
+        /** Present only for surface "own": whether its browser goes through the owner's Mac. */
+        egress: EgressStateSchema.optional(),
       }),
     ),
     /** Boots the bot's computer; transitions stream as events, the result resyncs the caller. */
@@ -250,9 +257,44 @@ export const appContract = {
      * device-generated id — never a hostname. Revocable and immediate.
      */
     allowLocal: oc
-      .input(botTarget.extend({ deviceId: z.string().min(1).max(128) }))
+      .input(botTarget.extend({ deviceId: DeviceIdInput }))
       .output(z.object({ grant: LocalGrantStateSchema })),
     revokeLocal: oc.input(botTarget).output(z.object({ grant: LocalGrantStateSchema })),
+    /**
+     * Route this bot's browser through the owner's own Mac, the device named by
+     * its opaque, device-generated `deviceId`. Sites then see the Mac's address.
+     * Revocable and immediate.
+     */
+    allowEgress: oc
+      .input(botTarget.extend({ deviceId: DeviceIdInput }))
+      .output(z.object({ egress: EgressStateSchema })),
+    revokeEgress: oc.input(botTarget).output(z.object({ egress: EgressStateSchema })),
+    /**
+     * The only response that carries link credentials: for the calling device's
+     * granted bots only, short-lived, to be held in memory by the desktop app
+     * and never shown. `relay` is null when no relay is configured.
+     */
+    egressLink: oc.input(z.object({ deviceId: DeviceIdInput })).output(
+      z.object({
+        relay: z
+          .object({
+            host: z.string().min(1).max(253),
+            port: z.number().int().min(1).max(65_535),
+            fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+          })
+          .nullable(),
+        links: z.array(
+          z.object({
+            /** The owner's own bot this link carries, so this Mac can say which bots it serves. */
+            botId: Id,
+            link: z.string().uuid(),
+            /** Unix seconds after which the relay drops the link unless re-authenticated. */
+            exp: z.number().int().positive(),
+            password: z.string().regex(/^[0-9a-f]{64}$/),
+          }),
+        ),
+      }),
+    ),
   },
   /**
    * Recurring tasks the bot runs on its own. A schedule spends compute, so
@@ -341,6 +383,19 @@ export const appContract = {
       .output(z.object({ skill: BotSkillSchema })),
     /** Tasks and pages its starter kit created stay with the bot. */
     remove: oc.input(skillTarget).output(ok),
+  },
+  /**
+   * The owner's rules, which every bot of the account follows. Never gated:
+   * they cost no compute.
+   */
+  rules: {
+    /** In the order they were set. */
+    list: oc.input(workspaceTarget).output(z.object({ rules: z.array(RuleSchema) })),
+    create: oc
+      .errors(limitErrors)
+      .input(CreateRuleInput)
+      .output(z.object({ rule: RuleSchema })),
+    delete: oc.input(ruleTarget).output(ok),
   },
   system: {
     status: oc.output(SystemStatusSchema),

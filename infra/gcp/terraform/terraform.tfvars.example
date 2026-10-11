@@ -14,3 +14,8 @@ app_hostname  = "app.example.com"
 # Reach the cluster's public IP endpoint from these CIDRs; empty keeps it
 # closed and kubectl uses the IAM-authenticated DNS endpoint instead.
 # kubectl_authorized_cidrs = ["203.0.113.0/24"]
+
+# The browser egress proxy's VM (README, "Egress"). Leave unset until its
+# secrets have versions (scripts/egress-provision.sh); then set the digest
+# reference scripts/build-push.sh egress prints.
+# egress_image = "us-central1-docker.pkg.dev/my-hush-pilot/hush-pilot/egress@sha256:DIGEST"

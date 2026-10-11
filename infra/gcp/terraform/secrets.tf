@@ -5,14 +5,20 @@
 # Terraform writes the two values it generates (the database URL and the
 # Cloud SQL server CA). Every other secret gets its versions from the
 # operator through scripts/secrets.sh, so provider keys never enter state.
+# The HUSH_EGRESS_* ones come from scripts/egress-provision.sh, which also
+# writes the egress proxy's TLS key and certificate (egress.tf); the API
+# never reads those.
 
 locals {
   operator_secrets = {
-    E2B_API_KEY        = "E2B team API key"
-    E2B_CONTROL_SECRET = "Secret the per-machine control tokens derive from (openssl rand -hex 32)"
-    AI_GATEWAY_API_KEY = "Vercel AI Gateway key; an empty line disables the gateway"
-    NEAR_AI_API_KEY    = "NEAR AI Cloud key; an empty line disables private inference"
-    HUSH_ACCESS_CODE   = "Code required to create an account; an empty line opens sign-up to anyone"
+    E2B_API_KEY             = "E2B team API key"
+    E2B_CONTROL_SECRET      = "Secret the per-machine control tokens derive from (openssl rand -hex 32)"
+    AI_GATEWAY_API_KEY      = "Vercel AI Gateway key; an empty line disables the gateway"
+    NEAR_AI_API_KEY         = "NEAR AI Cloud key; an empty line disables private inference"
+    HUSH_ACCESS_CODE        = "Code required to create an account; an empty line opens sign-up to anyone"
+    HUSH_EGRESS_ADDRESS     = "Browser egress proxy as host:port (scripts/egress-provision.sh); empty lines in all three HUSH_EGRESS_* turn egress off"
+    HUSH_EGRESS_FINGERPRINT = "SHA-256 of the egress proxy's certificate (scripts/egress-provision.sh)"
+    HUSH_EGRESS_SECRET      = "Secret the per-machine egress passwords derive from (scripts/egress-provision.sh)"
   }
 
   managed_secrets = {

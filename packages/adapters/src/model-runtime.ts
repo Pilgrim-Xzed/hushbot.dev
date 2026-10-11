@@ -5,7 +5,7 @@ import type {
   AgentToolResult,
   AgentToolResultPart,
 } from "@hush/core";
-import type { LanguageModel, ModelMessage, Tool, ToolSet } from "ai";
+import type { LanguageModel, ModelMessage, StopCondition, Tool, ToolSet } from "ai";
 import { APICallError, stepCountIs, streamText, tool } from "ai";
 
 const DEFAULT_MAX_STEPS = 40;
@@ -42,12 +42,14 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
     inference: options.inference,
     async *run(request) {
       const durations = new Map<string, number>();
+      const budget = stepCountIs(request.maxSteps ?? maxSteps);
+      const endsTurn = new Set(request.tools.filter((def) => def.endsTurn).map((def) => def.name));
       const result = streamTextImpl({
         model: options.model,
         system: request.system,
         messages: buildMessages(request),
         tools: buildTools(request, durations),
-        stopWhen: stepCountIs(request.maxSteps ?? maxSteps),
+        stopWhen: endsTurn.size > 0 ? [budget, turnEnded(endsTurn)] : budget,
         abortSignal: request.signal,
         maxRetries: 0,
         // The SDK otherwise logs provider errors, which can carry prompts,
@@ -151,6 +153,21 @@ function buildTools(request: AgentRunRequest, durations: Map<string, number>): T
     });
   }
   return tools;
+}
+
+/**
+ * Ends the loop after a step in which a turn-ending tool succeeded. Unlike the
+ * SDK's `hasToolCall`, a failed call lets the model carry on, as its error
+ * text tells it to.
+ */
+function turnEnded(names: ReadonlySet<string>): StopCondition<ToolSet> {
+  return ({ steps }) =>
+    steps
+      .at(-1)
+      ?.toolResults.some(
+        (result) =>
+          names.has(result.toolName) && !(result.output as AgentToolResult | undefined)?.isError,
+      ) ?? false;
 }
 
 /** Converts a core tool result into what the model sees. */

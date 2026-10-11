@@ -5,6 +5,7 @@ import type {
   PageAuthor,
   PlanId,
   PlanTerm,
+  RulePolicy,
   ScheduleDay,
   ScheduleEffort,
   ScheduleOutcome,
@@ -23,8 +24,10 @@ import type {
   AgentCardRecord,
   Bot,
   BotSkill,
+  EgressGrant,
   LocalComputerGrant,
   Message,
+  OwnerRule,
   Page,
   Repos,
   Run,
@@ -159,6 +162,24 @@ interface LocalGrantRow {
 function toLocalGrant(row: LocalGrantRow): LocalComputerGrant {
   return {
     botId: row.botId,
+    deviceId: row.deviceId,
+    createdAt: row.createdAt,
+    revokedAt: row.revokedAt ?? null,
+  };
+}
+
+interface EgressGrantRow {
+  botId: string;
+  linkId: string;
+  deviceId: string;
+  createdAt: Date;
+  revokedAt: Date | null;
+}
+
+function toEgressGrant(row: EgressGrantRow): EgressGrant {
+  return {
+    botId: row.botId,
+    linkId: row.linkId,
     deviceId: row.deviceId,
     createdAt: row.createdAt,
     revokedAt: row.revokedAt ?? null,
@@ -300,6 +321,18 @@ interface BotSkillRow {
 function toBotSkill(row: BotSkillRow): BotSkill {
   // Callers look a stored id up in the library, which skips any it no longer has.
   return { ...row, skillId: row.skillId as SkillId };
+}
+
+interface OwnerRuleRow {
+  id: string;
+  userId: string;
+  action: string;
+  policy: string;
+  createdAt: Date;
+}
+
+function toOwnerRule(row: OwnerRuleRow): OwnerRule {
+  return { ...row, policy: row.policy as RulePolicy };
 }
 
 /** Prisma's unique-constraint violation, matched by code so no runtime import is needed. */
@@ -879,6 +912,40 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
         });
       },
     },
+    egressGrants: {
+      async findByBot(botId: string): Promise<EgressGrant | null> {
+        const row = await prisma.egressGrant.findUnique({ where: { botId } });
+        return row ? toEgressGrant(row) : null;
+      },
+      async listActiveByUser(userId: string): Promise<EgressGrant[]> {
+        const rows = await prisma.egressGrant.findMany({
+          where: { revokedAt: null, bot: { userId } },
+          orderBy: [{ createdAt: "asc" }, { botId: "asc" }],
+        });
+        return rows.map(toEgressGrant);
+      },
+      async upsert(grant: EgressGrant): Promise<void> {
+        const fields = {
+          linkId: grant.linkId,
+          deviceId: grant.deviceId,
+          createdAt: grant.createdAt,
+          revokedAt: grant.revokedAt,
+        };
+        // Re-allow rebinds the link and device and clears any prior revocation.
+        await prisma.egressGrant.upsert({
+          where: { botId: grant.botId },
+          create: { botId: grant.botId, ...fields },
+          update: fields,
+        });
+      },
+      async revoke(botId: string, revokedAt: Date): Promise<void> {
+        // updateMany keeps revoke idempotent when there is no active grant.
+        await prisma.egressGrant.updateMany({
+          where: { botId, revokedAt: null },
+          data: { revokedAt },
+        });
+      },
+    },
     schedules: {
       async create(schedule: Schedule): Promise<void> {
         await prisma.schedule.create({
@@ -1060,6 +1127,25 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
       },
       async delete(botId: string, skillId: SkillId): Promise<void> {
         await prisma.botSkill.deleteMany({ where: { botId, skillId } });
+      },
+    },
+    rules: {
+      async create(rule: OwnerRule): Promise<void> {
+        await prisma.ownerRule.create({ data: rule });
+      },
+      async listByUser(userId: string): Promise<OwnerRule[]> {
+        const rows = await prisma.ownerRule.findMany({
+          where: { userId },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        });
+        return rows.map(toOwnerRule);
+      },
+      async countByUser(userId: string): Promise<number> {
+        return prisma.ownerRule.count({ where: { userId } });
+      },
+      async delete(userId: string, id: string): Promise<void> {
+        // deleteMany keeps a delete of a missing or another account's rule a no-op.
+        await prisma.ownerRule.deleteMany({ where: { id, userId } });
       },
     },
   };

@@ -538,6 +538,38 @@ test("computer events and status answers write only the fields they change", () 
   ]);
 });
 
+test("routing through the owner's Mac is written once per change and kept by other writes", () => {
+  const store = createWorkspaceStore();
+  const seen: string[] = [];
+  createRoot(() => {
+    createEffect(() => {
+      const egress = store.state.chats["bot-a"]?.egress;
+      seen.push(`egress:${egress === undefined ? "none" : egress === null ? "null" : egress.on}`);
+    });
+  });
+  const since = "2026-10-09T00:00:00.000Z";
+  store.applyEgress("bot-a", { on: true, since });
+  const written = store.state.chats["bot-a"]?.egress;
+  expect(written).toEqual({ on: true, since });
+  // The same state as a fresh object writes nothing.
+  store.applyEgress("bot-a", { on: true, since });
+  expect(store.state.chats["bot-a"]?.egress).toBe(written);
+  // Other computer writes carry the field through untouched.
+  store.applyComputerStatus("bot-a", { state: "running" }, { holder: "owner", request: null });
+  store.applyLocalComputer("bot-a", { grant: { connected: true, since: null } });
+  store.apply([
+    event("bot-a", { type: "computer.status", seq: 1, surface: "own", status: { state: "off" } }),
+  ]);
+  expect(store.state.chats["bot-a"]?.egress).toBe(written);
+  store.apply([
+    event("bot-a", { type: "computer.egress", seq: 2, egress: { on: false, since: null } }),
+    // A replay at or below the cursor is dropped.
+    event("bot-a", { type: "computer.egress", seq: 2, egress: { on: true, since } }),
+  ]);
+  expect(store.state.chats["bot-a"]?.egress).toEqual({ on: false, since: null });
+  expect(seen).toEqual(["egress:none", "egress:null", "egress:true", "egress:false"]);
+});
+
 test("loadChat keeps what the stream added past the snapshot and the longer live text", () => {
   const store = createWorkspaceStore();
   // The stream ran ahead of the fetch: a newer user message and a longer live reply.
@@ -621,6 +653,42 @@ test("loadChat takes a newer snapshot over stale stream state and clears a settl
   expect(chat?.live).toBeNull();
   expect(chat?.run?.status).toBe("done");
   expect(chat?.cursor).toBe(5);
+});
+
+test("loadChat never undoes an answer the stream recorded after the snapshot was taken", () => {
+  const store = createWorkspaceStore();
+  const question = (answer?: { selected: number[] }) => ({
+    kind: "question" as const,
+    id: "q1",
+    question: "Where should we start?",
+    options: [{ label: "Quick summary" }, { label: "Deep dive" }],
+    ...(answer ? { answer } : {}),
+  });
+  // Fresh copies each time: the store owns what it is given.
+  const asking = (answer?: { selected: number[] }) =>
+    message({ id: "b1", seq: 2, role: "bot", runId: "run-1", blocks: [question(answer)] });
+  const reply = () => message({ id: "u2", seq: 3, runId: "run-2" });
+  const settled = { run: { id: "run-1", status: "done" as const, createdAt: "2026-01-01" } };
+  store.loadChat("bot-a", { messages: [message(), asking()], cursor: 4, ...settled, live: null });
+  // The owner answers: the question is marked, then their message arrives.
+  store.apply([
+    event("bot-a", { type: "message.updated", seq: 5, message: asking({ selected: [1] }) }),
+    event("bot-a", { type: "message.created", seq: 6, message: reply() }),
+  ]);
+  // A fetch begun before the answer lands only now, still holding the open question.
+  store.loadChat("bot-a", { messages: [message(), asking()], cursor: 4, ...settled, live: null });
+  const chat = store.state.chats["bot-a"];
+  expect(chat?.messages.map((entry) => entry.id)).toEqual(["msg-1", "b1", "u2"]);
+  expect(chat?.messages[1]?.blocks[0]).toMatchObject({ answer: { selected: [1] } });
+
+  // A snapshot taken after the answer is as new as the stream: it applies.
+  store.loadChat("bot-a", {
+    messages: [message(), asking({ selected: [0] }), reply()],
+    cursor: 6,
+    ...settled,
+    live: null,
+  });
+  expect(chat?.messages[1]?.blocks[0]).toMatchObject({ answer: { selected: [0] } });
 });
 
 test("loadChat drops a fetched live for a run the snapshot itself settled", () => {

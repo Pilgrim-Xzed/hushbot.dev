@@ -1,7 +1,8 @@
-import type { Bot, Message } from "@hush/contracts";
+import type { Bot, Message, QuestionBlock } from "@hush/contracts";
+import { botIntroduction, introductionBlocks } from "@hush/contracts";
 import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
-import { ChatThread } from "./ChatThread";
+import { ChatThread, INTRO_TYPING_MS } from "./ChatThread";
 import type { BotChat } from "./lib/workspace-store";
 import { emptyBotChat } from "./lib/workspace-store";
 import { flush, renderWithProps } from "./test-solid";
@@ -205,7 +206,7 @@ test("assistant replies render safe markdown while user text stays literal", () 
   });
   const streaming = screen.getByRole("article", { name: "Archive's message" });
   expect(screen.queryByRole("article", { name: "Archive's response" })).toBeNull();
-  expect(within(streaming).queryByRole("status")).toBeNull();
+  expect(within(streaming).getByRole("status").textContent).toBe("Typing");
   expect(streaming.querySelector(".msg-bubble .markdown strong")?.textContent).toBe("clear");
   expect(streaming.querySelector("pre code")?.textContent).toBe("const pending = 2;");
   expect(streaming.querySelector(".msg-bubble img")).toBeNull();
@@ -594,4 +595,311 @@ test("the reader's own scroll counts even while streaming re-pins faster than th
   height = 1_064;
   resize();
   expect(scroller.scrollTop).toBe(1_064);
+});
+
+const asked: QuestionBlock = {
+  kind: "question",
+  id: "question-start",
+  question: "Where should we start?",
+  options: [
+    { label: "Quick summary", description: "A short overview" },
+    { label: "Deep dive", description: "Every detail, with sources" },
+    { label: "Just the steps" },
+  ],
+  recommended: 0,
+};
+const asking: Message = {
+  ...reply,
+  blocks: [
+    { kind: "text", id: "text-happy", text: "Happy to help.", status: "done" },
+    { kind: "tool", id: "tool-ask", name: "ask", callId: "call-ask", status: "complete" },
+    asked,
+  ],
+};
+const askingRun = { id: "sample-run", status: "done" as const, createdAt: user.createdAt };
+
+test("a question shows after the bot's words, in block order, and answers through the thread", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const onAnswer = vi.fn(async () => true);
+  render(() => (
+    <ChatThread
+      bot={bot}
+      chat={chatWith({ messages: [user, asking], run: askingRun })}
+      onAnswer={onAnswer}
+    />
+  ));
+  const message = screen.getByRole("article", { name: "Archive's message" });
+  const body = message.querySelector(".msg-body") as HTMLElement;
+  expect([...body.children].map((child) => child.className)).toEqual([
+    "msg-author",
+    "msg-bubble",
+    "question-card",
+    "msg-footer",
+  ]);
+  // The question ends the reply: no working line, and the owner's message reads as read.
+  expect(message.querySelector(".chat-activity")).toBeNull();
+  expect(
+    within(screen.getByRole("article", { name: "Your message" })).getByText("Read"),
+  ).toBeTruthy();
+
+  const group = within(message).getByRole("radiogroup", { name: "Where should we start?" });
+  fireEvent.click(within(group).getByRole("radio", { name: "Deep dive" }));
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith(asking.id, asked.id, { selected: [1] });
+
+  fireEvent.click(within(message).getByRole("button", { name: "Copy response" }));
+  await flush(2);
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(
+    "Happy to help.\nWhere should we start?\n1. Quick summary (recommended) — A short overview\n2. Deep dive — Every detail, with sources\n3. Just the steps",
+  );
+});
+
+test("the owner's own answer or request in the card answers through the thread too", () => {
+  const onAnswer = vi.fn(async () => true);
+  render(() => (
+    <ChatThread
+      bot={bot}
+      chat={chatWith({ messages: [user, asking], run: askingRun })}
+      onAnswer={onAnswer}
+    />
+  ));
+  const own = screen.getByRole("textbox", { name: "Your own answer or request" });
+  fireEvent.input(own, { target: { value: " Only the risks " } });
+  fireEvent.keyDown(own, { key: "Enter" });
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith(asking.id, asked.id, {
+    selected: [],
+    text: "Only the risks",
+  });
+});
+
+test("while the reply that asks is still settling, its question shows open but waits", () => {
+  const onAnswer = vi.fn(async () => true);
+  const view = renderWithProps(ChatThread, {
+    bot,
+    chat: chatWith({
+      messages: [user, asking],
+      run: { ...askingRun, status: "running" },
+    }),
+    onAnswer,
+  });
+  const message = screen.getByRole("article", { name: "Archive's message" });
+  expect(message.querySelector(".chat-activity")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+  const option = () => screen.getByRole("radio", { name: "Deep dive" });
+  expect(option().getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(option());
+  expect(onAnswer).not.toHaveBeenCalled();
+
+  view.setProps({ chat: chatWith({ messages: [user, asking], run: askingRun }) });
+  expect(option().getAttribute("aria-disabled")).toBeNull();
+});
+
+test("a question passes once the conversation moves on, and shows its pick once answered", () => {
+  const next: Message = {
+    ...user,
+    id: "message-next",
+    seq: 3,
+    runId: "next-run",
+    blocks: [{ kind: "text", text: "Actually, never mind." }],
+  };
+  const view = renderWithProps(ChatThread, {
+    bot,
+    chat: chatWith({ messages: [user, asking, next] }),
+    onAnswer: vi.fn(async () => true),
+  });
+  const card = () => document.querySelector<HTMLElement>(".question-card");
+  expect(card()?.dataset.state).toBe("passed");
+  expect(screen.queryByRole("radio")).toBeNull();
+
+  const answered: Message = {
+    ...asking,
+    blocks: [asking.blocks[0]!, asking.blocks[1]!, { ...asked, answer: { selected: [0] } }],
+  };
+  view.setProps({ chat: chatWith({ messages: [user, answered, next] }) });
+  expect(card()?.dataset.state).toBe("answered");
+  expect(screen.getByRole("radio", { name: "Quick summary" }).getAttribute("aria-checked")).toBe(
+    "true",
+  );
+  expect(screen.getAllByRole("radio")).toHaveLength(1);
+
+  // Answered in the owner's own words, the card keeps the words of the message that answered it.
+  const ownWords: Message = { ...asking, blocks: [{ ...asked, answer: { selected: [] } }] };
+  view.setProps({ chat: chatWith({ messages: [user, ownWords, next] }) });
+  expect(screen.queryByRole("radio")).toBeNull();
+  expect(card()?.querySelector(".question-own-words")?.textContent).toBe("Actually, never mind.");
+
+  // A reply that only asks still shows its question, open while it is the last word.
+  const bare: Message = { ...asking, blocks: [asked] };
+  view.setProps({ chat: chatWith({ messages: [user, bare], run: askingRun }) });
+  expect(card()?.dataset.state).toBe("open");
+  expect(screen.getAllByRole("radio")).toHaveLength(3);
+});
+
+test("without an answer handler a question shows, but only the composer can answer it", () => {
+  render(() => (
+    <ChatThread bot={bot} chat={chatWith({ messages: [user, asking], run: askingRun })} />
+  ));
+  expect(screen.getByRole("radio", { name: "Deep dive" }).getAttribute("aria-disabled")).toBe(
+    "true",
+  );
+});
+
+const intro: Message = {
+  id: "message-intro",
+  seq: 1,
+  role: "bot",
+  blocks: introductionBlocks(bot),
+  createdAt: "2026-10-03T12:00:00.000Z",
+};
+const greeting = botIntroduction(bot).text;
+
+test("a bot created moments ago types first, then its introduction arrives, its question after", () => {
+  vi.useFakeTimers();
+  const onIntroRevealed = vi.fn();
+  render(() => (
+    <ChatThread
+      bot={bot}
+      chat={chatWith({ messages: [intro] })}
+      onAnswer={vi.fn(async () => true)}
+      revealIntro
+      onIntroRevealed={onIntroRevealed}
+    />
+  ));
+  const message = screen.getByRole("article", { name: "Archive's message" });
+  // Only the live line, from the first paint: no words, question or time yet.
+  expect(within(message).getByRole("status").textContent).toBe("Typing");
+  expect(message.querySelector(".msg-bubble, .question-card, .msg-footer")).toBeNull();
+  vi.advanceTimersByTime(INTRO_TYPING_MS - 1);
+  expect(message.querySelector(".msg-bubble")).toBeNull();
+  expect(onIntroRevealed).not.toHaveBeenCalled();
+
+  vi.advanceTimersByTime(1);
+  expect(within(message).queryByRole("status")).toBeNull();
+  expect(message.querySelector(".msg-bubble")?.textContent).toBe(greeting);
+  expect(
+    within(message).getByRole("radiogroup", { name: "What would you most like help with?" }),
+  ).toBeTruthy();
+  // It enters as it arrives; the styles stagger the question a beat behind the words.
+  expect(message.hasAttribute("data-arriving")).toBe(true);
+  expect(onIntroRevealed).toHaveBeenCalledOnce();
+});
+
+test("without the marker, or under reduced motion, the introduction is simply there", () => {
+  const onIntroRevealed = vi.fn();
+  const view = render(() => <ChatThread bot={bot} chat={chatWith({ messages: [intro] })} />);
+  expect(screen.getByRole("article").querySelector(".msg-bubble")?.textContent).toBe(greeting);
+  expect(screen.getByRole("article").hasAttribute("data-arriving")).toBe(false);
+  expect(screen.queryByRole("status")).toBeNull();
+  view.unmount();
+
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(prefers-reduced-motion: reduce)",
+  }));
+  render(() => (
+    <ChatThread
+      bot={bot}
+      chat={chatWith({ messages: [intro] })}
+      revealIntro
+      onIntroRevealed={onIntroRevealed}
+    />
+  ));
+  expect(screen.getByRole("article").querySelector(".msg-bubble")?.textContent).toBe(greeting);
+  expect(screen.queryByRole("status")).toBeNull();
+  // Nothing to play: the reveal is spent at once.
+  expect(onIntroRevealed).toHaveBeenCalledOnce();
+});
+
+test("a chat that already moved on reveals nothing, and a reveal left midway is spent", () => {
+  vi.useFakeTimers();
+  const onIntroRevealed = vi.fn();
+  const answer: Message = { ...user, seq: 2 };
+  const moved = render(() => (
+    <ChatThread
+      bot={bot}
+      chat={chatWith({ messages: [intro, answer] })}
+      revealIntro
+      onIntroRevealed={onIntroRevealed}
+    />
+  ));
+  expect(screen.getByRole("article", { name: "Archive's message" }).textContent).toContain(
+    greeting,
+  );
+  expect(onIntroRevealed).toHaveBeenCalledOnce();
+  moved.unmount();
+
+  const left = render(() => (
+    <ChatThread
+      bot={bot}
+      chat={chatWith({ messages: [intro] })}
+      revealIntro
+      onIntroRevealed={onIntroRevealed}
+    />
+  ));
+  expect(screen.getByRole("status").textContent).toBe("Typing");
+  left.unmount();
+  expect(onIntroRevealed).toHaveBeenCalledTimes(2);
+  vi.advanceTimersByTime(INTRO_TYPING_MS);
+  expect(onIntroRevealed).toHaveBeenCalledTimes(2);
+});
+
+test("the owner's own answer while it types brings the introduction in at once", () => {
+  vi.useFakeTimers();
+  const view = renderWithProps(ChatThread, {
+    bot,
+    chat: chatWith({ messages: [intro] }),
+    revealIntro: true,
+  });
+  expect(screen.getByRole("status").textContent).toBe("Typing");
+  view.setProps({ chat: chatWith({ messages: [intro, { ...user, seq: 2 }] }) });
+  const message = screen.getByRole("article", { name: "Archive's message" });
+  expect(message.querySelector(".msg-bubble")?.textContent).toBe(greeting);
+  expect(within(message).queryByRole("status")).toBeNull();
+});
+
+test("the introduction's reveal belongs to its bot: back from another bot, it is simply there", () => {
+  vi.useFakeTimers();
+  const other: Bot = { ...bot, id: "other-bot", name: "Field" };
+  const introChat = chatWith({ messages: [intro] });
+  const otherChat = chatWith({ messages: [user, reply] });
+  const view = renderWithProps(ChatThread, {
+    bot,
+    chat: introChat,
+    revealIntro: true,
+    onIntroRevealed: vi.fn(),
+  });
+  const introduction = () => screen.getByRole("article", { name: "Archive's message" });
+  vi.advanceTimersByTime(INTRO_TYPING_MS);
+  expect(introduction().hasAttribute("data-arriving")).toBe(true);
+  // Arriving, its question rises in with it.
+  expect(introduction().querySelector(".question-card")?.hasAttribute("data-entering")).toBe(true);
+
+  // The same thread shows the other bot, then this one again: no second entrance.
+  view.setProps({ bot: other, chat: otherChat, revealIntro: false });
+  view.setProps({ bot, chat: introChat });
+  expect(introduction().hasAttribute("data-arriving")).toBe(false);
+  expect(introduction().querySelector(".question-card")?.hasAttribute("data-entering")).toBe(false);
+  expect(within(introduction()).queryByRole("status")).toBeNull();
+});
+
+test("left while it types, the introduction never types again when its bot comes back", () => {
+  vi.useFakeTimers();
+  const other: Bot = { ...bot, id: "other-bot", name: "Field" };
+  const introChat = chatWith({ messages: [intro] });
+  const onIntroRevealed = vi.fn();
+  const view = renderWithProps(ChatThread, {
+    bot,
+    chat: introChat,
+    revealIntro: true,
+    onIntroRevealed,
+  });
+  expect(screen.getByRole("status").textContent).toBe("Typing");
+  view.setProps({ bot: other, chat: chatWith({ messages: [user, reply] }), revealIntro: false });
+  expect(onIntroRevealed).toHaveBeenCalledOnce();
+  view.setProps({ bot, chat: introChat });
+  const introduction = screen.getByRole("article", { name: "Archive's message" });
+  expect(introduction.querySelector(".msg-bubble")?.textContent).toBe(greeting);
+  expect(introduction.hasAttribute("data-arriving")).toBe(false);
+  expect(screen.queryByRole("status")).toBeNull();
+  vi.advanceTimersByTime(INTRO_TYPING_MS);
+  expect(onIntroRevealed).toHaveBeenCalledOnce();
 });

@@ -552,7 +552,8 @@ label.schedule-option {
   transition:
     background var(--duration),
     border-color var(--duration),
-    color var(--duration);
+    color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 .schedule-day:hover {
   border-color: var(--line-strong);
@@ -592,7 +593,9 @@ label.schedule-option {
   background: transparent;
   color: var(--muted);
   font-size: var(--text-xs);
-  transition: color var(--duration);
+  transition:
+    color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 .schedule-advanced:hover {
   color: var(--ink);

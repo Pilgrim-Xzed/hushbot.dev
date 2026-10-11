@@ -144,7 +144,8 @@
   box-shadow: none;
   transition:
     background var(--duration),
-    border-color var(--duration);
+    border-color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 .entrance-button:hover:not(:disabled) {
   border-color: var(--primary-strong);

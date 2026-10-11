@@ -101,6 +101,9 @@ function createFakeHostComputer(
     async stop() {
       // The owner's machine is never powered off by hush.
     },
+    async refreshEgress() {
+      // The owner's machine browses from its own network already.
+    },
     async exec() {
       throw new Error(GUI_ONLY);
     },

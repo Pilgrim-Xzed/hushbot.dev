@@ -9,6 +9,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
+    // Stylesheets stay unprocessed, but a test may read one as text.
+    css: { include: [/\.css\?raw$/] },
     setupFiles: ["./src/test-setup.ts"],
     // Inlining keeps one solid-js instance, resolved with the conditions above;
     // an externalized copy would be Node's server build.

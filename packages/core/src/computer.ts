@@ -126,6 +126,12 @@ export interface Computer {
   stream(signal: AbortSignal): Promise<ComputerStream>;
   /** A latest image or patch relative to the viewer's last drawn frame; never boots. */
   frame?(options: ComputerFrameRequest, signal: AbortSignal): Promise<ComputerFrame | null>;
+  /**
+   * Hands a running machine its browsers' egress again, with every screen's
+   * route as the grants stand now; a machine that is off gets them at its
+   * next boot. Never boots.
+   */
+  refreshEgress?(): Promise<void>;
   act(actions: ComputerAction[]): Promise<void>;
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;

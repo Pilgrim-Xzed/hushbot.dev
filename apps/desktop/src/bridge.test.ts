@@ -1,11 +1,23 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { BRIDGE_CHANNELS, VERSION_ARGUMENT, versionArgument } from "./bridge.js";
+import {
+  BRIDGE_CHANNELS,
+  DEVICE_ARGUMENT,
+  deviceArgument,
+  VERSION_ARGUMENT,
+  versionArgument,
+} from "./bridge.js";
 
-describe("versionArgument", () => {
+describe("process arguments", () => {
   it("prefixes the version with the literal the preload looks for", () => {
     expect(versionArgument("0.1.0")).toBe("--hush-version=0.1.0");
     expect(versionArgument("0.1.0").startsWith(VERSION_ARGUMENT)).toBe(true);
+  });
+
+  it("prefixes the device id the same way", () => {
+    const id = "3f2b8c1e-9a4d-4e7b-8c2f-1d5e6a7b8c9d";
+    expect(deviceArgument(id)).toBe(`--hush-device=${id}`);
+    expect(deviceArgument(id).startsWith(DEVICE_ARGUMENT)).toBe(true);
   });
 });
 
@@ -23,6 +35,13 @@ describe("main preload", () => {
       updaterInstall: "desktop:updater-install",
       whatsNew: "desktop:whats-new",
       reportTheme: "desktop:report-theme",
+      egressSubscribe: "desktop:egress-subscribe",
+      egressUnsubscribe: "desktop:egress-unsubscribe",
+      egressState: "desktop:egress-state",
+      egressSync: "desktop:egress-sync",
+      setTextSize: "desktop:set-text-size",
+      setMascot: "desktop:set-mascot",
+      setAutoUpdate: "desktop:set-auto-update",
     });
     const literals = [...code.matchAll(/["'`](desktop:[^"'`]*)["'`]/g)].map((match) => match[1]);
     expect(literals.sort()).toEqual(Object.values(BRIDGE_CHANNELS).sort());
@@ -31,8 +50,9 @@ describe("main preload", () => {
     }
   });
 
-  it("reads the version from the same argument main appends", () => {
+  it("reads the version and the device id from the same arguments main appends", () => {
     expect(code).toContain(`"${VERSION_ARGUMENT}"`);
+    expect(code).toContain(`"${DEVICE_ARGUMENT}"`);
     expect(code).toMatch(/process\.argv\.find\(/);
   });
 
@@ -50,15 +70,42 @@ describe("main preload", () => {
   it("exposes exactly the calls apps/web/src/lib/desktop.ts expects", () => {
     const exposed = code.slice(code.indexOf('exposeInMainWorld("hushDesktop"'));
     const keys = [...exposed.matchAll(/^ {2}(\w+)[:,]/gm)].map((match) => match[1]);
-    expect(keys).toEqual(["version", "platform", "updater", "whatsNew", "reportTheme"]);
-    const updater = [...exposed.matchAll(/^ {4}(\w+)[:,]/gm)].map((match) => match[1]);
-    expect(updater).toEqual(["subscribe", "check", "install"]);
+    expect(keys).toEqual([
+      "version",
+      "platform",
+      "updater",
+      "egress",
+      "whatsNew",
+      "reportTheme",
+      "setTextSize",
+      "setMascot",
+      "setAutoUpdate",
+    ]);
+    const members = (name: string) => {
+      const start = exposed.indexOf(`\n  ${name}: {`);
+      expect(start).toBeGreaterThan(-1);
+      const block = exposed.slice(start, exposed.indexOf("\n  },", start));
+      return [...block.matchAll(/^ {4}(\w+)[:,]/gm)].map((match) => match[1]);
+    };
+    expect(members("updater")).toEqual(["subscribe", "check", "install"]);
+    expect(members("egress")).toEqual(["deviceId", "subscribe", "sync"]);
   });
 
-  it("attaches the state listener before asking main to subscribe", () => {
-    const on = code.indexOf("ipcRenderer.on(CHANNELS.updaterState");
-    const invoke = code.indexOf("ipcRenderer.invoke(CHANNELS.updaterSubscribe");
-    expect(on).toBeGreaterThan(-1);
-    expect(on).toBeLessThan(invoke);
+  it("never carries a link credential or the relay's address", () => {
+    for (const word of ["password", "fingerprint", "relay", "exp"]) {
+      expect(code).not.toMatch(new RegExp(`\\b${word}\\b`));
+    }
+  });
+
+  it("attaches each state listener before asking main to subscribe", () => {
+    for (const [state, subscribe] of [
+      ["updaterState", "updaterSubscribe"],
+      ["egressState", "egressSubscribe"],
+    ]) {
+      const on = code.indexOf(`ipcRenderer.on(CHANNELS.${state}`);
+      const invoke = code.indexOf(`ipcRenderer.invoke(CHANNELS.${subscribe}`);
+      expect(on).toBeGreaterThan(-1);
+      expect(on).toBeLessThan(invoke);
+    }
   });
 });

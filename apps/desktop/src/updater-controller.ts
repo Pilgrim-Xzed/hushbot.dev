@@ -12,8 +12,11 @@ import type { UpdateErrorCode, UpdateState } from "./bridge.js";
  */
 
 export type UpdaterBackend = {
-  /** Asks the feed; null when the running version is current. */
-  check(): Promise<{ version: string } | null>;
+  /**
+   * Asks the feed; null when the running version is current. `notes` are the
+   * update's release notes as plain lines (release-notes.ts), if the feed has any.
+   */
+  check(): Promise<{ version: string; notes?: string[] } | null>;
   /** Downloads the update `check` found into the updater's cache. */
   download(): Promise<void>;
   /** Hands the download to the installer; the app quits once it takes. Throws when it cannot start. */
@@ -98,8 +101,9 @@ export function createUpdaterController(input: {
   const now = input.now ?? (() => Date.now());
   let state: UpdateState = input.enabled ? { status: "idle" } : { status: "disabled" };
   let pending: Promise<UpdateState> | undefined;
-  /** The version the last positive check downloaded; what a stalled install returns to. */
+  /** The version the last positive check downloaded, and its notes; what a stalled install returns to. */
   let readyVersion = "";
+  let readyNotes: string[] | undefined;
   let lastProgress = 0;
   const listeners = new Set<(state: UpdateState) => void>();
 
@@ -109,9 +113,15 @@ export function createUpdaterController(input: {
     return state;
   };
 
+  /** The ready state carries the notes only when the feed had some. */
+  const ready = (): UpdateState =>
+    readyNotes
+      ? { status: "ready", version: readyVersion, notes: readyNotes }
+      : { status: "ready", version: readyVersion };
+
   const run = async (): Promise<UpdateState> => {
     transition({ status: "checking" });
-    let found: { version: string } | null;
+    let found: { version: string; notes?: string[] } | null;
     try {
       found = await input.backend.check();
     } catch (error) {
@@ -128,7 +138,8 @@ export function createUpdaterController(input: {
       return transition({ status: "error", code: errorCode("download", error, online()) });
     }
     readyVersion = found.version;
-    return transition({ status: "ready", version: found.version });
+    readyNotes = found.notes && found.notes.length > 0 ? found.notes : undefined;
+    return transition(ready());
   };
 
   return {
@@ -171,7 +182,7 @@ export function createUpdaterController(input: {
       if (state.status === "installing") transition({ status: "error", code: "install" });
     },
     installStalled() {
-      if (state.status === "installing") transition({ status: "ready", version: readyVersion });
+      if (state.status === "installing") transition(ready());
     },
   };
 }

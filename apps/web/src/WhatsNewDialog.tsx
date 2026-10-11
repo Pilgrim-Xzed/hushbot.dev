@@ -1,5 +1,6 @@
 import { createSignal, createUniqueId, For, Show } from "solid-js";
 import type { WhatsNew } from "./lib/desktop";
+import { createTranslator } from "./lib/i18n";
 import { createModalDialog } from "./lib/solid";
 
 /** Whether release notes show after an update; absent means on. */
@@ -35,6 +36,7 @@ export function WhatsNewDialog(props: WhatsNewDialogProps) {
   // A signal, not a plain ref: the dialog is created on open, after the lifecycle effect first ran.
   const [dialog, setDialog] = createSignal<HTMLDialogElement>();
   const titleId = createUniqueId();
+  const t = createTranslator();
 
   createModalDialog(dialog, {
     open: () => props.notes !== null,
@@ -45,13 +47,13 @@ export function WhatsNewDialog(props: WhatsNewDialogProps) {
     <Show when={props.notes}>
       {(notes) => (
         <dialog ref={setDialog} class="whats-new" aria-labelledby={titleId}>
-          <h2 id={titleId}>What’s new</h2>
+          <h2 id={titleId}>{t("whatsNew.title")}</h2>
           <span class="whats-new-version">{notes().version}</span>
           <ul>
             <For each={notes().items.slice(0, WHATS_NEW_MAX)}>{(item) => <li>{item}</li>}</For>
           </ul>
           <button type="button" class="btn whats-new-done" onClick={() => props.onClose()}>
-            Done
+            {t("whatsNew.done")}
           </button>
         </dialog>
       )}

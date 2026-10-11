@@ -13,8 +13,9 @@ packaged builds carry the web app and serve it themselves under the real app ori
   passes through to the network with the session's cookies, so the API, the `__Host-` cookies and
   the request guard are untouched. The served page carries a strict CSP.
 - **First paint.** The window is created hidden, painted on the `--paper` color of the theme the
-  renderer last reported (`appearance.json` in the profile, `{"theme": "light"|"dark"}` only;
-  the OS scheme before that), and shown on `ready-to-show` or after three seconds.
+  renderer last reported (`appearance.json` in the profile; the OS scheme before that), and shown
+  on `ready-to-show` or after three seconds. That file holds `theme`, `textSize`, `mascot` and
+  `autoUpdate` only, each as the renderer last reported it; a missing switch counts as on.
 - **Permissions** are denied by default; the app origin may write the clipboard, show
   notifications and use the microphone.
 - **Updates.** Release builds check the first-party feed `https://<app host>/desktop/updates/`
@@ -25,14 +26,40 @@ packaged builds carry the web app and serve it themselves under the real app ori
   on the wire against a local feed in `src/updater-config.test.ts`), never downgrades and never
   installs on its own. An install that stays silent for thirty seconds goes back to "ready" with
   the download kept; the quit stays flagged, since Squirrel may still finish. Development builds
-  and anything not in an Applications folder have the updater off.
+  and anything not in an Applications folder have the updater off. The settings' auto-update
+  switch stops and starts the background checks only; the menu and the settings' own button
+  still check. A ready update carries the feed's release notes as at most five plain lines
+  (`src/release-notes.ts`).
 - **What's new.** After an update, the first launch returns the lines from `CHANGELOG.md` for the
   versions in between (at most five), once; `whats-new.json` in the profile remembers the last
   version seen.
+- **Through your Mac.** When the owner routes a bot's browser through this Mac, the shell holds one
+  outbound link per such bot to the hush relay. `device.json` in the profile holds this install's
+  random id (`{"id": <uuid>}`), the only name the API has for the Mac. Main asks the API for its
+  links (`computer.egressLink`, through the window session) at start, on wake, when the session
+  cookie changes and when the web app switches a bot, and renews the thirty-minute credentials at
+  two thirds of their life (`src/link-controller.ts`, `src/link-rpc.ts`). A utility process
+  (`src/link-child.ts`: stdio ignored, no listening socket, no logs) dials the relay over TLS 1.3,
+  checks the ALPN and pins the relay's certificate before sending anything, and dials each stream
+  the relay opens from this Mac: ports 80 and 443 only, never loopback, the LAN, link-local, CGNAT,
+  the Mac's own addresses or any network it is on (read from its interfaces on every check), or
+  the relay itself, checked after resolution and again on the connected socket; names only a LAN
+  knows (one label, `.local`, `.lan`, `.home.arpa`, `.internal`, `.localhost`) are never looked up,
+  and a refused name reads as one that does not exist (`src/link-policy.ts`). Per link: at most 64
+  streams, 20 new a second (bursts of 60), 4 name lookups at once, and 8 Mbit/s up the owner's
+  uplink each way, to the relay and to sites (`src/link-limits.ts`). Sleep, quit and signing out
+  close the links, so the bot's browser fails closed; nothing falls back to another route. A link
+  another Mac took over stays down here until the bot is allowed again. The frame format and mux
+  (`src/link-protocol.ts`) are a copy of the relay's in `apps/egress`, held to the same vectors.
 - **The bridge.** The main window's preload exposes `window.hushDesktop` (`version`, `platform`,
-  `updater.subscribe/check/install`, `whatsNew`, `reportTheme`); the web app reads it through
-  `apps/web/src/lib/desktop.ts`. Every IPC handler accepts only the main window's own top frame on
-  the app origin; the pet's preload is separate and exposes `window.hushPet` only.
+  `updater.subscribe/check/install`, `egress.deviceId/subscribe/sync`, `whatsNew`, `reportTheme`,
+  `setTextSize`, `setMascot`, `setAutoUpdate`); the web app reads it through
+  `apps/web/src/lib/desktop.ts`. `setMascot` shows or destroys the pet window and `setAutoUpdate`
+  starts or stops the background checks; both are booleans the shell keeps in `appearance.json`. `egress` carries this install's id
+  and its links' state, `{status, bots}`: each bot this Mac carries by id (`connecting`,
+  `connected`, `offline`, `replaced`), and `status`, the best of them or `off`; never a credential
+  or the relay. Every IPC handler accepts only the main window's own top frame on the
+  app origin; the pet's preload is separate and exposes `window.hushPet` only.
 
 ## Releases
 
@@ -61,15 +88,23 @@ releases nothing, but a dependency change anywhere updates the shared lockfile a
   never reads a version whose zip is still uploading. This repository is tagged `vX.Y.Z` at the
   released commit, and a commit is released once and never one older than the latest release
   (rerunning an old run does nothing).
-- **Feed:** the API serves `/desktop/updates/latest-mac.yml` and the zip from the releases
-  repository's latest release (`apps/api/src/desktop-updates.ts`), cookie-free and unlogged. The
-  app never talks to GitHub itself.
+- **Store:** once the release is public, a Linux job copies its five files into the release
+  store, the public bucket `infra/gcp/terraform/releases.tf` makes
+  (`infra/gcp/scripts/release-store.sh`: downloaded from the release, checked file against file,
+  versioned files first with a year of caching, the channel file last and never cached, and never
+  over a newer release's). A release
+  that predates the store, or whose copy failed, is copied by hand with the `release-store`
+  workflow (Actions → release-store → Run workflow, on `dev`, with the version).
+- **Feed:** the API serves `/desktop/updates/latest-mac.yml` and the zip from the store
+  (`apps/api/src/desktop-updates.ts`), cookie-free and unlogged. The app never talks to the store
+  or to GitHub itself.
 
 The permanent download link is `https://<app host>/desktop/download/mac`: the API reads the
-newest release's channel file and streams its DMG under the versioned file name, so the landing
-page's button never changes and serves each release the moment it is published
+newest release's channel file and sends the browser to that version's DMG in the store, so the
+landing page's button never changes and serves each release the moment it is copied there
 (`apps/api/src/desktop-download.ts`; `/desktop/download/latest.json` says which version that is).
-The release page itself is `https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest`.
+The bytes come from the store's own edge, not through the API. The release page itself is
+`https://github.com/Pilgrim-Xzed/Hushbot-releases/releases/latest`.
 
 ## What every build does
 

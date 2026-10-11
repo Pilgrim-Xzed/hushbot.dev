@@ -14,7 +14,11 @@ import { readWindowPaper } from "./window-theme.js";
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const tokens = new URL("../../web/src/tokens.css", import.meta.url);
 const paper = (prefersDark: boolean) => readWindowPaper(tokens, prefersDark);
-const bridge = { preload: "/app/dist/main-preload.cjs", version: "0.1.0" };
+const bridge = {
+  preload: "/app/dist/main-preload.cjs",
+  version: "0.1.0",
+  deviceId: "3f2b8c1e-9a4d-4e7b-8c2f-1d5e6a7b8c9d",
+};
 const mainOptions = (prefersDark: boolean, icon?: string) =>
   browserWindowOptions(paper(prefersDark), bridge, icon);
 
@@ -58,13 +62,28 @@ describe("browserWindowOptions", () => {
     }
   });
 
-  it("adds only the main preload and the version argument to the hardening", () => {
+  it("adds only the main preload, the version, the device id and the zoom to the hardening", () => {
     const { webPreferences } = mainOptions(false);
     expect(webPreferences).toMatchObject(HARDENED_WEB_PREFERENCES);
     expect(webPreferences.preload).toBe(bridge.preload);
-    expect(webPreferences.additionalArguments).toEqual(["--hush-version=0.1.0"]);
+    expect(webPreferences.additionalArguments).toEqual([
+      "--hush-version=0.1.0",
+      "--hush-device=3f2b8c1e-9a4d-4e7b-8c2f-1d5e6a7b8c9d",
+    ]);
+    expect(webPreferences.zoomFactor).toBe(1);
     expect(Object.keys(webPreferences).sort()).toEqual(
-      [...Object.keys(HARDENED_WEB_PREFERENCES), "preload", "additionalArguments"].sort(),
+      [
+        ...Object.keys(HARDENED_WEB_PREFERENCES),
+        "preload",
+        "additionalArguments",
+        "zoomFactor",
+      ].sort(),
+    );
+  });
+
+  it("opens at the saved text size", () => {
+    expect(browserWindowOptions(undefined, bridge, undefined, 1.25).webPreferences.zoomFactor).toBe(
+      1.25,
     );
   });
 
@@ -111,13 +130,15 @@ describe("browserWindowOptions", () => {
 describe("petWindowOptions", () => {
   const preload = "/app/dist/pet-preload.cjs";
 
-  it("shares the hardening and adds only its preload with spellcheck off", () => {
+  it("shares the hardening and adds only its preload, spellcheck off and the zoom", () => {
     const { webPreferences } = petWindowOptions(preload);
     expect(webPreferences).toMatchObject(HARDENED_WEB_PREFERENCES);
     expect(webPreferences.preload).toBe(preload);
     expect(webPreferences.spellcheck).toBe(false);
+    expect(webPreferences.zoomFactor).toBe(1);
+    expect(petWindowOptions(preload, 1.1).webPreferences.zoomFactor).toBe(1.1);
     expect(Object.keys(webPreferences).sort()).toEqual(
-      [...Object.keys(HARDENED_WEB_PREFERENCES), "preload", "spellcheck"].sort(),
+      [...Object.keys(HARDENED_WEB_PREFERENCES), "preload", "spellcheck", "zoomFactor"].sort(),
     );
   });
 

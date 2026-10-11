@@ -134,9 +134,43 @@
   letter-spacing: -0.5px;
 }
 .side-panel .nav {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   margin: 12px 0 0;
   padding: 0 0 12px;
   border-block-start: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+}
+/* New bot floats at the list's bottom-right corner, the way a messenger
+   starts a new chat. It ends the list, so the last row scrolls clear of it. */
+.side-fab {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  align-self: flex-end;
+  flex-shrink: 0;
+  inline-size: 44px;
+  block-size: 44px;
+  margin: auto 14px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+  box-shadow: var(--shadow-card);
+  color: var(--on-primary);
+  transition:
+    background var(--duration),
+    scale var(--duration) var(--ease-out);
+}
+.side-fab:hover {
+  background: var(--primary-strong);
+}
+.side-fab svg {
+  inline-size: 18px;
+  block-size: 18px;
+  stroke-width: 1.75;
 }
 /* Only the chat list runs full bleed; the failure line keeps the gutter. */
 .side-panel .nav > p {
@@ -151,7 +185,9 @@
   min-block-size: 64px;
   border-radius: var(--radius-control);
   margin: 2px 8px;
-  transition: background var(--duration);
+  transition:
+    background var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 .bot-chat-item::after {
   content: "";
@@ -605,7 +641,8 @@
   border-radius: 4px;
   transition:
     opacity var(--duration),
-    background var(--duration);
+    background var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 .bot-chat-more svg {
   inline-size: 14px;
@@ -715,28 +752,58 @@
   }
 }
 
-.side-create-bot {
+/* Search reads as the sidebar's own field, with its shortcut on keycaps. */
+.side-search {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 8px;
-  margin: 12px 12px 0;
   min-block-size: 36px;
-  padding: 8px;
-  border: 0;
+  margin: 10px 12px 6px;
+  /* The magnifier lines up with the link icons below: 1px border + 7px. */
+  padding: 0 8px 0 7px;
+  border: 1px solid var(--line);
   border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 20px;
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: var(--type-ui-size);
   text-align: start;
+  transition:
+    color var(--duration),
+    border-color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
-.side-create-bot:hover {
-  background: var(--surface-hover);
+.side-search:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
 }
-.side-create-bot svg {
+.side-search svg {
+  flex-shrink: 0;
   inline-size: 15px;
   block-size: 15px;
+}
+.side-search span {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.side-search kbd {
+  display: grid;
+  place-items: center;
+  min-inline-size: 20px;
+  block-size: 20px;
+  padding-inline: 4px;
+  border: 1px solid var(--line);
+  border-block-end-width: 2px;
+  border-radius: 5px;
+  background: var(--sidebar-surface);
+  color: var(--ink-muted);
+  font: 10px var(--font-mono);
+}
+.side-search kbd + kbd {
+  margin-inline-start: -4px;
 }
 .workspace-spaces {
   display: flex;

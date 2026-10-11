@@ -61,6 +61,14 @@ export function parsePetSize(width: unknown, height: unknown): PetSize | null {
   };
 }
 
+/**
+ * The window size for content the renderer measured in CSS pixels: the text
+ * size zooms every window, so the same content covers more of the screen.
+ */
+export function scalePetSize(size: PetSize, zoom: number): PetSize {
+  return { width: Math.ceil(size.width * zoom), height: Math.ceil(size.height * zoom) };
+}
+
 /** The pet's size in whole DIPs, never larger than the work area. */
 function fitSize(size: PetSize, workArea: Rectangle): PetSize {
   return {

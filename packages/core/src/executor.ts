@@ -4,6 +4,7 @@ import type {
   ComputerSurface,
   LiveRun,
   MessageBlock,
+  QuestionBlock,
   ScheduleEffort,
   Skill,
   TextBlock,
@@ -12,7 +13,7 @@ import type {
 import { SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
 import type { AgentHistoryMessage, AgentRuntime, AgentToolResult } from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
-import { messageText, wireMessage } from "./chat.js";
+import { historyText, messageText, wireMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { CHAT_IMAGE_MAX_BYTES } from "./chat-images.js";
 import type { BotComputer, ComputerAction, ComputerProvider } from "./computer.js";
@@ -31,7 +32,7 @@ import {
   isComputerToolName,
 } from "./computer-tools.js";
 import { delegateToolDefs, executeDelegateTool, isDelegateToolName } from "./delegate-tool.js";
-import type { Bot, Message, Run } from "./domain.js";
+import type { Bot, Message, OwnerRule, Run } from "./domain.js";
 import { requireEntitlement } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
 import { agentInstructions } from "./instructions.js";
@@ -39,6 +40,7 @@ import type { LiveRuns } from "./live-runs.js";
 import { isLocalGrantActive } from "./local-grant.js";
 import type { BotLocks } from "./locks.js";
 import { executeMailTool, isMailToolName, mailToolDefs } from "./mail-tools.js";
+import { isQuestionToolName, normalizeQuestion, questionToolDefs } from "./question-tool.js";
 import { clampRunError } from "./redact.js";
 import type { Repos } from "./repos.js";
 import { executeSkillTool, isSkillToolName, skillToolDefs } from "./skill-tools.js";
@@ -101,9 +103,19 @@ export interface ExecutorDeps {
   mailProvider?: AgentMailProvider | null;
 }
 
+/** What the client that sent a run's prompt can show; only the sender knows. */
+export interface RunStartOptions {
+  /**
+   * It shows the bot's questions, so the bot may ask one. Off unless said:
+   * a client from before questions would drop the question and leave the
+   * reply waiting on an answer nobody can see.
+   */
+  questions?: boolean;
+}
+
 export interface RunExecutor {
   /** Fire-and-forget; failures end up on the run record, never thrown. */
-  start(runId: string): void;
+  start(runId: string, options?: RunStartOptions): void;
   /** Aborts the bot's active run and the sub tasks it delegated. True when there was one. */
   stop(botId: string): Promise<boolean>;
   /** Resolves when the given run has finished (for tests and shutdown). */
@@ -124,8 +136,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
   const flushMs = deps.deltaFlushMs ?? DELTA_FLUSH_MS;
   const retryBaseMs = deps.retryBaseMs ?? RETRY_BASE_MS;
 
-  const start = (runId: string): void => {
-    const finished = execute(runId).catch(() => {
+  const start = (runId: string, options: RunStartOptions = {}): void => {
+    const finished = execute(runId, options).catch(() => {
       // execute() already recorded the failure on the run.
     });
     const tracked = finished.finally(() => {
@@ -134,7 +146,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     finishedByRun.set(runId, tracked);
   };
 
-  const execute = async (runId: string): Promise<void> => {
+  const execute = async (runId: string, options: RunStartOptions): Promise<void> => {
     // Peek to learn the bot; the authoritative claim happens under the lock
     // so a concurrent stop() cannot cancel a run this driver then resurrects.
     const peek = await deps.repos.runs.findById(runId);
@@ -176,7 +188,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     });
     if (!claimed) return;
     try {
-      await drive(claimed, claimed.controller.signal);
+      await drive(claimed, claimed.controller.signal, options);
     } finally {
       if (active.get(claimed.run.botId) === claimed.entry) active.delete(claimed.run.botId);
     }
@@ -194,6 +206,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
   const drive = async (
     claimed: { run: Run; bot: Bot; runtime: AgentRuntime; reply: Message; live: LiveRun },
     signal: AbortSignal,
+    started: RunStartOptions,
   ): Promise<void> => {
     const { run, bot, runtime, reply, live } = claimed;
     const botId = bot.id;
@@ -213,15 +226,24 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     const instruction = promptMessage ? messageText(promptMessage) : "";
     const prompt = scheduled ? `${SCHEDULED_PROMPT_PREFIX}${instruction}` : instruction;
     // A fresh start still posts into the bot's one chat; the model just sees none of it.
-    const history: AgentHistoryMessage[] = options?.freshStart
+    const turns: AgentHistoryMessage[] = options?.freshStart
       ? []
       : all
           .slice(0, promptIndex >= 0 ? promptIndex : all.length)
           .map((message) => ({
             role: message.role === "user" ? ("user" as const) : ("assistant" as const),
-            text: messageText(message),
+            text: historyText(message),
           }))
           .filter((m) => m.text.length > 0);
+    // Some models refuse a conversation that opens on the bot, so whatever it
+    // said before its owner's first word (a new bot's introduction) is told to
+    // it as its opening, and the turns start with the owner.
+    const ownerFirst = turns.findIndex((turn) => turn.role === "user");
+    const history = ownerFirst < 0 ? [] : turns.slice(ownerFirst);
+    const opening = turns
+      .slice(0, ownerFirst < 0 ? turns.length : ownerFirst)
+      .map((turn) => turn.text)
+      .join("\n\n");
 
     // A scheduled run told to leave the computer alone never sees or boots it.
     // The bot's own screen, on the machine it shares with its owner's other bots.
@@ -240,10 +262,18 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     const spaceRun: SpaceToolRun = { botId, runId: run.id, writes: 0 };
     // Loaded once: a skill turned on or off mid-run takes effect from the next run.
     const skills = await enabledSkills(deps, botId).catch(() => [] as Skill[]);
+    // The owner's rules, every bot's including a task session's; likewise loaded once.
+    const rules = await deps.repos.rules.listByUser(bot.userId).catch(() => [] as OwnerRule[]);
     // Only a root bot delegates: a sub task of a sub task is refused anyway.
     // Never an unattended run: its child would run attended, outside the
     // schedule's step budget and free to wait on an owner who isn't there.
     const delegation = !bot.parentBotId && !scheduled;
+    // Only an owner who is watching can answer: never a scheduled run, and
+    // never a sub task, whose owner reads only what it hands back. Only on a
+    // client that shows the question, too.
+    const asking = !bot.parentBotId && !scheduled && started.questions === true;
+    // One question per reply.
+    let asked = false;
 
     // Concurrent tool calls share one boot of the bot's own machine, and join a
     // boot another bot on it began. A failed boot is retried once per run;
@@ -459,6 +489,27 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         );
         return signal.aborted ? stopped() : result;
       }
+      if (isQuestionToolName(name)) {
+        if (!asking) return failure(`Unknown tool: ${name}`);
+        if (asked) return failure("You already asked; end your reply.");
+        const parsed = normalizeQuestion(input);
+        if (!parsed.ok) return failure(parsed.error);
+        // Claimed before any await, so a second call in the same step is refused.
+        asked = true;
+        closeText();
+        const block: QuestionBlock = { kind: "question", id: randomUUID(), ...parsed.question };
+        blocks.push(block);
+        await persist();
+        publishBlock(block);
+        return {
+          parts: [
+            {
+              type: "text",
+              text: "Your question is on screen. End your reply now; your owner's answer arrives as their next message.",
+            },
+          ],
+        };
+      }
       if (!(isComputerToolName(name) || name === ASK_OWNER_TOOL)) {
         return failure(`Unknown tool: ${name}`);
       }
@@ -649,6 +700,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         if (text.length > 0) blocks.push({ kind: "text", id: randomUUID(), text, status: "done" });
       }
       blocks.push(...imageBlocks);
+      // A question ends the reply, after anything else the reply holds.
+      const question = blocks.findIndex((block) => block.kind === "question");
+      if (question >= 0) blocks.push(...blocks.splice(question, 1));
       if (status === "done" && blocks.length === 0) {
         blocks.push({ kind: "text", id: randomUUID(), text: "Done.", status: "done" });
       }
@@ -714,8 +768,11 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           computer: ownComputer !== null,
           local: localComputer !== null,
           skills,
+          rules: rules.map(({ action, policy }) => ({ action, policy })),
           mail: Boolean(deps.mailProvider),
           delegate: delegation,
+          ask: asking,
+          ...(opening ? { opening } : {}),
         }),
         history,
         prompt,
@@ -724,6 +781,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           ...skillToolDefs(skills),
           ...(deps.mailProvider ? mailToolDefs() : []),
           ...(delegation ? delegateToolDefs(bot) : []),
+          ...questionToolDefs({ enabled: asking }),
           ...(ownComputer || localComputer
             ? computerToolDefs({ local: localComputer !== null })
             : []),

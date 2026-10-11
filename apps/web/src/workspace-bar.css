@@ -34,7 +34,8 @@
   color: var(--muted);
   transition:
     color var(--duration),
-    background var(--duration);
+    background var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 .workspace-bar-icon:hover:not(:disabled),
 .workspace-bar-icon[aria-pressed="true"] {
@@ -154,7 +155,8 @@
   -webkit-app-region: no-drag;
   transition:
     color var(--duration),
-    background var(--duration);
+    background var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 .workspace-bar-update:hover:not(:disabled) {
   background: var(--primary-soft);

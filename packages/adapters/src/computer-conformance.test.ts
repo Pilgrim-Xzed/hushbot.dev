@@ -325,6 +325,18 @@ export function describeComputerConformance(
         expect(await computer.status()).toBe("running");
         expect(await computer.readFile("conformance/hello.txt")).toBe("hello from conformance");
       });
+
+      it("refreshes its egress without ever booting a machine", { timeout }, async () => {
+        const elsewhere = target.provider.computer({
+          machineId: target.otherMachineId ?? "",
+          screenId: target.screenId,
+        });
+        await elsewhere.refreshEgress?.();
+        expect(await elsewhere.status()).toBe("off");
+        await computer.refreshEgress?.();
+        expect(await computer.status()).toBe("running");
+        expect((await computer.exec("echo refreshed")).stdout).toContain("refreshed");
+      });
     }
   });
 }

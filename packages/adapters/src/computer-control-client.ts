@@ -5,7 +5,7 @@ import {
   ComputerFrameMetaSchema,
   ComputerFrameRequestSchema,
 } from "@hush/contracts";
-import type { ComputerFrame, ComputerStream } from "@hush/core";
+import type { ComputerFrame, ComputerStream, EgressRoute, ScreenRef } from "@hush/core";
 import { ComputerFrameUnsupportedError } from "@hush/core";
 import * as z from "zod";
 
@@ -25,6 +25,46 @@ import * as z from "zod";
  */
 export function controlTokenFor(controlSecret: string, machineId: string): string {
   return createHmac("sha256", controlSecret).update(machineId).digest("hex");
+}
+
+/**
+ * A machine's password at the egress proxy (apps/egress), whose username is
+ * the machine id: hex HMAC-SHA256 under the deployment's egress secret. The
+ * proxy recomputes it, so the secret never enters a sandbox and rotating it
+ * revokes every machine's login.
+ */
+export function egressPasswordFor(egressSecret: string, machineId: string): string {
+  return createHmac("sha256", egressSecret).update(`hush-egress-v1:${machineId}`).digest("hex");
+}
+
+/**
+ * A sandbox's password at the relay for a screen routed through its owner's
+ * Mac, whose username is `link:<linkId>`. Its prefix keeps it from ever
+ * passing as a machine login or a desktop's link login.
+ */
+export function relaySandboxPasswordFor(egressSecret: string, linkId: string): string {
+  return createHmac("sha256", egressSecret).update(`hush-relay-sandbox-v1:${linkId}`).digest("hex");
+}
+
+/**
+ * The owner's Mac's password for its link `linkId` at the relay, good until
+ * `exp` (unix seconds). Only the API derives it, for the consenting device.
+ */
+export function relayDesktopPasswordFor(egressSecret: string, linkId: string, exp: number): string {
+  return createHmac("sha256", egressSecret)
+    .update(`hush-relay-desktop-v1:${linkId}:${exp}`)
+    .digest("hex");
+}
+
+/** The egress proxy every browser on a cloud machine reaches the internet through. */
+export interface ComputerEgress {
+  /** The proxy's IPv4 literal or DNS name. */
+  host: string;
+  port: number;
+  /** SHA-256 of the proxy certificate's DER, 64 lowercase hex characters; the machines pin it. */
+  fingerprint: string;
+  /** Per-deployment secret each machine's password derives from; never sent anywhere. */
+  secret: string;
 }
 
 /** The control server's rule for a screen id (infra/computer/control.py); bot ids are UUIDs. */
@@ -107,6 +147,188 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** A control server's non-2xx answer; the status lets callers tell a missing route apart. */
+class ComputerControlStatusError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/**
+ * Hands a machine's control server its egress login, so its browsers leave
+ * through the proxy and never directly. A 404 is a control server from before
+ * egress (an image mid-rollout), whose browsers keep the sandbox's network;
+ * any other failure throws, so the caller fails the boot closed.
+ */
+export async function configureEgress(
+  client: ComputerControlClient,
+  egress: ComputerEgress,
+  machineId: string,
+): Promise<void> {
+  try {
+    await client.request(
+      LooseResponseSchema,
+      "/v1/egress",
+      {
+        host: egress.host,
+        port: egress.port,
+        fingerprint: egress.fingerprint,
+        username: machineId,
+        password: egressPasswordFor(egress.secret, machineId),
+      },
+      { timeoutMs: REQUEST_TIMEOUT_MS, maxBytes: MAX_RESPONSE_BYTES },
+    );
+  } catch (error) {
+    if (error instanceof ComputerControlStatusError && error.status === 404) return;
+    throw error;
+  }
+}
+
+/**
+ * The most routes a control server takes (infra/computer/control.py): more
+ * than every bot and task session an owner can have, (20 bots + the
+ * assistant) x (1 + 20 sessions) = 441.
+ */
+export const MAX_EGRESS_ROUTES = 512;
+
+/** A request on a screen routed through its owner's Mac that its machine cannot route. */
+export const EGRESS_UNROUTED_MESSAGE =
+  "This computer cannot browse through your Mac. Turn off Through your Mac to use it.";
+
+/**
+ * Hands a machine's control server the screens whose browsers leave through
+ * their owner's Mac, replacing every route it held; any other screen keeps
+ * the machine's login. Never sends more than MAX_EGRESS_ROUTES. Resolves with
+ * the screens the machine holds no route for: those past the cap, or every
+ * one on a control server from before routes (404). Each would browse through
+ * hush while its owner is told it browses through their Mac, so the caller
+ * fails their requests closed and only theirs. Any other failure throws.
+ */
+export async function configureEgressRoutes(
+  client: ComputerControlClient,
+  egress: ComputerEgress,
+  routes: readonly EgressRoute[],
+): Promise<ReadonlySet<string>> {
+  const held = routes.slice(0, MAX_EGRESS_ROUTES);
+  const passwords = held.map((route) => relaySandboxPasswordFor(egress.secret, route.linkId));
+  try {
+    await client.request(
+      LooseResponseSchema,
+      "/v1/egress/routes",
+      {
+        routes: held.map((route, index) => ({
+          screen: route.screenId,
+          username: `link:${route.linkId}`,
+          password: passwords[index],
+        })),
+      },
+      { timeoutMs: REQUEST_TIMEOUT_MS, maxBytes: MAX_RESPONSE_BYTES },
+    );
+  } catch (error) {
+    if (error instanceof ComputerControlStatusError && error.status === 404) {
+      return new Set(routes.map((route) => route.screenId));
+    }
+    const message = error instanceof Error ? error.message : "Computer control failed.";
+    throw new Error(
+      passwords.reduce((safe, secret) => safe.split(secret).join("[redacted]"), message),
+    );
+  }
+  return new Set(routes.slice(MAX_EGRESS_ROUTES).map((route) => route.screenId));
+}
+
+/** What a cloud provider has handed its machines' control servers (createEgressSender). */
+export interface EgressSender {
+  /**
+   * Before a request on `screen`: sends the machine's login and routes unless
+   * the control server `key` names already got a send that covered this
+   * screen. Rejects when they could not be sent, and for a screen its machine
+   * holds no route for, so nothing reaches a browser before its egress is set.
+   */
+  ready(screen: ScreenRef, key: string, client: () => ComputerControlClient): Promise<void>;
+  /**
+   * A boot or a grant change: sends them again. A screen the machine holds
+   * no route for fails at its own requests, never the boot or another's.
+   */
+  send(screen: ScreenRef, key: string, client: () => ComputerControlClient): Promise<void>;
+  /** The machine's control server may hold none of it: its next request sends again. */
+  forget(machineId: string): void;
+}
+
+/**
+ * Sends each machine's control server, which holds them in memory only, its
+ * egress login and, with `routes`, its screens' routes as the grants stand
+ * when the send starts. `key` names the control server and changes when it
+ * does. Sends to a machine go one at a time, so the last to land is the
+ * newest; a failed one is retried by the next request. A screen's first
+ * request to a control server gets a send of its own unless one already
+ * covered it, so a screen created since the last send (a new task session)
+ * has its route before its browser is used.
+ */
+export function createEgressSender(
+  egress: ComputerEgress | undefined,
+  routes: ((screen: ScreenRef) => Promise<EgressRoute[]>) | undefined,
+): EgressSender {
+  // Keyed by machine id: the latest send, the control server it went to, and
+  // the screens it covers (each existed before it read the routes).
+  const sent = new Map<
+    string,
+    { key: string; screens: Set<string | null>; unrouted: Promise<ReadonlySet<string>> }
+  >();
+  // Keyed by machine id: the latest send, which the next one waits for.
+  const sending = new Map<string, Promise<unknown>>();
+
+  function start(
+    login: ComputerEgress,
+    screen: ScreenRef,
+    key: string,
+    client: () => ComputerControlClient,
+  ): Promise<ReadonlySet<string>> {
+    const { machineId } = screen;
+    const last = sent.get(machineId);
+    const screens = new Set(last?.key === key ? last.screens : []);
+    screens.add(screen.screenId);
+    const unrouted: Promise<ReadonlySet<string>> = (sending.get(machineId) ?? Promise.resolve())
+      .catch(() => {})
+      .then(async () => {
+        const control = client();
+        await configureEgress(control, login, machineId);
+        if (!routes) return new Set<string>();
+        return configureEgressRoutes(control, login, await routes(screen));
+      })
+      .catch((error: unknown) => {
+        if (sent.get(machineId)?.unrouted === unrouted) sent.delete(machineId);
+        throw error;
+      });
+    sent.set(machineId, { key, screens, unrouted });
+    sending.set(machineId, unrouted);
+    return unrouted;
+  }
+
+  return {
+    async ready(screen, key, client) {
+      if (!egress) return;
+      const last = sent.get(screen.machineId);
+      // Without routes, one login serves every screen of the control server.
+      const covered =
+        last !== undefined && last.key === key && (!routes || last.screens.has(screen.screenId));
+      const unrouted = await (covered ? last.unrouted : start(egress, screen, key, client));
+      if (screen.screenId !== null && unrouted.has(screen.screenId)) {
+        throw new Error(EGRESS_UNROUTED_MESSAGE);
+      }
+    },
+    async send(screen, key, client) {
+      if (!egress) return;
+      await start(egress, screen, key, client);
+    },
+    forget(machineId) {
+      sent.delete(machineId);
+    },
+  };
+}
+
 /** Reads a response body up to maxBytes, failing instead of buffering more. */
 export async function readBounded(response: Response, maxBytes: number): Promise<string> {
   return Buffer.from(await readBoundedBytes(response, maxBytes)).toString("utf8");
@@ -182,8 +404,9 @@ export function createComputerControlClient(
       }
       const text = await readBounded(response, limits.maxBytes);
       if (!response.ok) {
-        throw new Error(
+        throw new ComputerControlStatusError(
           `Computer control ${pathname} failed (${response.status}): ${redact(text)}`,
+          response.status,
         );
       }
       let payload: unknown;

@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { Template } from "e2b";
 
 const DEFAULT_IMAGE =
-  "docker.io/xzed/hush-computer:v0.0.5@sha256:827a9801068a012324cf81d008ef27d303ef42f17407f920b24a7f8a8ffca88c";
+  "docker.io/xzed/hush-computer:v0.0.6@sha256:81ad34fa77d0c098240d64203dda83bbcfbaf47aad955e88c47c8922e2f961df";
 const DEFAULT_TEMPLATE = "hush-computer";
 // Room for several bots' screens and browsers at once; 8 GiB is the most a
 // Hobby team may give a template.
@@ -35,16 +35,19 @@ if (!apiKey) {
 
 // Copy only these public runtime files, never the repository or environment.
 // Otherwise rebuilding the template silently keeps the published image's old
-// control protocol even after the app and adapters have been upgraded.
+// control protocol even after the app and adapters have been upgraded. 90-hush
+// passes each screen's egress port to Chromium, so it travels with egress.py.
 const template = Template({
   fileContextPath: fileURLToPath(new URL("../../../infra/computer/", import.meta.url)),
 })
   .fromImage(image)
   .setUser("root")
-  .copy(["start.sh", "control.py", "browser.py", "cookies.py", "cookie-host.py"], "/opt/hush/", {
-    mode: 0o755,
-    user: "root",
-  })
+  .copy(
+    ["start.sh", "control.py", "browser.py", "cookies.py", "cookie-host.py", "egress.py"],
+    "/opt/hush/",
+    { mode: 0o755, user: "root" },
+  )
+  .copy("desktop/etc/chromium.d/90-hush", "/etc/chromium.d/", { mode: 0o644, user: "root" })
   .setUser("hush")
   .setWorkdir("/home/hush");
 

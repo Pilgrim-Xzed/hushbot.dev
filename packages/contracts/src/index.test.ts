@@ -20,6 +20,7 @@ import {
   CreateBotInput,
   CreateBotSessionInput,
   CreateScheduleInput,
+  EgressStateSchema,
   findPlan,
   isValidTimeZone,
   LIMITS,
@@ -169,6 +170,20 @@ describe("CreateBotInput", () => {
     expect(CreateBotInput.safeParse({ name: "Research", character: "unknown" }).success).toBe(
       false,
     );
+  });
+
+  it("asks for the stored introduction only when told to, never with its text", () => {
+    expect("introduce" in CreateBotInput.parse({ name: "Scout" })).toBe(false);
+    expect(CreateBotInput.parse({ name: "Scout", character: "scout", introduce: true })).toEqual({
+      name: "Scout",
+      description: "",
+      character: "scout",
+      introduce: true,
+    });
+    expect(
+      CreateBotInput.parse({ name: "Scout", introduce: true, introduction: "Hi, I'm Scout." }),
+    ).toEqual({ name: "Scout", description: "", character: "hush", introduce: true });
+    expect(CreateBotInput.safeParse({ name: "Scout", introduce: "yes" }).success).toBe(false);
   });
 });
 
@@ -456,11 +471,47 @@ describe("plans", () => {
   });
 });
 
+describe("EgressStateSchema and the egress link", () => {
+  it("carries no device id, link id or credential on the owner's state", () => {
+    const parsed = EgressStateSchema.parse({ on: true, since: "2026-10-10T00:00:00.000Z" });
+    expect(Object.keys(parsed).sort()).toEqual(["on", "since"]);
+    expect(EgressStateSchema.safeParse({ on: true, since: null, deviceId: "d1" }).data).toEqual({
+      on: true,
+      since: null,
+    });
+  });
+
+  it("records a switch of the owner's routing as a durable event", () => {
+    const event = { type: "computer.egress", seq: 3, egress: { on: false, since: null } };
+    expect(BotEventSchema.parse(event)).toEqual(event);
+    expect(TRANSIENT_EVENT_TYPES.has("computer.egress")).toBe(false);
+  });
+
+  it("accepts only well-formed link credentials", () => {
+    const output = appContract.computer.egressLink["~orpc"].outputSchema;
+    const link = {
+      botId: "bot-1",
+      link: "00000000-0000-4000-8000-000000000001",
+      exp: 1_800_000_000,
+      password: "a".repeat(64),
+    };
+    const relay = { host: "34.19.49.85", port: 443, fingerprint: "b".repeat(64) };
+    expect(output?.safeParse({ relay, links: [link] }).success).toBe(true);
+    expect(output?.safeParse({ relay: null, links: [] }).success).toBe(true);
+    expect(
+      output?.safeParse({ relay, links: [{ ...link, password: "A".repeat(64) }] }).success,
+    ).toBe(false);
+    expect(
+      output?.safeParse({ relay: { ...relay, fingerprint: "c0:ff" }, links: [] }).success,
+    ).toBe(false);
+  });
+});
+
 describe("SystemStatusSchema", () => {
   const status = {
     modelConnected: true,
     model: "z-ai/glm-5.3-flash",
-    computers: { cloud: "e2b", host: "macos" },
+    computers: { cloud: "e2b", host: "macos", egress: true },
   };
 
   it("parses each cloud backend", () => {
@@ -625,13 +676,14 @@ describe("space.changed event", () => {
 });
 
 describe("toolLabel", () => {
-  it("labels the space and skill tools and falls back to spaced names", () => {
+  it("labels the space, skill and question tools and falls back to spaced names", () => {
     expect(toolLabel("spaces_list")).toBe("List spaces");
     expect(toolLabel("pages_search")).toBe("Search pages");
     expect(toolLabel("page_read")).toBe("Read page");
     expect(toolLabel("page_write")).toBe("Write page");
     expect(toolLabel("space_create")).toBe("Create space");
     expect(toolLabel("skill_read")).toBe("Read skill");
+    expect(toolLabel("ask")).toBe("Ask");
     expect(toolLabel("some_new_tool")).toBe("some new tool");
   });
 });
@@ -1082,6 +1134,7 @@ describe("appContract", () => {
       "spaces",
       "pages",
       "skills",
+      "rules",
       "system",
     ]);
     expect(Object.keys(appContract.health)).toEqual(["ping"]);
@@ -1122,6 +1175,9 @@ describe("appContract", () => {
       "input",
       "allowLocal",
       "revokeLocal",
+      "allowEgress",
+      "revokeEgress",
+      "egressLink",
     ]);
     expect(Object.keys(appContract.schedules)).toEqual(["list", "create", "update", "delete"]);
     expect(Object.keys(appContract.spaces)).toEqual(["list", "create", "rename", "delete"]);
@@ -1193,7 +1249,7 @@ describe("appContract", () => {
   });
 
   it("declares a typed 409 that names the reached limit", () => {
-    expect(LIMITS).toEqual(["schedules", "spaces", "pages", "depth", "sessions"]);
+    expect(LIMITS).toEqual(["schedules", "spaces", "pages", "depth", "sessions", "rules"]);
     expect(limitErrors.LIMIT_REACHED.status).toBe(409);
     const data = limitErrors.LIMIT_REACHED.data;
     for (const limit of LIMITS) {
@@ -1235,6 +1291,7 @@ describe("reply blocks and live events", () => {
       "computer.control",
       "computer.action",
       "space.changed",
+      "computer.egress",
     ]);
     expect(
       BotEventSchema.safeParse({ type: "progress", seq: 1, runId: "r1", delta: "x" }).success,

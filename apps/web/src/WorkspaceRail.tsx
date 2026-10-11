@@ -1,5 +1,6 @@
 import { Show } from "solid-js";
 import { botArt } from "./lib/bot-identity";
+import { createTranslator } from "./lib/i18n";
 
 export type WorkspaceArea = "bots" | "spaces" | "mailbox" | "team" | "settings";
 
@@ -14,14 +15,15 @@ type WorkspaceRailProps = {
 
 /** The rail is for app-wide destinations; bot tools live inside their chat. */
 export function WorkspaceRail(props: WorkspaceRailProps) {
+  const t = createTranslator();
   return (
-    <nav class="side-rail" aria-label="Workspace tools">
+    <nav class="side-rail" aria-label={t("rail.tools")}>
       <Show when={props.onAssistant}>
         <button
           type="button"
           class="side-rail-tool side-rail-assistant"
-          aria-label="Hush workspace assistant"
-          title="Hush workspace assistant"
+          aria-label={t("rail.assistant")}
+          title={t("rail.assistant")}
           aria-current={props.assistantSelected ? "page" : undefined}
           disabled={props.assistantOpening}
           onClick={() => props.onAssistant?.()}
@@ -34,8 +36,8 @@ export function WorkspaceRail(props: WorkspaceRailProps) {
       <button
         type="button"
         class="side-rail-tool"
-        aria-label="Home"
-        title="Home"
+        aria-label={t("rail.home")}
+        title={t("rail.home")}
         aria-current={props.area === "bots" ? "page" : undefined}
         onClick={() => props.onHome()}
       >
@@ -49,8 +51,8 @@ export function WorkspaceRail(props: WorkspaceRailProps) {
       <button
         type="button"
         class="side-rail-tool"
-        aria-label="Teams"
-        title="Teams"
+        aria-label={t("rail.teams")}
+        title={t("rail.teams")}
         aria-current={props.area === "team" ? "page" : undefined}
         onClick={() => props.onArea("team")}
       >
@@ -65,8 +67,9 @@ export function WorkspaceRail(props: WorkspaceRailProps) {
         <button
           type="button"
           class="side-rail-tool"
-          aria-label="Settings"
-          title="Settings"
+          aria-label={t("rail.settings")}
+          title={t("rail.settings")}
+          data-motion="spin"
           aria-current={props.area === "settings" ? "page" : undefined}
           onClick={() => props.onArea("settings")}
         >

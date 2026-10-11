@@ -100,6 +100,7 @@ test("the permanent assistant provisions on demand and sends through its real sa
       botId: ASSISTANT.id,
       text: "Help organize the sample workspace.",
       clientNonce: expect.any(String),
+      questions: true,
     }),
   );
   expect(assistantEntry().getAttribute("aria-current")).toBe("page");
@@ -260,6 +261,7 @@ test("setup opens its saved bot rather than the first list item and is ready for
       botId: OTHER.id,
       text: "Help me plan my first task.",
       clientNonce: expect.any(String),
+      questions: true,
     }),
   );
   expect(rpc.bots.workspaceAssistant).not.toHaveBeenCalled();

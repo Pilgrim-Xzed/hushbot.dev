@@ -4,6 +4,7 @@ import type {
   BotEvent,
   ComputerControl,
   ComputerStatus,
+  EgressState,
   LiveEvent,
   LiveRun,
   LocalGrantState,
@@ -21,6 +22,7 @@ import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { ComputerSurfaces } from "./chat-state";
 import {
   applyComputerStatus,
+  applyEgress,
   applyLocalComputer,
   initialComputerSurfaces,
   reduceComputerEvent,
@@ -87,6 +89,8 @@ export type WorkspaceStore = {
     botId: string,
     patch: { status?: ComputerStatus; control?: ComputerControl; grant?: LocalGrantState | null },
   ): void;
+  /** Merge whether the bot's browser goes through its owner's Mac. */
+  applyEgress(botId: string, egress: EgressState): void;
 };
 
 const ACTIVE_STATUSES: readonly RunStatus[] = RUN_ACTIVE_STATUSES;
@@ -166,6 +170,11 @@ function mergeLive(
  */
 export function createWorkspaceStore(): WorkspaceStore {
   const [state, setState] = createStore<WorkspaceState>({ bots: {}, chats: {}, connected: false });
+  /**
+   * The seq of the event that last wrote each message, by bot. A snapshot
+   * taken before that event holds an older copy, which must not replace it.
+   */
+  const writtenAt = new Map<string, Map<string, number>>();
 
   /** Unknown bots get a chat record on their first event. */
   const ensure = (botId: string): BotChat => {
@@ -224,6 +233,7 @@ export function createWorkspaceStore(): WorkspaceStore {
     if (next.control !== prev.control) patch.control = next.control;
     if (next.pointer !== prev.pointer) patch.pointer = next.pointer;
     if (next.local !== prev.local) patch.local = next.local;
+    if (next.egress !== prev.egress) patch.egress = next.egress;
     setState("chats", botId, patch);
   };
 
@@ -235,6 +245,7 @@ export function createWorkspaceStore(): WorkspaceStore {
       control: raw.control,
       pointer: raw.pointer,
       local: raw.local,
+      egress: raw.egress,
     };
   };
 
@@ -252,9 +263,13 @@ export function createWorkspaceStore(): WorkspaceStore {
         }
         break;
       case "message.created":
-      case "message.updated":
+      case "message.updated": {
         upsertMessage(botId, event.message);
+        const written = writtenAt.get(botId) ?? new Map<string, number>();
+        written.set(event.message.id, event.seq);
+        writtenAt.set(botId, written);
         break;
+      }
       case "run.completed":
       case "run.failed":
       case "run.cancelled":
@@ -393,14 +408,22 @@ export function createWorkspaceStore(): WorkspaceStore {
         ensure(botId);
         const chat = unwrap(state.chats[botId] as BotChat);
         const streamAhead = chat.cursor > snapshot.cursor;
-        // Fetched messages replace their ids; what the stream added past the
-        // snapshot's last message stays; anything older it did not return is gone.
+        // Fetched messages replace their ids, unless the stream wrote one after
+        // the snapshot's cursor (an answer recorded, a reply settled): that copy
+        // is the newer one. What the stream added past the snapshot's last
+        // message stays; anything older it did not return is gone.
+        const written = writtenAt.get(botId);
+        const held = new Map(chat.messages.map((message) => [message.id, message]));
         const fetched = new Set(snapshot.messages.map((message) => message.id));
         const top = snapshot.messages.reduce((max, message) => Math.max(max, message.seq), 0);
         const kept = chat.messages.filter(
           (message) => message.seq > top && !fetched.has(message.id),
         );
-        const messages = [...snapshot.messages, ...kept].sort((a, b) => a.seq - b.seq);
+        const current = snapshot.messages.map((message) => {
+          const newer = held.get(message.id);
+          return newer && (written?.get(message.id) ?? 0) > snapshot.cursor ? newer : message;
+        });
+        const messages = [...current, ...kept].sort((a, b) => a.seq - b.seq);
         const run = streamAhead && chat.run ? chat.run : snapshot.run;
         setState("chats", botId, "messages", reconcile(messages));
         setState("chats", botId, "run", reconcile(run));
@@ -415,6 +438,7 @@ export function createWorkspaceStore(): WorkspaceStore {
       });
     },
     evict(botId) {
+      writtenAt.delete(botId);
       setState(
         "chats",
         produce((draft) => {
@@ -434,6 +458,11 @@ export function createWorkspaceStore(): WorkspaceStore {
       ensure(botId);
       const prev = surfacesOf(botId);
       writeSurfaces(botId, prev, applyLocalComputer(prev, patch));
+    },
+    applyEgress(botId, egress) {
+      ensure(botId);
+      const prev = surfacesOf(botId);
+      writeSurfaces(botId, prev, applyEgress(prev, egress));
     },
   };
 }

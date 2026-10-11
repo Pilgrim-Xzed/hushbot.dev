@@ -24,6 +24,7 @@ infra/gcp
 apps/desktop/assets
 apps/desktop/scripts
 apps/desktop/src
+apps/egress/src
 apps/site/src
 apps/site/*.html
 apps/worker/src

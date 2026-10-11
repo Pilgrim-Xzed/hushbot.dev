@@ -21,6 +21,11 @@ RUN sed -i 's/\r$//' /src/wallpaper.sh \
 
 # x11-xserver-utils provides xrdb; gnome-themes-extra the GTK2 Adwaita-dark
 # theme pcmanfm needs (it is a GTK2 app, outside the GTK3 dark preference).
+# fonts-dejavu-core and fonts-liberation are the fonts an ordinary Debian
+# desktop has (DejaVu its default families, Liberation the Arial, Times New
+# Roman and Courier New metrics): pages lay out as their authors measured
+# them, and the browser's fonts look like any Debian install's, not a
+# kiosk's. DejaVu is named because fontconfig settles for Liberation alone.
 FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251
 RUN apt-get update && apt-get install -y --no-install-recommends \
     xvfb \
@@ -36,8 +41,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     xdotool \
     python3 \
     python3-pil \
+    fonts-dejavu-core \
     fonts-inter \
     fonts-jetbrains-mono \
+    fonts-liberation \
     fonts-noto-color-emoji \
     ca-certificates \
     procps \
@@ -55,7 +62,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # between screens (browser.py) and loads from Debian's own extension
 # directory, so no flag of ours can be overridden; the unit tests stay out.
 COPY start.sh /opt/hush/start.sh
-COPY control.py browser.py cookies.py cookie-host.py /opt/hush/
+COPY control.py browser.py cookies.py cookie-host.py egress.py /opt/hush/
 COPY desktop/ /opt/hush/desktop/
 COPY --from=builder /out/ /opt/hush/desktop/
 # System-wide GTK, fontconfig and Chromium settings: the home is a bind mount,
@@ -63,7 +70,7 @@ COPY --from=builder /out/ /opt/hush/desktop/
 # keeps an owner sign-in during Take over from persisting a recoverable
 # password or card into the bot-readable home.
 RUN sed -i 's/\r$//' /opt/hush/start.sh /opt/hush/control.py /opt/hush/browser.py \
-    /opt/hush/cookies.py /opt/hush/cookie-host.py \
+    /opt/hush/cookies.py /opt/hush/cookie-host.py /opt/hush/egress.py \
   && find /opt/hush/desktop -type f ! -name '*.png' -exec sed -i 's/\r$//' {} + \
   && chmod 755 /opt/hush/start.sh /opt/hush/control.py /opt/hush/cookie-host.py \
   && chmod -R a+rX /opt/hush \

@@ -135,19 +135,59 @@ variable "billing_account_id" {
 }
 
 variable "budget_amount_usd" {
-  description = "The monthly budget the alerts are measured against."
+  description = "The monthly budget the alerts are measured against; the pilot must stay under it."
   type        = number
-  default     = 140
+  default     = 170
 }
 
 variable "budget_alert_usd" {
   description = "Dollar marks that trigger actual-spend and forecast alerts."
   type        = list(number)
-  default     = [80, 100, 120]
+  default     = [100, 140, 160]
+}
+
+variable "releases_location" {
+  description = "Where the desktop release store (releases.tf) keeps its files; EU sits nearest the first owners, and public objects are served from Google's edge anyway."
+  type        = string
+  default     = "EU"
 }
 
 variable "budget_alert_emails" {
   description = "Addresses that receive budget alerts. Operators only; never user data."
   type        = list(string)
   default     = []
+}
+
+variable "egress_region" {
+  description = "Region of the browser egress proxy: its static address, subnet and VM. The address hush-egress-1 is reserved here."
+  type        = string
+  default     = "us-west1"
+}
+
+variable "egress_zone" {
+  description = "Zone of the egress proxy's VM. Must be in egress_region."
+  type        = string
+  default     = "us-west1-b"
+
+  validation {
+    condition     = startswith(var.egress_zone, "${var.egress_region}-")
+    error_message = "egress_zone must be a zone of egress_region (for example us-west1-b in us-west1)."
+  }
+}
+
+variable "egress_machine_type" {
+  description = "Machine type of the egress proxy's VM."
+  type        = string
+  default     = "e2-small"
+}
+
+variable "egress_image" {
+  description = "Digest reference of the egress proxy image (scripts/build-push.sh egress prints it). Empty: no VM yet; set it once the egress secrets have versions."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.egress_image == "" || can(regex("^[a-z0-9.-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$", var.egress_image))
+    error_message = "egress_image must be a digest reference (REGISTRY/PATH@sha256:...), not a tag."
+  }
 }

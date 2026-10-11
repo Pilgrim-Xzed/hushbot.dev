@@ -1,13 +1,15 @@
 /**
  * The main window's preload: `window.hushDesktop`. Sandboxed, so it is
- * CommonJS and cannot require local files: the channel literals, the version
- * argument and the state shapes mirror bridge.ts (bridge.test.ts keeps them
+ * CommonJS and cannot require local files: the channel literals, the process
+ * arguments and the state shapes mirror bridge.ts (bridge.test.ts keeps them
  * equal). It never exposes ipcRenderer itself; main validates the sender of
  * every call. No message text crosses this bridge: updater states, a theme
- * name, and the release notes come through, nothing else.
+ * name, a text size, a mascot switch, an auto-update switch, the release
+ * notes, this install's opaque device id and the status of its links (by bot)
+ * come through, nothing else; never a link credential or the relay.
  */
 
-import type { UpdateState, WhatsNew } from "./bridge.js";
+import type { EgressLinkState, UpdateState, WhatsNew } from "./bridge.js";
 
 import electron = require("electron");
 
@@ -19,15 +21,22 @@ const CHANNELS = {
   updaterInstall: "desktop:updater-install",
   whatsNew: "desktop:whats-new",
   reportTheme: "desktop:report-theme",
+  egressSubscribe: "desktop:egress-subscribe",
+  egressUnsubscribe: "desktop:egress-unsubscribe",
+  egressState: "desktop:egress-state",
+  egressSync: "desktop:egress-sync",
+  setTextSize: "desktop:set-text-size",
+  setMascot: "desktop:set-mascot",
+  setAutoUpdate: "desktop:set-auto-update",
 } as const;
 
 const VERSION_ARGUMENT = "--hush-version=";
+const DEVICE_ARGUMENT = "--hush-device=";
 
 type Platform = "darwin" | "win32" | "linux";
 
-function appVersion(): string {
-  const argument = process.argv.find((value) => value.startsWith(VERSION_ARGUMENT));
-  return argument ? argument.slice(VERSION_ARGUMENT.length) : "0.0.0";
+function argument(prefix: string): string | undefined {
+  return process.argv.find((value) => value.startsWith(prefix))?.slice(prefix.length);
 }
 
 function platform(): Platform {
@@ -64,8 +73,34 @@ function subscribe(callback: (state: UpdateState) => void): () => void {
   };
 }
 
+/** The link's status, shared the same way. */
+const egressCallbacks = new Set<(state: EgressLinkState) => void>();
+let lastEgress: EgressLinkState | undefined;
+let egressSubscribed = false;
+const onEgressState = (_event: unknown, state: EgressLinkState) => {
+  lastEgress = state;
+  for (const callback of egressCallbacks) callback(state);
+};
+
+function subscribeEgress(callback: (state: EgressLinkState) => void): () => void {
+  egressCallbacks.add(callback);
+  if (lastEgress) callback(lastEgress);
+  if (!egressSubscribed) {
+    egressSubscribed = true;
+    electron.ipcRenderer.on(CHANNELS.egressState, onEgressState);
+    void electron.ipcRenderer.invoke(CHANNELS.egressSubscribe).catch(() => undefined);
+  }
+  return () => {
+    egressCallbacks.delete(callback);
+    if (egressCallbacks.size > 0 || !egressSubscribed) return;
+    egressSubscribed = false;
+    electron.ipcRenderer.removeListener(CHANNELS.egressState, onEgressState);
+    void electron.ipcRenderer.invoke(CHANNELS.egressUnsubscribe).catch(() => undefined);
+  };
+}
+
 electron.contextBridge.exposeInMainWorld("hushDesktop", {
-  version: appVersion(),
+  version: argument(VERSION_ARGUMENT) ?? "0.0.0",
   platform: platform(),
   updater: {
     subscribe,
@@ -74,8 +109,18 @@ electron.contextBridge.exposeInMainWorld("hushDesktop", {
     install: (): Promise<void> =>
       electron.ipcRenderer.invoke(CHANNELS.updaterInstall).then(() => undefined),
   },
+  egress: {
+    deviceId: argument(DEVICE_ARGUMENT) ?? "",
+    subscribe: subscribeEgress,
+    sync: (): Promise<void> =>
+      electron.ipcRenderer.invoke(CHANNELS.egressSync).then(() => undefined),
+  },
   whatsNew: (): Promise<WhatsNew | null> =>
     electron.ipcRenderer.invoke(CHANNELS.whatsNew).then((value) => value ?? null),
   reportTheme: (theme: "light" | "dark"): void =>
     electron.ipcRenderer.send(CHANNELS.reportTheme, theme),
+  setTextSize: (size: number): void => electron.ipcRenderer.send(CHANNELS.setTextSize, size),
+  setMascot: (enabled: boolean): void => electron.ipcRenderer.send(CHANNELS.setMascot, enabled),
+  setAutoUpdate: (enabled: boolean): void =>
+    electron.ipcRenderer.send(CHANNELS.setAutoUpdate, enabled),
 });

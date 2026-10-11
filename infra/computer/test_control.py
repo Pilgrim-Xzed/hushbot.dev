@@ -11,6 +11,8 @@ import itertools
 import json
 import os
 import queue
+import subprocess
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -19,11 +21,24 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 
-# Import without a real control credential; main() is never called.
-_spec = importlib.util.spec_from_file_location("test_control_server", Path(__file__).with_name("control.py"))
-control = importlib.util.module_from_spec(_spec)
-with patch.dict(os.environ, {"HUSH_CONTROL_TOKEN": "synthetic-control-test-token"}):
-    _spec.loader.exec_module(control)
+from egress import BASE_PORT, Egress
+
+
+def _load_control(name, **env):
+    """control.py as a fresh module, imported without a real control
+    credential (main() is never called) and with egress off unless env turns
+    it on; also the environment it left behind."""
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("control.py"))
+    module = importlib.util.module_from_spec(spec)
+    with patch.dict(os.environ, {"HUSH_CONTROL_TOKEN": "synthetic-control-test-token", **env}):
+        if "HUSH_EGRESS" not in env:
+            os.environ.pop("HUSH_EGRESS", None)
+        spec.loader.exec_module(module)
+        left = dict(os.environ)
+    return module, left
+
+
+control, _ = _load_control("test_control_server")
 
 
 class InputLatencyTests(unittest.TestCase):
@@ -632,6 +647,22 @@ class ScreenCapacityTests(unittest.TestCase):
         # HUSH_SCREEN picks the same on-disk Chromium profile (90-hush).
         self.assertEqual(screen.env["HUSH_SCREEN"], "bot-0")
 
+    def test_a_screen_takes_its_displays_route_once_its_stale_browsers_are_gone(self):
+        egress = Mock()
+        egress.bind.side_effect = lambda number, screen_id: self.events.append(("bind", number, screen_id))
+        self.browsers["bot-one"] = [4242]
+        with patch.object(control, "EGRESS", egress):
+            self.screens.default.ensure_started()
+            self.use("bot-one")
+        self.assertEqual(self.events, [
+            ("bind", 1, None),
+            ("start", None, ":1"),
+            ("stop browsers", [4242]),
+            ("bind", 2, "bot-one"),
+            ("start", "bot-one", ":2"),
+        ])
+        egress.unbind.assert_not_called()
+
     def post_act(self, body):
         """POST /v1/act through the request handler, as the server runs it."""
         raw = json.dumps(body).encode()
@@ -691,6 +722,14 @@ class ScreenRetireTests(unittest.TestCase):
             ("clear", 7),
         ])
 
+    def test_the_display_refuses_egress_before_its_browsers_close(self):
+        egress = Mock()
+        egress.unbind.side_effect = lambda number: self.calls.append(("unbind", number))
+        with patch.object(control, "EGRESS", egress):
+            self.retire(exits_on={control.signal.SIGTERM})
+        self.assertEqual(self.calls[:2], [("unbind", 7), ("browsers", [4242])])
+        egress.bind.assert_not_called()
+
     def test_a_stuck_desktop_is_killed_and_a_live_server_keeps_its_lock(self):
         self.retire(exits_on={control.signal.SIGKILL})
         self.assertEqual(self.calls[-1], ("clear", 7))
@@ -701,6 +740,352 @@ class ScreenRetireTests(unittest.TestCase):
         self.retire(exits_on=set())
         self.assertIn(("signal", self.xvfb.pid, control.signal.SIGKILL), self.calls)
         self.assertNotIn(("clear", 7), self.calls)
+
+
+def _post(path, body):
+    """One POST through the request handler, as the server runs it: the status
+    and the reply's raw bytes."""
+    raw = json.dumps(body).encode()
+    handler = object.__new__(control.Handler)
+    handler.rfile = io.BytesIO(
+        b"POST %s HTTP/1.0\r\nAuthorization: Bearer synthetic-control-test-token\r\n"
+        b"Content-Length: %d\r\n\r\n%s" % (path.encode(), len(raw), raw)
+    )
+    handler.wfile = io.BytesIO()
+    handler.client_address = ("127.0.0.1", 0)
+    handler.handle_one_request()
+    status = int(handler.wfile.getvalue().split(b" ", 2)[1])
+    return status, handler.wfile.getvalue().split(b"\r\n\r\n", 1)[1]
+
+
+class EgressTests(unittest.TestCase):
+    """POST /v1/egress, the boot, and the flag 90-hush routes browsers by;
+    listeners, browsers and desktop programs are intercepted (egress.py has
+    its own tests)."""
+
+    LOGIN = {
+        "host": "34.19.49.85",
+        "port": 443,
+        "fingerprint": "ab" * 32,
+        "username": "machine-1",
+        "password": "cd" * 32,
+    }
+    LINK = {"username": "link:00000000-0000-4000-8000-000000000001", "password": "ef" * 32}
+    OTHER_LINK = {"username": "link:00000000-0000-4000-8000-000000000002", "password": "12" * 32}
+    STOPPED = [
+        # The flag is up before any browser closes, so a relaunch is proxied;
+        # one that outlasts the grace is killed.
+        ("stop browsers", [4242, 4243], True),
+        ("kill", 4243, control.signal.SIGKILL),
+    ]
+
+    def setUp(self):
+        self.events = []
+        pids = itertools.count(70_000)
+
+        def spawn(screen, program, argv):
+            self.events.append(("spawn", screen.id, program))
+            proc = SimpleNamespace(pid=next(pids), returncode=None)
+            screen._procs.append(proc)
+            return proc
+
+        for name, value in (
+            ("_spawn", spawn),
+            ("_wait_ready", lambda _screen: True),
+            ("_run", lambda _screen, _argv: None),
+        ):
+            patcher = patch.object(control.Screen, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+        self.flag = self.work / ".hush-egress" / "on"
+        # Listening on no display: start() still runs, binding nothing.
+        self.egress = Egress(())
+        self.addCleanup(self.egress.stop)
+        for name, value in (
+            ("COMPOSITOR_SETTLE_SEC", 0),
+            ("EGRESS", self.egress),
+            ("EGRESS_FLAG", str(self.flag)),
+            ("EGRESS_ON", threading.Event()),
+            ("EGRESS_AT_BOOT", False),
+            ("_screen_browser_pids", lambda _screen_id: []),
+            ("_browser_pids", lambda: [4242, 4243]),
+            ("_stop_browsers", lambda pids: self.events.append(("stop browsers", pids, self.flag.is_file()))),
+            # 4243 outlasts the grace.
+            ("_alive", lambda pid: pid == 4243),
+        ):
+            patcher = patch.object(control, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        kill = patch.object(control.os, "kill", side_effect=lambda pid, sig: self.events.append(("kill", pid, sig)))
+        kill.start()
+        self.addCleanup(kill.stop)
+
+    def test_the_login_is_strict_and_never_echoed(self):
+        invalid = [
+            {},
+            {**self.LOGIN, "screen": "bot-one"},
+            {k: v for k, v in self.LOGIN.items() if k != "username"},
+            {**self.LOGIN, "host": "bad host"},
+            {**self.LOGIN, "host": "999.0.0.1"},
+            {**self.LOGIN, "port": 0},
+            {**self.LOGIN, "port": "443"},
+            {**self.LOGIN, "fingerprint": "AB" * 32},
+            {**self.LOGIN, "username": "machine/1"},
+            {**self.LOGIN, "password": "secret-but-not-hex"},
+        ]
+        for body in invalid:
+            with self.subTest(keys=sorted(body)):
+                status, reply = _post("/v1/egress", body)
+                self.assertEqual((status, json.loads(reply)), (400, {"error": "invalid egress"}))
+        self.assertIsNone(self.egress._config)
+        self.assertFalse(self.flag.exists())
+        self.assertEqual(self.events, [])
+        self.assertEqual(_post("/v1/egress", self.LOGIN), (200, b'{"ok":true}'))
+        self.assertEqual(self.egress._config.username, "machine-1")
+
+    def test_hush_egress_never_reaches_a_child_and_no_screen_env_routes_a_browser(self):
+        module, left = _load_control("test_control_egress", HUSH_EGRESS="1")
+        self.assertTrue(module.EGRESS_AT_BOOT)
+        self.assertNotIn("HUSH_EGRESS", left)
+        self.assertNotIn("HUSH_EGRESS", module.BASE_ENV)
+        for value in ("0", "true", ""):
+            module, _ = _load_control("test_control_egress_off", HUSH_EGRESS=value)
+            self.assertFalse(module.EGRESS_AT_BOOT)
+        # The flag and a browser's display route it (90-hush), not its environment.
+        for screen in (module.SCREENS.default, module.Screen("bot-one", 7)):
+            self.assertEqual([name for name in screen.env if name.startswith("HUSH_EGRESS")], [])
+
+    def test_the_first_login_turns_egress_on_and_closes_open_browsers_once(self):
+        screens = control.Screens()
+        screens.get(None)
+        screens.get("bot-one")
+        screens.release()
+        envs = [dict(screen.env) for screen in screens.all()]
+        self.events.clear()
+        for _ in range(2):
+            self.assertEqual(_post("/v1/egress", self.LOGIN), (200, b'{"ok":true}'))
+        self.assertEqual(self.events, self.STOPPED)
+        self.assertTrue(self.flag.is_file())
+        # The listeners are up; the desktops (docks, terminals) carry on as they were.
+        self.assertFalse(self.egress.start())
+        self.assertEqual([dict(screen.env) for screen in screens.all()], envs)
+
+    def test_a_login_that_fails_partway_is_completed_by_the_next(self):
+        blocker = self.work / "not-a-directory"
+        blocker.touch()
+        failures = [
+            # The listeners do not start; the flag cannot be written; the
+            # browsers cannot be listed; they cannot be stopped.
+            patch.object(self.egress, "start", side_effect=control.EgressError("egress failed to start")),
+            patch.object(control, "EGRESS_FLAG", str(blocker / "on")),
+            patch.object(control, "_browser_pids", side_effect=OSError("synthetic listing failure")),
+            patch.object(control, "_stop_browsers", side_effect=OSError("synthetic stop failure")),
+        ]
+        for failure in failures:
+            with failure:
+                status, reply = _post("/v1/egress", self.LOGIN)
+            self.assertEqual((status, json.loads(reply)), (500, {"error": "internal error"}))
+        self.assertEqual(self.events, [])
+        for _ in range(2):
+            self.assertEqual(_post("/v1/egress", self.LOGIN), (200, b'{"ok":true}'))
+        self.assertEqual(self.events, self.STOPPED)
+
+    def test_egress_on_from_boot_leaves_later_browsers_alone(self):
+        with patch.object(control, "EGRESS_AT_BOOT", True):
+            control.boot_egress()
+        # Before any desktop; a browser outliving an earlier server closes too.
+        self.assertEqual(self.events, self.STOPPED)
+        self.assertFalse(self.egress.start())
+        self.events.clear()
+        for _ in range(2):
+            self.assertEqual(_post("/v1/egress", self.LOGIN), (200, b'{"ok":true}'))
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.egress._config.host, "34.19.49.85")
+
+    def test_a_boot_without_egress_clears_an_earlier_boots_flag(self):
+        self.flag.parent.mkdir()
+        self.flag.touch()
+        for _ in range(2):
+            control.boot_egress()
+            self.assertFalse(self.flag.exists())
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.egress.start())
+
+    def test_a_removed_flag_comes_back(self):
+        self.assertEqual(_post("/v1/egress", self.LOGIN), (200, b'{"ok":true}'))
+        # A bot's shell removes it (they share a uid)...
+        self.flag.unlink()
+        control.keep_egress_flag()
+        self.assertTrue(self.flag.is_file())
+        # ...and the API's next login puts it back too.
+        self.flag.unlink()
+        self.assertEqual(_post("/v1/egress", self.LOGIN), (200, b'{"ok":true}'))
+        self.assertTrue(self.flag.is_file())
+
+    def test_the_watchdog_leaves_the_flag_alone_while_egress_is_off(self):
+        control.keep_egress_flag()
+        self.assertFalse(self.flag.exists())
+
+    def test_routes_are_strict_and_never_echoed(self):
+        route = {"screen": "bot-one", **self.LINK}
+        invalid = [
+            {},
+            {"routes": None},
+            {"routes": {}},
+            {"routes": route},
+            {"routes": [route], "screen": "bot-one"},
+            {"routes": [route], **self.LOGIN},
+            {"routes": [self.LOGIN]},
+            {"routes": [route, "bot-two"]},
+            {"routes": [{**route, "host": "34.19.49.85"}]},
+            {"routes": [{k: v for k, v in route.items() if k != "screen"}]},
+            {"routes": [{k: v for k, v in route.items() if k != "password"}]},
+            {"routes": [{**route, "screen": ""}]},
+            {"routes": [{**route, "screen": "../bot-one"}]},
+            {"routes": [{**route, "screen": 7}]},
+            # A machine's login is never a route.
+            {"routes": [{**route, "username": "machine-1"}]},
+            {"routes": [{**route, "username": "link:bot-one"}]},
+            {"routes": [{**route, "username": route["username"] + "\n"}]},
+            {"routes": [{**route, "password": "secret-but-not-hex"}]},
+            {"routes": [{**route, "password": route["password"].upper()}]},
+            {"routes": [route, {**route, "username": "link:00000000-0000-4000-8000-000000000002"}]},
+            {"routes": [{**route, "screen": f"bot-{n}"} for n in range(control.MAX_EGRESS_ROUTES + 1)]},
+        ]
+        with patch.object(control.SCREENS, "get") as get:
+            for body in invalid:
+                with self.subTest(body=json.dumps(body)[:80]):
+                    status, reply = _post("/v1/egress/routes", body)
+                    self.assertEqual((status, json.loads(reply)), (400, {"error": "invalid egress"}))
+            self.assertEqual(self.egress._routes, {})
+            self.assertFalse(self.flag.exists())
+            self.assertEqual(self.events, [])
+            full = [{**route, "screen": f"bot-{n}"} for n in range(control.MAX_EGRESS_ROUTES)]
+            self.assertEqual(_post("/v1/egress/routes", {"routes": full}), (200, b'{"ok":true}'))
+            # Only named: no screen is created or started for a route.
+            get.assert_not_called()
+        self.assertEqual(len(self.egress._routes), control.MAX_EGRESS_ROUTES)
+        self.assertEqual(self.egress._routes["bot-0"].username, self.LINK["username"])
+        # The machine's login is untouched.
+        self.assertIsNone(self.egress._config)
+
+    def test_routes_cover_every_bot_and_task_session_not_only_the_displays(self):
+        # The API routes each of the owner's bots and task sessions, on a
+        # display or not: (20 bots + the assistant) x (1 + 20 sessions).
+        every = [{"screen": f"bot-{n}", **self.LINK} for n in range(21 * 21)]
+        self.assertGreater(len(every), 1 + control.MAX_SCREENS)
+        self.assertEqual(_post("/v1/egress/routes", {"routes": every}), (200, b'{"ok":true}'))
+        self.assertEqual(len(self.egress._routes), 21 * 21)
+        self.assertGreaterEqual(control.MAX_EGRESS_ROUTES, 21 * 21)
+
+    def test_routes_replace_the_table_and_turn_egress_on_only_when_there_are_some(self):
+        self.assertEqual(_post("/v1/egress/routes", {"routes": []}), (200, b'{"ok":true}'))
+        self.assertFalse(self.flag.exists())
+        self.assertEqual(self.events, [])
+        self.assertFalse(control.EGRESS_ON.is_set())
+        both = [{"screen": "bot-one", **self.LINK}, {"screen": "bot-two", **self.OTHER_LINK}]
+        self.assertEqual(_post("/v1/egress/routes", {"routes": both}), (200, b'{"ok":true}'))
+        self.assertEqual(self.events, self.STOPPED)
+        self.assertTrue(self.flag.is_file())
+        self.assertEqual(
+            {screen: route.username for screen, route in self.egress._routes.items()},
+            {"bot-one": self.LINK["username"], "bot-two": self.OTHER_LINK["username"]},
+        )
+        self.assertEqual(_post("/v1/egress/routes", {"routes": both[1:]}), (200, b'{"ok":true}'))
+        self.assertEqual(list(self.egress._routes), ["bot-two"])
+        # No screen named is the default screen, as everywhere else.
+        default = [{"screen": None, **self.LINK}]
+        self.assertEqual(_post("/v1/egress/routes", {"routes": default}), (200, b'{"ok":true}'))
+        self.assertEqual(list(self.egress._routes), [None])
+        # Emptied, egress stays on: every screen goes back to the machine's login.
+        self.assertEqual(_post("/v1/egress/routes", {"routes": []}), (200, b'{"ok":true}'))
+        self.assertEqual(self.egress._routes, {})
+        self.assertTrue(self.flag.is_file())
+        self.assertEqual(self.events, self.STOPPED)
+
+    def test_a_boot_without_egress_never_fails_on_what_is_left_in_tmp(self):
+        # A directory where the flag was, and a flag that cannot be removed.
+        self.flag.mkdir(parents=True)
+        control.boot_egress()
+        self.flag.rmdir()
+        self.flag.touch()
+        self.flag.parent.chmod(0o555)
+        self.addCleanup(self.flag.parent.chmod, 0o755)
+        control.boot_egress()
+        self.assertEqual(self.events, [])
+
+
+class ChromiumEgressFlagTests(unittest.TestCase):
+    """desktop/etc/chromium.d/90-hush as Debian's wrapper sources it: the
+    proxy follows control.py's flag and the browser's display, whatever else
+    its environment holds."""
+
+    WEBRTC = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.flag = Path(work.name) / ".hush-egress" / "on"
+        script = Path(__file__).with_name("desktop").joinpath("etc", "chromium.d", "90-hush").read_text()
+        self.assertIn(control.EGRESS_FLAG, script)
+        self.script = Path(work.name) / "90-hush"
+        self.script.write_text(script.replace(control.EGRESS_FLAG, str(self.flag)))
+        self.always = self.source()
+
+    def source(self, display=None, **env):
+        """CHROMIUM_FLAGS for a browser started with only this environment
+        (no HUSH_* unless given)."""
+        env = {"PATH": "/usr/bin:/bin", "HOME": "/home/hush", **env}
+        if display is not None:
+            env["DISPLAY"] = display
+        result = subprocess.run(
+            ["sh", "-c", '. "$1"; printf %s "$CHROMIUM_FLAGS"', "sh", str(self.script)],
+            env=env, capture_output=True, text=True, timeout=10, check=True,
+        )
+        return result.stdout.split()
+
+    def flags(self, display=None, **env):
+        """What 90-hush adds beyond the flags every browser gets."""
+        return [flag for flag in self.source(display, **env) if flag not in self.always]
+
+    def turn_on(self):
+        self.flag.parent.mkdir()
+        self.flag.touch()
+
+    def test_with_egress_on_every_screen_display_names_its_own_listener(self):
+        self.turn_on()
+        numbers = range(control.DEFAULT_DISPLAY, control.DEFAULT_DISPLAY + 1 + control.MAX_SCREENS)
+        self.assertEqual((numbers[0], numbers[-1]), (1, 21))
+        for number in numbers:
+            for display in (f":{number}", f":{number}.0"):
+                with self.subTest(display=display):
+                    port = control.EGRESS.port(number)
+                    self.assertEqual(self.flags(display), [f"--proxy-server=socks5://127.0.0.1:{port}", self.WEBRTC])
+        # Whatever an old environment says.
+        self.assertEqual(
+            self.flags(":2", HUSH_EGRESS_PORT="1"),
+            [f"--proxy-server=socks5://127.0.0.1:{BASE_PORT + 2}", self.WEBRTC],
+        )
+
+    def test_anything_but_a_screen_display_adds_nothing(self):
+        self.turn_on()
+        self.assertEqual(self.flags(), [])
+        for display in ("", ":0", ":22", ":01", ":2.", ":2.x", ":2.0.0", ":.0", ":", "2",
+                        "localhost:2", "unix:2", ":2 --x", ":2.0 --x", ":2;x", ":1$(x)"):
+            with self.subTest(display=display):
+                self.assertEqual(self.flags(display), [])
+
+    def test_with_egress_off_nothing_is_added(self):
+        for env in ({}, {"HUSH_EGRESS_PORT": str(BASE_PORT + 2)}):
+            with self.subTest(env=env):
+                self.assertEqual(self.flags(":2", **env), [])
+
+    def test_only_a_regular_file_turns_it_on(self):
+        self.flag.mkdir(parents=True)
+        self.assertEqual(self.flags(":2"), [])
 
 
 if __name__ == "__main__":

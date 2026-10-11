@@ -6,12 +6,20 @@ type Preload = {
   search?: string;
   storage?: Record<string, string> | "throws";
   dark?: boolean;
+  /** What the device reads in, as navigator.language reports it. */
+  language?: string;
 };
 
-/** Runs the head script against a fresh <html> with the given storage, query and system scheme. */
-function preload({ search = "", storage = {}, dark = false }: Preload = {}): DOMStringMap {
+/** Runs the head script against a fresh <html> with the given storage, query, system scheme and device language. */
+function preload({
+  search = "",
+  storage = {},
+  dark = false,
+  language = "en-US",
+}: Preload = {}): DOMStringMap {
   const root = document.documentElement;
   for (const key of ["theme", "accent", "typography", "view"]) delete root.dataset[key];
+  root.lang = "";
   const localStorage =
     storage === "throws"
       ? new Proxy(
@@ -24,20 +32,24 @@ function preload({ search = "", storage = {}, dark = false }: Preload = {}): DOM
         )
       : { getItem: (key: string) => storage[key] ?? null };
   const matchMedia = (query: string) => ({ matches: dark && query.includes("dark") });
-  new Function("document", "location", "localStorage", "matchMedia", SCRIPT)(
+  new Function("document", "location", "localStorage", "matchMedia", "navigator", SCRIPT)(
     document,
     { search },
     localStorage,
     matchMedia,
+    { language },
   );
   return root.dataset;
 }
+
+const lang = () => document.documentElement.lang;
 
 describe("hush-appearance.js", () => {
   afterEach(() => {
     for (const key of ["theme", "accent", "typography", "view"]) {
       delete document.documentElement.dataset[key];
     }
+    document.documentElement.lang = "";
   });
 
   it("is a classic script: no modules, no network, no output", () => {
@@ -46,12 +58,20 @@ describe("hush-appearance.js", () => {
 
   it("applies saved choices before the app loads", () => {
     const data = preload({
-      storage: { "hush-theme": "dark", "hush-accent": "rose", "hush-typography": "opencode" },
+      storage: {
+        "hush-theme": "dark",
+        "hush-accent": "rose",
+        "hush-typography": "opencode",
+        "hush-language": "zh",
+      },
     });
     expect(data.theme).toBe("dark");
     expect(data.accent).toBe("rose");
     expect(data.typography).toBe("opencode");
     expect(data.view).toBeUndefined();
+    expect(lang()).toBe("zh-CN");
+    preload({ storage: { "hush-language": "en" }, language: "zh-CN" });
+    expect(lang()).toBe("en");
   });
 
   it("follows the system scheme and the defaults when nothing is saved", () => {
@@ -60,14 +80,32 @@ describe("hush-appearance.js", () => {
       accent: "mono",
       typography: "hush",
     });
+    expect(lang()).toBe("en");
     expect(preload({ dark: false }).theme).toBe("light");
+  });
+
+  it("follows the device's language when none is saved", () => {
+    preload({ language: "zh-CN" });
+    expect(lang()).toBe("zh-CN");
+    preload({ language: "zh-Hans-CN" });
+    expect(lang()).toBe("zh-CN");
+    preload({ language: "en-GB" });
+    expect(lang()).toBe("en");
+    preload({ language: "fr" });
+    expect(lang()).toBe("en");
   });
 
   it("ignores values the app would not accept", () => {
     const data = preload({
-      storage: { "hush-theme": "sepia", "hush-accent": "red", "hush-typography": "comic" },
+      storage: {
+        "hush-theme": "sepia",
+        "hush-accent": "red",
+        "hush-typography": "comic",
+        "hush-language": "fr",
+      },
     });
     expect(data).toMatchObject({ theme: "light", accent: "mono", typography: "hush" });
+    expect(lang()).toBe("en");
   });
 
   it("forces the pet window dark and marks the view", () => {
@@ -80,11 +118,12 @@ describe("hush-appearance.js", () => {
 
   it("never throws when storage is blocked", () => {
     expect(() => preload({ storage: "throws" })).not.toThrow();
-    expect(preload({ storage: "throws", dark: true })).toMatchObject({
+    expect(preload({ storage: "throws", dark: true, language: "zh-CN" })).toMatchObject({
       theme: "dark",
       accent: "mono",
       typography: "hush",
     });
+    expect(lang()).toBe("zh-CN");
   });
 
   it("is loaded by index.html before the module script", () => {

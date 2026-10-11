@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import type { ComputerSurfaces } from "./chat-state";
 import {
   applyComputerStatus,
+  applyEgress,
   applyLocalComputer,
   hasConversation,
   initialComputerSurfaces,
@@ -332,6 +333,25 @@ test("a local status answer merges field by field and a null grant revokes", () 
   const revoked = applyLocalComputer(handed, { grant: null });
   expect(revoked.local.grant).toBeNull();
   expect(revoked.local.control.holder).toBe("bot");
+});
+
+test("routing through the owner's Mac follows answers and events and skips repeats", () => {
+  const state = empty();
+  expect(state.egress).toBeNull();
+  const on = applyEgress(state, { on: true, since: "2026-10-09T00:00:00.000Z" });
+  expect(on.egress).toEqual({ on: true, since: "2026-10-09T00:00:00.000Z" });
+  // The same state again is a no-op, even as a fresh object.
+  expect(applyEgress(on, { on: true, since: "2026-10-09T00:00:00.000Z" })).toBe(on);
+  const off = reduceComputerEvent(on, {
+    type: "computer.egress",
+    seq: 4,
+    egress: { on: false, since: null },
+  });
+  expect(off.egress).toEqual({ on: false, since: null });
+  expect(off.computer).toBe(on.computer);
+  expect(off.local).toBe(on.local);
+  // A run ending leaves the routing alone.
+  expect(reduceComputerEvent(off, { type: "run.completed", seq: 5, runId: "run-1" })).toBe(off);
 });
 
 test("a bot is busy while a reply streams or its run has not settled", () => {

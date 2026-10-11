@@ -1,5 +1,6 @@
 import { app, dialog, net, powerMonitor } from "electron";
 import electronUpdater from "electron-updater";
+import { parseReleaseNotes } from "./release-notes.js";
 import { configureAutoUpdater, seedUpdaterId } from "./updater-config.js";
 import type { UpdaterBackend, UpdaterController } from "./updater-controller.js";
 import { createUpdaterController, nextCheckDelay } from "./updater-controller.js";
@@ -72,9 +73,12 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): UpdaterCon
     currentVersion: version,
     online: () => net.isOnline(),
     backend: {
+      // Only the version and the notes, as plain lines, leave the library; never a URL or a message.
       async check() {
         const result = await autoUpdater.checkForUpdates();
-        return result?.isUpdateAvailable ? { version: result.updateInfo.version } : null;
+        if (!result?.isUpdateAvailable) return null;
+        const { version, releaseNotes } = result.updateInfo;
+        return { version, notes: parseReleaseNotes(releaseNotes) };
       },
       async download() {
         await autoUpdater.downloadUpdate();

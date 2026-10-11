@@ -196,6 +196,7 @@ test("Sub task opens a blank conversation directly and only starts on explicit s
       botId: BLANK.id,
       text: "Plan Instagram content",
       clientNonce: expect.any(String),
+      questions: true,
     }),
   );
   expect(

@@ -6,6 +6,7 @@ import type {
   PageAuthor,
   PlanId,
   PlanTerm,
+  RulePolicy,
   RunStatus,
   ScheduleDay,
   ScheduleEffort,
@@ -79,6 +80,21 @@ export interface LocalComputerGrant {
 }
 
 /**
+ * The owner's consent for a bot's browser to reach the internet from their
+ * own Mac ("Through your Mac"). Keyed on the consenting Mac's opaque,
+ * device-generated id; nothing about its address is ever stored. `linkId`
+ * names the Mac's link at the relay: fresh for every consent, never reused
+ * after a revoke, and not a secret. Task sessions follow their parent's grant.
+ */
+export interface EgressGrant {
+  botId: string;
+  linkId: string;
+  deviceId: string;
+  createdAt: Date;
+  revokedAt: Date | null;
+}
+
+/**
  * A bot's recurring task: the bot runs `instruction` on its own at local
  * `time` on `days` in `timeZone`, at most once a day. The instruction is user
  * content and the time zone coarse location data: neither is ever logged.
@@ -108,6 +124,19 @@ export interface Schedule {
   effort: ScheduleEffort;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/**
+ * A rule every bot of an account follows: when a bot wants to `action`, it
+ * goes ahead ("allow") or asks its owner first ("ask"). Belongs to the
+ * account, not a bot or team. The action is user content: never logged.
+ */
+export interface OwnerRule {
+  id: string;
+  userId: string;
+  action: string;
+  policy: RulePolicy;
+  createdAt: Date;
 }
 
 /**

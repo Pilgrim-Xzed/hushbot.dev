@@ -1,6 +1,8 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
+import { BOT_CHARACTERS } from "@hush/contracts";
 import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
 import { botArt } from "./lib/bot-identity";
+import { awaitsAnswer, introducing, messageSummary } from "./lib/question";
 
 type DashboardProps = {
   bots: readonly Bot[];
@@ -31,6 +33,8 @@ function botActivity(preview: ChatPreview | undefined): BotActivity {
   const active = preview?.run?.status === "queued" || preview?.run?.status === "running";
   if (active && preview?.control.holder === "owner")
     return { label: "Paused for you", action: "Open workspace", tone: "attention", rank: 0 };
+  if (awaitsAnswer(preview))
+    return { label: "Needs you", action: "Answer question", tone: "attention", rank: 0 };
   if (preview?.run?.status === "failed")
     return { label: "Reply failed", action: "Review conversation", tone: "failed", rank: 1 };
   if (preview?.run?.status === "queued")
@@ -39,7 +43,8 @@ function botActivity(preview: ChatPreview | undefined): BotActivity {
     return { label: "Working", action: "View progress", tone: "active", rank: 2 };
   if (preview?.run?.status === "cancelled")
     return { label: "Stopped", action: "Continue conversation", tone: "quiet", rank: 3 };
-  if (preview?.message)
+  // A new bot that has only introduced itself is still new.
+  if (preview?.message && !introducing(preview))
     return { label: "Idle", action: "Continue conversation", tone: "quiet", rank: 3 };
   return preview
     ? { label: "New", action: "Start a conversation", tone: "quiet", rank: 4 }
@@ -58,11 +63,7 @@ function recentActivity(bot: Bot, preview: ChatPreview | undefined): string {
 
 function previewText(bot: Bot, preview: ChatPreview | undefined): string {
   const message =
-    preview?.control.request?.reason ||
-    preview?.message?.blocks
-      .flatMap((block) => (block.kind === "text" ? [block.text] : []))
-      .join("\n")
-      .trim();
+    preview?.control.request?.reason || (preview?.message && messageSummary(preview.message));
   const fallback = preview?.run
     ? "Open the conversation to see the latest run."
     : preview
@@ -135,7 +136,7 @@ export function Dashboard(props: DashboardProps) {
         : "Your bots";
 
   return (
-    <div class="dashboard">
+    <div class="dashboard" data-first={(known() && props.bots.length === 0) || undefined}>
       <section class="dashboard-overview" aria-label="Workspace status">
         <div class="dashboard-intro">
           <div class="dashboard-identity">
@@ -260,11 +261,19 @@ export function Dashboard(props: DashboardProps) {
             </p>
           </Match>
           <Match when={props.bots.length === 0}>
-            <div class="dashboard-empty">
-              <BotIcon />
+            <div class="dashboard-first">
+              <div class="dashboard-crew" aria-hidden="true">
+                <For each={BOT_CHARACTERS}>
+                  {(character) => (
+                    <span class="dashboard-crew-portrait">
+                      <img src={botArt({ character })} alt="" />
+                    </span>
+                  )}
+                </For>
+              </div>
               <h3>Create your first bot.</h3>
               <p>Choose a character and give it a task.</p>
-              <button type="button" class="dashboard-create" onClick={() => props.onCreateBot()}>
+              <button type="button" class="btn" onClick={() => props.onCreateBot()}>
                 <Plus />
                 Create a bot
               </button>
@@ -297,15 +306,6 @@ export function Dashboard(props: DashboardProps) {
         </Switch>
       </section>
     </div>
-  );
-}
-
-function BotIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="4" y="7" width="16" height="13" rx="3" />
-      <path d="M12 3v4M8 12v2m8-2v2M9 17h6M2 11v5m20-5v5" />
-    </svg>
   );
 }
 

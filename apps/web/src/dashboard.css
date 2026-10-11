@@ -285,6 +285,114 @@
 .dashboard-notice {
   padding-block: 16px;
 }
+/* With no bots yet the canvas introduces the crew: the looks a first bot can
+   take, as portraits in the assistant's ring, stacked like the app stack on
+   Connect apps. Pointing at the stack or at Create fans them out. */
+.dashboard[data-first] {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 100%;
+}
+.dashboard[data-first] .dashboard-bots {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  padding-block-end: 40px;
+}
+.dashboard-first {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+}
+.dashboard-crew {
+  display: flex;
+  margin-block-end: 22px;
+}
+.dashboard-crew-portrait {
+  display: grid;
+  place-items: center;
+  inline-size: 56px;
+  block-size: 56px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--canvas);
+  box-shadow: 0 0 0 4px var(--surface);
+  transition:
+    translate var(--duration) var(--ease-spring),
+    rotate var(--duration) var(--ease-spring);
+}
+.dashboard-crew-portrait + .dashboard-crew-portrait {
+  margin-inline-start: -12px;
+}
+.dashboard-crew-portrait img {
+  inline-size: 38px;
+  block-size: 42px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
+    .dashboard-crew-portrait:nth-child(1) {
+    translate: -10px 2px;
+    rotate: -8deg;
+  }
+  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
+    .dashboard-crew-portrait:nth-child(2) {
+    translate: -4px -3px;
+    rotate: -3deg;
+  }
+  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
+    .dashboard-crew-portrait:nth-child(3) {
+    translate: 4px -3px;
+    rotate: 3deg;
+  }
+  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
+    .dashboard-crew-portrait:nth-child(4) {
+    translate: 10px 2px;
+    rotate: 8deg;
+  }
+  /* The bots notice you, one after another. */
+  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover)) .dashboard-crew-portrait img {
+    animation: bot-hop calc(var(--duration) * 2.5) var(--ease-out);
+  }
+  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
+    .dashboard-crew-portrait:nth-child(2)
+    img {
+    animation-delay: 50ms;
+  }
+  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
+    .dashboard-crew-portrait:nth-child(3)
+    img {
+    animation-delay: 100ms;
+  }
+  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
+    .dashboard-crew-portrait:nth-child(4)
+    img {
+    animation-delay: 150ms;
+  }
+}
+.dashboard-first h3 {
+  margin-block-end: 6px;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: var(--type-title-size);
+  font-weight: 600;
+  line-height: var(--type-title-leading);
+  letter-spacing: -0.035em;
+}
+.dashboard-first p {
+  max-inline-size: 42ch;
+  color: var(--ink-muted);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+}
+.dashboard-first .btn {
+  margin-block-start: 20px;
+}
+.dashboard-first .btn svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
 @container dashboard (max-width: 560px) {
   .dashboard-intro {
     align-items: flex-start;

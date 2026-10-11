@@ -7,6 +7,9 @@
 }
 
 .message-composer {
+  /* Anchors company behind the field, which the field's fill then hides. */
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   inline-size: min(100%, var(--workspace-column));
@@ -129,7 +132,8 @@
   cursor: pointer;
   transition:
     background var(--duration),
-    color var(--duration);
+    color var(--duration),
+    scale var(--duration) var(--ease-out);
 }
 
 .composer-tool svg {

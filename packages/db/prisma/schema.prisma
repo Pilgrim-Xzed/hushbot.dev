@@ -19,6 +19,7 @@ model User {
   memberships       TeamMember[]
   cardAccounts      AgentCardAccount[]
   mailBinding       AgentMailBinding?
+  rules             OwnerRule[]
 }
 
 model Session {
@@ -106,6 +107,7 @@ model Bot {
   runs           Run[]
   events         Event[]
   localGrant     LocalComputerGrant?
+  egressGrant    EgressGrant?
   schedules      Schedule[]
   skills         BotSkill[]
 
@@ -223,6 +225,19 @@ model LocalComputerGrant {
   bot       Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
 }
 
+// The owner's consent for a bot's browser to reach the internet from their own
+// Mac. Keyed on an opaque, device-generated id; nothing about the Mac's address
+// is stored. linkId is fresh for every consent and never reused after a revoke.
+// One per bot; revokedAt set ends it at once.
+model EgressGrant {
+  botId     String    @id
+  linkId    String    @unique
+  deviceId  String
+  createdAt DateTime
+  revokedAt DateTime?
+  bot       Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+}
+
 // A bot's recurring task, fired at most once a day. The instruction is user
 // content and the time zone coarse location data: neither is ever logged.
 model Schedule {
@@ -311,6 +326,21 @@ model BotSkill {
 
   @@id([botId, skillId])
   @@index([botId, createdAt])
+}
+
+// A rule every bot of an account follows: when a bot wants to `action`, it
+// goes ahead ("allow") or asks its owner first ("ask"). Belongs to the account,
+// not a bot or team. The action is user content: never logged.
+model OwnerRule {
+  id        String   @id
+  userId    String
+  action    String
+  /// allow | ask
+  policy    String
+  createdAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
 }
 
 enum BotCharacter {

@@ -3,13 +3,14 @@
 Infrastructure for the pilot described in [docs/GCP_PILOT_PLAN.md](../../docs/GCP_PILOT_PLAN.md):
 one API pod and a small landing-page pod on a GKE Autopilot cluster, Cloud SQL PostgreSQL, a
 persistent disk for screenshots, an HTTPS load balancer, and Cloud NAT, all in `us-central1`,
-sized to stay inside **$140 a month**. Local development and self-hosting do not use any of this.
+sized to stay inside **$140 a month**; bots' browsers leave from one static address in `us-west1`
+([Egress](#egress)). Local development and self-hosting do not use any of this.
 
 | Directory | What |
 | --- | --- |
-| `terraform/` | Every GCP resource (network, cluster, database, registry, secrets, address, certificate, budget) |
+| `terraform/` | Every GCP resource (network, cluster, database, registry, secrets, address, certificate, budget, egress proxy) |
 | `k8s/` | Kubernetes manifests the cluster runs (`__TOKENS__` are filled from Terraform outputs) |
-| `scripts/` | `preflight`, `bootstrap`, `build-push`, `secrets`, `deploy`: the release path, in order; `ci-config` hands CI its inputs |
+| `scripts/` | `preflight`, `bootstrap`, `build-push`, `secrets`, `deploy`: the release path, in order; `ci-config` hands CI its inputs; `egress-provision` writes the egress proxy's secrets |
 | `../../.github/workflows/dev.yml` | Checks every change to `dev` and deploys each push to it |
 | `../api/` | The API container image (provider-neutral) |
 | `../site/` | The landing-page image: `apps/site` built and served by unprivileged nginx |
@@ -29,9 +30,10 @@ on 2026-10-08; prices change, so re-check before provisioning.
 | Load balancer: 2 forwarding rules (one charge), ~100 GiB processed | $19.4 | one Gateway; `k8s/01-quota.yaml` forbids LoadBalancer services |
 | NAT gateway (3 nodes), one address, ~100 GiB processed, ~100 GiB egress | $24.0 | `terraform/network.tf`: one manual address; egress follows usage |
 | Registry, Secret Manager, certificate, DNS zone, logs within free tier | < $2 | registry cleanup keeps 3 of each image; secrets live in one region |
+| Release store: ~0.5 GiB of desktop builds, plus $0.12 per GiB downloaded | < $5 | `terraform/releases.tf`: one bucket, versioned files only, no versioning or retention |
 | Cloud Armor, once `cloudflare_only` is on: 1 policy, 3 rules, $0.75 per million requests | ~$8 | `terraform/edge.tf` |
 | **Services** | **~$114** | the plan's $110 plus the edge lock |
-| Reserve for tax and variation | $26 | budget alerts at $80, $100, $120 and $140 |
+| Reserve for tax and variation | $26 | budget alerts at $100, $140, $160 and $170 (`budget_amount_usd`) |
 
 What no configuration can fix: the GKE credit is pooled per billing account. If another Autopilot or
 zonal cluster already uses it, this stack costs $74 more and the plan is over budget; `preflight.sh`
@@ -84,7 +86,9 @@ browser ──HTTPS──▶ Cloudflare proxy ──HTTPS──▶ global extern
 
 Global resources (the load-balancer address, the certificate, the DNS zone) have no region by
 nature; everything with a location is in `us-central1`, with the zonal pieces in one zone
-(`var.zone`, default `us-central1-a`), so the pod, its disk and the database share a zone.
+(`var.zone`, default `us-central1-a`), so the pod, its disk and the database share a zone. The
+egress proxy's address, subnet and VM are the exception: they live in `var.egress_region`
+(`us-west1`), where its address was reserved.
 
 ## Prerequisites
 
@@ -135,7 +139,9 @@ Run everything from the repository root.
    ```
 
    The cluster and the database take 15–25 minutes. Review the plan: it should create nothing
-   outside `us-central1` except the global address, certificate and (optional) DNS zone.
+   outside `us-central1` except the global address, certificate and (optional) DNS zone, and the
+   egress pieces in `us-west1`. The egress address is adopted, not created; in a project that
+   does not have it, reserve it first ([Egress](#egress)).
 
 4. **DNS and Cloudflare.** Add the four records from `terraform output dns_records` at Cloudflare:
    the two A records **proxied** (orange cloud), and the two `_acme-challenge` CNAMEs **DNS only**
@@ -169,7 +175,8 @@ Run everything from the repository root.
    code takes effect on the next deploy or pod restart and locks out only people who have not
    signed up yet. A provider you do not use still needs a version: `secrets.sh unset NAME`
    stores an empty line, which the API treats as unset. `secrets.sh list` shows what is missing.
-   The pod cannot start while any listed secret has no version.
+   The pod cannot start while any listed secret has no version. The three `HUSH_EGRESS_*` secrets
+   come from `egress-provision.sh` ([Egress](#egress)); to deploy without egress, `unset` all three.
 
 6. **Database baseline.** `packages/db/prisma/migrations/20261008000000_init` is the committed
    baseline, generated from the schema without a database:
@@ -245,9 +252,124 @@ infra/gcp/scripts/ci-config.sh OWNER/REPO
 Rerun it after any `terraform apply` that changes `deploy_config`. Secrets and the database baseline
 stay operator steps (5 and 6 above); a deploy before they exist leaves the pod waiting for them.
 
+## Egress
+
+Bots' browsers reach the web from one address the project owns, `hush-egress-1` (34.19.49.85,
+`us-west1`), instead of the sandbox provider's shared, rotating ones. Only Chromium is routed;
+shell tools and the computer's control server stay on the sandbox's own network. Each browser
+speaks SOCKS5 to a loopback relay in its computer (`infra/computer/egress.py`), which opens TLS 1.3
+to the proxy (`apps/egress`), checks the proxy's certificate against a pinned SHA-256 before
+sending anything, and logs in as its machine with a password the API derives from
+`HUSH_EGRESS_SECRET`; the secret itself never enters a sandbox. With egress configured a browser
+never falls back to a direct connection: no proxy, no web.
+
+The proxy is one container on a small Container-Optimized OS VM (`terraform/egress.tf`):
+
+- **Network**: its own `/28` subnet, with the static address as its only public one. Inbound TCP
+  443 only; no SSH rule, OS Login on, project SSH keys blocked. The proxy refuses private,
+  link-local and metadata destinations and every port but 80 and 443; a firewall rule also keeps
+  the VM out of the VPC's private ranges in case it ever did not.
+- **Identity**: `hush-pilot-egress`, which reads exactly three secrets (the HMAC secret, the TLS key and
+  certificate) and pulls from the image repository. The API never reads the TLS key.
+- **Runtime**: a systemd unit fetches the three secrets into a tmpfs (`/run/hush-egress`, `0700`,
+  files `0600`) on every start, runs the image read-only with no capabilities, no log driver and
+  at most 1.5 GiB of memory (a flood ends the container, not the VM), and restarts it five
+  seconds after any failure. The proxy prints one line at startup and nothing per connection;
+  the VM's logging agent is off.
+- **Limits**: per machine, 512 open tunnels, 30 new connections a second and 8 names resolving at
+  once; 4096 tunnels in all; 8192 connections not yet logged in, each cut after 5 s. Sandbox
+  logins are never capped or banned per source address, because sandboxes share their
+  provider's addresses. The price: someone opening well over a thousand connections a second
+  can hold the login cap full and stop new tunnels while they keep it up. Browsers then fail
+  closed; nothing goes direct.
+- **Owners' Mac links** (the same port, ALPN `hush-relay/1`): 256 links in all and 64 from one
+  address (an IPv4 address or an IPv6 /64), 64 streams per link with 64 KiB of credit each way.
+  Owners behind one carrier-NAT address share those 64. The relay keeps no state beyond live
+  links: logins are HMACs under `HUSH_EGRESS_SECRET` and expire with their credential.
+
+Bringing it up, from the repository root:
+
+1. **Only in a project without the address** (the pilot already has it): Terraform adopts it
+   rather than reserving one, so reserve it first, described exactly as `egress.tf` describes it:
+
+   ```bash
+   gcloud compute addresses create hush-egress-1 --region us-west1 --network-tier PREMIUM --description "hush bot browsing egress; used only by the egress proxy"
+   ```
+
+2. **`terraform apply` with `egress_image` unset.** Adopts the address and creates the subnet,
+   firewall rules, service account and secrets; no VM yet. It also adds the three
+   `HUSH_EGRESS_*` secrets to the API's secret mount in `deploy_config`. **Each needs a version
+   before the next API deploy**, or the pod's secret volume fails to mount and it never starts;
+   the next step gives them one (or `secrets.sh unset` all three to deploy without egress).
+3. **Secrets.** Prints the address and the certificate's fingerprint:
+
+   ```bash
+   infra/gcp/scripts/egress-provision.sh
+   ```
+
+4. **Image.** Prints a digest reference:
+
+   ```bash
+   infra/gcp/scripts/build-push.sh egress
+   ```
+
+5. **VM.** Set `egress_image` in `terraform.tfvars` to that reference and `terraform apply` again.
+   A later image replaces the VM.
+6. **CI.** `deploy_config` changed in step 2; rerun `infra/gcp/scripts/ci-config.sh OWNER/REPO`.
+7. **Computers.** Publish the computer image (`infra/e2b`, `infra/daytona`) so sandboxes carry
+   the relay.
+8. **API.** Deploy it (push to `dev`, or `deploy.sh apply`). Every computer it starts or resumes
+   from then on gets its egress settings. One still running an image without the relay keeps
+   browsing directly; that rollout case is the only exception to failing closed.
+
+The proxy should present the certificate whose fingerprint `egress-provision.sh` printed:
+
+```bash
+openssl s_client -connect 34.19.49.85:443 -alpn hush-egress/1 </dev/null 2>/dev/null | openssl x509 -outform DER | openssl dgst -sha256
+```
+
+A bot asked to open any what-is-my-IP page should then see 34.19.49.85.
+
+**Rotating.** `egress-provision.sh --rotate` writes a new key, certificate, fingerprint and
+secret. Restart the proxy so it reads them, then the API; browsing fails closed in between, and
+the API sends each running computer its new password the first time it uses it:
+
+```bash
+gcloud compute instances reset hush-pilot-egress --zone us-west1-b
+```
+
+```bash
+kubectl -n hush rollout restart statefulset/hush-api
+```
+
+Old versions stay enabled; disable them once the new ones work. The address never rotates; that
+is the point.
+
+**Turning it off.** A computer that has egress keeps it, failing closed: its relay stays up until
+its E2B desktop restarts (a paused sandbox resumes with it) or its Daytona sandbox is created
+again (its stored env turns egress on at every start, and with the API off no login follows, so
+it has no web at all). Removing the proxy first would cut those bots off the web. Instead:
+
+1. `secrets.sh unset` the three `HUSH_EGRESS_*` and redeploy the API; computers it boots from then
+   on browse directly.
+2. Keep the VM running while any computer still uses it. The proxy shares `HUSH_EGRESS_SECRET`
+   and, finding it empty, keeps the copy its VM already read: a container restart is safe, a VM
+   reset or replacement is not.
+3. Once those computers are gone or created again (killing an E2B sandbox or deleting a Daytona
+   one loses its home), unset `egress_image` and apply to remove the VM. The address stays
+   reserved (`prevent_destroy`): releasing it would lose it for good.
+
+**Cost** (list prices, not yet checked against Google's pages): the e2-small about $12.50 a month,
+its 10 GiB disk $1, the address in use $0.005/h (about $3.70; reserved without a VM it is
+$0.01/h), and Premium-tier internet egress at about $0.12/GiB for every byte the proxy sends,
+which is roughly every byte the bots' browsers download. About $17 fixed plus traffic, on top of
+the table above, out of the reserve. **Quota**: the project's in-use address quota in `us-west1`
+is 4; the VM holds one.
+
 ## Operating
 
 - **Releases**: push to `dev`, or by hand: `build-push.sh api` and `build-push.sh site`, then `deploy.sh migrate` and `deploy.sh apply` with the new images.
+- **Desktop release store**: `.github/workflows/desktop-mac.yml` copies every public release into the `releases` bucket (`scripts/release-store.sh VERSION`, by hand for an older release); the landing page's download link redirects there and the API's update feed reads from there. After the first `terraform apply` that creates it, rerun `scripts/ci-config.sh` so CI learns `releases_bucket`.
   Rolling the single pod means a short outage; the plan accepts it. To roll back, `apply` the
   previous image (the registry keeps three), after confirming the migration was additive.
 - **Logs**: container stdout (the API prints only its bootstrap line and provider-free errors),
@@ -265,8 +387,9 @@ stay operator steps (5 and 6 above); a deploy before they exist leaves the pod w
   usage (viewing, E2B sessions) for the rest of the month; the fixed lines cannot shrink
   mid-month.
 - **Tearing down**: the cluster and the database carry deletion protection in Terraform and (for
-  Cloud SQL) in the API. Flip them off deliberately, `terraform destroy`, then delete the retained
-  screenshot disk by hand (`reclaimPolicy: Retain`).
+  Cloud SQL) in the API, and the egress address `prevent_destroy`. Flip them off deliberately (or
+  `terraform state rm google_compute_address.egress` to keep the address), `terraform destroy`,
+  then delete the retained screenshot disk by hand (`reclaimPolicy: Retain`).
 
 ## Still application work
 

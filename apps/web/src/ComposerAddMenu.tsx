@@ -74,6 +74,7 @@ export function ComposerAddMenu(props: ComposerAddMenuProps) {
         type="button"
         class="composer-tool composer-add"
         aria-label="Composer actions"
+        data-motion="turn"
         aria-haspopup="menu"
         aria-expanded={open()}
         aria-controls={open() ? menuId : undefined}

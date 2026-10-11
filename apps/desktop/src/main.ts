@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { IpcMainEvent, Rectangle, WebContents, WebFrameMain } from "electron";
+import type { IpcMainEvent, Rectangle, UtilityProcess, WebContents, WebFrameMain } from "electron";
 import {
   app,
   BrowserWindow,
@@ -11,16 +12,29 @@ import {
   screen,
   session,
   shell,
+  utilityProcess,
 } from "electron";
-import type { Theme } from "./appearance.js";
+import type { TextSize, Theme } from "./appearance.js";
 import {
-  formatStoredTheme,
+  formatStoredAppearance,
   MAX_APPEARANCE_BYTES,
-  parseStoredTheme,
+  parseEnabled,
+  parseStoredAppearance,
+  parseTextSize,
   parseTheme,
 } from "./appearance.js";
 import type { WhatsNew } from "./bridge.js";
 import { BRIDGE_CHANNELS } from "./bridge.js";
+import { loadDeviceId, MAX_DEVICE_BYTES } from "./device-id.js";
+import type {
+  ChildMessage,
+  LinkChild,
+  LinkChildEvents,
+  LinkController,
+} from "./link-controller.js";
+import { createLinkController, parseChildState } from "./link-controller.js";
+import type { EgressLinkResult } from "./link-rpc.js";
+import { fetchEgressLink, isSessionCookie } from "./link-rpc.js";
 import { menuTemplate } from "./menu.js";
 import { permissionAllowed } from "./permissions.js";
 import type { PetAnchor, PetIntent, PetSize } from "./pet.js";
@@ -39,6 +53,7 @@ import {
   petBoundsAt,
   petSupported,
   petUrl,
+  scalePetSize,
 } from "./pet.js";
 import { createRendererHandler } from "./renderer-bundle.js";
 import { rendererBundled } from "./renderer-policy.js";
@@ -99,6 +114,8 @@ const SHOW_FALLBACK_MS = 3000;
 const MAX_CHANGELOG_BYTES = 64 * 1024;
 /** net::ERR_ABORTED: a load superseded or blocked (e.g. by the origin lock), not a failure. */
 const ERR_ABORTED = -3;
+/** How long the link child gets to close its links after "stop" before it is killed. */
+const LINK_STOP_MS = 1000;
 
 let main: BrowserWindow | null = null;
 /** The main window's last load failed; a wake or focus retries it. */
@@ -114,11 +131,23 @@ let petRetry: ReturnType<typeof setTimeout> | undefined;
 let petSave: ReturnType<typeof setTimeout> | undefined;
 let quitting = false;
 let lastTheme: Theme | null = null;
+/** The zoom every window shares: the owner's text size, read from the last session at startup. */
+let textSize: TextSize = 1;
+/** The owner's switches, read with the text size: the pet on the desktop, and checks on their own. */
+let mascot = true;
+let autoUpdate = true;
 let changelog: Release[] | undefined;
 
 const subscriptions = createSubscriptions();
+const egressSubscriptions = createSubscriptions();
 /** Created in start(), once the app is ready and userData is set; no handler runs before that. */
 let updater!: UpdaterController;
+/** This install's opaque id (device.json), read in start(). */
+let deviceId = "";
+/** "Through your Mac"; created in start(), but `before-quit` can come first. */
+let egress: LinkController | undefined;
+/** The running link child, for the quit backstop. */
+let linkProcess: UtilityProcess | null = null;
 
 function userFile(name: string): string {
   return join(app.getPath("userData"), name);
@@ -151,10 +180,26 @@ function liveMain(): BrowserWindow | null {
   return main && !main.isDestroyed() ? main : null;
 }
 
-/** The theme of the last session, else the OS scheme, for the first paint. */
-function startupTheme(): Theme {
-  const stored = parseStoredTheme(readSmallFile(userFile("appearance.json"), MAX_APPEARANCE_BYTES));
-  return stored ?? (nativeTheme.shouldUseDarkColors ? "dark" : "light");
+/**
+ * The last session's appearance: its text size, kept for every window, its
+ * switches (on until switched off), and, for the first paint, its theme, else
+ * the OS scheme.
+ */
+function startupAppearance(): Theme {
+  const stored = parseStoredAppearance(
+    readSmallFile(userFile("appearance.json"), MAX_APPEARANCE_BYTES),
+  );
+  textSize = stored.textSize ?? textSize;
+  mascot = stored.mascot ?? mascot;
+  autoUpdate = stored.autoUpdate ?? autoUpdate;
+  return stored.theme ?? (nativeTheme.shouldUseDarkColors ? "dark" : "light");
+}
+
+function saveAppearance() {
+  writeSmallFile(
+    userFile("appearance.json"),
+    formatStoredAppearance({ theme: lastTheme, textSize, mascot, autoUpdate }),
+  );
 }
 
 /** A failed load (offline, in development) is retried when the machine wakes or the window is focused. */
@@ -166,13 +211,18 @@ function retryMain() {
 }
 
 function createMainWindow(url: string) {
-  const theme = startupTheme();
+  const theme = startupAppearance();
   lastTheme = theme;
   const window = new BrowserWindow(
     browserWindowOptions(
       paper[theme],
-      { preload: join(import.meta.dirname, "main-preload.cjs"), version: app.getVersion() },
+      {
+        preload: join(import.meta.dirname, "main-preload.cjs"),
+        version: app.getVersion(),
+        deviceId,
+      },
       windowIcon,
+      textSize,
     ),
   );
   keepTitle(window);
@@ -185,7 +235,7 @@ function createMainWindow(url: string) {
   const fallback = setTimeout(show, SHOW_FALLBACK_MS);
   window.once("ready-to-show", show);
   window.once("show", () => {
-    checksStopped ??= startUpdateChecks(updater);
+    if (autoUpdate) checksStopped ??= startUpdateChecks(updater);
   });
   window.webContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
     if (isMainFrame && errorCode !== ERR_ABORTED) mainFailed = true;
@@ -196,7 +246,10 @@ function createMainWindow(url: string) {
   window.on("focus", retryMain);
   // Once per window, not per subscribe: every reload subscribes again.
   const contentsId = window.webContents.id;
-  window.webContents.once("destroyed", () => subscriptions.delete(contentsId));
+  window.webContents.once("destroyed", () => {
+    subscriptions.delete(contentsId);
+    egressSubscriptions.delete(contentsId);
+  });
   // `window-all-closed` never fires while the pet exists, so the main window owns quitting.
   window.on("closed", () => {
     clearTimeout(fallback);
@@ -231,7 +284,7 @@ function workAreaAt(anchor: PetAnchor): Rectangle {
 }
 
 function defaultAnchor(): PetAnchor {
-  return defaultPetAnchor(screen.getPrimaryDisplay().workArea, petSize);
+  return defaultPetAnchor(screen.getPrimaryDisplay().workArea, petWindowSize());
 }
 
 function positionFile(): string {
@@ -242,7 +295,7 @@ function positionFile(): string {
 function restoreAnchor(): PetAnchor {
   const text = readSmallFile(positionFile(), MAX_POSITION_BYTES);
   const stored = text === null ? null : parseStoredAnchor(text);
-  return stored ? clampAnchor(stored, petSize, workAreaAt(stored)) : defaultAnchor();
+  return stored ? clampAnchor(stored, petWindowSize(), workAreaAt(stored)) : defaultAnchor();
 }
 
 /** Atomic and only `{cx, bottom}`. Best effort and never logged. */
@@ -258,15 +311,22 @@ function scheduleSave() {
   petSave = setTimeout(savePosition, PET_SAVE_DELAY_MS);
 }
 
+/** The pet reports its content in CSS pixels; at a larger text size it covers more screen. */
+function petWindowSize(): PetSize {
+  return scalePetSize(petSize, textSize);
+}
+
 /** Bottom-center stays on the anchor, so growing or shrinking never moves the mascot. */
 function place() {
   const window = livePet();
-  if (window && petAnchor) window.setBounds(petBoundsAt(petAnchor, petSize, workAreaAt(petAnchor)));
+  if (window && petAnchor) {
+    window.setBounds(petBoundsAt(petAnchor, petWindowSize(), workAreaAt(petAnchor)));
+  }
 }
 
 /** After a display change, pull the pet onto the nearest remaining work area. */
 function reclamp() {
-  if (petAnchor) petAnchor = clampAnchor(petAnchor, petSize, workAreaAt(petAnchor));
+  if (petAnchor) petAnchor = clampAnchor(petAnchor, petWindowSize(), workAreaAt(petAnchor));
   place();
 }
 
@@ -276,19 +336,27 @@ function loadPet() {
     .catch(() => {});
 }
 
-/** Hidden until its renderer reports a size again, so a dead page never blocks clicks. */
+/**
+ * Hidden until its renderer reports a size again, so a dead page never blocks
+ * clicks. Nothing is retried once the mascot is off: a timer must not bring
+ * back what the owner just switched away.
+ */
 function retryPet() {
   livePet()?.hide();
   dragAnchor = null;
-  if (petRetry) return;
+  if (petRetry || !mascot) return;
   petRetry = setTimeout(() => {
     petRetry = undefined;
-    loadPet();
+    if (mascot) loadPet();
   }, PET_RETRY_MS);
 }
 
+/** One pet, and only while the mascot is on. */
 function createPet() {
-  const window = new BrowserWindow(petWindowOptions(join(import.meta.dirname, "pet-preload.cjs")));
+  if (!mascot || livePet()) return;
+  const window = new BrowserWindow(
+    petWindowOptions(join(import.meta.dirname, "pet-preload.cjs"), textSize),
+  );
   keepTitle(window);
   // Follows Spaces on macOS; a no-op on Windows. Not visibleOnFullScreen: that hides the Dock icon.
   window.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true });
@@ -358,9 +426,9 @@ function onPetDrag(event: IpcMainEvent, dx: unknown, dy: unknown) {
   if (!isPetSender(event) || !petAnchor) return;
   const delta = parseDragDelta(dx, dy);
   if (!delta) return;
-  const from = dragAnchor ?? clampAnchor(petAnchor, petSize, workAreaAt(petAnchor));
+  const from = dragAnchor ?? clampAnchor(petAnchor, petWindowSize(), workAreaAt(petAnchor));
   dragAnchor = moveAnchor(from, delta);
-  petAnchor = clampAnchor(dragAnchor, petSize, workAreaAt(dragAnchor));
+  petAnchor = clampAnchor(dragAnchor, petWindowSize(), workAreaAt(dragAnchor));
   place();
 }
 
@@ -384,26 +452,97 @@ function onReportTheme(event: IpcMainEvent, raw: unknown) {
   const theme = parseTheme(raw);
   if (theme === null || theme === lastTheme) return;
   lastTheme = theme;
-  writeSmallFile(userFile("appearance.json"), formatStoredTheme(theme));
+  saveAppearance();
   const color = paper[theme];
   if (color) liveMain()?.setBackgroundColor(color);
 }
 
-/** A reload subscribes again and replaces the previous one; `createMainWindow` drops it on `destroyed`. */
-function onUpdaterSubscribe(event: Sender) {
+/**
+ * The renderer's text size, sent on every load and on every change: each
+ * window zooms to it (zoom is per origin, so the pet would follow anyway), the
+ * pet's window resizes around its content, and the next launch opens at it.
+ */
+function onSetTextSize(event: IpcMainEvent, raw: unknown) {
+  if (!isMainSender(event)) return;
+  const size = parseTextSize(raw);
+  if (size === null) return;
+  liveMain()?.webContents.setZoomFactor(size);
+  livePet()?.webContents.setZoomFactor(size);
+  if (size === textSize) return;
+  textSize = size;
+  saveAppearance();
+  place();
+}
+
+/**
+ * The renderer's mascot switch, sent on every load and on every change. Off
+ * destroys the pet window (destroy skips its close veto) and drops any retry;
+ * its anchor and size stay, so on brings it back where it was. Kept for the
+ * next launch, which then never opens it.
+ */
+function onSetMascot(event: IpcMainEvent, raw: unknown) {
+  if (!isMainSender(event)) return;
+  const enabled = parseEnabled(raw);
+  if (enabled === null || enabled === mascot) return;
+  mascot = enabled;
+  saveAppearance();
+  if (enabled) {
+    if (petSupported(process.platform, process.env)) createPet();
+    return;
+  }
+  clearTimeout(petRetry);
+  petRetry = undefined;
+  dragAnchor = null;
+  livePet()?.destroy();
+}
+
+/**
+ * The renderer's auto-update switch, sent the same way. Off stops the
+ * background checks; on starts them again once the window is showing (its
+ * `show` handles the time before). The menu's and the settings' own checks
+ * never depend on it.
+ */
+function onSetAutoUpdate(event: IpcMainEvent, raw: unknown) {
+  if (!isMainSender(event)) return;
+  const enabled = parseEnabled(raw);
+  if (enabled === null || enabled === autoUpdate) return;
+  autoUpdate = enabled;
+  saveAppearance();
+  if (!enabled) {
+    checksStopped?.();
+    checksStopped = undefined;
+    return;
+  }
+  if (liveMain()?.isVisible()) checksStopped ??= startUpdateChecks(updater);
+}
+
+/**
+ * Sends the renderer every state of `source` on `channel`. A reload subscribes
+ * again and replaces the previous one; `createMainWindow` drops it on `destroyed`.
+ */
+function forward<T>(
+  event: Sender,
+  into: ReturnType<typeof createSubscriptions>,
+  source: (listener: (state: T) => void) => () => void,
+  channel: string,
+) {
   if (!isMainSender(event)) return;
   const sender = event.sender;
   const id = sender.id;
-  subscriptions.set(
+  into.set(
     id,
-    updater.subscribe((state) => {
+    source((state) => {
       if (sender.isDestroyed()) {
-        subscriptions.delete(id);
+        into.delete(id);
         return;
       }
-      sender.send(BRIDGE_CHANNELS.updaterState, state);
+      sender.send(channel, state);
     }),
   );
+}
+
+function onUpdaterSubscribe(event: Sender) {
+  forward(event, subscriptions, updater.subscribe, BRIDGE_CHANNELS.updaterState);
 }
 
 function onUpdaterUnsubscribe(event: Sender) {
@@ -416,6 +555,57 @@ async function onUpdaterCheck(event: Sender): Promise<void> {
 
 async function onUpdaterInstall(event: Sender): Promise<void> {
   if (isMainSender(event)) await updater.install();
+}
+
+function onEgressSubscribe(event: Sender) {
+  if (egress) forward(event, egressSubscriptions, egress.subscribe, BRIDGE_CHANNELS.egressState);
+}
+
+function onEgressUnsubscribe(event: Sender) {
+  if (isMainSender(event)) egressSubscriptions.delete(event.sender.id);
+}
+
+/** A bot was routed through this Mac or taken off it: read this install's links again. */
+async function onEgressSync(event: Sender): Promise<void> {
+  if (isMainSender(event)) await egress?.sync();
+}
+
+/** `computer.egressLink` for this install, through the window session and its cookie. */
+function fetchLink(): Promise<EgressLinkResult> {
+  return fetchEgressLink(
+    (url, init) =>
+      session.defaultSession.fetch(url, { ...init, bypassCustomProtocolHandlers: true }),
+    new URL(webUrl).origin,
+    deviceId,
+  );
+}
+
+/**
+ * The link child (link-child.ts) in its own utility process. stdio is ignored,
+ * so nothing it does can reach a log; credentials go only through its parent
+ * port, never argv or the environment, which other local processes can read.
+ */
+function spawnLinkChild(events: LinkChildEvents): LinkChild {
+  const child = utilityProcess.fork(join(import.meta.dirname, "link-child.js"), [], {
+    serviceName: "Hush link",
+    stdio: "ignore",
+  });
+  linkProcess = child;
+  child.on("message", (message) => {
+    const statuses = parseChildState(message);
+    if (statuses) events.state(statuses);
+  });
+  child.once("exit", () => {
+    if (linkProcess === child) linkProcess = null;
+    events.exit();
+  });
+  return {
+    post: (message) => child.postMessage(message),
+    stop() {
+      child.postMessage({ type: "stop" } satisfies ChildMessage);
+      setTimeout(() => child.kill(), LINK_STOP_MS).unref();
+    },
+  };
 }
 
 /** dist/changelog.json, built from CHANGELOG.md; read once, inside the asar when packaged. */
@@ -514,9 +704,17 @@ function start() {
   if (rendererBundled(process.env, app.isPackaged)) serveBundledRenderer();
   restrictPermissions();
   installMenu();
+  const deviceFile = userFile("device.json");
+  deviceId = loadDeviceId(
+    () => readSmallFile(deviceFile, MAX_DEVICE_BYTES),
+    (text) => writeSmallFile(deviceFile, text),
+    randomUUID,
+  );
   createMainWindow(webUrl);
+  egress = createLinkController({ fetchLink, spawn: spawnLinkChild });
+  void egress.sync();
   if (petSupported(process.platform, process.env)) {
-    createPet();
+    if (mascot) createPet();
     // Work areas change with any of these, and a display the pet sat on can vanish.
     screen.on("display-added", reclamp);
     screen.on("display-removed", reclamp);
@@ -528,12 +726,25 @@ function start() {
   ipcMain.on(PET_CHANNELS.dragEnd, onPetDragEnd);
   ipcMain.on(PET_CHANNELS.reset, onPetReset);
   ipcMain.on(BRIDGE_CHANNELS.reportTheme, onReportTheme);
+  ipcMain.on(BRIDGE_CHANNELS.setTextSize, onSetTextSize);
+  ipcMain.on(BRIDGE_CHANNELS.setMascot, onSetMascot);
+  ipcMain.on(BRIDGE_CHANNELS.setAutoUpdate, onSetAutoUpdate);
   ipcMain.handle(BRIDGE_CHANNELS.updaterSubscribe, onUpdaterSubscribe);
   ipcMain.handle(BRIDGE_CHANNELS.updaterUnsubscribe, onUpdaterUnsubscribe);
   ipcMain.handle(BRIDGE_CHANNELS.updaterCheck, onUpdaterCheck);
   ipcMain.handle(BRIDGE_CHANNELS.updaterInstall, onUpdaterInstall);
   ipcMain.handle(BRIDGE_CHANNELS.whatsNew, onWhatsNew);
+  ipcMain.handle(BRIDGE_CHANNELS.egressSubscribe, onEgressSubscribe);
+  ipcMain.handle(BRIDGE_CHANNELS.egressUnsubscribe, onEgressUnsubscribe);
+  ipcMain.handle(BRIDGE_CHANNELS.egressSync, onEgressSync);
   powerMonitor.on("resume", retryMain);
+  // Asleep, the Mac carries nothing; awake, it asks for fresh credentials.
+  powerMonitor.on("suspend", () => egress?.suspend());
+  powerMonitor.on("resume", () => void egress?.resume());
+  // Signing in or out (or a renewed session) re-reads the links; signed out holds none.
+  session.defaultSession.cookies.on("changed", (_event, cookie) => {
+    if (isSessionCookie(cookie.name)) void egress?.sync();
+  });
   // A Dock click must reopen a closed main window even though the pet is still open.
   app.on("activate", () => showMain());
 }
@@ -541,12 +752,17 @@ function start() {
 app.on("web-contents-created", (_event, contents) => lockToOrigin(contents));
 app.on("before-quit", () => {
   quitting = true;
+  // Closed links let the relay refuse the bots' browsers at once rather than after silence.
+  egress?.stop();
   // A drag that just ended still gets saved.
   if (petSave) savePosition();
 });
 app.on("will-quit", () => {
   checksStopped?.();
   subscriptions.clear();
+  egressSubscriptions.clear();
+  // A child still running ends with the app.
+  linkProcess?.kill();
 });
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();

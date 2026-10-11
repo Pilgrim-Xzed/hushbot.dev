@@ -17,6 +17,7 @@ vi.mock("./lib/rpc", () => ({ rpc: { bots, chat, system, auth } }));
 const NO_COMPUTERS: SystemStatus["computers"] = {
   cloud: "none",
   host: "none",
+  egress: false,
 };
 
 const ARCHIVE: Bot = {
@@ -253,6 +254,7 @@ test("the pencil sends to the most recent bot, then folds away and refreshes", a
     botId: FIELD.id,
     text: "Pick up the notes.",
     clientNonce: expect.any(String),
+    questions: true,
   });
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(document.activeElement).toBe(
@@ -270,6 +272,38 @@ test("the pencil sends to the most recent bot, then folds away and refreshes", a
   expect(
     screen.getByRole<HTMLInputElement>("textbox", { name: `Message ${FIELD.name}` }).value,
   ).toBe("");
+});
+
+test("words from the pencil answer the bot's open question in the owner's own words", async () => {
+  const asking: Message = {
+    ...message(3, "2026-02-01T00:00:00.000Z"),
+    blocks: [
+      { kind: "text", text: "Happy to help." },
+      {
+        kind: "question",
+        id: "question-1",
+        question: "Where should we start?",
+        options: [{ label: "Quick summary" }, { label: "Deep dive" }],
+      },
+    ],
+  };
+  chat.previews.mockResolvedValue({
+    previews: [preview(ARCHIVE.id), preview(FIELD.id, { message: asking })],
+  });
+  render(() => <Pet />);
+  fireEvent.click(await screen.findByRole("button", { name: `Message ${FIELD.name}` }));
+  const input = screen.getByRole<HTMLInputElement>("textbox", { name: `Message ${FIELD.name}` });
+  fireEvent.input(input, { target: { value: "Only the risks" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush();
+
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
+    botId: FIELD.id,
+    text: "Only the risks",
+    clientNonce: expect.any(String),
+    answering: { blockId: "question-1", selected: [] },
+    questions: true,
+  });
 });
 
 test("a send never hides replies that were already waiting, nor counts itself", async () => {

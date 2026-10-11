@@ -39,6 +39,9 @@ import {
   COMPUTER_CONNECTING_LABEL,
   COMPUTER_RECONNECTING_LABEL,
   computerStateLabel,
+  EGRESS_LABELS,
+  EGRESS_SWITCH_LABEL,
+  egressLine,
 } from "./lib/computer-labels";
 import {
   COMPUTER_SHARE_DEFAULT,
@@ -50,8 +53,10 @@ import {
   shareFromPointer,
 } from "./lib/computer-share";
 import { createComputerStream } from "./lib/computer-stream";
+import type { EgressBotLink } from "./lib/desktop";
 import { createEventListener, Keyed, restartAnimation } from "./lib/solid";
 import { subscriptionRefusal } from "./lib/subscription";
+import { ToggleSwitch } from "./ScheduleView";
 import { textButton } from "./ui";
 
 /** A connecting screen says so only past this, so a fast connect never flashes it. */
@@ -89,6 +94,66 @@ function ScreenStatus(props: { label: string | null }) {
       </Show>
       {props.label}
     </span>
+  );
+}
+
+/**
+ * "Through your Mac": the switch, and one line under it that is the consent
+ * while off and the bot's link while on. Without `onChange` (a task session,
+ * which follows its parent) the line stands alone.
+ */
+function EgressRow(props: {
+  on: boolean;
+  link: EgressBotLink | null;
+  onChange?: (on: boolean) => Promise<void>;
+}) {
+  const id = createUniqueId();
+  const lineId = createUniqueId();
+  // The switch holds its state until the server answers; a refusal leaves it as it was.
+  const [pending, setPending] = createSignal(false);
+  const toggle = async () => {
+    if (pending() || !props.onChange) return;
+    setPending(true);
+    try {
+      await props.onChange(!props.on);
+    } catch {
+      // Nothing changed on the server.
+    } finally {
+      setPending(false);
+    }
+  };
+  const line = () => egressLine(props.on, props.link);
+  return (
+    <div class="computer-egress">
+      <div class="computer-egress-copy">
+        <Show
+          when={props.onChange}
+          fallback={<span class="computer-egress-name">{EGRESS_SWITCH_LABEL}</span>}
+        >
+          <label class="computer-egress-name" for={id}>
+            {EGRESS_SWITCH_LABEL}
+          </label>
+        </Show>
+        <span
+          id={lineId}
+          class="computer-egress-state"
+          role="status"
+          aria-live="polite"
+          data-state={line()}
+        >
+          {EGRESS_LABELS[line()]}
+        </span>
+      </div>
+      <Show when={props.onChange}>
+        <ToggleSwitch
+          id={id}
+          describedBy={lineId}
+          checked={props.on}
+          disabled={pending()}
+          onChange={() => void toggle()}
+        />
+      </Show>
+    </div>
   );
 }
 
@@ -148,6 +213,17 @@ type ComputerSidePanelProps = {
   onInput: (actions: ComputerActionInput[]) => Promise<void>;
   /** A frame failed to load: the computer may have stopped, so re-check its status. */
   onScreenError?: () => void;
+  /**
+   * Whether the bot's browser goes through the owner's Mac, and how this Mac
+   * carries it; null until reported, and outside the macOS desktop. Shown on
+   * the bot's own computer, when there is one.
+   */
+  egress?: { on: boolean; link: EgressBotLink | null } | null;
+  /**
+   * The switch; without it only routing that is on shows, read-only. Resolves
+   * once the server has answered; a rejection leaves the switch as it was.
+   */
+  onEgressChange?: (on: boolean) => Promise<void>;
 };
 
 /**
@@ -524,6 +600,19 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                 </summary>
                 <ComputerBoot progress={props.progress} />
               </details>
+            </Show>
+            <Show
+              when={
+                props.surface === "own" &&
+                props.state !== "unavailable" &&
+                (props.onEgressChange || props.egress?.on)
+                  ? props.egress
+                  : null
+              }
+            >
+              {(egress) => (
+                <EgressRow on={egress().on} link={egress().link} onChange={props.onEgressChange} />
+              )}
             </Show>
             <Show when={!expanded()}>{account()}</Show>
             <Show when={interactive()}>
