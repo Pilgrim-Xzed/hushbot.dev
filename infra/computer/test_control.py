@@ -60,14 +60,14 @@ class InputLatencyTests(unittest.TestCase):
         text = "sample; exec echo --delay 99"
         control.run_action({"type": "type", "text": text}, self.env)
         args, env = self.inject.call_args.args
-        self.assertEqual(args, ["type", "--clearmodifiers", "--delay", "1", "--", text])
+        self.assertEqual(args, ["type", "--clearmodifiers", "--delay", "35", "--", text])
         self.assertEqual(env, self.env)
         self.assertGreaterEqual(self.inject.call_args.kwargs["timeout"], control.ACTION_TIMEOUT_SEC)
 
     def test_key_sequence_overrides_default_typing_delay(self):
         control.run_action({"type": "key", "keys": "ctrl+l Return"}, self.env)
         self.inject.assert_called_once_with(
-            ["key", "--clearmodifiers", "--delay", "1", "ctrl+l", "Return"], self.env,
+            ["key", "--clearmodifiers", "--delay", "35", "ctrl+l", "Return"], self.env,
         )
 
     def test_invalid_commands_never_start_an_input_process(self):

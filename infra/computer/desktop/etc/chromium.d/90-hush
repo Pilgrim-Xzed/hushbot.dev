@@ -4,7 +4,41 @@
 # infobar that --no-sandbox would otherwise pin to every window.
 # --window-size/--window-position are in DIPs: 1147x667 at (67,35) is
 # 1720x1000 at (100,52) on the 1.5x screen.
-export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --force-dark-mode --force-device-scale-factor=1.5 --no-sandbox --test-type --no-first-run --no-default-browser-check --hide-crash-restore-bubble --disable-background-networking --disable-component-update --disable-sync --password-store=basic --window-size=1147,667 --window-position=67,35"
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --force-device-scale-factor=1.5 --no-sandbox --test-type --no-first-run --no-default-browser-check --hide-crash-restore-bubble --disable-background-networking --disable-component-update --disable-sync --password-store=basic --window-size=1147,667 --window-position=67,35"
+
+# Opt-in, owner-configured egress for the browser only. Cloudflare challenges
+# datacenter egress IPs on sight, so a site behind it only loads
+# without a "Verify you are human" step when the browser leaves through the
+# owner's own or a residential connection. HUSH_BROWSER_PROXY is a proxy URL
+# Chromium understands: scheme://host:port with scheme http, https, socks4 or
+# socks5 (e.g. socks5://127.0.0.1:1080, an SSH SOCKS tunnel to the owner's
+# machine). Chromium takes no credentials in --proxy-server, so a user:pass@
+# value is ignored rather than leaked into `ps`. HUSH_BROWSER_PROXY_BYPASS is
+# an optional --proxy-bypass-list (loopback is always bypassed by Chromium).
+# Anything malformed is ignored, never spliced into the flags.
+case "${HUSH_BROWSER_PROXY:-}" in
+  *@* | *[!A-Za-z0-9.:/_-]*) ;;
+  http://?*:[0-9]* | https://?*:[0-9]* | socks4://?*:[0-9]* | socks5://?*:[0-9]*)
+    case "${HUSH_BROWSER_PROXY##*:}" in
+      "" | *[!0-9]*) ;;
+      *)
+        export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --proxy-server=$HUSH_BROWSER_PROXY"
+        case "${HUSH_BROWSER_PROXY_BYPASS:-}" in
+          "" | *[!A-Za-z0-9.:,*/_\<\>-]*) ;;
+          *) export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --proxy-bypass-list=$HUSH_BROWSER_PROXY_BYPASS" ;;
+        esac
+        ;;
+    esac
+    ;;
+esac
+
+# The owner's language instead of C.UTF-8's bare en-US default
+# (HUSH_BROWSER_LANG, e.g. en-GB). Timezone follows the container's TZ, which
+# Chromium reads itself; set TZ (e.g. Europe/Berlin) to match the egress.
+case "${HUSH_BROWSER_LANG:-}" in
+  "" | *[!A-Za-z-]*) ;;
+  *) export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --lang=$HUSH_BROWSER_LANG --accept-lang=$HUSH_BROWSER_LANG" ;;
+esac
 
 # A bot's screen (HUSH_SCREEN, which control.py sets for everything on it)
 # gets a profile of its own: Chromium's process singleton would otherwise hand

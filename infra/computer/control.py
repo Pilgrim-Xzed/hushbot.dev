@@ -94,7 +94,9 @@ ACTION_TIMEOUT_SEC = 10
 STREAM_FPS = 24
 STREAM_KEEPALIVE_SEC = 2.0
 STREAM_JPEG_QUALITY = 80
-INPUT_KEY_DELAY_MS = 1
+# Keystrokes at 1ms apart read as scripted input to bot detection (Cloudflare,
+# Turnstile); ~35ms is a fast but human typing cadence.
+INPUT_KEY_DELAY_MS = 35
 INPUT_SCROLL_DELAY_MS = 1
 # Live frames are scaled to this width: half the bytes of the full 1920 screen,
 # so a busy screen does not fill a slow link and queue frames behind it. Each
