@@ -696,8 +696,11 @@ export function ComputerScreen(rawProps: ComputerScreenProps) {
   // cleanup: a request still in flight at unmount must not send what it queued.
   let forwarding = false;
   const hover = createHoverThrottle((action) => enqueue(action));
-  // Any wait without a live frame, unknown state included, runs one clock.
-  const waiting = createDelayed(() => status() !== "live", CONNECTING_DELAY_MS);
+  // Intentional background pauses never age into a connection warning.
+  const waiting = createDelayed(
+    () => status() !== "live" && status() !== "paused",
+    CONNECTING_DELAY_MS,
+  );
   const reconnecting = () =>
     seen() && (status() === "reconnecting" || status() === "offline" || waiting());
 

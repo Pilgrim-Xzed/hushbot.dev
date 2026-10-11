@@ -1,6 +1,6 @@
 import type { ComputerFrameMeta } from "@hush/contracts";
 import { COMPUTER_FRAME_MAX_BYTES } from "@hush/contracts";
-import { fireEvent } from "@solidjs/testing-library";
+import { fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { renderWithProps } from "../test-solid";
 import type {
@@ -15,6 +15,7 @@ import {
   createComputerStream,
   createMultipartParser,
   FRAME_INTERVAL_MS,
+  FRAME_REQUEST_TIMEOUT_MS,
   FRAME_UNCHANGED_MIN_MS,
   multipartBoundary,
   openComputerStream,
@@ -391,10 +392,12 @@ test("a stalled stream reconnects; frames keep it alive", async () => {
   expect(statusOf()).toBe("live");
 });
 
-test("a stream that never answers counts as stalled too", async () => {
+test("a frame request has a bounded capture deadline, not the legacy keepalive deadline", async () => {
   const fetchImpl = vi.fn(() => new Promise<Response>(() => {}));
   show({ botId: "test-bot", options: { fetchImpl, ...fakeDecoder() } });
   await advance(STALL_MS);
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  await advance(FRAME_REQUEST_TIMEOUT_MS - STALL_MS);
   // Nothing was drawn yet, so it is still connecting rather than reconnecting.
   expect(statusOf()).toBe("connecting");
   await advance(RECONNECT_MIN_MS);
@@ -486,24 +489,27 @@ test("unmounting aborts the stream, and an answer that lands later is cancelled 
   expect(cancel).toHaveBeenCalledOnce();
 });
 
-test("a hidden tab drops the stream and showing it again reconnects", async () => {
+test("a hidden tab pauses the legacy stream and resumes without reporting a failure", async () => {
   const server = fakeServer();
-  show({ botId: "test-bot", options: { ...server, ...fakeDecoder() } });
+  const fetchImpl = vi.fn(server.fetchImpl);
+  show({ botId: "test-bot", options: { fetchImpl, ...fakeDecoder() } });
   await settle();
   server.connections[0]?.send(FIRST);
   await settle();
 
   setVisibility("hidden");
   await settle();
-  expect(statusOf()).toBe("idle");
+  expect(statusOf()).toBe("paused");
   expect(server.connections[0]?.cancelled).toBe(true);
   await advance(STALL_MS * 2);
   expect(server.legacyFetch).toHaveBeenCalledOnce();
 
   setVisibility("visible");
   await settle();
-  expect(statusOf()).toBe("connecting");
+  expect(statusOf()).toBe("live");
   expect(server.legacyFetch).toHaveBeenCalledTimes(2);
+  // A visibility pause does not re-probe a known legacy transport.
+  expect(fetchImpl).toHaveBeenCalledTimes(3);
   // The same bot's last frame stays on the canvas until the next one.
   expect(canvasOf().width).toBe(1280);
 });
@@ -878,7 +884,7 @@ test("repeated wake signals during fetch and decode coalesce into one following 
   expect(server.requests).toHaveLength(2);
 });
 
-test("hiding the pane cancels an unfinished frame body and resumes with a full request", async () => {
+test("hiding the pane cancels an unfinished body but resumes the painted revision", async () => {
   const server = frameServer();
   const decoder = frameDecoder();
   const cancel = vi.fn();
@@ -896,14 +902,182 @@ test("hiding the pane cancels an unfinished frame body and resumes with a full r
   await settle();
   expect(server.requests[1]?.init?.signal?.aborted).toBe(true);
   expect(cancel).toHaveBeenCalledOnce();
-  expect(statusOf()).toBe("idle");
-  await advance(STALL_MS * 2);
+  expect(statusOf()).toBe("paused");
+  await advance(FRAME_REQUEST_TIMEOUT_MS * 2);
+  expect(server.requests).toHaveLength(2);
+  expect(statusOf()).toBe("paused");
+  setVisibility("visible");
+  await settle();
+  expect(server.requests[2]?.url.searchParams.get("after")).toBe("first");
+  expect(statusOf()).toBe("live");
+  server.requests[2]?.answer(new Response(null, { status: 204 }));
+  await settle();
+  expect(statusOf()).toBe("live");
+  expect(decoder.decode).toHaveBeenCalledOnce();
+  expect([canvasOf().width, canvasOf().height]).toEqual([1280, 800]);
+  await advance(FRAME_UNCHANGED_MIN_MS);
+  expect(server.requests[3]?.url.searchParams.get("after")).toBe("first");
+});
+
+test("a late background decode never paints or acknowledges an unpainted revision", async () => {
+  const server = frameServer();
+  const first = decodedFrame();
+  const late = decodedFrame();
+  const patch = decodedFrame(100, 50);
+  let finish: ((image: DecodedFrame) => void) | undefined;
+  const decode = vi
+    .fn()
+    .mockResolvedValueOnce(first)
+    .mockImplementationOnce(
+      () =>
+        new Promise<DecodedFrame>((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(patch);
+  show({ botId: "test-bot", options: { ...server, decode } });
+  server.requests[0]?.answer(frameResponse(fullMeta()));
+  await settle();
+  await advance(FRAME_INTERVAL_MS);
+  server.requests[1]?.answer(frameResponse(fullMeta("unpainted")));
+  await settle();
+  setVisibility("hidden");
+  await settle();
+  finish?.(late);
+  await settle();
+  expect(late.drawTo).not.toHaveBeenCalled();
+  expect(late.close).toHaveBeenCalledOnce();
+  await advance(FRAME_REQUEST_TIMEOUT_MS * 2);
   expect(server.requests).toHaveLength(2);
   setVisibility("visible");
   await settle();
+  expect(server.requests[2]?.url.searchParams.get("after")).toBe("first");
+  server.requests[2]?.answer(
+    frameResponse(
+      {
+        ...fullMeta("resumed"),
+        patch: { base: "first", x: 10, y: 20, width: 100, height: 50 },
+      },
+      Uint8Array.of(2),
+      "image/png",
+    ),
+  );
+  await settle();
+  expect(patch.drawTo).toHaveBeenCalledWith(canvasOf(), {
+    x: 20,
+    y: 40,
+    width: 200,
+    height: 100,
+  });
+  await advance(FRAME_INTERVAL_MS);
+  expect(server.requests[3]?.url.searchParams.get("after")).toBe("resumed");
+});
+
+test("a failed resume is still a real failure and reconnects with a full frame", async () => {
+  const server = frameServer();
+  show({ botId: "test-bot", options: { ...server, ...frameDecoder() } });
+  server.requests[0]?.answer(frameResponse(fullMeta()));
+  await settle();
+  setVisibility("hidden");
+  await settle();
+  setVisibility("visible");
+  await settle();
+  expect(server.requests[1]?.url.searchParams.get("after")).toBe("first");
+  server.requests[1]?.answer(new Response(null, { status: 500 }));
+  await settle();
+  expect(statusOf()).toBe("reconnecting");
+  await advance(RECONNECT_MIN_MS);
   expect(server.requests[2]?.url.searchParams.has("after")).toBe(false);
+  server.requests[2]?.answer(frameResponse(fullMeta("recovered")));
+  await settle();
+  expect(statusOf()).toBe("live");
+});
+
+test.each(["bot", "surface"])(
+  "a hidden %s change immediately blanks the old screen and never reuses its revision",
+  async (change) => {
+    const server = frameServer();
+    const decoder = frameDecoder();
+    const view = show({ botId: "bot-a", options: { ...server, ...decoder } });
+    server.requests[0]?.answer(frameResponse(fullMeta()));
+    await settle();
+    await advance(FRAME_INTERVAL_MS);
+    setVisibility("hidden");
+    await settle();
+    view.setProps({
+      botId: change === "bot" ? "bot-b" : "bot-a",
+      options: { ...server, ...decoder, surface: change === "surface" ? "local" : "own" },
+    });
+    await settle();
+    expect([canvasOf().width, canvasOf().height]).toEqual([0, 0]);
+    expect(server.requests[1]?.init?.signal?.aborted).toBe(true);
+    const cancel = vi.fn();
+    server.requests[1]?.answer(new Response(new ReadableStream<Uint8Array>({ cancel })));
+    await settle();
+    expect(cancel).toHaveBeenCalledOnce();
+    await advance(FRAME_REQUEST_TIMEOUT_MS * 2);
+    expect(server.requests).toHaveLength(2);
+    setVisibility("visible");
+    await settle();
+    expect(statusOf()).toBe("connecting");
+    expect(server.requests[2]?.url.searchParams.has("after")).toBe(false);
+    expect(server.requests[2]?.url.pathname).toBe(
+      `/computers/${change === "bot" ? "bot-b" : "bot-a"}/frame`,
+    );
+    expect(server.requests[2]?.url.searchParams.get("surface")).toBe(
+      change === "surface" ? "local" : null,
+    );
+    expect(decoder.decode).toHaveBeenCalledOnce();
+  },
+);
+
+test("replacing the canvas aborts the old capture and requires a new full frame", async () => {
+  const server = frameServer();
+  const decoder = frameDecoder();
+  let replaceCanvas: ((canvas: HTMLCanvasElement) => void) | undefined;
+  render(() => {
+    const stream = createComputerStream(
+      () => ({ botId: "test-bot", surface: "own", enabled: true }),
+      { ...server, ...decoder },
+    );
+    replaceCanvas = stream.setCanvas;
+    return <canvas ref={stream.setCanvas} />;
+  });
+  server.requests[0]?.answer(frameResponse(fullMeta()));
+  await settle();
+  await advance(FRAME_INTERVAL_MS);
+  const replacement = document.createElement("canvas");
+  canvasOf().replaceWith(replacement);
+  replaceCanvas?.(replacement);
+  await settle();
+  expect(server.requests[1]?.init?.signal?.aborted).toBe(true);
+  expect([replacement.width, replacement.height]).toEqual([0, 0]);
+  expect(server.requests[2]?.url.searchParams.has("after")).toBe(false);
+  server.requests[1]?.answer(frameResponse(fullMeta("late")));
+  await settle();
   expect(decoder.decode).toHaveBeenCalledOnce();
-  expect([canvasOf().width, canvasOf().height]).toEqual([1280, 800]);
+});
+
+test("an initially hidden viewer does no work and a disposed pause never resumes", async () => {
+  setVisibility("hidden");
+  const server = frameServer();
+  const view = show({ botId: "test-bot", options: { ...server, ...frameDecoder() } });
+  await advance(FRAME_REQUEST_TIMEOUT_MS * 2);
+  expect(server.requests).toHaveLength(0);
+  expect(statusOf()).toBe("paused");
+  expect([canvasOf().width, canvasOf().height]).toEqual([0, 0]);
+  setVisibility("visible");
+  await settle();
+  expect(server.requests).toHaveLength(1);
+  expect(server.requests[0]?.url.searchParams.has("after")).toBe(false);
+  setVisibility("hidden");
+  await settle();
+  view.unmount();
+  setVisibility("visible");
+  await advance(FRAME_REQUEST_TIMEOUT_MS * 2);
+  expect(server.requests).toHaveLength(1);
+  expect(server.requests[0]?.init?.signal?.aborted).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 test.each(["bot", "surface"])(
@@ -1005,7 +1179,7 @@ test("a stalled frame request aborts and reconnects without the old revision", a
   server.requests[0]?.answer(frameResponse(fullMeta()));
   await settle();
   await advance(FRAME_INTERVAL_MS);
-  await advance(STALL_MS);
+  await advance(FRAME_REQUEST_TIMEOUT_MS);
   expect(server.requests[1]?.init?.signal?.aborted).toBe(true);
   expect(statusOf()).toBe("reconnecting");
   await advance(RECONNECT_MIN_MS);

@@ -250,6 +250,8 @@ export async function openComputerStream({
 
 /** No frame for this long (3x the server's 2s keepalive) means the stream stalled. */
 export const STALL_MS = 6_000;
+/** A single capture can wait for desktop startup, up to the control client's deadline. */
+export const FRAME_REQUEST_TIMEOUT_MS = 30_000;
 export const RECONNECT_MIN_MS = 500;
 export const RECONNECT_MAX_MS = 5_000;
 
@@ -257,9 +259,15 @@ export const RECONNECT_MAX_MS = 5_000;
  * connecting: no frame from this attempt yet, and none drawn for this bot.
  * live: frames are arriving. reconnecting: the stream dropped after a frame.
  * offline: the server refused the stream (the computer is not running).
- * idle: disabled or the tab is hidden, so no stream is open.
+ * idle: disabled. paused: hidden, retaining the last painted frame and connection state.
  */
-export type ComputerStreamStatus = "connecting" | "live" | "reconnecting" | "offline" | "idle";
+export type ComputerStreamStatus =
+  | "connecting"
+  | "live"
+  | "reconnecting"
+  | "offline"
+  | "idle"
+  | "paused";
 
 /** A decoded frame: an ImageBitmap in the browser, a stand-in under jsdom. */
 export type DecodedFrame = {
@@ -386,22 +394,24 @@ export function createComputerStream(
   const refresh = () => refreshCurrent?.();
   const visible = createDocumentVisibility();
   const [status, setStatus] = createSignal<ComputerStreamStatus>(
-    untrack(params).enabled && document.visibilityState !== "hidden" ? "connecting" : "idle",
+    !untrack(params).enabled
+      ? "idle"
+      : document.visibilityState === "hidden"
+        ? "paused"
+        : "connecting",
   );
   // The bot + surface whose frame the canvas holds.
   let drawnFor: string | null = null;
+  let drawnCanvas: HTMLCanvasElement | undefined;
 
   createEffect(
     on(
-      [() => params().botId, () => params().surface, () => params().enabled, visible, canvasRef],
-      ([botId, surface, enabled, shown, canvas]) => {
+      [() => params().botId, () => params().surface, () => params().enabled, canvasRef],
+      ([botId, surface, enabled, canvas]) => {
         const streamKey = `${botId}:${surface}`;
-        if (!enabled || !shown) {
-          setStatus("idle");
-          return;
-        }
-        if (drawnFor !== streamKey) {
+        if (drawnFor !== streamKey || drawnCanvas !== canvas) {
           drawnFor = null;
+          drawnCanvas = undefined;
           // A 0x0 canvas is blank and maps no pointer: another bot's frame (or the
           // default 300x150 box) never shows or takes input here.
           if (canvas) {
@@ -409,8 +419,14 @@ export function createComputerStream(
             canvas.height = 0;
           }
         }
+        if (!enabled || !canvas) {
+          setStatus("idle");
+          return;
+        }
         setStatus("connecting");
         let cancelled = false;
+        let paused = true;
+        let resumeStatus: ComputerStreamStatus = "connecting";
         let attempt: AbortController | null = null;
         let generation = 0;
         let retry: ReturnType<typeof setTimeout> | undefined;
@@ -432,9 +448,10 @@ export function createComputerStream(
           window.devicePixelRatio,
         );
 
-        const isCurrent = (from: number) => !cancelled && from === generation;
+        const isCurrent = (from: number) => !cancelled && !paused && from === generation;
         const markLive = () => {
           drawnFor = streamKey;
+          drawnCanvas = canvas;
           backoff = RECONNECT_MIN_MS;
           notified = false;
           if (!live) {
@@ -445,7 +462,7 @@ export function createComputerStream(
 
         const draw = async () => {
           decoding = true;
-          while (pending && !cancelled) {
+          while (pending && !cancelled && !paused) {
             const { frame, generation: from } = pending;
             pending = null;
             try {
@@ -453,7 +470,7 @@ export function createComputerStream(
               try {
                 const target = canvasRef();
                 // A frame from an attempt that has since failed is stale.
-                if (cancelled || from !== generation || !target) continue;
+                if (!isCurrent(from) || !target) continue;
                 const size = frame.screen ?? image;
                 if (target.width !== size.width) target.width = size.width;
                 if (target.height !== size.height) target.height = size.height;
@@ -470,7 +487,7 @@ export function createComputerStream(
         };
 
         const fail = (from: number, error: unknown) => {
-          if (cancelled || from !== generation) return;
+          if (!isCurrent(from)) return;
           clearTimeout(watchdog);
           attempt?.abort();
           generation += 1;
@@ -494,9 +511,9 @@ export function createComputerStream(
           retry = setTimeout(connect, wait);
         };
 
-        const arm = (current: number) => {
+        const arm = (current: number, timeout = STALL_MS) => {
           clearTimeout(watchdog);
-          watchdog = setTimeout(() => fail(current, null), STALL_MS);
+          watchdog = setTimeout(() => fail(current, null), timeout);
         };
 
         const connectLegacy = (current: number) => {
@@ -527,7 +544,7 @@ export function createComputerStream(
           const query = new URLSearchParams({ maxWidth: String(maxWidth) });
           if (after !== undefined) query.set("after", after);
           if (surface === "local") query.set("surface", "local");
-          arm(current);
+          arm(current, FRAME_REQUEST_TIMEOUT_MS);
           try {
             const response = await (options.fetchImpl ?? globalFetch)(
               `/computers/${encodeURIComponent(botId)}/frame?${query}`,
@@ -551,6 +568,7 @@ export function createComputerStream(
             if (response.status === 204) {
               if (!after) throw new InvalidComputerFrame();
               clearTimeout(watchdog);
+              markLive();
               const delay = unchangedDelay;
               unchangedDelay = Math.min(FRAME_UNCHANGED_MAX_MS, Math.ceil(unchangedDelay * 1.5));
               scheduleFrame(current, delay);
@@ -644,13 +662,14 @@ export function createComputerStream(
 
         const scheduleFrame = (current: number, delay: number) => {
           clearTimeout(retry);
+          if (!isCurrent(current)) return;
           if (wakePending) unchangedDelay = FRAME_UNCHANGED_MIN_MS;
           retry = setTimeout(() => void requestFrame(current), wakePending ? 0 : delay);
           wakePending = false;
         };
 
         refreshCurrent = () => {
-          if (cancelled || legacy || !attempt || attempt.signal.aborted) return;
+          if (cancelled || paused || legacy || !attempt || attempt.signal.aborted) return;
           unchangedDelay = FRAME_UNCHANGED_MIN_MS;
           if (inFlight === generation) wakePending = true;
           else {
@@ -659,19 +678,23 @@ export function createComputerStream(
           }
         };
 
-        const connect = () => {
+        const connect = (resume = false) => {
+          if (cancelled || paused) return;
           generation += 1;
           const current = generation;
           attempt = new AbortController();
-          revision = undefined;
-          frameMeta = undefined;
           unchangedDelay = FRAME_UNCHANGED_MIN_MS;
           wakePending = false;
           // A desktop can acquire frame support during an image/service upgrade.
           // Re-probe after a disconnected legacy stream instead of pinning this
           // viewer to the old transport until the user closes it.
-          legacy = false;
-          void requestFrame(current);
+          if (!resume) {
+            revision = undefined;
+            frameMeta = undefined;
+            legacy = false;
+          }
+          if (legacy) connectLegacy(current);
+          else void requestFrame(current);
         };
 
         const resize = () => {
@@ -684,9 +707,10 @@ export function createComputerStream(
           maxWidth = next;
           clearTimeout(retry);
           clearTimeout(watchdog);
+          generation += 1;
           attempt?.abort();
-          live = false;
-          setStatus(drawnFor === streamKey ? "reconnecting" : "connecting");
+          revision = undefined;
+          frameMeta = undefined;
           connect();
         };
         const observer =
@@ -695,7 +719,27 @@ export function createComputerStream(
         // Moving a window between displays can change pixel density without changing its CSS size.
         window.addEventListener("resize", resize);
 
-        connect();
+        createEffect(
+          on(visible, (shown) => {
+            if (!shown) {
+              if (!paused) resumeStatus = untrack(status);
+              paused = true;
+              generation += 1;
+              clearTimeout(retry);
+              clearTimeout(watchdog);
+              attempt?.abort();
+              pending = null;
+              wakePending = false;
+              setStatus("paused");
+              return;
+            }
+            paused = false;
+            setStatus(resumeStatus);
+            // Visibility is a pause, not a failed connection. Retain only the
+            // revision painted on this canvas; aborted or late frames never count.
+            connect(true);
+          }),
+        );
         onCleanup(() => {
           cancelled = true;
           clearTimeout(retry);

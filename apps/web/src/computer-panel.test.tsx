@@ -881,7 +881,7 @@ test("the live screen streams over fetch, asks for a status re-check when refuse
   expect([canvas().width, canvas().height]).toEqual([1280, 800]);
   expect(stream.drawImage).toHaveBeenCalledOnce();
 
-  // A hidden tab drops the stream; showing it again reconnects.
+  // Background capture pauses without turning the healthy frame into a warning.
   Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
   try {
     fireEvent(document, new Event("visibilitychange"));
@@ -889,10 +889,15 @@ test("the live screen streams over fetch, asks for a status re-check when refuse
     expect(stream.connections[0]?.cancelled).toBe(true);
     await advance(RECONNECT_MIN_MS * 10);
     expect(stream.fetch).toHaveBeenCalledTimes(3);
+    expect(pill().textContent).toBe("");
+    expect(canvas().hasAttribute("data-dim")).toBe(false);
     Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
     fireEvent(document, new Event("visibilitychange"));
     await settle();
     expect(stream.fetch).toHaveBeenCalledTimes(4);
+    await advance(400);
+    expect(pill().textContent).toBe("");
+    expect(canvas().hasAttribute("data-dim")).toBe(false);
   } finally {
     // The own property shadowed the prototype accessor; dropping it restores jsdom's.
     Reflect.deleteProperty(document, "visibilityState");

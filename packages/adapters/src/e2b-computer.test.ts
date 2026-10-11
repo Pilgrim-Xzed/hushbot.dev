@@ -686,6 +686,129 @@ describe("e2b computer provider", () => {
     }
   });
 
+  it("checks a cached live desktop without waiting for the provider API", async () => {
+    const harness = await startHarness();
+    try {
+      const machineId = "m-live-status";
+      const computer = harness.provider.computer(screenOn(machineId));
+      await computer.ensureRunning();
+      const lists = harness.fake.counters.lists;
+      harness.fake.control.failure = new Error("provider unavailable");
+      expect(await computer.status()).toBe("running");
+      expect(harness.fake.counters.lists).toBe(lists);
+      expect(harness.fake.connects).toEqual([]);
+      expect(harness.seen.at(-1)).toMatchObject({
+        pathname: "/healthz",
+        traffic: "traffic-sbx-1",
+        authorization: `Bearer ${expectedToken(machineId)}`,
+      });
+      // Another machine cannot inherit the healthy cached handle.
+      expect(await harness.provider.computer(screenOn("m-other-owner")).status()).toBe("error");
+      expect(harness.fake.creates).toHaveLength(1);
+      expect(harness.fake.starts).toHaveLength(1);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("refreshes an expired cached traffic token without restarting the desktop", async () => {
+    const harness = await startHarness();
+    try {
+      const computer = harness.provider.computer(screenOn("m-expired-handle"));
+      await computer.ensureRunning();
+      const sandbox = harness.fake.find("sbx-1");
+      if (!sandbox) throw new Error("missing sandbox");
+      sandbox.trafficToken = "renewed-test-traffic-token";
+      const before = harness.seen.length;
+      expect(await computer.status()).toBe("running");
+      expect(harness.seen.slice(before).map((request) => request.traffic)).toEqual([
+        "traffic-sbx-1",
+        "renewed-test-traffic-token",
+      ]);
+      expect(harness.fake.connects).toEqual([
+        { sandboxId: "sbx-1", timeoutMs: DEFAULT_TIMEOUT_MS },
+      ]);
+      expect(harness.fake.starts).toHaveLength(1);
+      expect(harness.fake.creates).toHaveLength(1);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it.each(["paused", "missing"] as const)(
+    "does not resume or recreate a cached desktop that became %s",
+    async (state) => {
+      const harness = await startHarness();
+      try {
+        const computer = harness.provider.computer(screenOn("m-stale-status"));
+        await computer.ensureRunning();
+        const sandbox = harness.fake.find("sbx-1");
+        if (!sandbox) throw new Error("missing sandbox");
+        if (state === "paused") sandbox.state = "paused";
+        else harness.fake.sandboxes.splice(harness.fake.sandboxes.indexOf(sandbox), 1);
+        expect(await computer.status()).toBe("off");
+        await expect(computer.exec("ls")).rejects.toThrow("The computer is off.");
+        expect(harness.fake.connects).toEqual([]);
+        expect(harness.fake.creates).toHaveLength(1);
+        expect(harness.fake.starts).toHaveLength(1);
+      } finally {
+        await harness.cleanup();
+      }
+    },
+  );
+
+  it("does not report a failed cached desktop healthy when the provider is also unavailable", async () => {
+    const harness = await startHarness();
+    try {
+      const computer = harness.provider.computer(screenOn("m-failed-status"));
+      await computer.ensureRunning();
+      const sandbox = harness.fake.find("sbx-1");
+      if (!sandbox) throw new Error("missing sandbox");
+      sandbox.booted = false;
+      harness.fake.control.failure = new Error("provider unavailable");
+      expect(await computer.status()).toBe("error");
+      expect(harness.fake.connects).toEqual([]);
+      expect(harness.fake.starts).toHaveLength(1);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("does not let a late successful health probe undo a stop", async () => {
+    const fake = createFakeE2b();
+    let answer: (response: Response) => void = () => {};
+    const held = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    let started: () => void = () => {};
+    const probing = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let delay = false;
+    const provider = createE2bComputerProvider({
+      apiKey: API_KEY,
+      template: TEMPLATE,
+      controlSecret: CONTROL_SECRET,
+      sandboxApi: fake.api,
+      controlFetch: async () => {
+        if (!delay) return new Response("{}", { status: 200 });
+        started();
+        return held;
+      },
+    });
+    const computer = provider.computer(screenOn("m-stop-during-probe"));
+    await computer.ensureRunning();
+    delay = true;
+    const status = computer.status();
+    await probing;
+    await computer.stop();
+    answer(new Response("{}", { status: 200 }));
+    expect(await status).toBe("off");
+    expect(fake.connects).toEqual([]);
+    expect(fake.pauses).toEqual(["sbx-1"]);
+    expect(fake.starts).toHaveLength(1);
+  });
+
   it("starts the desktop on its region's clock", async () => {
     const harness = await startHarness({ timezone: "America/Los_Angeles" });
     try {

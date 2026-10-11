@@ -11,7 +11,7 @@ the latest release names the next version; without one, a release is the next pa
 - One connection setting covers every bot and subtask, including new ones.
 - Existing connection choices are preserved, including another Mac or switching it off.
 - Browsing pauses when the chosen Mac is unavailable instead of silently changing networks.
-- More reliable connections on networks where IPv6 is unavailable.
+- Smoother computer viewing when switching apps, and faster control handoff.
 
 ## 0.4.0
 
