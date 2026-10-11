@@ -5,6 +5,11 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
+## 0.4.3
+
+- A cleaner computer view, with more room for the screen.
+- Manage the shared Mac connection from Settings.
+
 ## 0.4.2
 
 - New desktop workspaces browse through your Mac by default, from the first bot.

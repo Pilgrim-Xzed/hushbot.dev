@@ -91,7 +91,10 @@ export const en = {
   "settings.computer.routing": "Routing",
   "settings.computer.throughMac": "Through your Mac",
   "settings.computer.throughMacHint":
-    "Bots’ browsers can leave through this Mac. Switch it on per bot in its computer panel.",
+    "Routes all bot browsers through this Mac’s internet connection. Sites see this Mac’s network address.",
+  "settings.computer.updating": "Updating all bots…",
+  "settings.computer.updateFailed": "Couldn’t confirm the connection. Try again.",
+  "settings.computer.elsewhere": "On another Mac",
   "settings.computer.off": "Off",
   "settings.computer.connectedOne": "1 bot connected",
   "settings.computer.connectedMany": "{count} bots connected",

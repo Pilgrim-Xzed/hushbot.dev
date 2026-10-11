@@ -83,7 +83,10 @@ export const zh: Record<MessageKey, string> = {
   "settings.computer.routing": "路由",
   "settings.computer.throughMac": "经由你的 Mac",
   "settings.computer.throughMacHint":
-    "机器人的浏览器可经由这台 Mac 上网。在各机器人的电脑面板中逐个开启。",
+    "所有机器人的浏览器都通过这台 Mac 的网络连接上网。网站将看到这台 Mac 的网络地址。",
+  "settings.computer.updating": "正在更新所有机器人…",
+  "settings.computer.updateFailed": "无法确认连接。请重试。",
+  "settings.computer.elsewhere": "在另一台 Mac 上",
   "settings.computer.off": "关闭",
   "settings.computer.connectedOne": "1 个机器人已连接",
   "settings.computer.connectedMany": "{count} 个机器人已连接",

@@ -137,76 +137,12 @@ button.computer-chip:hover {
 .computer-side-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
-  min-block-size: 80px;
+  min-block-size: 44px;
   flex-shrink: 0;
-  padding: 18px 16px 12px;
+  padding: 8px 12px;
   background: var(--surface);
-}
-
-.computer-pane-title {
-  display: flex;
-  align-items: center;
-  min-inline-size: 0;
-  gap: 10px;
-}
-
-.computer-profile-avatar {
-  display: grid;
-  place-items: center;
-  inline-size: 38px;
-  block-size: 42px;
-  flex-shrink: 0;
-  color: var(--ink-muted);
-}
-
-.computer-profile-avatar > img {
-  inline-size: 100%;
-  block-size: 100%;
-  object-fit: contain;
-}
-
-.computer-profile-avatar > svg {
-  inline-size: 24px;
-  block-size: 24px;
-}
-
-.computer-pane-title > div {
-  display: grid;
-  min-inline-size: 0;
-  gap: 2px;
-}
-
-.computer-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-inline-size: 0;
-}
-
-.computer-pane-title strong {
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow: hidden;
-  font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 20px;
-}
-
-.computer-side-state {
-  font-size: var(--text-xs);
-  color: var(--muted);
-}
-
-.computer-pane-title .computer-side-state {
-  font-size: 10px;
-  line-height: 16px;
-}
-
-.computer-side-state[data-state="error"] {
-  color: var(--danger);
 }
 
 .computer-side-actions {
@@ -638,64 +574,6 @@ button.computer-chip:hover {
   filter: brightness(0.9);
 }
 
-/* "Through your Mac": the label and its state line beside the switch. */
-
-.computer-egress {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.computer-egress-copy {
-  display: grid;
-  gap: 2px;
-  min-inline-size: 0;
-}
-
-.computer-egress-name {
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 550;
-  line-height: 1.5;
-}
-
-.computer-egress-state {
-  position: relative;
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-/* While on, a dot carries the link's state the way the control bar's does. */
-.computer-egress-state:not([data-state="off"]) {
-  padding-inline-start: 11px;
-}
-.computer-egress-state:not([data-state="off"])::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: 0;
-  inset-block-start: 0.5em;
-  inline-size: 5px;
-  block-size: 5px;
-  border-radius: 50%;
-  background: var(--muted);
-}
-.computer-egress-state[data-state="connected"]::before {
-  background: var(--success);
-}
-.computer-egress-state[data-state="offline"]::before,
-.computer-egress-state[data-state="replaced"]::before {
-  background: var(--warning);
-}
-
-.computer-side[data-expanded] .computer-egress {
-  align-self: center;
-  inline-size: min(100%, 420px);
-}
-
 /* Agent cursor: drawn in the image's own pixel space, which never mirrors, so
    its offsets are physical. */
 
@@ -851,19 +729,6 @@ button.computer-chip:hover {
   }
 }
 
-/* Text carries the state; the quiet dot makes the live session easy to recognize. */
-.computer-side-state[data-state="running"] {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.computer-side-state[data-state="running"]::before {
-  content: "";
-  inline-size: 5px;
-  block-size: 5px;
-  border-radius: 50%;
-  background: var(--success);
-}
 /* A request keeps its reason readable beneath the handoff row. */
 .computer-bar:has(.computer-bar-reason) {
   display: grid;

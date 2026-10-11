@@ -31,7 +31,6 @@ import { CommandPalette } from "../CommandPalette";
 import { ComputerAccount } from "../ComputerAccount";
 import { ComputerResizeHandle, ComputerSidePanel } from "../ComputerPanel";
 import { ConnectApps } from "../ConnectApps";
-import { botArt } from "../lib/bot-identity";
 import { BOT_PINS_STORAGE_KEY, loadPinnedBots, storePinnedBots } from "../lib/bot-pins";
 import { createBotStatuses } from "../lib/bot-status";
 import type { StoryItem } from "../lib/bot-status-story";
@@ -571,6 +570,16 @@ export function Home(rawProps: HomeProps) {
       // The shell fetches or drops this Mac's links itself.
       void egressLink.sync(botId);
     });
+  };
+  // Settings uses the same saved workspace grant as the selected conversation.
+  const workspaceEgress = () => {
+    const bot = selected();
+    const egress = bot ? store.state.chats[bot.id]?.egress : null;
+    if (!bot || !egress || !egressLink || !egressOffered()) return null;
+    return {
+      on: egress.on && egress.scope === "workspace",
+      link: egressLink.linkOf(bot.parentBotId ?? bot.id, egress.scope === "workspace"),
+    };
   };
   // A sign-in since launch: the shell re-reads this Mac's links with the new session.
   onMount(() => void egressLink?.sync());
@@ -1572,6 +1581,16 @@ export function Home(rawProps: HomeProps) {
               onSignOut={() => props.onSignOut()}
               hostAvailable={hostOffered()}
               egress={egressLink && egressOffered() ? egressLink.state() : null}
+              egressDefault={workspaceEgress()}
+              onEgressChange={
+                workspaceEgress()
+                  ? (on: boolean) => {
+                      const bot = selected();
+                      if (!bot) return Promise.reject(new Error("No computer selected"));
+                      return setEgress(bot.id, on);
+                    }
+                  : undefined
+              }
               version={desktopBridge()?.version}
               botCount={companionBots().length}
               update={updater.state()}
@@ -1603,7 +1622,6 @@ export function Home(rawProps: HomeProps) {
                   <ComputerSidePanel
                     botId={botId}
                     botName={bot().name}
-                    botAvatar={<img src={botArt(bot())} alt="" />}
                     account={
                       <ComputerAccount
                         bot={selectedParent() ?? bot()}
@@ -1682,20 +1700,6 @@ export function Home(rawProps: HomeProps) {
                             .then(() => undefined)
                     }
                     onScreenError={() => session.refreshComputer()}
-                    egress={(() => {
-                      const egress = chat()?.egress;
-                      if (!egressLink || !egressOffered() || !egress) return null;
-                      return {
-                        on: egress.on && egress.scope === "workspace",
-                        link: egressLink.linkOf(
-                          bot().parentBotId ?? botId,
-                          egress.scope === "workspace",
-                        ),
-                      };
-                    })()}
-                    onEgressChange={
-                      egressOffered() ? (on: boolean) => setEgress(botId, on) : undefined
-                    }
                   />
                 )}
               </Keyed>

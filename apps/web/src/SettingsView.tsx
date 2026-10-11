@@ -20,7 +20,7 @@ import {
   setAutoUpdatePreference,
   subscribeAutoUpdate,
 } from "./lib/auto-update";
-import type { EgressLinkState, UpdateState, WhatsNew } from "./lib/desktop";
+import type { EgressBotLink, EgressLinkState, UpdateState, WhatsNew } from "./lib/desktop";
 import { canSetAutoUpdate, canSetMascot, canSetTextSize } from "./lib/desktop";
 import type { MessageKey } from "./lib/i18n";
 import {
@@ -82,6 +82,9 @@ type SettingsViewProps = {
   hostAvailable?: boolean;
   /** This Mac's "Through your Mac" links; absent or null hides the Routing group. */
   egress?: EgressLinkState | null;
+  /** The saved workspace choice; absent until a bot's routing is known. */
+  egressDefault?: { on: boolean; link: EgressBotLink | null } | null;
+  onEgressChange?: (on: boolean) => Promise<void>;
   /** The installed desktop version, shown in Updates. */
   version?: string;
   /** Root bots in use, without the workspace assistant; absent hides the usage meter. */
@@ -161,6 +164,22 @@ export function SettingsView(props: SettingsViewProps) {
   const [timeZoneSaveFailed, setTimeZoneSaveFailed] = createSignal(false);
   const [localSaveFailed, setLocalSaveFailed] = createSignal(false);
   const [autoUpdateSaveFailed, setAutoUpdateSaveFailed] = createSignal(false);
+  const [egressPending, setEgressPending] = createSignal(false);
+  const [egressFailed, setEgressFailed] = createSignal(false);
+  const toggleEgress = async () => {
+    if (egressPending() || !props.egressDefault || !props.onEgressChange) return;
+    setEgressFailed(false);
+    setEgressPending(true);
+    try {
+      await props.onEgressChange(!props.egressDefault.on);
+    } catch {
+      // The grant may have persisted before a connection timeout. Keep the
+      // server-reported choice and allow another attempt, without guessing.
+      setEgressFailed(true);
+    } finally {
+      setEgressPending(false);
+    }
+  };
   const subscription = () => props.me.subscription;
   const plan = createMemo(() => {
     const current = subscription();
@@ -246,14 +265,19 @@ export function SettingsView(props: SettingsViewProps) {
   };
   const deviceZoneLabel = () => zoneLabel(deviceTimeZone(), locale());
   const egressLine = () => {
+    if (egressPending()) return t("settings.computer.updating");
+    if (egressFailed()) return t("settings.computer.updateFailed");
     const egress = props.egress;
-    if (!egress || egress.status === "off") return t("settings.computer.off");
-    const connected = egress.bots
+    const choice = props.egressDefault;
+    const status = choice ? (choice.on ? (choice.link ?? "connecting") : "off") : egress?.status;
+    if (!status || status === "off") return t("settings.computer.off");
+    const connected = egress?.bots
       ? [...egress.bots.values()].filter((link) => link === "connected").length
       : 0;
-    if (connected === 1) return t("settings.computer.connectedOne");
-    if (connected > 1) return t("settings.computer.connectedMany", { count: connected });
-    return t(EGRESS_LABELS[egress.status]);
+    if (status === "connected" && connected === 1) return t("settings.computer.connectedOne");
+    if (status === "connected" && connected > 1)
+      return t("settings.computer.connectedMany", { count: connected });
+    return t(EGRESS_LABELS[status]);
   };
 
   // Rules: loaded the first time the tab opens, then kept here.
@@ -460,16 +484,31 @@ export function SettingsView(props: SettingsViewProps) {
                 </Show>
               </div>
             </section>
-            <Show when={props.egress}>
+            <Show when={props.egress || props.egressDefault}>
               <section class="settings-group">
                 <span class="settings-group-label">{t("settings.computer.routing")}</span>
                 <div class="settings-card">
-                  <SettingsRow
-                    title={t("settings.computer.throughMac")}
-                    description={t("settings.computer.throughMacHint")}
-                  >
-                    <span class="settings-value">{egressLine()}</span>
-                  </SettingsRow>
+                  <div class="settings-row">
+                    <div class="settings-row-copy">
+                      <h3>{t("settings.computer.throughMac")}</h3>
+                      <p id={`${id}-egress-hint`}>{t("settings.computer.throughMacHint")}</p>
+                      <p id={`${id}-egress-status`} role="status" aria-live="polite">
+                        {egressLine()}
+                      </p>
+                    </div>
+                    <Show when={props.egressDefault && props.onEgressChange}>
+                      <div class="settings-row-control">
+                        <ToggleSwitch
+                          id={`${id}-egress`}
+                          label={t("settings.computer.throughMac")}
+                          describedBy={`${id}-egress-hint ${id}-egress-status`}
+                          checked={props.egressDefault?.on ?? false}
+                          disabled={egressPending()}
+                          onChange={() => void toggleEgress()}
+                        />
+                      </div>
+                    </Show>
+                  </div>
                 </div>
               </section>
             </Show>
@@ -1288,11 +1327,12 @@ const UPDATE_ERRORS: Record<Extract<UpdateState, { status: "error" }>["code"], M
 };
 
 /** The Routing line while no bot is connected through this Mac. */
-const EGRESS_LABELS: Record<Exclude<EgressLinkState["status"], "off">, MessageKey> = {
+const EGRESS_LABELS: Record<EgressBotLink, MessageKey> = {
   connecting: "settings.computer.connecting",
   connected: "settings.computer.connected",
   offline: "settings.computer.offline",
   replaced: "settings.computer.replaced",
+  elsewhere: "settings.computer.elsewhere",
 };
 
 /** Prices stay in the catalog's currency and format whatever the language. */

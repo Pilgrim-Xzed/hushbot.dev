@@ -441,6 +441,59 @@ test("the routing group counts the bots this Mac carries", () => {
   expect(computer.queryByText("Through your Mac")).toBeNull();
 });
 
+test("the workspace routing switch waits for the saved choice and exposes failures for retry", async () => {
+  const changes: { on: boolean; resolve: () => void; reject: () => void }[] = [];
+  const onEgressChange = vi.fn(
+    (on: boolean) =>
+      new Promise<void>((resolve, reject) => {
+        changes.push({ on, resolve, reject: () => reject(new Error("unavailable")) });
+      }),
+  );
+  const { setProps } = renderSettings(ME, {
+    egress: { status: "off", bots: new Map() },
+    egressDefault: { on: false, link: null },
+    onEgressChange,
+  });
+  const computer = open("General");
+  const toggle = computer.getByRole<HTMLInputElement>("switch", { name: "Through your Mac" });
+  const descriptionIds = toggle.getAttribute("aria-describedby")?.split(" ") ?? [];
+  expect(document.getElementById(descriptionIds[0] ?? "")?.textContent).toContain(
+    "all bot browsers",
+  );
+  const status = document.getElementById(descriptionIds[1] ?? "");
+  expect(status?.getAttribute("role")).toBe("status");
+  expect(status?.textContent).toBe("Off");
+  fireEvent.click(toggle);
+  expect(changes[0]?.on).toBe(true);
+  expect(toggle.disabled).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(status?.textContent).toBe("Updating all bots…");
+  changes[0]?.reject();
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(status?.textContent).toBe("Couldn’t confirm the connection. Try again.");
+  fireEvent.click(toggle);
+  setProps({ egressDefault: { on: true, link: "elsewhere" } });
+  changes[1]?.resolve();
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(status?.textContent).toBe("On another Mac");
+  fireEvent.click(toggle);
+  expect(changes[2]?.on).toBe(false);
+  setProps({ egressDefault: { on: false, link: null } });
+  changes[2]?.resolve();
+  await waitFor(() => expect(status?.textContent).toBe("Off"));
+});
+
+test("a native connection alone never guesses the workspace choice", () => {
+  renderSettings(ME, {
+    egress: { status: "connected", bots: new Map() },
+    onEgressChange: vi.fn(),
+  });
+  const computer = open("General");
+  expect(computer.getByText("Connected")).toBeTruthy();
+  expect(computer.queryByRole("switch", { name: "Through your Mac" })).toBeNull();
+});
+
 test("rules load the first time the tab opens and read as sentences with their policy", async () => {
   renderSettings();
   expect(rules.list).not.toHaveBeenCalled();

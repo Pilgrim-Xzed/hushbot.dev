@@ -822,8 +822,8 @@ test("a refused screen stream re-checks the computer status and the panel follow
 
   await waitFor(() => expect(computer.status).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.queryByRole("img", { name: "Computer screen" })).toBeNull());
-  // The chip and the open panel both report the state.
-  expect(screen.getAllByText("Off").length).toBeGreaterThan(0);
+  // The workspace control keeps the state accessible without a duplicate panel header.
+  expect(computerToggle("Off").getAttribute("data-state")).toBe("off");
 
   // Closing the panel removes its contents and lands focus on the chip,
   // which reopens it.
@@ -943,7 +943,7 @@ test("leaving the desktop hands it back: closing the panel and switching bots re
   expect(computer.input).not.toHaveBeenCalled();
 });
 
-test("a Confidential bot's computer title carries no shield", async () => {
+test("a Confidential bot's computer has no duplicate title or shield", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
@@ -952,7 +952,7 @@ test("a Confidential bot's computer title carries no shield", async () => {
   await openComputer();
   await screen.findByRole("img", { name: "Computer screen" });
   const panel = screen.getByRole("complementary", { name: "Computer" });
-  expect(panel.querySelector(".computer-title")).toBeTruthy();
+  expect(panel.querySelector(".computer-title")).toBeNull();
   expect(panel.querySelector(".shield")).toBeNull();
   expect(screen.queryByRole("img", { name: /^Confidential computer/ })).toBeNull();
   expect(computerToggle("Running").querySelector(".shield")).toBeNull();
@@ -1525,7 +1525,7 @@ test("a delayed computer start cannot overwrite the next bot's computer status",
 
   expect(computerToggle("Not connected").getAttribute("data-state")).toBe("unavailable");
   const panel = screen.getByRole("complementary", { name: "Computer" });
-  expect(panel.querySelector(".computer-title")?.textContent).toBe(SAVED_BOT.name);
+  expect(panel.querySelector(".computer-title")).toBeNull();
   expect(within(panel).getByText("No computer connected")).toBeTruthy();
   expect(screen.queryByRole("img", { name: "Computer screen" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
@@ -1614,7 +1614,7 @@ test("the agent dropdown preserves the running computer pane and the message dra
   await openComputer();
   const frame = await screen.findByRole("img", { name: "Computer screen" });
   const computerPanel = screen.getByRole("complementary", { name: "Computer" });
-  expect(computerPanel.querySelector(".computer-title")?.textContent).toBe(EXISTING_BOT.name);
+  expect(computerPanel.querySelector(".computer-title")).toBeNull();
   const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
@@ -1802,7 +1802,7 @@ test("switching bots preserves manually opened computer visibility even when una
   // The next bot starts in the background while the manually opened pane stays open.
   await answer(SAVED_BOT.id, { state: "off" });
   const panel = screen.getByRole("complementary", { name: "Computer" });
-  expect(panel.querySelector(".computer-title")?.textContent).toBe(SAVED_BOT.name);
+  expect(panel.querySelector(".computer-title")).toBeNull();
   expect(computer.start).toHaveBeenCalledWith({ botId: SAVED_BOT.id });
 
   fireEvent.click(navigation.getByRole("button", { name: EXISTING_BOT.name }));
@@ -4518,9 +4518,14 @@ function offerEgress(egress: { on: boolean; since: string | null } = EGRESS_OFF)
 
 const egressSwitch = () =>
   screen.queryByRole<HTMLInputElement>("switch", { name: "Through your Mac" });
-const egressLine = () => document.querySelector(".computer-egress-state")?.textContent;
+const egressLine = () => {
+  const toggle = egressSwitch();
+  const id = toggle?.getAttribute("aria-describedby")?.split(" ").at(-1);
+  return id ? document.getElementById(id)?.textContent : null;
+};
 
-const CONSENT = "All bots · Sites will see your Mac’s address.";
+const CONSENT =
+  "Routes all bot browsers through this Mac’s internet connection. Sites see this Mac’s network address.";
 
 async function findEgressSwitch(): Promise<HTMLInputElement> {
   return waitFor(() => {
@@ -4535,11 +4540,13 @@ test("Through your Mac asks the server with this Mac's id, then the shell syncs 
   offerEgress();
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openComputer();
+  expect(screen.queryByText("Through your Mac")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   const toggle = await findEgressSwitch();
   expect(toggle.getAttribute("aria-checked")).toBe("false");
-  expect(egressLine()).toBe(CONSENT);
+  expect(egressLine()).toBe("Off");
   // The consent is read with the switch, before it is turned on.
-  const describedBy = toggle.getAttribute("aria-describedby") ?? "";
+  const describedBy = toggle.getAttribute("aria-describedby")?.split(" ")[0] ?? "";
   expect(document.getElementById(describedBy)?.textContent).toBe(CONSENT);
   // Sign-in and successful initialization both refresh the native link.
   await settle();
@@ -4559,9 +4566,9 @@ test("Through your Mac asks the server with this Mac's id, then the shell syncs 
   expect(shell.syncs).toEqual(["sync", "sync", "sync"]);
   expect(egressLine()).toBe("Connecting…");
   shell.emit({ status: "connected", bots: { [EXISTING_BOT.id]: "connected" } });
-  expect(egressLine()).toBe("Mac connected · Default for all bots");
+  expect(egressLine()).toBe("1 bot connected");
   shell.emit({ status: "offline", bots: { [EXISTING_BOT.id]: "offline" } });
-  expect(egressLine()).toBe("Browsing paused · Connection unavailable");
+  expect(egressLine()).toBe("Offline");
 
   shell.afterSync = { status: "off", bots: {} };
   fireEvent.click(toggle);
@@ -4571,7 +4578,7 @@ test("Through your Mac asks the server with this Mac's id, then the shell syncs 
     expect.objectContaining({ signal: expect.any(AbortSignal) }),
   );
   expect(shell.syncs).toEqual(["sync", "sync", "sync", "sync"]);
-  expect(egressLine()).toBe(CONSENT);
+  expect(egressLine()).toBe("Off");
 });
 
 test("a switch from another Mac makes this Mac re-read its links, and a bot it does not carry reads as elsewhere", async () => {
@@ -4580,6 +4587,8 @@ test("a switch from another Mac makes this Mac re-read its links, and a bot it d
   const emit = streamEvents();
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openComputer();
+  expect(screen.queryByText("Through your Mac")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   const toggle = await findEgressSwitch();
   expect(shell.syncs).toEqual(["sync", "sync"]);
 
@@ -4591,13 +4600,13 @@ test("a switch from another Mac makes this Mac re-read its links, and a bot it d
   expect(egressLine()).toBe("On another Mac");
   // Older shells name one representative bot for the shared workspace link.
   shell.emit({ status: "connected", bots: { "test-other-bot": "connected" } });
-  expect(egressLine()).toBe("Mac connected · Default for all bots");
+  expect(egressLine()).toBe("1 bot connected");
 
   // Turned off elsewhere: this Mac re-reads again, so a revoked link goes at once.
   await emit({ type: "computer.egress", seq: 2, egress: EGRESS_OFF });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(shell.syncs).toEqual(["sync", "sync", "sync", "sync"]);
-  expect(egressLine()).toBe(CONSENT);
+  expect(egressLine()).toBe("Off");
 });
 
 test("a late answer to this Mac's switch does not undo a newer switch from another Mac", async () => {
@@ -4613,6 +4622,8 @@ test("a late answer to this Mac's switch does not undo a newer switch from anoth
   );
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openComputer();
+  expect(screen.queryByText("Through your Mac")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   const toggle = await findEgressSwitch();
   fireEvent.click(toggle);
   await waitFor(() => expect(computer.allowEgress).toHaveBeenCalledOnce());
@@ -4624,7 +4635,7 @@ test("a late answer to this Mac's switch does not undo a newer switch from anoth
   await waitFor(() => expect(toggle.disabled).toBe(false));
   await settle();
   expect(toggle.getAttribute("aria-checked")).toBe("false");
-  expect(egressLine()).toBe(CONSENT);
+  expect(egressLine()).toBe("Off");
   // The answer still has this Mac re-read its links.
   expect(shell.syncs.length).toBeGreaterThanOrEqual(4);
 });
@@ -4634,12 +4645,14 @@ test("an older shell's one status covers the bots it carries, and none means ano
   offerEgress(EGRESS_ON);
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openComputer();
+  expect(screen.queryByText("Through your Mac")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   const toggle = await findEgressSwitch();
   await settle();
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(egressLine()).toBe("On another Mac");
   shell.emit({ status: "connected" });
-  expect(egressLine()).toBe("Mac connected · Default for all bots");
+  expect(egressLine()).toBe("Connected");
 });
 
 test("a refused Through your Mac shows failure and refreshes the saved consent", async () => {
@@ -4648,6 +4661,8 @@ test("a refused Through your Mac shows failure and refreshes the saved consent",
   computer.allowEgress.mockRejectedValue(new ORPCError("NOT_FOUND"));
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openComputer();
+  expect(screen.queryByText("Through your Mac")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   const toggle = await waitFor(() => {
     const found = egressSwitch();
     if (!found) throw new Error("No egress switch");
@@ -4668,6 +4683,8 @@ test("without a plan, turning Through your Mac on opens the plans instead", asyn
   const onPlans = vi.fn();
   render(() => <Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
   await openComputer();
+  expect(screen.queryByText("Through your Mac")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   const toggle = await waitFor(() => {
     const found = egressSwitch();
     if (!found) throw new Error("No egress switch");
@@ -4697,10 +4714,12 @@ test.each([
   }
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openComputer();
-  await screen.findByRole("button", { name: "Start" });
+  expect(screen.queryByText("Through your Mac")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await screen.findByRole("region", { name: "General" });
   await settle();
   expect(egressSwitch()).toBeNull();
-  expect(document.querySelector(".computer-egress")).toBeNull();
+  expect(screen.queryByText("Through your Mac")).toBeNull();
   expect(computer.initializeEgress).not.toHaveBeenCalled();
 });
 
@@ -4720,12 +4739,14 @@ test("a sub-task uses the workspace routing and can change the shared default", 
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, task] });
   render(() => <Home {...HOME_PROPS} initialBotId={task.id} onSignOut={() => {}} />);
   await openComputer();
-  await screen.findByRole("button", { name: "Start" });
+  expect(screen.queryByText("Through your Mac")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await screen.findByRole("region", { name: "General" });
   await settle();
   expect(egressSwitch()?.getAttribute("aria-checked")).toBe("true");
-  expect(egressLine()).toBe("Browsing paused · Connection unavailable");
+  expect(egressLine()).toBe("Offline");
   shell.emit({ status: "connected", bots: { [EXISTING_BOT.id]: "connected" } });
-  expect(egressLine()).toBe("Mac connected · Default for all bots");
+  expect(egressLine()).toBe("1 bot connected");
   // The workspace turned off: the shared setting remains available.
   await emit({ type: "computer.egress", seq: 1, egress: EGRESS_OFF }, task.id);
   expect(egressSwitch()?.getAttribute("aria-checked")).toBe("false");
