@@ -5,17 +5,27 @@
 
 import os
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 SCRIPT = os.path.join(os.path.dirname(__file__), "desktop", "etc", "chromium.d", "90-hush")
 
 
-def flags(**env):
+def flags(managed=False, **env):
     base = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/home/hush"}
-    out = subprocess.run(
-        ["sh", "-c", '. "$0"; printf %s "$CHROMIUM_FLAGS"', SCRIPT],
-        env={**base, **env}, capture_output=True, text=True, check=True,
-    ).stdout
+    # Isolate the real marker path without adding a production override or
+    # reading/changing a developer's running computer state.
+    with tempfile.TemporaryDirectory() as directory:
+        marker = Path(directory, "egress-on")
+        if managed:
+            marker.touch()
+        script = Path(directory, "flags.sh")
+        script.write_text(Path(SCRIPT).read_text().replace("/tmp/.hush-egress/on", str(marker)))
+        out = subprocess.run(
+            ["sh", "-c", '. "$0"; printf %s "$CHROMIUM_FLAGS"', str(script)],
+            env={**base, **env}, capture_output=True, text=True, check=True,
+        ).stdout
     return out.split()
 
 
@@ -40,6 +50,29 @@ class ChromiumFlagsTest(unittest.TestCase):
         got = flags(HUSH_BROWSER_PROXY="http://proxy.example:3128",
                     HUSH_BROWSER_PROXY_BYPASS="*.internal,10.0.0.0/8")
         self.assertIn("--proxy-bypass-list=*.internal,10.0.0.0/8", got)
+
+    def test_managed_route_ignores_custom_proxy_and_bypass(self):
+        for display, port in ((":1", 30081), (":21.0", 30101)):
+            for bypass in ("*", "*.example.test,10.0.0.0/8"):
+                with self.subTest(display=display, bypass=bypass):
+                    got = flags(managed=True, DISPLAY=display,
+                                HUSH_BROWSER_PROXY="http://proxy.example:3128",
+                                HUSH_BROWSER_PROXY_BYPASS=bypass)
+                    self.assertEqual([f for f in got if f.startswith("--proxy")], [
+                        f"--proxy-server=socks5://127.0.0.1:{port}",
+                        "--proxy-bypass-list=<-loopback>",
+                    ])
+                    self.assertIn("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", got)
+
+    def test_managed_route_resets_inherited_bypass_flags(self):
+        got = flags(managed=True, DISPLAY=":2",
+                    CHROMIUM_FLAGS="--proxy-server=http://proxy.example:3128 --proxy-bypass-list=*")
+        # Chromium uses the final value of each switch. Neither an inherited
+        # wildcard nor implicit localhost/link-local rules may bypass the route.
+        self.assertEqual([f for f in got if f.startswith("--proxy-server=")][-1],
+                         "--proxy-server=socks5://127.0.0.1:30082")
+        self.assertEqual([f for f in got if f.startswith("--proxy-bypass-list=")][-1],
+                         "--proxy-bypass-list=<-loopback>")
 
     def test_rejected_proxies_add_nothing(self):
         for bad in ("http://user:secret@proxy.example:3128", "ftp://x:1",

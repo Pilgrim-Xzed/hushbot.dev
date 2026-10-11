@@ -75,24 +75,41 @@ class InputLatencyTests(unittest.TestCase):
         text = "sample; exec echo --delay 99"
         control.run_action({"type": "type", "text": text}, self.env)
         args, env = self.inject.call_args.args
-        self.assertEqual(args, ["type", "--clearmodifiers", "--delay", "35", "--", text])
+        self.assertEqual(args, ["type", "--clearmodifiers", "--delay", "1", "--", text])
         self.assertEqual(env, self.env)
         self.assertGreaterEqual(self.inject.call_args.kwargs["timeout"], control.ACTION_TIMEOUT_SEC)
 
     def test_key_sequence_overrides_default_typing_delay(self):
         control.run_action({"type": "key", "keys": "ctrl+l Return"}, self.env)
         self.inject.assert_called_once_with(
-            ["key", "--clearmodifiers", "--delay", "35", "ctrl+l", "Return"], self.env,
+            ["key", "--clearmodifiers", "--delay", "1", "ctrl+l", "Return"], self.env,
         )
 
-    def test_long_typing_budget_covers_the_injection_delay(self):
-        # At 35ms per character, 2,000 characters need at least 70 seconds.
-        # Stop at the desktop boundary: no real display or slow typing needed.
-        def paced_injection(args, env, timeout):
-            self.assertGreaterEqual(timeout, 70, "typing would be cut off")
+    def test_long_typing_fits_batch_and_control_request_budgets(self):
+        # 3,500 characters at the former 35ms delay exceeded the adapters'
+        # 120s deadline while the batch guard accepted it. No real typing here.
+        screen = SimpleNamespace(input_lock=threading.Lock(), env=self.env, broadcast=Mock())
+        for length in (3500, control.MAX_TEXT_LEN):
+            with self.subTest(length=length), patch.object(control, "screen_for", return_value=screen):
+                actions = [{"type": "type", "text": "x" * length}]
+                self.assertEqual(control.handle_act({"actions": actions}), {"ok": True})
+                args = self.inject.call_args.args[0]
+                injection_seconds = len(args[-1]) * int(args[args.index("--delay") + 1]) / 1000
+                batch_seconds = control._batch_seconds(actions)
+                self.assertLessEqual(injection_seconds, batch_seconds)
+                self.assertLessEqual(batch_seconds, control.MAX_BATCH_SECONDS)
+                timeout = self.inject.call_args.kwargs["timeout"]
+                self.assertGreaterEqual(timeout, injection_seconds + control.ACTION_TIMEOUT_SEC)
+                self.assertLess(timeout, 120)
 
-        self.inject.side_effect = paced_injection
-        control.run_action({"type": "type", "text": "x" * 2000}, self.env)
+    def test_batch_guard_accounts_for_a_slower_injection_delay(self):
+        with patch.object(control, "INPUT_KEY_DELAY_MS", 35):
+            for actions in ([{"type": "type", "text": "x" * 3500}],
+                            [{"type": "type", "text": "x" * 1000}] * 2):
+                with self.subTest(count=len(actions)):
+                    with self.assertRaisesRegex(control.RequestError, "^batch too long$"):
+                        control.handle_act({"actions": actions})
+        self.inject.assert_not_called()
 
     def test_invalid_commands_never_start_an_input_process(self):
         invalid = [
@@ -1024,6 +1041,7 @@ class ChromiumEgressFlagTests(unittest.TestCase):
     its environment holds."""
 
     WEBRTC = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+    BYPASS = "--proxy-bypass-list=<-loopback>"
 
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -1063,11 +1081,12 @@ class ChromiumEgressFlagTests(unittest.TestCase):
             for display in (f":{number}", f":{number}.0"):
                 with self.subTest(display=display):
                     port = control.EGRESS.port(number)
-                    self.assertEqual(self.flags(display), [f"--proxy-server=socks5://127.0.0.1:{port}", self.WEBRTC])
+                    self.assertEqual(self.flags(display),
+                                     [f"--proxy-server=socks5://127.0.0.1:{port}", self.BYPASS, self.WEBRTC])
         # Whatever an old environment says.
         self.assertEqual(
             self.flags(":2", HUSH_EGRESS_PORT="1"),
-            [f"--proxy-server=socks5://127.0.0.1:{BASE_PORT + 2}", self.WEBRTC],
+            [f"--proxy-server=socks5://127.0.0.1:{BASE_PORT + 2}", self.BYPASS, self.WEBRTC],
         )
 
     def test_anything_but_a_screen_display_adds_nothing(self):

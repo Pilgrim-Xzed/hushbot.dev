@@ -101,8 +101,8 @@ ACTION_TIMEOUT_SEC = 10
 STREAM_FPS = 24
 STREAM_KEEPALIVE_SEC = 2.0
 STREAM_JPEG_QUALITY = 80
-# Pace text entry; this is not a guarantee that a site will accept automation.
-INPUT_KEY_DELAY_MS = 35
+# Keep text entry responsive; human verification is handled by the owner.
+INPUT_KEY_DELAY_MS = 1
 INPUT_SCROLL_DELAY_MS = 1
 # Live frames are scaled to this width: half the bytes of the full 1920 screen,
 # so a busy screen does not fill a slow link and queue frames behind it. Each
@@ -176,8 +176,8 @@ def _keysym_allowed(token):
     return len(token) == 1 and token.isalnum()
 
 
-# Conservative batch bound: retain the old 12ms-per-character budget even
-# though input now uses a shorter delay, leaving room for a busy desktop.
+# Conservative batch bound: at least 12ms per character leaves room for a
+# busy desktop, and must also cover the configured injection delay.
 MAX_BATCH_SECONDS = 60
 
 
@@ -189,7 +189,7 @@ def _batch_seconds(actions):
         kind = action.get("type")
         if kind == "type":
             text = action.get("text")
-            total += 0.2 + (len(text) if isinstance(text, str) else 0) * 0.012
+            total += 0.2 + (len(text) if isinstance(text, str) else 0) * max(0.012, INPUT_KEY_DELAY_MS / 1000)
         elif kind == "wait":
             ms = action.get("ms")
             total += (ms if _is_int(ms) else 0) / 1000

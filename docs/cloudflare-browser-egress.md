@@ -14,11 +14,17 @@ Chromium). Restart Chromium after changing them.
 | Variable | Effect |
 | --- | --- |
 | `HUSH_BROWSER_PROXY` | Passed as Chromium `--proxy-server`. Form `scheme://host:port`, with a DNS name, IPv4 or bracketed IPv6 host and port 1–65535; scheme `http`, `https`, `socks4` or `socks5`. Values with credentials (`user:pass@`) are ignored, since flags are visible in `ps`; use an IP-allowlisted proxy or a local tunnel instead. |
-| `HUSH_BROWSER_PROXY_BYPASS` | Optional Chromium `--proxy-bypass-list`, e.g. `*.internal,10.0.0.0/8`. Loopback is always bypassed. |
+| `HUSH_BROWSER_PROXY_BYPASS` | Optional Chromium `--proxy-bypass-list`, e.g. `*.internal,10.0.0.0/8`. Applies only to the optional proxy, outside managed egress. |
 | `HUSH_BROWSER_LANG` | `--lang` and `--accept-lang`, e.g. `en-GB`. |
 | `TZ` | Timezone Chromium reports, e.g. `Europe/Berlin`. Match it to the egress location. |
 
 Malformed values are ignored and never spliced into the flags.
+
+When Hush's managed browser egress is enabled, it takes precedence: the custom
+proxy and bypass settings are ignored. Managed routing resets bypass rules,
+including Chromium's implicit localhost and link-local exceptions, so those
+destinations go through the proxy's destination checks. See [Chromium's proxy
+bypass documentation](https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md#overriding-the-implicit-bypass-rules).
 
 ## Example: egress through the owner's own machine
 
@@ -44,7 +50,9 @@ HUSH_BROWSER_PROXY=socks5://127.0.0.1:1080
   these cookies through `getAll`; filtering happens before the merge. Clearance
   remains in the browser that earned it.
 - `--force-dark-mode` is removed (an uncommon rendering signal).
-- Typed keys are paced at 35ms instead of 1ms.
+- Typed keys retain the responsive 1ms delay. Action and batch budgets cover
+  the configured injection delay without accepting batches that would outlive
+  the control request.
 
 ## Limits
 
