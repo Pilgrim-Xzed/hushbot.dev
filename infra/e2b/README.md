@@ -17,7 +17,7 @@ are optional: leave `HUSH_COMPUTER_CLOUD` unset (or `none`) and no bot has one.
    ```
 
    The default template is `hush-computer`, and the default image is pinned by digest:
-   `docker.io/xzed/hush-computer:v0.0.6@sha256:81ad34fa77d0c098240d64203dda83bbcfbaf47aad955e88c47c8922e2f961df`.
+   `docker.io/xzed/hush-computer:v0.0.7@sha256:1f924ff0a7125d7ec55908a9e1c56b73e7b498bf3c651d060e4d4b8498b69ddd`.
    Pass your own image by digest too. It must be `linux/amd64` (`pnpm computer:publish`
    builds that). The template runs as user `hush` in `/home/hush` with 4 CPUs and 8 GiB
    (the most a Hobby team can give a template), room for several bots' screens and browsers.
