@@ -19,6 +19,20 @@ locals {
     HUSH_EGRESS_ADDRESS     = "Browser egress proxy as host:port (scripts/egress-provision.sh); empty lines in all three HUSH_EGRESS_* turn egress off"
     HUSH_EGRESS_FINGERPRINT = "SHA-256 of the egress proxy's certificate (scripts/egress-provision.sh)"
     HUSH_EGRESS_SECRET      = "Secret the per-machine egress passwords derive from (scripts/egress-provision.sh)"
+    # Connections: the vault key seals owners' third-party tokens; without it no provider is offered.
+    HUSH_VAULT_KEY                   = "32 random bytes as hex (openssl rand -hex 32) sealing owners' third-party tokens; rotate only through HUSH_VAULT_KEY_PREVIOUS"
+    HUSH_VAULT_KEY_PREVIOUS          = "The vault key being rotated out, read-only; an empty line when no rotation is under way"
+    HUSH_X_CLIENT_ID                 = "X OAuth 2.0 client id for Connections; an empty line leaves X off"
+    HUSH_X_CLIENT_SECRET             = "X OAuth 2.0 client secret; an empty line leaves X off"
+    HUSH_LINKEDIN_CLIENT_ID          = "LinkedIn app client id; an empty line leaves LinkedIn off"
+    HUSH_LINKEDIN_CLIENT_SECRET      = "LinkedIn app client secret; an empty line leaves LinkedIn off"
+    HUSH_GOOGLE_CLIENT_ID            = "Google OAuth client id for Search Console and GA4; an empty line leaves Google off"
+    HUSH_GOOGLE_CLIENT_SECRET        = "Google OAuth client secret; an empty line leaves Google off"
+    HUSH_WORDPRESS_COM_CLIENT_ID     = "WordPress.com app client id; an empty line leaves WordPress.com off"
+    HUSH_WORDPRESS_COM_CLIENT_SECRET = "WordPress.com app client secret; an empty line leaves WordPress.com off"
+    HUSH_GITHUB_APP_ID               = "GitHub App id for site fixes as pull requests; an empty line leaves GitHub off"
+    HUSH_GITHUB_APP_SLUG             = "GitHub App slug (its install link); an empty line leaves GitHub off"
+    HUSH_GITHUB_PRIVATE_KEY          = "GitHub App private key: the PEM, base64-encoded on one line; an empty line leaves GitHub off"
   }
 
   managed_secrets = {
