@@ -53,7 +53,7 @@ import type {
 import { COMPUTER_IDLE_MS, createProviderRegistry, JOB_HANDLERS } from "@hush/core";
 import type { ConnectionsOptions } from "./app.js";
 
-const DEFAULT_MODEL = "xiaomi/mimo-v2.6-pro";
+const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash";
 const SCRIPTED_MODEL = "scripted";
 /** A gateway model id: "creator/model", e.g. "deepseek/deepseek-v4.1-flash". */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/;
