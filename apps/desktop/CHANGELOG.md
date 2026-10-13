@@ -5,9 +5,16 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
-## 0.4.5
+## 0.5.0
 
-- Hand a CMO your website and it drafts your product brief, showing each step beside the chat.
+- Meet the CMO, a bot that runs your marketing. Hand it your website and it drafts your product brief, showing each step beside the chat.
+- Posts preview as they will look on X, LinkedIn, Reddit and Instagram, and site fixes as a Google result.
+- A Feed shows what your CMO proposes, what is going out and what shipped. Post with one tap.
+- Autopilot: allow a channel once and posts go out on their own within daily limits and quiet hours, each waiting first so you can stop it.
+- Stop, edit, post now or take down anything autopilot queues or sends.
+- Connect your accounts and your blog in Settings, under Connections.
+- The CMO's Space stays organized into Strategy, Channels, Content and Measure, with a Library of every draft and post.
+- When a site asks whether you're human, your bot hands the check to you.
 
 ## 0.4.4
 
