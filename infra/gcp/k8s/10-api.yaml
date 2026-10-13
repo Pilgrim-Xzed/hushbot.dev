@@ -76,6 +76,11 @@ spec:
             # Where account providers send the owner back after Connect.
             - name: HUSH_PUBLIC_URL
               value: https://__APP_HOSTNAME__
+            # The model every bot runs on by default, and the others an owner may pick.
+            - name: HUSH_MODEL
+              value: deepseek/deepseek-v4.1-flash
+            - name: HUSH_MODELS
+              value: deepseek/deepseek-v4.1-flash,xiaomi/mimo-v2.6-pro
             # The desktop app's update feed reads the release store (the
             # bucket terraform/releases.tf makes) server-side; desktop clients
             # only ever talk to this API. The download address redirects there.
