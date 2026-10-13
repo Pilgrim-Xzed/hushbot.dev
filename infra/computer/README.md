@@ -21,18 +21,20 @@ The next image also carries the hands-off gate: an unattended `/v1/act` is refus
 mail and ads sites (`HANDS_OFF_HOSTS` in control.py), and an unattended `/v1/shell` gets no
 display. A scheduled run on an older machine may look but not act.
 
-**v0.0.7, not yet published.** It adds `git`, `ffmpeg`, `jq` and `python3-bs4` for the CMO
-bot's channel skills: site fixes as pull requests, video crops and captions, JSON in the
-shell, and parsing the pages it fetches. Until it is published, the default image stays
-`docker.io/xzed/hush-computer:v0.0.6@sha256:81ad34fa…`, pinned in
+**v0.0.7, published 2026-10-13.** It adds `git`, `ffmpeg`, `jq` and `python3-bs4` for the CMO
+bot's channel skills (site fixes as pull requests, video crops and captions, JSON in the shell,
+parsing the pages it fetches) and carries the hands-off gate above. The default image is
+`docker.io/xzed/hush-computer:v0.0.7@sha256:1f924ff0…`, pinned in
 `packages/adapters/scripts/build-e2b-template.ts` and `build-daytona-snapshot.ts` and quoted
-in `infra/e2b/README.md` and `infra/daytona/README.md`. A bot on a v0.0.6 machine lacks the
-four tools, so a playbook must not assume them until the pins move.
+in `infra/e2b/README.md` and `infra/daytona/README.md`; the pilot's E2B template
+`hush-computer` was rebuilt from it the same day. Machines created before keep their older
+build until recreated: they lack the four tools, and a scheduled run on them may look but
+not act.
 
 Publishing is a deliberate step, never part of a merge:
 
 ```sh
-pnpm computer:publish docker.io/<namespace>/hush-computer:v0.0.7
+pnpm computer:publish docker.io/<namespace>/hush-computer:v0.0.8
 ```
 
 It builds for `linux/amd64`, pushes, and prints the digest-pinned reference. Put that
