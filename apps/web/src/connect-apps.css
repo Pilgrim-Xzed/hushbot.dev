@@ -43,6 +43,11 @@
 .app-logo .app-logo-dark {
   display: none;
 }
+/* LinkedIn's blue artwork has transparent lettering and needs a light surface. */
+.connect-app-icon[data-app="linkedin"],
+.app-request-icon[data-app="linkedin"] {
+  background: var(--app-logo-surface);
+}
 :root[data-theme="dark"] .app-logo .app-logo-light {
   display: none;
 }

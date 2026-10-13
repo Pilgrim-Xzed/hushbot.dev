@@ -1,0 +1,355 @@
+/* Work the server did around a reply. In the chat it is one card: the site's
+   icon and what it reads, what it is doing and for how long, a bar per phase
+   that fills as its steps finish, and once settled what it produced. The whole
+   card is one button (its ::after covers the card) that opens the workflow in
+   the side pane (workflow-panel.css); the outcome's controls sit above it. The
+   title takes the display face; the meta, the bar's words and the chips the
+   controls' face. Timing comes from tokens.css, so reduced motion keeps every
+   state and drops the travel. */
+.workflow-card {
+  --workflow-avatar: 32px;
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--workflow-avatar) minmax(0, 1fr) 14px;
+  grid-template-areas:
+    "avatar title chevron"
+    "avatar caption caption"
+    ". bar bar"
+    ". outcome outcome"
+    ". error error";
+  align-items: center;
+  column-gap: var(--space-3);
+  inline-size: 400px;
+  max-inline-size: 100%;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-card);
+  transition:
+    border-color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease);
+}
+
+/* Settled, it sits flat in the history like an answered question. */
+.workflow-card:not([data-status="running"]) {
+  box-shadow: none;
+}
+
+.workflow-card:hover,
+.workflow-card[data-open] {
+  border-color: var(--line-strong);
+}
+
+.workflow-card[data-entering] {
+  animation: question-arrive var(--motion-enter) var(--ease-out) backwards;
+}
+
+/* The site's own icon (SiteIcon), set on the app's surfaces rather than a results page's. */
+.workflow-avatar {
+  --site-icon-size: var(--workflow-avatar);
+  display: grid;
+  grid-area: avatar;
+  align-self: center;
+}
+
+.workflow-avatar .site-icon {
+  background: var(--canvas);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.workflow-avatar .site-icon-monogram {
+  color: var(--ink);
+}
+
+/* The title is the button; its ::after makes the whole card the target. */
+.workflow-open {
+  grid-area: title;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 600 var(--type-chat-size) / var(--type-chat-leading) var(--font-display);
+  text-align: start;
+  cursor: pointer;
+}
+
+.workflow-open::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: var(--radius-card);
+}
+
+.workflow-open:focus-visible {
+  outline: none;
+}
+
+.workflow-open:focus-visible::after {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.workflow-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflow-card[data-status="failed"] .workflow-title {
+  color: var(--danger);
+}
+
+.workflow-chevron {
+  flex: none;
+  inline-size: 14px;
+  block-size: 14px;
+  color: var(--muted);
+  stroke-width: 1.6;
+}
+
+.workflow-card > .workflow-chevron {
+  grid-area: chevron;
+}
+
+/* "Research · what it is doing · the clock", or how long it took once settled. */
+.workflow-caption {
+  display: flex;
+  grid-area: caption;
+  align-items: center;
+  min-inline-size: 0;
+  min-block-size: var(--type-caption-leading);
+  color: var(--muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.workflow-sep {
+  flex: none;
+  white-space: pre;
+}
+
+/* A long activity ends in an ellipsis inside the card instead of running past it. */
+.workflow-caption .activity-ticker {
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+}
+
+.workflow-caption .activity-label {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workflow-elapsed {
+  flex: none;
+}
+
+/* A segment per phase, as wide as its steps with a floor for a short one,
+   each a slim track that fills step by step, its phase named under it. */
+.workflow-bar {
+  display: flex;
+  grid-area: bar;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  margin-block-start: var(--space-4);
+}
+
+.workflow-bar-phase {
+  display: grid;
+  flex: var(--workflow-steps, 1) 1 0%;
+  gap: var(--space-1);
+  min-inline-size: var(--space-16);
+}
+
+.workflow-bar-track {
+  display: flex;
+  block-size: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+}
+
+.workflow-bar-track > i {
+  flex: 1;
+  transition: background-color var(--duration) var(--ease);
+}
+
+.workflow-bar-track > i[data-status="done"] {
+  background: var(--ink);
+}
+
+.workflow-bar-track > i[data-status="running"] {
+  background: var(--primary);
+  animation: workflow-breathe 1.8s ease-in-out infinite;
+}
+
+.workflow-bar-track > i[data-status="error"] {
+  background: var(--danger);
+}
+
+.workflow-bar-label {
+  overflow: hidden;
+  color: var(--muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflow-bar-phase[data-status="running"] .workflow-bar-label {
+  color: var(--ink);
+}
+
+.workflow-bar-phase[data-status="failed"] .workflow-bar-label {
+  color: var(--danger);
+}
+
+/* What it produced, as quiet chips: a soft count, and the documents and Try
+   again as controls above the card's button that never open its pane. */
+.workflow-outcome {
+  display: flex;
+  flex-wrap: wrap;
+  grid-area: outcome;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  margin-block-start: var(--space-3);
+}
+
+.workflow-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: 26px;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--canvas);
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+button.workflow-chip {
+  position: relative;
+  z-index: 1;
+  border-color: var(--line);
+  color: var(--ink);
+  cursor: pointer;
+  transition:
+    border-color var(--duration) var(--ease),
+    background-color var(--duration) var(--ease);
+}
+
+button.workflow-chip:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+
+button.workflow-chip:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.workflow-chip-document {
+  padding-inline-start: var(--space-2);
+}
+
+.workflow-chip-document > svg:first-child {
+  inline-size: 14px;
+  block-size: 14px;
+  color: var(--ink-muted);
+}
+
+.workflow-chip-title {
+  min-inline-size: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+
+.workflow-chip-version {
+  color: var(--ink-muted);
+}
+
+.workflow-open-glyph {
+  inline-size: 12px;
+  block-size: 12px;
+  color: var(--ink-muted);
+  stroke-width: 1.6;
+}
+
+/* Try again could not send: one line under the card's outcome, or the panel's button, says so. */
+.workflow-error {
+  margin: 0;
+  color: var(--danger);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+
+.workflow-card > .workflow-error {
+  grid-area: error;
+  margin-block-start: var(--space-2);
+}
+
+/* The step at work breathes without moving: a bar's cell keeps its place. */
+@keyframes workflow-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workflow-card[data-entering],
+  .workflow-bar-track > i[data-status="running"] {
+    animation: none;
+  }
+
+  /* Still, the step at work keeps apart from the done ones beside it. */
+  .workflow-bar-track > i[data-status="running"] {
+    opacity: 0.5;
+  }
+
+  .workflow-card,
+  .workflow-bar-track > i,
+  button.workflow-chip {
+    transition: none;
+  }
+}
+
+/* Without colors the track keeps its edge and each cell its own fill: solid
+   done, the highlight at work, hatched on error, empty waiting. */
+@media (forced-colors: active) {
+  .workflow-bar-track {
+    block-size: 6px;
+    border: 1px solid CanvasText;
+    background: Canvas;
+    forced-color-adjust: none;
+  }
+
+  .workflow-bar-track > i[data-status="done"] {
+    background: CanvasText;
+  }
+
+  .workflow-bar-track > i[data-status="running"] {
+    background: Highlight;
+  }
+
+  .workflow-bar-track > i[data-status="error"] {
+    background: repeating-linear-gradient(90deg, CanvasText 0 2px, Canvas 2px 4px);
+  }
+
+  .workflow-chip {
+    border-color: currentColor;
+  }
+}

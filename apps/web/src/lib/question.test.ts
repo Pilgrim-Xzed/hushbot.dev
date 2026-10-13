@@ -1,6 +1,20 @@
-import type { ChatPreview, Message, QuestionBlock, Run } from "@hush/contracts";
-import { BOT_CONTROL, INTRO_QUESTION_BLOCK_ID, introductionBlocks } from "@hush/contracts";
+import type {
+  ChatPreview,
+  MarketingBlock,
+  Message,
+  QuestionBlock,
+  Run,
+  WorkflowBlock,
+} from "@hush/contracts";
+import {
+  BOT_CONTROL,
+  INTRO_QUESTION_BLOCK_ID,
+  introductionBlocks,
+  WORKFLOW_SITE_PHASE,
+  WORKFLOW_SITEMAP_STEP,
+} from "@hush/contracts";
 import { expect, test } from "vitest";
+import { MARKETING_BRIEF, MARKETING_DRAFTS } from "../test-marketing";
 import {
   answerMessage,
   awaitsAnswer,
@@ -35,6 +49,32 @@ const answer: Message = {
 };
 const done: Run = { id: "run-asking", status: "done", createdAt: asking.createdAt };
 const running: Run = { ...done, status: "running" };
+
+test("marketing cards survive copy, voice, preview and waiting-state fallbacks", () => {
+  const message: Message = { ...asking, blocks: [MARKETING_DRAFTS] };
+  expect(messageText(message)).toContain("Launch from one shared brief.");
+  expect(messageSummary(message)).toBe("2 drafts to review");
+  expect(awaitsAnswer({ botId: "test-cmo", message, run: done, control: BOT_CONTROL })).toBe(true);
+  expect(awaitsAnswer({ botId: "test-cmo", message, run: running, control: BOT_CONTROL })).toBe(
+    false,
+  );
+  expect(messageSummary({ ...asking, blocks: [MARKETING_BRIEF] })).toBe("Product brief to review");
+});
+
+test("a card the bot decided as it showed it never waits on its owner", () => {
+  // As a newer server writes it; this client knows nothing of the field but that it is there.
+  const decided = {
+    ...MARKETING_DRAFTS,
+    auto: { by: "scheduled", at: "2026-10-12T08:00:00.000Z" },
+  } as MarketingBlock;
+  const message: Message = { ...asking, blocks: [decided] };
+  expect(awaitsAnswer({ botId: "test-cmo", message, run: done, control: BOT_CONTROL })).toBe(false);
+  // Beside a card that does wait, the preview still waits.
+  const both: Message = { ...asking, blocks: [decided, MARKETING_BRIEF] };
+  expect(awaitsAnswer({ botId: "test-cmo", message: both, run: done, control: BOT_CONTROL })).toBe(
+    true,
+  );
+});
 
 test("a bot message's question waits until it carries an answer, picked or not", () => {
   expect(unansweredQuestion(asking)).toBe(QUESTION);
@@ -133,4 +173,70 @@ test("an answer is the labels picked, then the owner's own words on the next lin
   );
   expect(answerMessage(several, { selected: [], text: " Only the risks " })).toBe("Only the risks");
   expect(answerMessage(several, { selected: [], text: "   " })).toBe("");
+});
+
+const site: Message = {
+  id: "message-site",
+  seq: 4,
+  role: "user",
+  blocks: [{ kind: "site", id: "site", url: "https://acme.example/" }],
+  runId: "run-research",
+  createdAt: "2026-10-05T09:00:00.000Z",
+};
+const workflow: WorkflowBlock = {
+  kind: "workflow",
+  id: "research",
+  title: "acme.example",
+  status: "done",
+  durationMs: 72_000,
+  phases: [
+    {
+      ...WORKFLOW_SITE_PHASE,
+      status: "done",
+      steps: [
+        { ...WORKFLOW_SITEMAP_STEP, status: "done" },
+        { id: "home", label: "/", status: "done" },
+        { id: "pricing", label: "/pricing", status: "done" },
+      ],
+    },
+  ],
+};
+const research: Message = {
+  id: "message-research",
+  seq: 5,
+  role: "bot",
+  blocks: [workflow],
+  runId: "run-research",
+  createdAt: "2026-10-05T09:00:01.000Z",
+};
+
+test("a website is its full address for copy, and its host in a preview or aloud", () => {
+  expect(messageText(site)).toBe("https://acme.example/");
+  expect(messageSummary(site)).toBe("Website · acme.example");
+  expect(
+    messageSummary({
+      ...site,
+      blocks: [{ kind: "site", url: "https://example.com/pricing" }],
+    }),
+  ).toBe("Website · example.com/pricing");
+});
+
+test("work around a reply reads as its one-line summary where the reply has no words of its own", () => {
+  expect(messageText(research)).toBe("Read acme.example · 2 pages · 1m 12s");
+  expect(messageSummary(research)).toBe("Read acme.example · 2 pages · 1m 12s");
+  const running: Message = {
+    ...research,
+    blocks: [
+      { ...workflow, status: "running", durationMs: undefined },
+      { kind: "text", text: "Reading…" },
+    ],
+  };
+  expect(messageSummary(running, true)).toBe("Reading acme.example…");
+  // Words after the work win, with the summary still in the copied text.
+  const briefed: Message = {
+    ...research,
+    blocks: [workflow, { kind: "text", text: "Here is the brief." }],
+  };
+  expect(messageSummary(briefed)).toBe("Here is the brief.");
+  expect(messageText(briefed)).toBe("Read acme.example · 2 pages · 1m 12s\nHere is the brief.");
 });

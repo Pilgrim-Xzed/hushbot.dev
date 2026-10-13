@@ -1,5 +1,6 @@
 import type { Message, Run } from "@hush/contracts";
 import { expect, test } from "vitest";
+import { MARKETING_BRIEF } from "../test-marketing";
 import { getMessageReceipt, getMessageReceipts } from "./message-receipt";
 
 const user: Message = {
@@ -18,6 +19,12 @@ const reply: Message = {
   runId: "run-one",
   createdAt: "2026-10-05T08:00:10.000Z",
 };
+
+test("a native marketing review is a visible bot reply", () => {
+  expect(
+    getMessageReceipt(user, [user, { ...reply, blocks: [MARKETING_BRIEF] }], null)?.delivery,
+  ).toBe("read");
+});
 
 test.each(["queued", "running", "done", "failed", "cancelled"] as const)(
   "a persisted message with a %s run stays Sent without a matching reply",
@@ -67,6 +74,27 @@ test("a reply that only asks a question proves Read", () => {
   };
   expect(getMessageReceipt(user, [user, asking], null)?.delivery).toBe("read");
   expect(getMessageReceipts([user, asking], null)[0]?.delivery).toBe("read");
+});
+
+test("a reply that opens on its workflow card proves the owner's site was read", () => {
+  const site: Message = {
+    ...user,
+    blocks: [{ kind: "site", id: "site", url: "https://acme.example/" }],
+  };
+  const working: Message = {
+    ...reply,
+    blocks: [
+      { kind: "workflow", id: "research", title: "acme.example", status: "running", phases: [] },
+    ],
+  };
+  const run: Run = { id: "run-one", status: "running", createdAt: user.createdAt };
+  expect(getMessageReceipt(site, [site, working], run)).toEqual({
+    delivery: "read",
+    runStatus: "running",
+  });
+  expect(getMessageReceipts([site, working], run)[0]?.delivery).toBe("read");
+  // An empty reply shell is not yet a reply.
+  expect(getMessageReceipts([site, { ...working, blocks: [] }], run)[0]?.delivery).toBe("sent");
 });
 
 test("durable tool activity proves Read while cancellation remains a separate fact", () => {

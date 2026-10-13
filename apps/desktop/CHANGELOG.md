@@ -5,6 +5,10 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
+## 0.4.5
+
+- Hand a CMO your website and it drafts your product brief, showing each step beside the chat.
+
 ## 0.4.4
 
 - A new Hush icon across the desktop app and computer browser.

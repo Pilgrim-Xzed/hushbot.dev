@@ -1,4 +1,5 @@
 import type { Bot } from "@hush/contracts";
+import { COMPUTER_APPS } from "@hush/contracts";
 import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { createSignal, Show } from "solid-js";
 import { expect, test, vi } from "vitest";
@@ -35,7 +36,7 @@ test("catalog searches locally and connects the chosen app on the chosen bot", (
   const search = screen.getByRole("searchbox", { name: "Search apps" });
   expect(document.activeElement).toBe(search);
   expect(screen.getByRole<HTMLSelectElement>("combobox").value).toBe("bot-two");
-  expect(screen.getAllByRole("listitem")).toHaveLength(6);
+  expect(screen.getAllByRole("listitem")).toHaveLength(COMPUTER_APPS.length);
   fireEvent.input(search, { target: { value: "gmail" } });
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "bot-one" } });
@@ -87,7 +88,7 @@ test("the dialog contains keyboard focus and Escape restores its footer trigger"
   fireEvent.click(trigger);
   const dialog = screen.getByRole("dialog", { name: "Connect apps" });
   const close = within(dialog).getByRole("button", { name: "Close apps" });
-  const last = within(dialog).getByRole("button", { name: "Connect GitHub" });
+  const last = within(dialog).getAllByRole("button").at(-1)!;
   close.focus();
   fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
   expect(document.activeElement).toBe(last);

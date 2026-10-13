@@ -4,11 +4,17 @@ import type {
   ScheduleDay,
   ScheduleOutcome,
   UpdateScheduleInput as ScheduleUpdateInput,
+  SkillId,
 } from "@hush/contracts";
 import {
+  CMO_SLOTS,
   CreateScheduleInput,
+  findCmoSlot,
+  isValidTimeZone,
   SCHEDULE_DAYS,
   SCHEDULES_PER_BOT_MAX,
+  slotInstruction,
+  slotTime,
   UpdateScheduleInput,
 } from "@hush/contracts";
 import type { ChatDeps } from "./chat.js";
@@ -34,6 +40,14 @@ export class ScheduleNotFoundError extends Error {
   constructor() {
     super("Schedule not found");
     this.name = "ScheduleNotFoundError";
+  }
+}
+
+/** Thrown when the owner tries to delete a schedule a bot template owns (a slot). */
+export class SlotScheduleError extends Error {
+  constructor() {
+    super("Template schedules cannot be deleted");
+    this.name = "SlotScheduleError";
   }
 }
 
@@ -76,6 +90,20 @@ export function nextOccurrence(rule: ScheduleRule, after: Date): Date {
     if (instant > after.getTime()) return new Date(instant);
   }
   throw new Error("A schedule needs at least one day");
+}
+
+/**
+ * The last instant strictly before `before` at which the rule fires, built
+ * from `nextOccurrence` (so DST behaves the same): every day the rule names
+ * comes round within a week, so stepping forward from eight days back finds it.
+ */
+export function previousOccurrence(rule: ScheduleRule, before: Date): Date {
+  let at = nextOccurrence(rule, new Date(before.getTime() - 8 * DAY_MS));
+  for (;;) {
+    const next = nextOccurrence(rule, at);
+    if (next.getTime() >= before.getTime()) return at;
+    at = next;
+  }
 }
 
 /** The wall-clock reading at `instant` in the formatter's zone, as if it were UTC. */
@@ -165,12 +193,15 @@ export async function createSchedule(
   return deps.locks.withLock(scheduleLock(bot.id), async () => {
     await requireEntitlement(deps, input.userId, { kind: "send" });
     const existing = await deps.repos.schedules.listByBot(bot.id);
-    if (existing.length >= SCHEDULES_PER_BOT_MAX) throw new LimitReachedError("schedules");
+    // The cap is the owner's: the CMO's slot schedules are the template's few.
+    if (existing.filter((schedule) => !schedule.slot).length >= SCHEDULES_PER_BOT_MAX)
+      throw new LimitReachedError("schedules");
     // Absent run options already hold their defaults (SCHEDULE_OPTION_DEFAULTS).
-    const { instruction, days, time, timeZone, enabled, useComputer, freshStart, effort } =
+    const { instruction, days, time, timeZone, enabled, useComputer, freshStart, effort, model } =
       parsed.data;
     const now = deps.now();
     const rule = { days: orderDays(days), time, timeZone: canonicalTimeZone(timeZone) };
+    // No slot: the owner's input never carries one (the schema strips it).
     const schedule: Schedule = {
       id: randomUUID(),
       botId: bot.id,
@@ -183,6 +214,7 @@ export async function createSchedule(
       useComputer,
       freshStart,
       effort,
+      ...(model ? { model } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -214,13 +246,17 @@ export async function updateSchedule(
     useComputer,
     freshStart,
     effort,
+    model,
   } = parsed.data;
   return deps.locks.withLock(scheduleLock(bot.id), async () => {
     const current = await deps.repos.schedules.findById(bot.id, scheduleId);
     if (!current) throw new ScheduleNotFoundError();
     const now = deps.now();
+    // The slot, if any, stays: it is the template's, not the owner's to change.
+    const { model: currentModel, ...rest } = current;
+    const nextModel = model === undefined ? currentModel : (model ?? undefined);
     const next: Schedule = {
-      ...current,
+      ...rest,
       instruction: instruction ?? current.instruction,
       days: days ? orderDays(days) : current.days,
       time: time ?? current.time,
@@ -229,6 +265,7 @@ export async function updateSchedule(
       useComputer: useComputer ?? current.useComputer,
       freshStart: freshStart ?? current.freshStart,
       effort: effort ?? current.effort,
+      ...(nextModel ? { model: nextModel } : {}),
       updatedAt: now,
     };
     if (next.enabled) {
@@ -246,13 +283,209 @@ export async function updateSchedule(
   });
 }
 
-/** A no-op for a missing schedule or another bot's. Throws BotNotFoundError. */
+/**
+ * A no-op for a missing schedule or another bot's. Throws BotNotFoundError, or
+ * SlotScheduleError for a template-owned slot, which only its template retires.
+ */
 export async function deleteSchedule(
   deps: Pick<ScheduleDeps, "repos">,
   input: { userId: string; botId: string; scheduleId: string },
 ): Promise<void> {
   await requireBot(deps, input.userId, input.botId);
+  const current = await deps.repos.schedules.findById(input.botId, input.scheduleId);
+  if (current?.slot) throw new SlotScheduleError();
   await deps.repos.schedules.delete(input.botId, input.scheduleId);
+}
+
+/**
+ * Creates or refreshes the CMO bot's slot schedules for the owner's confirmed
+ * plan: a slot is on when one of its skills is among `enabledSkills` (Measure
+ * always), off otherwise, so deselecting a channel later quiets its slot
+ * without deleting it. The template owns slot, instruction, days, time and run
+ * options; a model the owner set on a slot stays. Slots count toward the bot's
+ * schedule cap. Throws BotNotFoundError, SubscriptionRequiredError (when any
+ * slot is on) or LimitReachedError (when a new slot has no room).
+ */
+export async function upsertCmoSlotSchedules(
+  deps: ScheduleDeps,
+  input: { userId: string; botId: string; enabledSkills: readonly SkillId[]; timeZone?: string },
+): Promise<Schedule[]> {
+  const bot = await requireBot(deps, input.userId, input.botId);
+  const timeZone = canonicalTimeZone(
+    input.timeZone && isValidTimeZone(input.timeZone) ? input.timeZone : "UTC",
+  );
+  return deps.locks.withLock(scheduleLock(bot.id), async () => {
+    const existing = await deps.repos.schedules.listByBot(bot.id);
+    const planned = CMO_SLOTS.map((slot) => ({
+      slot,
+      current: existing.find((schedule) => schedule.slot === slot.id) ?? null,
+      enabled:
+        slot.skills.length === 0 ||
+        slot.skills.some((skill) => input.enabledSkills.includes(skill)),
+    }));
+    if (planned.some((entry) => entry.enabled)) {
+      await requireEntitlement(deps, input.userId, { kind: "send" });
+    }
+    const now = deps.now();
+    const result: Schedule[] = [];
+    for (const { slot, current, enabled } of planned) {
+      const rule = { days: [...slot.days], time: slotTime(slot, bot.userId), timeZone };
+      const fields = {
+        instruction: slotInstruction(slot, input.enabledSkills),
+        ...rule,
+        enabled,
+        useComputer: slot.useComputer,
+        freshStart: slot.freshStart,
+        effort: slot.effort,
+        slot: slot.id,
+        updatedAt: now,
+      };
+      if (!current) {
+        const schedule: Schedule = {
+          id: randomUUID(),
+          botId: bot.id,
+          ...fields,
+          nextRunAt: enabled ? nextOccurrence(rule, now) : null,
+          lastRunAt: null,
+          lastOutcome: null,
+          createdAt: now,
+        };
+        await deps.repos.schedules.create(schedule);
+        result.push(schedule);
+        continue;
+      }
+      // A re-confirmed plan keeps the effort the owner chose for a slot written
+      // since the digest era, as a slot refresh does; an older slot is upgraded.
+      const digestEra = current.instruction.includes(
+        slot.skills.length === 0 ? DIGEST_ERA_MEASURE_WORDS : DIGEST_ERA_SKILL_WORDS,
+      );
+      const next: Schedule = {
+        ...current,
+        ...fields,
+        effort: digestEra ? current.effort : slot.effort,
+      };
+      const rescheduled =
+        next.days.join() !== current.days.join() ||
+        next.time !== current.time ||
+        next.timeZone !== current.timeZone ||
+        next.enabled !== current.enabled;
+      if (!next.enabled) next.nextRunAt = null;
+      else if (rescheduled || !next.nextRunAt) next.nextRunAt = nextOccurrence(next, now);
+      await deps.repos.schedules.update(next);
+      result.push(next);
+    }
+    return result;
+  });
+}
+
+/** The skills an instruction's "for each of …" names, in any template version's wording. */
+const SLOT_SKILLS = /for each of ([a-z_]+(?:, [a-z_]+)*) (?:in turn|the digest marks due)/;
+
+/**
+ * Words only the digest-era template wrote and every later one keeps: a
+ * skill slot's "the digest marks due", Measure's site_snapshot. A slot that
+ * already carries them was written with the template's current effort, so
+ * any effort it has now is the owner's.
+ */
+const DIGEST_ERA_SKILL_WORDS = "the digest marks due";
+const DIGEST_ERA_MEASURE_WORDS = "site_snapshot";
+
+/**
+ * A template slot's instruction and effort as the template now writes them,
+ * when the stored ones were written by an older version: the skills the old
+ * instruction named stay the plan's. Null when the slot is current, is not a
+ * template slot, or its instruction cannot be read (an owner's own words are
+ * never replaced). Only an instruction from before the digest era takes the
+ * template's effort; a later one keeps its effort through a wording change,
+ * so an owner's effort choice stands.
+ */
+export function refreshedSlotFields(
+  schedule: Pick<Schedule, "slot" | "instruction" | "effort">,
+): Pick<Schedule, "instruction" | "effort"> | null {
+  const slot = schedule.slot ? findCmoSlot(schedule.slot) : null;
+  if (!slot) return null;
+  let skills: SkillId[];
+  if (slot.skills.length === 0) skills = [];
+  else {
+    const named = SLOT_SKILLS.exec(schedule.instruction)?.[1]?.split(", ");
+    if (named) skills = slot.skills.filter((skill) => named.includes(skill));
+    else if (schedule.instruction === slotInstruction(slot, [])) skills = [];
+    else return null;
+  }
+  const instruction = slotInstruction(slot, skills);
+  if (instruction === schedule.instruction) return null;
+  const digestEra = schedule.instruction.includes(
+    slot.skills.length === 0 ? DIGEST_ERA_MEASURE_WORDS : DIGEST_ERA_SKILL_WORDS,
+  );
+  return { instruction, effort: digestEra ? schedule.effort : slot.effort };
+}
+
+/**
+ * Brings a stale template slot up to date before it runs (see
+ * `refreshedSlotFields`); the schedule as it now stands, or as given when it
+ * was current or is gone. Call under the schedules lock.
+ */
+async function refreshSlot(deps: ScheduleDeps, schedule: Schedule, now: Date): Promise<Schedule> {
+  const fresh = refreshedSlotFields(schedule);
+  if (!fresh) return schedule;
+  const stored = await deps.repos.schedules.findById(schedule.botId, schedule.id);
+  if (!stored) return schedule;
+  const next = { ...stored, ...fresh, updatedAt: now };
+  await deps.repos.schedules.update(next);
+  return { ...schedule, ...fresh };
+}
+
+/** What a claimed occurrence or a run-now starts with. */
+export type ScheduledRunStart = { runId: string };
+
+/**
+ * Fires the schedule now, on the owner's request: its instruction goes into
+ * the bot's chat as a scheduled message (so the run gets the schedule's run
+ * options and model) and the queued run's id comes back for the executor to
+ * start. Null while the bot is busy; the next occurrence is left as it is. An
+ * off schedule can be run this way. Throws BotNotFoundError,
+ * ScheduleNotFoundError or SubscriptionRequiredError.
+ */
+export async function claimForRunNow(
+  deps: ChatDeps,
+  input: { userId: string; botId: string; scheduleId: string },
+): Promise<ScheduledRunStart | null> {
+  const bot = await requireBot(deps, input.userId, input.botId);
+  const found = await deps.repos.schedules.findById(bot.id, input.scheduleId);
+  if (!found) throw new ScheduleNotFoundError();
+  const now = deps.now();
+  const schedule = refreshedSlotFields(found)
+    ? await deps.locks.withLock(scheduleLock(bot.id), () => refreshSlot(deps, found, now))
+    : found;
+  // Sent outside the schedules lock, like a due occurrence: the send holds the
+  // run lock, and a plan confirmed under it upserts the slots with the
+  // schedules lock, so nesting them the other way here could wait for good.
+  if (await deps.repos.runs.findActiveByBot(bot.id)) return null;
+  let runId: string;
+  try {
+    ({ runId } = await enqueueUserMessage(deps, {
+      bot,
+      text: schedule.instruction,
+      // Unique per request: each "Run now" is its own occurrence.
+      clientNonce: `sched:${schedule.id}:now:${now.getTime()}`,
+      scheduleId: schedule.id,
+    }));
+  } catch (error) {
+    if (error instanceof RunActiveError) return null;
+    throw error;
+  }
+  // Recorded on the schedule as it stands now, so an edit meanwhile keeps its fields.
+  await deps.locks.withLock(scheduleLock(bot.id), async () => {
+    const current = await deps.repos.schedules.findById(bot.id, schedule.id);
+    if (!current) return;
+    await deps.repos.schedules.update({
+      ...current,
+      lastRunAt: now,
+      lastOutcome: "ran",
+      updatedAt: now,
+    });
+  });
+  return { runId };
 }
 
 /**
@@ -301,7 +534,8 @@ async function fireSchedule(
       lastOutcome: outcome,
       updatedAt: now,
     });
-    return won && outcome === null ? schedule : null;
+    // A slot written by an older template runs as the template now writes it.
+    return won && outcome === null ? refreshSlot(deps, schedule, now) : null;
   });
   if (!claimed) return;
   // A bot deleted since is simply skipped.

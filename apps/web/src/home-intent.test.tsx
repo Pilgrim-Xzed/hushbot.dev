@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/te
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Home } from "./screens/Home";
 import { flush } from "./test-solid";
-import { createTestStream } from "./test-stream";
+import { createTestStream, delivered } from "./test-stream";
 import { HOME_PROPS } from "./test-support";
 
 const bots = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn() }));
@@ -22,6 +22,7 @@ const computer = vi.hoisted(() => ({
   takeOver: vi.fn(),
   returnControl: vi.fn(),
   openApp: vi.fn(),
+  openRequestedApp: vi.fn(),
 }));
 const system = vi.hoisted(() => ({ status: vi.fn() }));
 const schedules = vi.hoisted(() => ({
@@ -154,7 +155,12 @@ test("a call link at launch selects its bot over the first one and opens the Cal
   expect(screen.getByRole("heading", { name: FIELD.name })).toBeTruthy();
   // The first bot never loaded on the way.
   expect(chat.get).toHaveBeenCalledTimes(1);
-  expect(chat.get).toHaveBeenCalledWith({ botId: FIELD.id });
+  expect(chat.get).toHaveBeenCalledWith({
+    botId: FIELD.id,
+    questions: true,
+    marketingCards: true,
+    appRequests: true,
+  });
   // Consumed: the fragment is gone, without a new history entry.
   expect(window.location.hash).toBe("");
   expect(chat.send).not.toHaveBeenCalled();
@@ -348,3 +354,103 @@ test("Connect apps routes an unsubscribed account to plans before any computer a
   expect(computer.openApp).not.toHaveBeenCalled();
   expect(screen.queryByRole("dialog", { name: "Connect apps" })).toBeNull();
 });
+
+test.each(["continue", "skip"] as const)(
+  "a contextual app request opens its bound app and %s preserves the draft and explicit control handoff",
+  async (action) => {
+    const stream = createTestStream();
+    events.subscribe.mockResolvedValue(stream);
+    bots.list.mockResolvedValue({ bots: [ARCHIVE] });
+    system.status.mockResolvedValue({
+      modelConnected: true,
+      model: "test/model",
+      computers: NO_COMPUTERS,
+    });
+    let appOpened = false;
+    computer.status.mockImplementation(async () => ({
+      status: { state: "running" },
+      control: appOpened ? { holder: "owner", request: null } : BOT_CONTROL,
+    }));
+    computer.openRequestedApp.mockImplementation(async () => {
+      appOpened = true;
+      return {
+        status: { state: "running" },
+        control: { holder: "owner", request: null },
+      };
+    });
+    chat.send.mockResolvedValue({ runId: "request-continuation" });
+    chat.get.mockResolvedValue({
+      messages: [
+        {
+          ...reply(1),
+          blocks: [
+            {
+              kind: "app",
+              id: "linkedin-request",
+              appId: "linkedin",
+              reason: "Read recent campaign results.",
+            },
+          ],
+        },
+      ],
+      cursor: 1,
+      run: null,
+      live: null,
+    });
+    render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message Archive",
+    });
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.input(input, { target: { value: "Keep this thought for later." } });
+    fireEvent.click(await screen.findByRole("button", { name: "Open LinkedIn" }));
+    await waitFor(() =>
+      expect(computer.openRequestedApp).toHaveBeenCalledExactlyOnceWith({
+        botId: ARCHIVE.id,
+        blockId: "linkedin-request",
+      }),
+    );
+    expect(computer.openApp).not.toHaveBeenCalled();
+    expect(chat.send).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "Connect apps" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Return to request" }));
+    await flush(5);
+    expect(computer.returnControl).not.toHaveBeenCalled();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: action === "continue" ? "Continue" : "Continue without app",
+      }),
+    );
+    await waitFor(() =>
+      expect(chat.send).toHaveBeenCalledExactlyOnceWith({
+        botId: ARCHIVE.id,
+        text: "Respond to this app request.",
+        clientNonce: expect.any(String),
+        appAnswer: { blockId: "linkedin-request", action },
+        questions: true,
+        marketingCards: true,
+        appRequests: true,
+        effort: "medium",
+        autoApprove: false,
+      }),
+    );
+    await delivered(
+      stream.push({
+        kind: "event",
+        botId: ARCHIVE.id,
+        event: {
+          type: "message.created",
+          seq: 2,
+          message: {
+            ...reply(2),
+            role: "user",
+            blocks: [{ kind: "text", text: "App request response." }],
+          },
+        },
+      }),
+    );
+    expect(computer.returnControl).not.toHaveBeenCalled();
+    expect(input.value).toBe("Keep this thought for later.");
+    expect(screen.queryByText("Connected")).toBeNull();
+  },
+);

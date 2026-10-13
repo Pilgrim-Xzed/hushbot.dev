@@ -75,6 +75,28 @@ describe("buildStory", () => {
     ]);
   });
 
+  it("holds active matching prose but preserves the prior completed reply during new work", () => {
+    const matching = { ...reply, runId: activeRun.id };
+    const active = buildStory({
+      bot: BOT,
+      quip: "Q",
+      preview: preview({ message: matching, run: activeRun }),
+    });
+    expect(active.map((item) => item.kind)).toEqual(["mood", "working"]);
+    const previous = buildStory({
+      bot: BOT,
+      quip: "Q",
+      preview: preview({ message: reply, run: activeRun }),
+    });
+    expect(previous.map((item) => item.kind)).toEqual(["mood", "working", "reply"]);
+    const settled = buildStory({
+      bot: BOT,
+      quip: "Q",
+      preview: preview({ message: matching, run: { ...activeRun, status: "done" } }),
+    });
+    expect(settled.map((item) => item.kind)).toEqual(["mood", "reply"]);
+  });
+
   it("skips the reply for user messages and for bot messages without text", () => {
     const user = buildStory({
       bot: BOT,

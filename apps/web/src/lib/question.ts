@@ -1,7 +1,18 @@
 import type { ChatPreview, Message, QuestionBlock } from "@hush/contracts";
-import { answerText, INTRO_QUESTION_BLOCK_ID, questionText } from "@hush/contracts";
+import {
+  answerText,
+  appRequestSummary,
+  appRequestText,
+  INTRO_QUESTION_BLOCK_ID,
+  marketingSummary,
+  marketingText,
+  productSiteHost,
+  questionText,
+  workflowSummary,
+} from "@hush/contracts";
 import type { RunActivity } from "./chat-state";
 import { isRunActive } from "./chat-state";
+import { visibleMessageBlocks } from "./message-content";
 
 /**
  * Where a question stands: waiting on its owner, answered (with options or in
@@ -34,12 +45,20 @@ export function openQuestion(
 
 /**
  * A bot's preview shows it waiting on its owner's answer. A new bot's opening
- * question is an invitation, not a request: it never needs anyone.
+ * question is an invitation, not a request: it never needs anyone. Nor does a
+ * card the bot decided as it showed it (a newer server marks it with `auto`).
  */
 export function awaitsAnswer(preview: ChatPreview | undefined): boolean {
   if (!preview || isRunActive({ run: preview.run, live: null })) return false;
   const question = unansweredQuestion(preview.message);
-  return question !== undefined && question.id !== INTRO_QUESTION_BLOCK_ID;
+  return (
+    (question !== undefined && question.id !== INTRO_QUESTION_BLOCK_ID) ||
+    preview.message?.blocks.some(
+      (block) =>
+        (block.kind === "app" && !block.response) ||
+        (block.kind === "marketing" && !block.response && !("auto" in block)),
+    ) === true
+  );
 }
 
 /** A new bot that has said nothing yet but its introduction, still waiting for a first word. */
@@ -58,30 +77,64 @@ export function answerMessage(
   return [answerText(block, answer.selected), answer.text?.trim() ?? ""].filter(Boolean).join("\n");
 }
 
+/** How a website the owner handed over reads in a preview or aloud. */
+export function siteSummary(url: string): string {
+  return `Website · ${productSiteHost(url)}`;
+}
+
 /**
  * A message as plain text: its prose, and any question it asks with the
  * options. What copying takes and what read-aloud says, so a reply that only
- * asks still has words.
+ * asks still has words. A website is its full address; work the server did
+ * around a reply is its one-line summary.
  */
-export function messageText(message: Pick<Message, "blocks">): string {
-  return message.blocks
-    .flatMap((block) =>
-      block.kind === "text" ? [block.text] : block.kind === "question" ? [questionText(block)] : [],
-    )
+export function messageText(
+  message: Pick<Message, "blocks"> & Partial<Pick<Message, "role">>,
+  active = false,
+): string {
+  return visibleMessageBlocks(message, active)
+    .flatMap((block) => {
+      switch (block.kind) {
+        case "text":
+          return [block.text];
+        case "question":
+          return [questionText(block)];
+        case "marketing":
+          return [marketingText(block)];
+        case "app":
+          return [appRequestText(block)];
+        case "site":
+          return [block.url];
+        case "workflow":
+          return [workflowSummary(block)];
+        default:
+          return [];
+      }
+    })
     .join("\n");
 }
 
 /**
  * The words a preview shows for a message: its prose, or the question it asks
  * when it says nothing else. A new bot's introduction shows its question, not
- * its hello.
+ * its hello; a website names its host; a reply still at work says what it reads.
  */
-export function messageSummary(message: Message): string {
-  const question = message.blocks.find(isQuestion);
+export function messageSummary(message: Message, active = false): string {
+  const blocks = visibleMessageBlocks(message, active);
+  const question = blocks.find(isQuestion);
   if (question?.id === INTRO_QUESTION_BLOCK_ID) return question.question;
-  const text = message.blocks
+  const site = blocks.find((block) => block.kind === "site");
+  if (site) return siteSummary(site.url);
+  const text = blocks
     .flatMap((block) => (block.kind === "text" ? [block.text] : []))
     .join("\n")
     .trim();
-  return text || (question?.question ?? "");
+  if (text) return text;
+  if (question) return question.question;
+  const marketing = blocks.find((block) => block.kind === "marketing");
+  if (marketing) return marketingSummary(marketing);
+  const app = blocks.find((block) => block.kind === "app");
+  if (app) return appRequestSummary(app);
+  const workflow = blocks.find((block) => block.kind === "workflow");
+  return workflow ? workflowSummary(workflow) : "";
 }

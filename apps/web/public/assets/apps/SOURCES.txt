@@ -19,3 +19,10 @@ Download: https://brand.github.com/GitHub_Logos.zip
 Files: GitHub Logos/SVG/GitHub_Invertocat_Black.svg
        GitHub Logos/SVG/GitHub_Invertocat_White.svg
 Black artwork is used in light mode, white artwork in dark mode.
+
+LinkedIn: https://brand.linkedin.com/in-logo
+Download: https://content.linkedin.com/content/dam/me/business/en-us/amp/xbu/linkedin-revised-brand-guidelines/logos/in-logo.zip
+File: in-logo/LI-In-Bug.png
+Retrieved 2026-10-11; original blue artwork is unchanged and bundled as linkedin.png.
+Used by the shared app glyph in the app picker and contextual app request cards.
+LinkedIn and the [in] logo are trademarks of LinkedIn Corporation and its affiliates.

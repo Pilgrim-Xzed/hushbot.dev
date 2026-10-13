@@ -36,6 +36,17 @@ export function isDelegateToolName(name: string): name is typeof DELEGATE_TOOL {
   return name === DELEGATE_TOOL;
 }
 
+/** Sub tasks one scheduled run may start: it and they stay within twice its step budget. */
+export const SCHEDULED_DELEGATES_MAX = 2;
+
+/**
+ * A scheduled child's share of its parent's budget: half of what the parent
+ * has left, at least one step.
+ */
+export function scheduledChildBudget(budget: number, used: number): number {
+  return Math.max(1, Math.floor(Math.max(0, budget - used) / 2));
+}
+
 /**
  * The tool that hands work to a sub task, offered only to a root bot: a sub
  * task of a sub task is refused when created, so the tool is not even shown.
@@ -60,6 +71,14 @@ export interface DelegateDeps extends ChatDeps {
 export interface DelegateRun {
   bot: Bot;
   signal: AbortSignal;
+  /**
+   * Set when a schedule fired the parent: the child inherits the schedule
+   * (so it runs unattended, with the schedule's options and no owner-facing
+   * tools) and this many steps of the parent's budget.
+   */
+  scheduled?: { scheduleId: string; maxSteps: number };
+  /** Set when the owner chose Auto approve for the parent: nobody reviews the child either. */
+  autoApprove?: boolean;
   /** Called with the child's id before its run starts, so the parent can stop it. */
   onChild(childBotId: string): void;
   /** Called once the child has settled, however it did. */
@@ -113,6 +132,7 @@ export async function executeDelegateTool(
       bot: child,
       text: parsed.data.task,
       clientNonce: `delegate:${randomUUID()}`,
+      ...(run.scheduled ? { scheduleId: run.scheduled.scheduleId } : {}),
     });
     childRunId = enqueued.runId;
     const named = await deps.repos.bots.findById(child.id);
@@ -122,7 +142,14 @@ export async function executeDelegateTool(
   }
   run.onChild(child.id);
   try {
-    deps.executor.start(childRunId);
+    deps.executor.start(
+      childRunId,
+      run.scheduled
+        ? { maxSteps: run.scheduled.maxSteps }
+        : run.autoApprove
+          ? { autoApprove: true }
+          : {},
+    );
     await Promise.race([deps.executor.wait(childRunId), aborted(run.signal)]);
     if (run.signal.aborted) {
       await deps.executor.stop(child.id);

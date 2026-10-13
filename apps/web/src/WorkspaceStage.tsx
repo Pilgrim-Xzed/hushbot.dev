@@ -1,16 +1,26 @@
 import type { Bot, ChatPreview, Me, SystemStatus } from "@hush/contracts";
+import type { JSX } from "solid-js";
 import { Match, Show, Switch } from "solid-js";
+import type { OpenRequestedApp, RespondToAppRequest } from "./AppRequestCard";
 import { ChatStarters } from "./ChatStarters";
 import type { AnswerQuestion } from "./ChatThread";
 import { ChatThread } from "./ChatThread";
 import { ChatWallpaper } from "./ChatWallpaper";
+import { CmoFeed } from "./CmoFeed";
+import { CmoSetupBar, cmoReady } from "./CmoSpaceEntry";
 import { ComposerMascot } from "./ComposerMascot";
+import { CMO_WORKFLOWS } from "./cmo-workflows";
 import { Dashboard } from "./Dashboard";
 import { botArt } from "./lib/bot-identity";
 import { hasConversation, isRunActive } from "./lib/chat-state";
+import type { ComposerSettings } from "./lib/composer-settings";
+import { latestContextTokens } from "./lib/composer-settings";
 import { Keyed } from "./lib/solid";
 import type { StageView, ViewCounts } from "./lib/types";
 import type { BotChat } from "./lib/workspace-store";
+import type { RespondToMarketing } from "./MarketingCard";
+import { marketingIdentity } from "./MarketingCard";
+import { MarketingReviewProvider, MarketingTray } from "./MarketingReview";
 import { MessageComposer } from "./MessageComposer";
 import { ScheduleView } from "./ScheduleView";
 import { SkillsView } from "./SkillsView";
@@ -21,6 +31,12 @@ export type SelectionCounts = { botId: string } & ViewCounts;
 type WorkspaceStageProps = {
   me: Me;
   bot: Bot | undefined;
+  /**
+   * The selected bot's header rows. They sit in the chat column, so a pane
+   * opened beside the chat runs from the top and the header ends at the
+   * chat's edge; the overview has none.
+   */
+  header?: JSX.Element;
   /** The bot's parent for a task session; the bot itself otherwise. */
   parent: Bot | undefined;
   stageView: StageView;
@@ -31,6 +47,11 @@ type WorkspaceStageProps = {
   counts: SelectionCounts | null;
   draftOf: (botId: string) => string | undefined;
   onDraft: (botId: string, value: string) => void;
+  /** What the composer invites while the bot waits on something in particular. */
+  composerPlaceholder?: string;
+  /** How the bot's replies run: approval, model and effort. */
+  composerSettingsOf: (botId: string) => ComposerSettings;
+  onComposerSettings: (botId: string, patch: Partial<ComposerSettings>) => void;
   voiceReply: { id: string; text: string } | undefined;
   companionBots: readonly Bot[];
   previews: Record<string, ChatPreview>;
@@ -42,10 +63,26 @@ type WorkspaceStageProps = {
   onRefreshKitCounts: (botId: string) => void;
   onShowView: (view: StageView) => void;
   onSpaces: () => void;
+  /** Opens a page of a bot's bound workspace: an article proposal's own page. */
+  onOpenPage: (spaceId: string, pageId: string) => void;
+  /** Bumped per root CMO when one of its runs completed: its ledger reads again. */
+  ledgerEpoch?: ((botId: string) => number) | undefined;
+  /** Opens Connections for a bot: the Autopilot card's Connect and Reconnect. */
+  onOpenConnections?: ((botId: string) => void) | undefined;
+  /** Brings the bot's computer forward: where a scheduled run stopped for the owner. */
+  onOpenComputer?: (() => void) | undefined;
+  onRetryTemplateSetup: (botId: string) => Promise<Bot>;
   onRetryChat: () => void;
   onSend: () => Promise<void>;
   onVoiceSend: (text: string) => Promise<void>;
   onAnswer: AnswerQuestion;
+  onMarketingResponse: RespondToMarketing;
+  onOpenApp: OpenRequestedApp;
+  onAppResponse: RespondToAppRequest;
+  /** Hands the bot its owner's website again after a research run stopped short. */
+  onRetryResearch: (url: string) => Promise<void>;
+  onOpenReview: () => void;
+  reviewActive: boolean;
   /** The bot created moments ago here, whose introduction is still to arrive. */
   revealIntro: string | undefined;
   onIntroRevealed: () => void;
@@ -56,14 +93,26 @@ type WorkspaceStageProps = {
   onCreateBot: () => void;
 };
 
-/** The stage: the selected bot's schedule, skills or chat, or the overview without one. */
+/** The stage: the bot's header over its schedule, skills or chat; the overview without a bot. */
 export function WorkspaceStage(props: WorkspaceStageProps) {
   const waiting = () => !props.chatFailed && props.chat !== null && !hasConversation(props.chat);
+  /** The CMO a chat works for: the bot itself, or a task session's parent. */
+  const cmo = () => {
+    const root = props.parent ?? props.bot;
+    return root?.templateId === "cmo" ? root : undefined;
+  };
+
+  /** What the stage shows for the selected bot: the chat unless another view applies. */
+  const botView = (): StageView => {
+    if (props.stageView === "feed") return cmo() ? "feed" : "chat";
+    return props.stageView;
+  };
 
   return (
-    <main class={props.bot ? "stage workspace-stage" : "stage dashboard-stage"}>
-      <Switch
-        fallback={
+    <Show
+      when={props.bot}
+      fallback={
+        <main class="stage dashboard-stage">
           <Dashboard
             workspaceName={props.me.team?.name}
             headingRef={(element) => props.headingRef(element)}
@@ -75,128 +124,207 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
             onOpenBot={(id) => props.onOpenBot(id)}
             onCreateBot={() => props.onCreateBot()}
           />
-        }
-      >
-        <Match when={props.stageView === "schedule" ? props.bot : undefined}>
-          {(bot) => (
-            <Keyed by={() => bot().id}>
-              {() => (
-                <ScheduleView
-                  bot={bot()}
-                  locked={props.locked}
-                  onPlans={() => props.onPlans()}
-                  onCount={(count) => props.onReportCount(bot().id, "schedules", count)}
-                />
-              )}
-            </Keyed>
-          )}
-        </Match>
-        <Match when={props.stageView === "skills" ? props.bot : undefined}>
-          {(bot) => (
-            <Keyed by={() => (props.parent ?? bot()).id}>
-              {() => (
-                <SkillsView
-                  bot={props.parent ?? bot()}
-                  locked={props.locked}
-                  onPlans={() => props.onPlans()}
-                  onBack={() => props.onShowView("chat")}
-                  onCount={(count) => {
-                    const counts = props.counts;
-                    const known = counts && counts.botId === bot().id ? counts.skills : null;
-                    props.onReportCount(bot().id, "skills", count);
-                    // One more skill in use may be a new one, with its starter kit.
-                    if (known !== null && count > known) props.onRefreshKitCounts(bot().id);
-                  }}
-                  onOpenView={(view) => {
-                    props.onRefreshKitCounts(bot().id);
-                    if (view === "spaces") props.onSpaces();
-                    else props.onShowView(view);
-                  }}
-                />
-              )}
-            </Keyed>
-          )}
-        </Match>
-        <Match when={props.bot}>
-          {(bot) => (
-            <>
-              <ChatWallpaper />
-              <div class="stage-main">
-                <Switch>
-                  <Match when={props.chatFailed}>
-                    <div class="chat-load-error" role="alert">
-                      <p>Couldn’t load this chat.</p>
-                      <button class="btn quiet" type="button" onClick={() => props.onRetryChat()}>
-                        Try again
-                      </button>
-                    </div>
-                  </Match>
-                  <Match when={props.chat && hasConversation(props.chat) ? props.chat : undefined}>
-                    {(chat) => (
-                      <ChatThread
-                        bot={bot()}
-                        chat={chat()}
-                        // Without a model nothing could answer yet: the question waits.
-                        onAnswer={
-                          props.system?.modelConnected
-                            ? (messageId, blockId, answer) =>
-                                props.onAnswer(messageId, blockId, answer)
-                            : undefined
-                        }
-                        revealIntro={props.revealIntro === bot().id}
-                        onIntroRevealed={() => props.onIntroRevealed()}
-                      />
-                    )}
-                  </Match>
-                </Switch>
-              </div>
-              <div class="chat-compose-dock" data-waiting={waiting() || undefined}>
-                {/* A bot just created has its introduction on the way, not starters. */}
-                <Show
-                  when={
-                    !props.chatFailed &&
-                    (props.chat ? !hasConversation(props.chat) : props.revealIntro !== bot().id)
-                  }
-                >
-                  <ChatStarters
-                    onPick={(text) => {
-                      if (!props.draftOf(bot().id)?.trim()) props.onDraft(bot().id, text);
-                    }}
-                  />
-                </Show>
+        </main>
+      }
+    >
+      {(bot) => (
+        // One provider for every view of the bot, so the header keeps its place
+        // in the chat column; only the chat shows a pane, and leaving it closes one.
+        <MarketingReviewProvider
+          scope={bot().id}
+          botName={bot().name}
+          identity={marketingIdentity(props.chat?.messages)}
+          cmo={cmo()?.id}
+          active={props.reviewActive && botView() === "chat"}
+          onOpen={() => props.onOpenReview()}
+        >
+          {props.header}
+          <main class="stage workspace-stage">
+            <Switch>
+              <Match when={botView() === "schedule"}>
                 <Keyed by={() => bot().id}>
-                  {(botId) => (
-                    <MessageComposer
-                      botName={bot().name}
-                      value={props.draftOf(botId) ?? ""}
-                      onChange={(value) => props.onDraft(botId, value)}
-                      modelConnected={props.system?.modelConnected ?? false}
-                      running={props.chat ? isRunActive(props.chat) : false}
-                      disabled={!props.chat || props.chatFailed}
+                  {() => (
+                    <ScheduleView
+                      bot={bot()}
                       locked={props.locked}
+                      models={props.system?.models ?? []}
                       onPlans={() => props.onPlans()}
-                      onSend={() => props.onSend()}
-                      onStop={() => props.onStop()}
-                      onVoiceSend={(text) => props.onVoiceSend(text)}
-                      reply={props.voiceReply}
-                      onSkills={() => props.onSkills()}
-                      onConnectApps={() => props.onConnectApps()}
-                      // While the loaded chat waits for its first message, the bot peeks over the field.
-                      mascot={
-                        <ComposerMascot
-                          art={botArt(bot())}
-                          heard={props.draftOf(botId) ?? ""}
-                          waiting={waiting()}
-                        />
-                      }
+                      onCount={(count) => props.onReportCount(bot().id, "schedules", count)}
                     />
                   )}
                 </Keyed>
-              </div>
-            </>
-          )}
-        </Match>
-      </Switch>
-    </main>
+              </Match>
+              <Match when={botView() === "feed" ? cmo() : undefined}>
+                {(root) => (
+                  <Keyed by={() => root().id}>
+                    {() => (
+                      <CmoFeed
+                        bot={root()}
+                        epoch={props.ledgerEpoch?.(root().id)}
+                        onOpenPage={
+                          root().templateSpaceId
+                            ? (pageId) => props.onOpenPage(root().templateSpaceId!, pageId)
+                            : undefined
+                        }
+                        // Unknown until the status loads: no "no model" line meanwhile.
+                        modelConnected={props.system ? props.system.modelConnected : true}
+                        onOpenConnections={
+                          props.onOpenConnections
+                            ? () => props.onOpenConnections?.(root().id)
+                            : undefined
+                        }
+                        onOpenComputer={props.onOpenComputer}
+                        onOpenPlans={() => props.onPlans()}
+                      />
+                    )}
+                  </Keyed>
+                )}
+              </Match>
+              <Match when={botView() === "skills"}>
+                <Keyed by={() => (props.parent ?? bot()).id}>
+                  {() => (
+                    <SkillsView
+                      bot={props.parent ?? bot()}
+                      locked={props.locked}
+                      onPlans={() => props.onPlans()}
+                      onBack={() => props.onShowView("chat")}
+                      onCount={(count) => {
+                        const counts = props.counts;
+                        const known = counts && counts.botId === bot().id ? counts.skills : null;
+                        props.onReportCount(bot().id, "skills", count);
+                        // One more skill in use may be a new one, with its starter kit.
+                        if (known !== null && count > known) props.onRefreshKitCounts(bot().id);
+                      }}
+                      onOpenView={(view) => {
+                        props.onRefreshKitCounts(bot().id);
+                        if (view === "spaces") props.onSpaces();
+                        else props.onShowView(view);
+                      }}
+                    />
+                  )}
+                </Keyed>
+              </Match>
+              <Match when={botView() === "chat"}>
+                <ChatWallpaper />
+                <div class="stage-main">
+                  <Switch>
+                    <Match when={props.chatFailed}>
+                      <div class="chat-load-error" role="alert">
+                        <p>Couldn’t load this chat.</p>
+                        <button class="btn quiet" type="button" onClick={() => props.onRetryChat()}>
+                          Try again
+                        </button>
+                      </div>
+                    </Match>
+                    <Match
+                      when={props.chat && hasConversation(props.chat) ? props.chat : undefined}
+                    >
+                      {(chat) => (
+                        <ChatThread
+                          bot={bot()}
+                          chat={chat()}
+                          // Without a model nothing could answer yet: the question waits.
+                          onAnswer={
+                            props.system?.modelConnected
+                              ? (messageId, blockId, answer) =>
+                                  props.onAnswer(messageId, blockId, answer)
+                              : undefined
+                          }
+                          onMarketingResponse={
+                            props.system?.modelConnected ? props.onMarketingResponse : undefined
+                          }
+                          onOpenApp={props.onOpenApp}
+                          onAppResponse={
+                            props.system?.modelConnected ? props.onAppResponse : undefined
+                          }
+                          // Nothing sends while a run is under way: Try again waits with the composer.
+                          onRetryResearch={
+                            props.system?.modelConnected && !isRunActive(chat())
+                              ? props.onRetryResearch
+                              : undefined
+                          }
+                          revealIntro={props.revealIntro === bot().id}
+                          onIntroRevealed={() => props.onIntroRevealed()}
+                        />
+                      )}
+                    </Match>
+                  </Switch>
+                </div>
+                <div class="chat-compose-dock" data-waiting={waiting() || undefined}>
+                  {/* A bot just created has its introduction on the way, not starters. */}
+                  <Show
+                    when={
+                      !props.chatFailed &&
+                      (props.chat ? !hasConversation(props.chat) : props.revealIntro !== bot().id)
+                    }
+                  >
+                    <ChatStarters
+                      templateId={(props.parent ?? bot()).templateId}
+                      onPick={(text) => {
+                        if (!props.draftOf(bot().id)?.trim()) props.onDraft(bot().id, text);
+                      }}
+                    />
+                  </Show>
+                  {/* Documents waiting on the owner sit on the field, never over the waiting bot. */}
+                  <Show when={!waiting()}>
+                    <MarketingTray />
+                  </Show>
+                  {/* Not while the bot peeks over the field: Chat options still offers Retry. */}
+                  <Show when={!waiting() && cmo() && !cmoReady(cmo()!) ? cmo() : undefined}>
+                    {(root) => (
+                      <Keyed by={() => root().id}>
+                        {() => (
+                          <CmoSetupBar
+                            bot={root()}
+                            onRetry={(botId) => props.onRetryTemplateSetup(botId)}
+                          />
+                        )}
+                      </Keyed>
+                    )}
+                  </Show>
+                  <Keyed by={() => bot().id}>
+                    {(botId) => (
+                      <MessageComposer
+                        botName={bot().name}
+                        value={props.draftOf(botId) ?? ""}
+                        onChange={(value) => props.onDraft(botId, value)}
+                        placeholder={props.composerPlaceholder}
+                        modelConnected={props.system?.modelConnected ?? false}
+                        running={props.chat ? isRunActive(props.chat) : false}
+                        disabled={!props.chat || props.chatFailed}
+                        locked={props.locked}
+                        onPlans={() => props.onPlans()}
+                        onSend={() => props.onSend()}
+                        onStop={() => props.onStop()}
+                        onVoiceSend={(text) => props.onVoiceSend(text)}
+                        reply={props.voiceReply}
+                        onSkills={() => props.onSkills()}
+                        onConnectApps={() => props.onConnectApps()}
+                        settings={props.composerSettingsOf(botId)}
+                        onSettings={(patch) => props.onComposerSettings(botId, patch)}
+                        models={props.system?.models ?? []}
+                        contextTokens={
+                          props.chat ? latestContextTokens(props.chat.messages) : undefined
+                        }
+                        // Start work needs the pages its setup creates.
+                        workflows={cmo() && cmoReady(cmo()!) ? CMO_WORKFLOWS : undefined}
+                        // While the loaded chat waits for its first message, the bot peeks over the field.
+                        mascot={
+                          <ComposerMascot
+                            art={botArt(bot())}
+                            heard={props.draftOf(botId) ?? ""}
+                            waiting={waiting()}
+                          />
+                        }
+                      />
+                    )}
+                  </Keyed>
+                </div>
+              </Match>
+            </Switch>
+          </main>
+        </MarketingReviewProvider>
+      )}
+    </Show>
   );
 }

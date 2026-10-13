@@ -1,4 +1,5 @@
 import type { Bot, ChatPreview, ComputerState } from "@hush/contracts";
+import { isRunActive } from "./chat-state";
 import { messageSummary } from "./question";
 
 /**
@@ -33,7 +34,11 @@ export function buildStory({ bot, quip, preview, computer }: StoryInput): StoryI
   }
   const message = preview?.message;
   if (message && message.role === "bot") {
-    const text = messageSummary(message).replace(/\s+/g, " ");
+    const active =
+      message.runId !== undefined &&
+      message.runId === run?.id &&
+      isRunActive({ run: run ?? null, live: null });
+    const text = messageSummary(message, active).replace(/\s+/g, " ");
     if (text) {
       items.push({
         id: `msg:${message.seq}`,

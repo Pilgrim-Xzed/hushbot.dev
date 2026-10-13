@@ -82,6 +82,33 @@ test("the overview shows real conversation previews and invokes only the chosen 
   expect(props.onCreateBot).toHaveBeenCalledOnce();
 });
 
+test("overview holds the active reply's prose while keeping an earlier completed reply readable", () => {
+  const first = preview(BOT).message!;
+  renderDashboard({
+    bots: [BOT, OTHER],
+    previews: {
+      [BOT.id]: preview(BOT, {
+        message: {
+          ...first,
+          runId: "active-run",
+          blocks: [{ kind: "text", text: "I will inspect the product." }],
+        },
+        run: { id: "active-run", status: "running", createdAt: BOT.createdAt },
+      }),
+      [OTHER.id]: preview(OTHER, {
+        message: { ...first, id: "prior-reply", runId: "old-run" },
+        run: { id: "new-run", status: "running", createdAt: BOT.createdAt },
+      }),
+    },
+  });
+  expect(screen.queryByText("I will inspect the product.")).toBeNull();
+  expect(
+    within(screen.getByRole("button", { name: "Open Scout" })).getByText(
+      "Here are the sample notes.",
+    ),
+  ).toBeTruthy();
+});
+
 test("attention comes before active work, with each actual run state preserved", () => {
   renderDashboard({
     bots: [BOT, OTHER, THIRD],

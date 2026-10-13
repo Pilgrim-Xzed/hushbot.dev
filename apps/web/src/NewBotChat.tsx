@@ -1,13 +1,27 @@
-import type { BotCharacter, Plan } from "@hush/contracts";
-import { BOT_CHARACTERS, BOT_NAME_MAX_LENGTH } from "@hush/contracts";
+import type { BotCharacter, BotTemplateId, Plan, QuestionBlock } from "@hush/contracts";
+import {
+  BOT_CHARACTERS,
+  BOT_NAME_MAX_LENGTH,
+  BOT_TEMPLATES,
+  BOT_TYPE_QUESTION,
+  botTypeOptions,
+  findBotTemplate,
+} from "@hush/contracts";
 import { createSignal, For, onMount, Show, untrack } from "solid-js";
 import { ChatMascot } from "./ChatMascot";
 import { ChatWallpaper } from "./ChatWallpaper";
-import { botArt, CHARACTER_LABELS, CHARACTER_TRAITS } from "./lib/bot-identity";
+import { botArt, CHARACTER_LABELS, CHARACTER_TRAITS, headerName } from "./lib/bot-identity";
+import type { QuestionAnswer } from "./lib/question";
 import { Keyed } from "./lib/solid";
 import { botsLine, subscriptionRefusal } from "./lib/subscription";
+import { QuestionCard } from "./QuestionCard";
 
-export type NewBot = { name: string; character: BotCharacter };
+export type NewBot = {
+  name: string;
+  character: BotCharacter;
+  templateId?: BotTemplateId;
+  clientNonce?: string;
+};
 
 type NewBotChatProps = {
   /** The team's active plan, or null: a bot needs one. */
@@ -19,33 +33,70 @@ type NewBotChatProps = {
   onPlans: () => void;
 };
 
+/** What a bot is asked before it exists: one row per template, then a bot without one. */
+const TYPE_QUESTION: QuestionBlock = {
+  kind: "question",
+  id: "bot-type",
+  question: BOT_TYPE_QUESTION,
+  options: botTypeOptions(),
+};
+
 /**
- * A bot that does not exist yet: who it will be, and nothing else. Create
- * saves it with the typed name, or its look's, and its chat opens on its
- * introduction.
+ * Identity, then what kind of bot: the type question is asked under the
+ * identity card as the bot's first message would be, and its pick is kept
+ * here until Create. Nothing is saved before that.
  */
 export function NewBotChat(props: NewBotChatProps) {
   const [character, setCharacter] = createSignal(untrack(() => props.character));
   const [name, setName] = createSignal("");
+  // The type question's pick: a template's row, or the last row for none.
+  const [pick, setPick] = createSignal<number>();
+  // The question rises in once; chosen again, it simply opens.
+  const [entering, setEntering] = createSignal(true);
+  const templateId = (): BotTemplateId | undefined => {
+    const at = pick();
+    return at !== undefined && at < TYPE_QUESTION.options.length - 1
+      ? BOT_TEMPLATES[at]?.id
+      : undefined;
+  };
+  const template = () => findBotTemplate(templateId() ?? "");
+  /** The pick as the card shows it: answered locally, nothing stored. */
+  const answer = () => {
+    const at = pick();
+    return at === undefined ? undefined : { selected: [at] };
+  };
+  // An uncertain CMO save retries the same request, even if its response was lost.
+  const [attempt, setAttempt] = createSignal<NewBot>();
+  const frozen = () => saving() || attempt() !== undefined;
   const [saving, setSaving] = createSignal(false);
   const [refusal, setRefusal] = createSignal<"full" | "failed">();
-  // Each Create is worth a cheer.
+  // Each pick and each Create is worth a cheer.
   const [cheers, setCheers] = createSignal(0);
   // Which way the last turn went, so the next look slides in from that side.
   const [turn, setTurn] = createSignal(0);
   let nameInput!: HTMLInputElement;
 
-  const pick = (next: BotCharacter, direction: number) => {
+  const pickLook = (next: BotCharacter, direction: number) => {
     setTurn(direction);
     setCharacter(next);
   };
   const step = (direction: 1 | -1) => {
     const at = BOT_CHARACTERS.indexOf(character());
     const count = BOT_CHARACTERS.length;
-    pick(BOT_CHARACTERS[(at + direction + count) % count] ?? character(), direction);
+    pickLook(BOT_CHARACTERS[(at + direction + count) % count] ?? character(), direction);
   };
 
   onMount(() => nameInput.focus({ preventScroll: true }));
+
+  /** A type pick stays on this screen: nothing is saved until Create. */
+  const chooseType = async (answer: QuestionAnswer) => {
+    const at = answer.selected[0];
+    if (at === undefined) return false;
+    setPick(at);
+    setEntering(false);
+    setCheers((count) => count + 1);
+    return true;
+  };
 
   const create = async () => {
     if (saving()) return;
@@ -57,13 +108,18 @@ export function NewBotChat(props: NewBotChatProps) {
     setSaving(true);
     setCheers((count) => count + 1);
     try {
-      await props.onCreate({
-        name: name().trim() || CHARACTER_LABELS[character()],
+      const identity = attempt() ?? {
+        name: name().trim() || template()?.defaultName || CHARACTER_LABELS[character()],
         character: character(),
-      });
+        ...(templateId() ? { templateId: templateId(), clientNonce: crypto.randomUUID() } : {}),
+      };
+      if (identity.templateId) setAttempt(identity);
+      await props.onCreate(identity);
+      setAttempt(undefined);
     } catch (error) {
       // A full plan is a reason to see the plans; anything else, a reason to try again.
       setRefusal(subscriptionRefusal(error) === "bot_limit" ? "full" : "failed");
+      if (subscriptionRefusal(error)) setAttempt(undefined);
     } finally {
       setSaving(false);
     }
@@ -75,13 +131,15 @@ export function NewBotChat(props: NewBotChatProps) {
         <div class="agent-heading">
           <img src={botArt({ character: character() })} alt="" />
           <span class="agent-heading-copy">
-            <h2>{name().trim() || "New bot"}</h2>
+            <h2 aria-label={name().trim() || "New bot"}>
+              {name().trim() ? headerName(name().trim()) : "New bot"}
+            </h2>
           </span>
         </div>
       </header>
       <main class="stage workspace-stage">
         <ChatWallpaper />
-        <div class="stage-main">
+        <div class="stage-main new-bot-main">
           <form
             class="new-bot-intro"
             aria-label="New bot"
@@ -95,6 +153,7 @@ export function NewBotChat(props: NewBotChatProps) {
                 type="button"
                 class="new-bot-turn"
                 aria-label="Previous look"
+                disabled={frozen()}
                 data-motion="back"
                 onClick={() => step(-1)}
               >
@@ -118,6 +177,7 @@ export function NewBotChat(props: NewBotChatProps) {
                 type="button"
                 class="new-bot-turn"
                 aria-label="Next look"
+                disabled={frozen()}
                 data-motion="forward"
                 onClick={() => step(1)}
               >
@@ -130,7 +190,8 @@ export function NewBotChat(props: NewBotChatProps) {
               ref={nameInput}
               class="new-bot-name"
               aria-label="Bot name"
-              placeholder="Name your bot"
+              placeholder={template()?.defaultName ?? "Name your bot"}
+              disabled={frozen()}
               maxlength={BOT_NAME_MAX_LENGTH}
               autocomplete="off"
               spellcheck={false}
@@ -152,13 +213,29 @@ export function NewBotChat(props: NewBotChatProps) {
                     aria-label={CHARACTER_LABELS[option]}
                     title={CHARACTER_LABELS[option]}
                     checked={character() === option}
+                    disabled={frozen()}
                     onChange={() =>
-                      pick(option, Math.sign(index() - BOT_CHARACTERS.indexOf(character())))
+                      pickLook(option, Math.sign(index() - BOT_CHARACTERS.indexOf(character())))
                     }
                   />
                 )}
               </For>
             </fieldset>
+            {/* The bot's first question, as its message row; the card above is its face. */}
+            <div class="msg msg-bot new-bot-type">
+              <div class="msg-body">
+                <QuestionCard
+                  block={TYPE_QUESTION}
+                  state="open"
+                  entering={entering()}
+                  ownWords={false}
+                  disabled={frozen()}
+                  answer={answer()}
+                  onAnswer={chooseType}
+                  onReopen={() => setPick(undefined)}
+                />
+              </div>
+            </div>
             <button type="submit" class="btn new-bot-create" disabled={saving()}>
               Create
             </button>

@@ -56,6 +56,8 @@ export interface ComputerControl {
     reason: string,
     signal: AbortSignal,
     surface?: ComputerSurface,
+    /** Set when a human check stands on the screen: the owner sees it as the site's ask. */
+    kind?: "human-check",
   ): Promise<HandoffOutcome>;
   /**
    * The surface is authoritatively gone (sandbox off, or local grant revoked):
@@ -249,7 +251,7 @@ export function createComputerControl(options: ComputerControlOptions): Computer
       return until(record, () => record.holder === "bot", signal);
     },
 
-    async requestOwner(botId, reason, signal, surface = COMPUTER_SURFACE_DEFAULT) {
+    async requestOwner(botId, reason, signal, surface = COMPUTER_SURFACE_DEFAULT, kind) {
       const record = recordFor(botId, surface);
       // An owner who already holds the desktop has answered; wait for the
       // hand-back. Otherwise the next takeover (a new generation) is theirs.
@@ -258,7 +260,7 @@ export function createComputerControl(options: ComputerControlOptions): Computer
       let timedOut = false;
       // The reason reaches the owner either way: as the pending request, or
       // on the control bar while they already hold the desktop.
-      record.request = { reason };
+      record.request = kind ? { reason, kind } : { reason };
       await announce(botId, record);
       if (record.holder === "bot") {
         // The clock runs only until the owner shows up; once they hold the

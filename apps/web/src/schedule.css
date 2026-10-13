@@ -694,3 +694,54 @@ label.schedule-option {
     padding-inline: 18px;
   }
 }
+
+/* A template-owned slot: a soft badge before the instruction. */
+.schedule-slot-badge {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  margin-block-end: 4px;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.schedule-row[data-off] .schedule-slot-badge {
+  opacity: 0.7;
+}
+/* Run now sits beside the switch, above the row's hit area. */
+.schedule-cell-switch {
+  white-space: nowrap;
+}
+.schedule-run-now {
+  inline-size: 28px;
+  block-size: 28px;
+  margin-inline-end: 6px;
+  border-radius: 6px;
+  color: var(--muted);
+  vertical-align: middle;
+}
+.schedule-run-now:hover:not(:disabled) {
+  color: var(--ink);
+}
+.schedule-run-now:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.schedule-run-glyph {
+  inline-size: 14px;
+  block-size: 14px;
+  fill: currentColor;
+  stroke: none;
+}
+.schedule-row-ran {
+  margin-block-start: 2px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}

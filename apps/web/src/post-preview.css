@@ -1,0 +1,754 @@
+/* A post as its network lays it out (PostPreview.tsx), set in Hush's own type:
+   post text in --font-sans at body size, names at ui size, titles in
+   --font-display, meta, counts and actions in --font at caption size. Its
+   colors are the --post-*, --platform-* and --hn-* tokens. The limits under
+   it wear the search meters' look (serp-preview.css). */
+.post-preview {
+  container: post / inline-size;
+  display: grid;
+  gap: var(--space-3);
+  inline-size: min(100%, 560px);
+  min-inline-size: 0;
+  margin: 0;
+  color: var(--ink);
+  font: var(--type-body-size) / var(--type-body-leading) var(--font-sans);
+  font-variant-numeric: normal;
+  text-align: start;
+}
+.post-preview :is(p, h4, blockquote) {
+  margin: 0;
+}
+.post-preview[data-platform="reddit"],
+.post-preview[data-platform="mail"] {
+  inline-size: min(100%, 640px);
+}
+.post-preview[data-platform="instagram"] {
+  inline-size: min(100%, 470px);
+}
+.post-preview:is([data-platform="hacker_news"], [data-platform="article"]) {
+  inline-size: 100%;
+}
+
+/* "X post preview": what this is, so nobody takes it for a live post. */
+.post-preview-caption {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+/* The network's letter tile, as the channels' (marketing-card.css .channel-glyph). */
+.post-mark {
+  --post-accent: var(--ink);
+  --glyph-size: 20px;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--glyph-size);
+  block-size: var(--glyph-size);
+  border-radius: calc(var(--glyph-size) * 0.3);
+  background: color-mix(in srgb, var(--post-accent) 12%, transparent);
+  color: var(--post-accent);
+  font: 600 calc(var(--glyph-size) * 0.5) / 1 var(--font);
+  letter-spacing: -0.02em;
+}
+.post-mark[data-platform="x"] {
+  --post-accent: var(--platform-x-link);
+}
+.post-mark[data-platform="linkedin"] {
+  --post-accent: var(--platform-linkedin);
+}
+.post-mark[data-platform="reddit"] {
+  --post-accent: var(--platform-reddit);
+}
+.post-mark[data-platform="hacker_news"] {
+  --post-accent: var(--platform-hn);
+}
+.post-mark[data-platform="instagram"] {
+  --post-accent: var(--platform-instagram-b);
+}
+.post-mark[data-platform="threads"] {
+  --post-accent: var(--platform-threads);
+}
+.post-mark svg {
+  inline-size: 1.4em;
+  block-size: 1.4em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The post itself, on the network's own surface. */
+.post-card {
+  min-inline-size: 0;
+  border: 1px solid var(--post-line);
+  border-radius: var(--radius-card);
+  background: var(--post-surface);
+  overflow-wrap: anywhere;
+}
+.post-name {
+  color: var(--ink-strong);
+  font: 600 var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+}
+/* A name inside the text (Instagram's caption) reads at the text's size. */
+.post-text > .post-name {
+  font-size: inherit;
+  line-height: inherit;
+}
+.post-meta {
+  color: var(--post-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.post-text {
+  white-space: pre-wrap;
+}
+.post-link {
+  color: var(--platform-x-link);
+}
+.post-tag,
+.post-mention {
+  color: var(--platform-x-link);
+}
+.post-more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--post-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.post-more:hover {
+  text-decoration: underline;
+}
+.post-more:focus-visible {
+  border-radius: var(--radius-control);
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.post-icon {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.post-icon[data-icon="more"] {
+  stroke-width: 2.6;
+}
+.post-head > .post-icon[data-icon="more"],
+.post-linkedin-head > .post-icon[data-icon="more"],
+.post-reddit-head > .post-icon[data-icon="more"],
+.post-instagram-head > .post-icon[data-icon="more"] {
+  margin-inline-start: auto;
+  color: var(--post-muted);
+}
+
+/* The brand's avatar is its site icon (SerpPreview's SiteIcon), larger. */
+.post-avatar {
+  --site-icon-size: 40px;
+  display: inline-grid;
+  flex: none;
+}
+.post-avatar .site-icon-monogram {
+  font-weight: 600;
+}
+
+/* A linked page as a compact card: its icon in a tile, its domain and title. */
+.post-link-card {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  min-block-size: 88px;
+  margin-block-start: var(--space-3);
+  overflow: hidden;
+  border: 1px solid var(--post-line);
+  border-radius: var(--radius-card);
+}
+.post-link-card-media {
+  --site-icon-size: 40px;
+  display: grid;
+  place-items: center;
+  border-inline-end: 1px solid var(--post-line);
+  background: var(--serp-icon-surface);
+}
+.post-link-card-text {
+  display: grid;
+  align-content: center;
+  min-inline-size: 0;
+  padding: var(--space-3) var(--space-4);
+}
+.post-link-card-host {
+  overflow: hidden;
+  color: var(--post-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.post-link-card-title {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink);
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+/* Muted, drawn actions; they do nothing. Their words are controls' words. */
+.post-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  color: var(--post-muted);
+  font: 500 var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.post-actions-end {
+  display: inline-flex;
+  gap: var(--space-4);
+}
+
+/* X and Threads: the avatar's column carries the line that joins a thread. */
+.post-thread-item {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  column-gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) 0;
+}
+.post-thread-item:last-child {
+  padding-block-end: var(--space-2);
+}
+.post-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+}
+/* Down the rail into the next post's top padding, a step short of its avatar. */
+.post-thread-line {
+  flex: 1;
+  inline-size: 2px;
+  min-block-size: var(--space-3);
+  margin-block-end: calc(var(--space-2) * -1);
+  border-radius: var(--radius-pill);
+  background: var(--post-line);
+}
+.post-main {
+  display: grid;
+  min-inline-size: 0;
+  padding-block-end: var(--space-1);
+}
+.post-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  white-space: nowrap;
+}
+.post-head > :is(.post-name, .post-meta) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.post-head > .post-meta {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+}
+.post-head > .post-icon {
+  align-self: center;
+}
+.post-main > .post-actions {
+  max-inline-size: 425px;
+  margin-block: var(--space-3) var(--space-1);
+}
+.post-thread-item[data-joined] .post-main {
+  padding-block-end: var(--space-2);
+}
+.post-threads .post-thread-item {
+  grid-template-columns: 36px minmax(0, 1fr);
+}
+.post-threads .post-avatar {
+  --site-icon-size: 36px;
+}
+.post-threads .post-name {
+  font-weight: 600;
+}
+.post-threads .post-meta {
+  margin-inline-start: var(--space-1);
+}
+.post-threads .post-main > .post-actions {
+  justify-content: start;
+  gap: var(--space-5);
+}
+.post-threads .post-link-card {
+  border-radius: var(--radius-small);
+}
+
+/* LinkedIn: a company's square mark, its line, then the copy folded at three lines. */
+.post-linkedin {
+  display: grid;
+  gap: var(--space-3);
+  padding-block-start: var(--space-3);
+}
+.post-linkedin-head {
+  display: flex;
+  align-items: start;
+  gap: var(--space-2);
+  padding-inline: var(--space-4);
+}
+.post-linkedin .post-avatar {
+  --site-icon-size: 48px;
+}
+.post-linkedin .site-icon {
+  border-radius: var(--radius-control);
+}
+.post-linkedin-who {
+  display: grid;
+  min-inline-size: 0;
+}
+.post-linkedin-who > .post-meta:last-child {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.post-linkedin-who .post-icon {
+  inline-size: 1.1em;
+  block-size: 1.1em;
+}
+.post-line-clamp {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The headline is the brand's own words: text, muted, not a meta line. */
+.post-linkedin-who > .post-line-clamp {
+  font-family: var(--font-sans);
+}
+.post-linkedin-text {
+  padding-inline: var(--space-4);
+}
+.post-linkedin :is(.post-link, .post-tag, .post-mention) {
+  color: var(--platform-linkedin);
+  font-weight: 600;
+}
+.post-linkedin > .post-link-card {
+  margin: 0;
+  border-inline: 0;
+  border-radius: 0;
+}
+.post-linkedin-actions {
+  justify-content: space-around;
+  margin-inline: var(--space-4);
+  padding-block: var(--space-1) var(--space-2);
+  border-block-start: 1px solid var(--post-line);
+}
+.post-linkedin-actions > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-1);
+  white-space: nowrap;
+}
+/* As LinkedIn's app sets them: each action's word under its icon. */
+@container post (width < 440px) {
+  .post-linkedin-actions > span {
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+}
+
+/* Reddit: the community, the poster, a bold title, then the body. */
+.post-reddit {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+.post-reddit-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.post-reddit-community-icon {
+  --glyph-size: 32px;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--glyph-size);
+  block-size: var(--glyph-size);
+  border-radius: 50%;
+  background: var(--platform-reddit);
+  color: var(--post-surface);
+  font: 600 calc(var(--glyph-size) * 0.375) / 1 var(--font);
+}
+.post-reddit-who {
+  display: grid;
+  min-inline-size: 0;
+}
+.post-reddit-title {
+  color: var(--ink-strong);
+  font: 600 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+}
+.post-reddit :is(.post-link, .post-mention) {
+  color: var(--platform-x-link);
+}
+.post-reddit-actions {
+  justify-content: start;
+  gap: var(--space-2);
+  margin-block-start: var(--space-1);
+}
+.post-reddit-actions > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  block-size: 32px;
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--post-muted) 13%, transparent);
+  color: var(--ink);
+}
+.post-reddit-actions .post-icon {
+  inline-size: 16px;
+  block-size: 16px;
+}
+.post-reddit-actions .post-icon[data-icon="up"] {
+  color: var(--platform-reddit);
+}
+/* A Reddit comment: the community it answers in over a hairline, then the
+   poster's avatar beside their name, the text and the vote and reply row. */
+.post-reddit-comment {
+  gap: var(--space-3);
+}
+.post-reddit-context {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-block-end: var(--space-3);
+  border-block-end: 1px solid var(--post-line);
+  color: var(--post-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.post-reddit-context > .post-reddit-community-icon {
+  --glyph-size: 24px;
+}
+.post-reddit-context-name {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+.post-reddit-comment-item {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  column-gap: var(--space-2);
+  align-items: start;
+}
+.post-reddit-comment-item > .post-avatar {
+  --site-icon-size: 28px;
+}
+/* The name's line sits level with the avatar beside it. */
+.post-reddit-comment .post-head {
+  padding-block: var(--space-1);
+}
+.post-reddit-comment .post-main > .post-actions {
+  justify-content: start;
+  gap: var(--space-4);
+  margin-block: var(--space-2) 0;
+}
+.post-reddit-comment-actions > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.post-reddit-comment-actions .post-icon {
+  inline-size: 16px;
+  block-size: 16px;
+}
+.post-reddit-comment-actions .post-icon[data-icon="up"] {
+  color: var(--platform-reddit);
+}
+/* The community's rule, quoted under the post it governs. */
+.post-rule {
+  display: grid;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  border-inline-start: 2px solid color-mix(in srgb, var(--platform-reddit) 55%, transparent);
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.post-rule-label {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* Hacker News: the list row as the front page sets it, on its own paper. The
+   rank and the arrow take their own columns; the lines under the title start
+   where it does. */
+.post-hn {
+  display: grid;
+  grid-template-columns: max-content max-content minmax(0, 1fr);
+  column-gap: var(--space-1);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-block-start: 2px solid var(--platform-hn);
+  border-radius: var(--radius-small);
+  background: var(--hn-surface);
+  color: var(--hn-ink);
+}
+.post-hn-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+}
+.post-hn-rank {
+  color: var(--hn-muted);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.post-hn-vote {
+  inline-size: 0.6em;
+  block-size: 0.6em;
+  fill: var(--hn-muted);
+  stroke: none;
+}
+.post-hn-title {
+  font: 500 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+}
+.post-hn-domain {
+  color: var(--hn-muted);
+  font-family: var(--font);
+  font-size: var(--type-caption-size);
+  font-weight: 400;
+}
+.post-hn-sub,
+.post-hn-text {
+  grid-column: 3;
+}
+.post-hn-sub {
+  color: var(--hn-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.post-hn-text {
+  margin-block-start: var(--space-3);
+  color: var(--hn-ink);
+  white-space: pre-wrap;
+}
+.post-hn :is(.post-link, .post-tag, .post-mention) {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--hn-muted);
+}
+
+/* Instagram: the ringed avatar, a square frame for the picture to come, the caption. */
+.post-instagram {
+  display: grid;
+  gap: var(--space-2);
+  padding-block-end: var(--space-3);
+  overflow: hidden;
+}
+.post-instagram-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-1);
+}
+/* The ring is two lines: the gradient, then the post's surface around the avatar. */
+.post-instagram-ring {
+  display: inline-grid;
+  flex: none;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: linear-gradient(
+      45deg,
+      var(--platform-instagram-a),
+      var(--platform-instagram-b) 55%,
+      var(--platform-instagram-c)
+    )
+    border-box;
+}
+.post-instagram-ring > .post-avatar {
+  --site-icon-size: 32px;
+  border: 2px solid var(--post-surface);
+  border-radius: 50%;
+  background: var(--post-surface);
+}
+.post-instagram-media {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--space-2);
+  aspect-ratio: 1;
+  background: var(--serp-icon-surface);
+}
+.post-instagram-monogram {
+  color: color-mix(in srgb, var(--serp-site) 30%, transparent);
+  font: 600 6em / 1 var(--font-display);
+}
+.post-instagram-media-note {
+  color: var(--post-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.post-instagram-actions {
+  justify-content: start;
+  gap: var(--space-4);
+  padding-inline: var(--space-3);
+  color: var(--ink);
+}
+.post-instagram-actions .post-icon {
+  inline-size: 24px;
+  block-size: 24px;
+  stroke-width: 1.7;
+}
+.post-instagram-actions > .post-actions-end {
+  margin-inline-start: auto;
+}
+.post-instagram-caption {
+  padding-inline: var(--space-3);
+}
+.post-instagram :is(.post-link, .post-tag, .post-mention) {
+  color: var(--platform-x-link);
+}
+
+/* Email: the inbox row it arrives as, then the message opened. */
+.post-mail {
+  display: grid;
+  gap: var(--space-2);
+}
+.post-mail-row {
+  display: grid;
+  grid-template-columns: auto 132px minmax(0, 1fr) auto;
+  grid-template-areas: "icon sender summary time";
+  align-items: center;
+  column-gap: var(--space-3);
+  min-inline-size: 0;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-small);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+  white-space: nowrap;
+}
+.post-mail-row > .post-avatar {
+  --site-icon-size: 28px;
+  grid-area: icon;
+}
+.post-mail-sender {
+  grid-area: sender;
+  overflow: hidden;
+  color: var(--ink-strong);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+.post-mail-summary {
+  grid-area: summary;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.post-mail-row-subject {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+/* The preheader is text, muted; only the time is a meta line. */
+.post-mail-summary > .post-meta {
+  font: inherit;
+}
+.post-mail-row > .post-meta {
+  grid-area: time;
+}
+/* A phone's inbox: the sender and time over two lines of subject and preheader. */
+@container post (width < 480px) {
+  .post-mail-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "icon sender time" "icon summary summary";
+    align-items: start;
+  }
+  .post-mail-row > .post-avatar {
+    align-self: center;
+  }
+  .post-mail-summary {
+    display: -webkit-box;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+}
+.post-mail-open {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-6) var(--space-6);
+}
+.post-mail-subject {
+  color: var(--ink-strong);
+  font: 500 var(--type-title-size) / var(--type-title-leading) var(--font-display);
+}
+.post-mail-from {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.post-mail-who {
+  display: grid;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+/* Article: the result it would list as (SerpPreview), then its opening on the blog. */
+.post-article {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-5) var(--space-6) var(--space-6);
+}
+.post-article-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.post-article-head .post-avatar {
+  --site-icon-size: 28px;
+}
+.post-article-title {
+  margin-block-start: var(--space-2);
+  color: var(--ink-strong);
+  font: 600 var(--type-title-size) / var(--type-title-leading) var(--font-display);
+  letter-spacing: -0.015em;
+}
+.post-article-opening {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+}
+.post-article-opening + .post-article-opening {
+  margin-block-start: var(--space-2);
+}
+
+/* The network's limits, and what to know about them. */
+.post-limits {
+  display: grid;
+  gap: var(--space-2);
+}
+.post-limit-note {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.post-limit-note[data-hint] {
+  color: var(--warning);
+}
+
+/* Without colors, hairlines keep the cards, the thread and the frame. */
+@media (forced-colors: active) {
+  .post-card,
+  .post-hn,
+  .post-link-card,
+  .post-instagram-media,
+  .post-mark {
+    border: 1px solid currentColor;
+  }
+  .post-thread-line {
+    background: CanvasText;
+  }
+  .post-more {
+    color: LinkText;
+  }
+}

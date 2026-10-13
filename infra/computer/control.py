@@ -13,6 +13,20 @@ the body of /v1/shell, /v1/observe and /v1/act; ?screen= on /v1/stream),
 started on first use. Input and capture are per screen; the home (files, the
 shell's credentials) and browser sign-ins (browser.py) belong to the machine.
 
+A screen's browser also reports when the page on it is a human-verification
+check (browser.py): /v1/observe carries it as "challenge" and GET
+/v1/challenge?screen= answers it alone, so the bot's harness stops and hands
+the desktop to the owner. Nothing here attempts or waits out such a page.
+
+A run nobody watches (a schedule, or Auto approve) says so ("unattended" on
+/v1/act and /v1/shell), and its hands stay off the owner's accounts: before
+each of its inputs but a move, a scroll or a wait, the screen's browser names
+the site on screen, and on a social, mail or ads site (HANDS_OFF_HOSTS) the
+run may read and scroll but never click or type. A browser that does not
+answer is refused too. Its shells get no way to the screen: no DISPLAY, and
+xdotool sits outside every PATH. /v1/observe says this machine enforces it
+("handsOff"). The site is used once and dropped, never stored or logged.
+
 With egress on (egress.py), every screen's browser reaches the internet only
 through hush's egress proxy: from its static address, or, for a screen whose
 owner allowed it, relayed from the owner's Mac.
@@ -141,10 +155,45 @@ SCREEN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 KEY_CHORD = re.compile(r"^[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*$")
 BUTTONS = {"left": "1", "middle": "2", "right": "3"}
 SCROLL_BUTTONS = {"up": "4", "down": "5"}
+# Off every PATH (Dockerfile), so a bot's shell never finds it by name; only
+# this server drives the screens with it.
+XDOTOOL = "/opt/hush/libexec/xdotool"
+
+# The owner's accounts a run nobody watches must never act on: the bot posts
+# only through API connections. Each entry covers its subdomains, and a host's
+# "www." is dropped first. core/computer-tools.ts mirrors this list (a test
+# reads it from here).
+HANDS_OFF_HOSTS = frozenset({
+    # Social
+    "x.com", "twitter.com", "linkedin.com", "instagram.com", "threads.net",
+    "threads.com", "facebook.com", "tiktok.com", "reddit.com",
+    "news.ycombinator.com", "substack.com", "producthunt.com",
+    "indiehackers.com", "medium.com", "quora.com", "youtube.com", "bsky.app",
+    "discord.com", "pinterest.com", "mastodon.social",
+    # Mail and ads
+    "mail.google.com", "outlook.live.com", "outlook.office.com",
+    "ads.google.com", "ads.microsoft.com",
+})
+# On those sites, the keys that only leave or reload the page (compared
+# without case, a whole key action at a time).
+HANDS_OFF_KEYS = frozenset({"ctrl+t", "ctrl+w", "alt+left", "f5", "ctrl+r", "escape"})
+# Inputs that never need the site: they point and read.
+HANDS_OFF_FREE = frozenset({"move", "scroll", "wait"})
+# What an unattended shell's environment never carries: the way to a screen.
+SCREEN_ENV_KEYS = ("DISPLAY", "XAUTHORITY", "HUSH_SCREEN")
 
 
 class RequestError(Exception):
     """Invalid client input; message is safe (never echoes request content)."""
+
+
+class HandsOff(Exception):
+    """An unattended input refused on the owner's account (or with the site
+    unknown); `performed` inputs of its batch ran first. Carries no site."""
+
+    def __init__(self, performed):
+        super().__init__("hands off")
+        self.performed = performed
 
 
 class NoFreeScreen(Exception):
@@ -416,7 +465,7 @@ class Screen:
                 return False
             try:
                 probe = subprocess.run(
-                    ["xdotool", "getdisplaygeometry"], env=self.env, capture_output=True, timeout=5
+                    [XDOTOOL, "getdisplaygeometry"], env=self.env, capture_output=True, timeout=5
                 )
                 if probe.returncode == 0:
                     return True
@@ -591,7 +640,7 @@ def frame_request(query):
 
 
 def _xdotool(argv, env, timeout=ACTION_TIMEOUT_SEC):
-    result = subprocess.run(["xdotool", *argv], env=env, capture_output=True, timeout=timeout)
+    result = subprocess.run([XDOTOOL, *argv], env=env, capture_output=True, timeout=timeout)
     if result.returncode:
         raise RuntimeError("xdotool failed")
 
@@ -677,6 +726,22 @@ def resolve_home_path(value, allow_root=False):
     return resolved
 
 
+def parse_unattended(body):
+    """Whether a run nobody watches sent the request; absent is attended."""
+    value = body.get("unattended", False)
+    if not isinstance(value, bool):
+        raise RequestError("invalid unattended")
+    return value
+
+
+def shell_env(screen, unattended):
+    """A shell's environment: its screen's, so GUI programs open there; for a
+    run nobody watches, the same without any way to a screen."""
+    if not unattended:
+        return screen.env
+    return {name: value for name, value in screen.env.items() if name not in SCREEN_ENV_KEYS}
+
+
 def handle_shell(body):
     command = body.get("command")
     if not isinstance(command, str) or not command:
@@ -684,12 +749,13 @@ def handle_shell(body):
     timeout_ms = body.get("timeoutMs", DEFAULT_SHELL_TIMEOUT_MS)
     if not _is_int(timeout_ms) or not 0 < timeout_ms <= MAX_SHELL_TIMEOUT_MS:
         raise RequestError("invalid timeoutMs")
+    unattended = parse_unattended(body)
     # The shared home on this screen's display: GUI programs open there.
     screen = screen_for(body)
     proc = subprocess.Popen(
         ["bash", "-lc", command],
         cwd=HOME,
-        env=screen.env,
+        env=shell_env(screen, unattended),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         stdin=subprocess.DEVNULL,
@@ -755,7 +821,8 @@ def handle_observe(body):
         not _is_int(max_width) or not 0 < max_width <= MAX_OBSERVE_WIDTH
     ):
         raise RequestError("invalid maxWidth")
-    image = grab_screen(screen_for(body).display)
+    screen = screen_for(body)
+    image = grab_screen(screen.display)
     screen_width, screen_height = image.size
     if max_width is not None and max_width < screen_width:
         height = max(1, round(screen_height * max_width / screen_width))
@@ -767,7 +834,17 @@ def handle_observe(body):
         "width": image.width,
         "height": image.height,
         "screen": {"width": screen_width, "height": screen_height},
+        # What the browser says the pixels show: a human check, or nothing.
+        "challenge": BRIDGE_SERVER.challenge(screen.id),
+        # This machine keeps an unattended run's hands off the owner's accounts.
+        "handsOff": True,
     }
+
+
+def handle_challenge(query):
+    """GET /v1/challenge?screen=<id>: the screen's human check, or null. Cheap:
+    no capture, and a screen nobody started simply has none."""
+    return {"challenge": BRIDGE_SERVER.challenge(stream_screen_id(query))}
 
 
 def _offer(slot, frame):
@@ -993,10 +1070,67 @@ class ScreenFrames:
             return 200, content_type, metadata, payload
 
 
+def hands_off_host(origin):
+    """Whether a site origin is one of HANDS_OFF_HOSTS or under one; an origin
+    that names no host is treated as one."""
+    try:
+        host = urllib.parse.urlsplit(origin).hostname
+    except ValueError:
+        return True
+    if not host:
+        return True
+    host = host.rstrip(".").removeprefix("www.")
+    return any(host == blocked or host.endswith("." + blocked) for blocked in HANDS_OFF_HOSTS)
+
+
+def _screen_has_browser(screen):
+    """Whether a Chromium runs on a screen: its processes carry the screen's
+    DISPLAY, and a named screen's its HUSH_SCREEN. Unsure is yes."""
+    markers = {b"DISPLAY=" + screen.display.encode("ascii")}
+    if screen.id is not None:
+        markers.add(b"HUSH_SCREEN=" + screen.id.encode("ascii"))
+    try:
+        pids = _browser_pids()
+    except OSError:
+        return True
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as handle:
+                if markers.intersection(handle.read().split(b"\0")):
+                    return True
+        except OSError:
+            # Gone since it was listed.
+            pass
+    return False
+
+
+def hands_off_refuses(screen, action):
+    """Whether one input of a run nobody watches must not run now. Moves,
+    scrolls and waits always run. Anything else asks the screen's browser for
+    the site on screen, afresh, since the input before may have changed it: on
+    the owner's accounts only the keys that leave or reload the page run, and
+    a browser that does not answer is refused. A screen with no browser has no
+    site to protect. The site is used here and dropped."""
+    kind = action.get("type") if isinstance(action, dict) else None
+    if kind in HANDS_OFF_FREE:
+        return False
+    answered, origin = BRIDGE_SERVER.active_origin(screen.id)
+    if not answered:
+        return _screen_has_browser(screen)
+    if origin is None or not hands_off_host(origin):
+        return False
+    if kind == "key":
+        keys = action.get("keys")
+        chords = keys.split() if isinstance(keys, str) else []
+        return not chords or any(chord.lower() not in HANDS_OFF_KEYS for chord in chords)
+    return True
+
+
 def handle_act(body):
     actions = body.get("actions")
     if not isinstance(actions, list) or len(actions) > MAX_ACTIONS:
         raise RequestError("invalid actions")
+    unattended = parse_unattended(body)
     # Refuse batches the caller would time out on rather than keep injecting
     # input after it has reported failure.
     if _batch_seconds(actions) > MAX_BATCH_SECONDS:
@@ -1005,6 +1139,8 @@ def handle_act(body):
     try:
         with screen.input_lock:
             for index, action in enumerate(actions):
+                if unattended and hands_off_refuses(screen, action):
+                    raise HandsOff(index)
                 try:
                     run_action(action, screen.env)
                 except RequestError:
@@ -1241,10 +1377,13 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(401, {"error": "unauthorized"})
             return
         path, _, query = self.path.partition("?")
-        if path not in {"/v1/stream", "/v1/frame"}:
+        if path not in {"/v1/stream", "/v1/frame", "/v1/challenge"}:
             self._reply(404, {"error": "not found"})
             return
         try:
+            if path == "/v1/challenge":
+                self._reply(200, handle_challenge(query))
+                return
             if path == "/v1/frame":
                 screen_id, after, width = frame_request(query)
                 screen = SCREENS.get(screen_id)
@@ -1282,7 +1421,7 @@ class Handler(BaseHTTPRequestHandler):
         # The default screen's display; named screens start on demand.
         try:
             result = subprocess.run(
-                ["xdotool", "getdisplaygeometry"],
+                [XDOTOOL, "getdisplaygeometry"],
                 env=SCREENS.default.env,
                 capture_output=True,
                 timeout=5,
@@ -1338,6 +1477,9 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(200, route(body))
         except RequestError as error:
             self._reply(400, {"error": str(error)})
+        except HandsOff as refusal:
+            # A count only: never the site.
+            self._reply(409, {"error": "hands_off", "performed": refusal.performed})
         except NoFreeScreen:
             self._reply(503, {"error": "no free screen"})
         except Exception:

@@ -170,6 +170,9 @@
 .agent-computer-allow:hover {
   background: var(--primary-soft);
 }
+.agent-resources-entry [role="alert"] {
+  color: var(--danger);
+}
 .agent-contact-actions {
   display: grid;
   gap: 2px;

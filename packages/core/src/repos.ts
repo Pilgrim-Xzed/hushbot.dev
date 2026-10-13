@@ -1,11 +1,21 @@
-import type { BotEvent, ScheduleOutcome, SkillId } from "@hush/contracts";
+import type {
+  BotEvent,
+  MarketingItemChannel,
+  MarketingItemStatus,
+  PauseReason,
+  ScheduleOutcome,
+  SkillId,
+} from "@hush/contracts";
 import type { AgentCardsRepo } from "./agent-cards.js";
 import type { AgentMailBindingRepo } from "./agent-mail-bindings.js";
 import type {
   Bot,
   BotSkill,
+  Connection,
   EgressGrant,
   LocalComputerGrant,
+  MarketingAutopilot,
+  MarketingItem,
   Message,
   OwnerRule,
   Page,
@@ -13,6 +23,7 @@ import type {
   Schedule,
   Session,
   Space,
+  StandingGrant,
   Subscription,
   Team,
   TeamInvite,
@@ -20,12 +31,29 @@ import type {
   User,
   WorkspaceEgressGrant,
 } from "./domain.js";
+import type { SecretRepo } from "./secret-vault.js";
 
 /** Thrown by `TeamRepo.create` when the owner already has a team. */
 export class TeamExistsError extends Error {
   constructor() {
     super("Team already exists");
     this.name = "TeamExistsError";
+  }
+}
+
+/** Thrown by `MarketingItemRepo.update` when the stored version moved on (or the item is gone). */
+export class MarketingItemConflictError extends Error {
+  constructor() {
+    super("Item changed");
+    this.name = "MarketingItemConflictError";
+  }
+}
+
+/** Thrown by `ConnectionRepo.update` when the stored version moved on (or the row is gone). */
+export class ConnectionConflictError extends Error {
+  constructor() {
+    super("Connection changed");
+    this.name = "ConnectionConflictError";
   }
 }
 
@@ -82,6 +110,21 @@ export interface SubscriptionRepo {
 
 export interface BotRepo {
   create(bot: Bot): Promise<void>;
+  /** Insert-if-absent for a root creation retry; never resets existing bot settings. */
+  createOnce(bot: Bot): Promise<Bot>;
+  /**
+   * Finish a pending template atomically: its dedicated space, pages, initial
+   * skills, and ready flag. Ready bots return without writes. Validate ownership
+   * and the reserved space linkage; never overwrite existing user content, and
+   * never re-add a skill the owner removed (insert-if-absent per skill).
+   */
+  completeTemplateSetup(input: {
+    botId: string;
+    userId: string;
+    space: Space;
+    pages: Page[];
+    skills: BotSkill[];
+  }): Promise<Bot>;
   /** Insert-if-absent so a retried blank-session open cannot reset its title or task. */
   createTaskSession(bot: Bot): Promise<Bot>;
   /** Compare-and-set: only an untouched default sub task may adopt its first message. */
@@ -97,8 +140,9 @@ export interface MessageRepo {
   /** Allocates the next per-bot seq and stores the built message atomically. */
   append(botId: string, build: (seq: number) => Message): Promise<Message>;
   /**
-   * Stores a reply's blocks and inference as they stand (a running reply is
-   * written at each block boundary); a no-op when the message is gone.
+   * Stores a reply's blocks, inference and context tokens as they stand (a
+   * running reply is written at each block boundary); a no-op when the
+   * message is gone.
    */
   update(message: Message): Promise<void>;
   findByClientNonce(botId: string, clientNonce: string): Promise<Message | null>;
@@ -118,6 +162,65 @@ export interface RunRepo {
   /** Every queued or running run, across bots (startup reconciliation). */
   listActive(): Promise<Run[]>;
   update(run: Run): Promise<void>;
+  /** How many of the bot's runs were created at or after `since`, any status. */
+  countByBotSince(botId: string, since: Date): Promise<number>;
+}
+
+export interface MarketingItemFilter {
+  status?: readonly MarketingItemStatus[];
+  /** Only items of this channel. */
+  channel?: MarketingItemChannel;
+  /** Only items created at or after this instant. */
+  createdSince?: Date;
+  /** Only items at this connected destination. */
+  destinationId?: string;
+}
+
+export interface MarketingItemRepo {
+  /** Throws when the id is taken; callers make ids deterministic and check first. */
+  create(item: MarketingItem): Promise<void>;
+  findById(id: string): Promise<MarketingItem | null>;
+  /** Newest first (createdAt, then id, descending), at most `limit` (MARKETING_ITEMS_LIST_MAX). */
+  listByBot(botId: string, filter?: MarketingItemFilter, limit?: number): Promise<MarketingItem[]>;
+  /**
+   * Compare-and-set: stores the item with `version + 1` only while the stored
+   * row still has `item.version`, and returns what was stored. Throws
+   * MarketingItemConflictError otherwise, and for a missing item.
+   */
+  update(item: MarketingItem): Promise<MarketingItem>;
+  /**
+   * The items the scan picks up (`nextMarketingScanAt` at or before `now`),
+   * earliest due first, at most `limit`: published items whose next liveness
+   * check is due (`nextMarketingCheckAt`), authorized api items whose
+   * delivery is due, at `scheduledFor`, or, without one, once
+   * MARKETING_DELIVERY_RESCAN_MS passed since `updatedAt` (a queue that lost
+   * the job on a restart), and delivering api items once DELIVERY_STUCK_MS
+   * passed since `updatedAt` (a delivery a crash cut short).
+   */
+  listDue(now: Date, limit?: number): Promise<MarketingItem[]>;
+  /**
+   * The first-post rule: true when one of the bot's items on `channel` that
+   * autopilot could carry (`scopeForItem` not null: an X post or a CMS
+   * article) is "published" or "removed" and the owner sent it, by an
+   * approval in the Feed (`approvedAt`) or on a card (`blockId`). Items that
+   * went out under a mandate alone never count.
+   */
+  hasOwnerPublished(botId: string, channel: MarketingItemChannel): Promise<boolean>;
+  /**
+   * Autopilot fees on the channel, in millicents, for the rolling window that
+   * starts at `since`: the `chargedMillicents` of the bot's items on the
+   * channel that carry a `grantId` and no `approvedAt`, by `publishedAt` at or
+   * after `since`. On X it adds, at `xThreadMillicents(body)` each, the same
+   * kind of items still "scheduled" (reserved, whenever created) or
+   * "delivering" (being sent, with no receipt to charge yet), and those that
+   * "failed" with "network" (they may have posted), by `updatedAt` at or after
+   * `since`. The owner's own approvals are their spend, never counted.
+   */
+  autopilotSpentMillicents(
+    botId: string,
+    channel: MarketingItemChannel,
+    since: Date,
+  ): Promise<number>;
 }
 
 export interface EventRepo {
@@ -246,6 +349,72 @@ export interface BotSkillRepo {
   delete(botId: string, skillId: SkillId): Promise<void>;
 }
 
+export interface ConnectionRepo {
+  /** Throws when the id is taken; callers make ids unguessable. */
+  create(connection: Connection): Promise<void>;
+  /** Null for unknown ids and for another bot's connection. */
+  findById(botId: string, id: string): Promise<Connection | null>;
+  /** The pending connection a callback's state names; null once the state was consumed. */
+  findByStateHash(stateHash: string): Promise<Connection | null>;
+  /** Ordered by createdAt ascending, then id; revoked ones included. */
+  listByBot(botId: string): Promise<Connection[]>;
+  /** Every connection across the owner's bots, in the same order. */
+  listByUser(userId: string): Promise<Connection[]>;
+  /**
+   * Compare-and-set: stores the connection as given (an absent optional
+   * field clears its column) with `version + 1` only while the stored row
+   * still has `connection.version`, and returns what was stored. Throws
+   * ConnectionConflictError otherwise, and for a missing row.
+   */
+  update(connection: Connection): Promise<Connection>;
+}
+
+export interface StandingGrantRepo {
+  /** Throws when the id is taken. */
+  create(grant: StandingGrant): Promise<void>;
+  /** Null for unknown ids and for another bot's grant. */
+  findById(botId: string, id: string): Promise<StandingGrant | null>;
+  /** Newest first (createdAt, then id, descending); revoked and expired ones included. */
+  listByBot(botId: string): Promise<StandingGrant[]>;
+  /**
+   * Replaces the bot's stored grant; a no-op when it is gone. A blind write:
+   * card grants only. Mandates change through `pause` and `revoke`.
+   */
+  update(grant: StandingGrant): Promise<void>;
+  /**
+   * Targeted: writes only `pausedAt` and `pauseReason` (null clears either,
+   * and a cleared one reads absent; both null is a resume) of the bot's
+   * grant, and only while it is unrevoked, so a stale read can never bring a
+   * revoked mandate back. True when it wrote.
+   */
+  pause(botId: string, id: string, at: Date | null, reason: PauseReason | null): Promise<boolean>;
+  /**
+   * Targeted: writes only `revokedAt` (and `pauseReason`, when given) of the
+   * bot's grant, and only while it is unrevoked. True when this call revoked
+   * it; false when it was already revoked or is gone.
+   */
+  revoke(botId: string, id: string, at: Date, reason?: "stops"): Promise<boolean>;
+  /**
+   * How many of the bot's items carry the grant's id (`grantId`) and were
+   * created since 00:00 UTC of `now`: the ones the grant covered. An item the
+   * owner approved in the Feed or on a card carries none, so it never counts.
+   */
+  countUsedToday(grant: Pick<StandingGrant, "id" | "botId">, now: Date): Promise<number>;
+}
+
+export interface MarketingAutopilotRepo {
+  /** The bot's settings row, or null before its first save. */
+  find(botId: string): Promise<MarketingAutopilot | null>;
+  /**
+   * Compare-and-set. `expectedVersion` null creates the row and fails when one
+   * exists; a number stores it only while the stored row still has that
+   * version. The stored row gets version `(expectedVersion ?? 0) + 1` (1 on
+   * create, whatever `row.version` says) and keeps its first `createdAt`;
+   * returns what was stored. Throws MarketingAutopilotConflictError otherwise.
+   */
+  save(row: MarketingAutopilot, expectedVersion: number | null): Promise<MarketingAutopilot>;
+}
+
 export interface Repos {
   agentMailBindings: AgentMailBindingRepo;
   agentCards: AgentCardsRepo;
@@ -264,4 +433,12 @@ export interface Repos {
   pages: PageRepo;
   skills: BotSkillRepo;
   rules: RuleRepo;
+  marketingItems: MarketingItemRepo;
+  connections: ConnectionRepo;
+  secrets: SecretRepo;
+  standingGrants: StandingGrantRepo;
+  marketingAutopilot: MarketingAutopilotRepo;
 }
+
+/** The connections hub's slice of the repositories, for a store that builds it apart. */
+export type ConnectionRepos = Pick<Repos, "connections" | "secrets" | "standingGrants">;

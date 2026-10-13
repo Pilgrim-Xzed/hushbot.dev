@@ -328,6 +328,45 @@
   min-inline-size: 0;
 }
 
+/* A question with a field puts it first: one line for a website address in
+   the composer's style, a link in its key, the options under it. */
+.question-field {
+  border-start-start-radius: calc(var(--radius-small) - var(--question-inset));
+  border-start-end-radius: calc(var(--radius-small) - var(--question-inset));
+}
+
+.question-field .question-own-clip {
+  border-start-start-radius: inherit;
+  border-start-end-radius: inherit;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.question-field .question-own-label {
+  align-items: center;
+}
+
+.question-field-input {
+  flex: 1;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+}
+
+.question-field-input:focus-visible {
+  outline: none;
+}
+
+.question-field-input::placeholder {
+  color: var(--muted);
+}
+
 .question-card[data-state="open"] .question-own-label {
   cursor: text;
 }
@@ -446,6 +485,15 @@
   .question-option:not([aria-disabled="true"]):is(:active, [data-pressed])
     .question-key:not([data-picked]) {
     scale: 0.88;
+  }
+}
+
+/* Forced colors drop the field's fill and inset line, so an outline shows
+   where the owner's words go, as it does on a row. */
+@media (forced-colors: active) {
+  .question-card[data-state="open"] .question-own-clip:focus-within {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
   }
 }
 

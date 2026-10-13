@@ -8,8 +8,12 @@
 ## Privacy invariants (non-negotiable)
 
 1. **No PII.** No email, name, phone, or IP columns anywhere; onboarding collects nothing.
-2. **Credentials stored only as hashes.** The account number has 120 bits of entropy, so plain
-   SHA-256 is sufficient (no slow hash, no pepper).
+2. **Hush credentials stored only as hashes.** The account number has 120 bits of entropy, so
+   plain SHA-256 is sufficient (no slow hash, no pepper). The one exception: third-party
+   tokens the owner connects (OAuth tokens, API keys, application passwords) may be stored as
+   ciphertext in the `Secret` table, encrypted by an adapter (AES-256-GCM under
+   `HUSH_VAULT_KEY`), never in core, never logged, revocable, with core passing only opaque
+   `SecretRef`s.
 3. **The account number is returned exactly once** (the onboard response) and never logged.
    Session tokens are never logged. Logs carry opaque ids only — never request bodies,
    credentials, or user content.
@@ -17,7 +21,8 @@
 5. **Self-host first.** No hosted vendor is required to run anything.
 
 A change that weakens any of these is wrong even if it ships a feature. Review privacy-touching
-diffs adversarially: look for the log line, the error message, or the column that leaks.
+diffs adversarially: look for the log line, the error message, the column, or the plaintext
+token that leaks.
 
 ## Engineering rules
 

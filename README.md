@@ -18,18 +18,19 @@ it is shown exactly once and cannot be recovered.
 
 ## Talking to bots
 
-Every bot is Confidential: it replies through a provider-neutral runtime interface
-backed by [NEAR AI Cloud](https://docs.near.ai/), whose models run inside trusted
-execution environments (private inference), and runs that its metadata doesn't confirm
-private are refused. Add a key and restart:
+Bots reply through a provider-neutral runtime interface backed by the
+[Vercel AI Gateway](https://vercel.com/docs/ai-gateway). Inference is standard: the
+gateway and the model's provider see what a run sends. Add a key and restart:
 
 ```bash
-cp .env.example .env   # paste a key into NEAR_AI_API_KEY
+cp .env.example .env   # paste a key into AI_GATEWAY_API_KEY
 pnpm dev
 ```
 
-`NEAR_AI_MODEL` picks the model (default `z-ai/glm-5.3-flash`); use a vision-capable
-model so the bot can see its screen. Without a key the composer stays disabled.
+`HUSH_MODEL` picks the gateway model (default `xiaomi/mimo-v2.6-pro`); use a
+vision-capable model so the bot can see its screen. Without a key the composer stays
+disabled.
+`HUSH_MODELS` lists more gateway models owners can pick under the composer, comma-separated.
 `HUSH_AGENT_RUNTIME=scripted` runs a deterministic offline runtime instead — no key,
 no network.
 
@@ -45,6 +46,40 @@ The first message names and starts a blank subtask. A **Parent › title** bread
 returns to the parent conversation; existing subtasks stay grouped in the sidebar.
 Up to 20 task sessions can belong to a bot without counting as additional subscribed
 bots. Concurrent desktop capacity still depends on the configured computer backend.
+
+### CMO bot
+
+Choose the **CMO** template and the bot arrives with eleven marketing skills and a Space of
+thirteen pages: product brief, campaign, results, voice, a site snapshot and one page per
+channel. It researches your public product URL and proposes a plan; confirming the plan
+sets five **schedules** (Measure, Search, Communities, Social, Content). Each channel run
+reads what is due, from a digest code builds, and ends when nothing is; otherwise it
+proposes posts and articles into the bot's **Feed** within daily limits code enforces, each
+shown as the post it will be. With a connected account one tap sends it (**Post**, or
+**Publish** for an article); otherwise you copy the text, post it yourself and paste the
+link back (**I posted it**). Every Reddit item is yours to post, and copy that names your
+product says you work on it; Hacker News gets a checklist, never text. Nothing is posted or
+goes live without your tap. In chat the bot presents **publish** and **fixes** cards, and
+what you authorize joins the same Feed. No item reaches a social site through the bot's
+browser. Liveness checks return to the Feed on their own, and nothing counts as published
+until a receipt confirms it. Details in [docs/bot-templates.md](docs/bot-templates.md).
+
+### Connections
+
+Under **Settings → Connections** an owner connects their own accounts once through the
+providers' official APIs: Google (Search Console and GA4, read-only), X, LinkedIn, a GitHub
+App, WordPress (self-hosted or WordPress.com), Webflow and Ghost. A publish card then offers
+each item a connected destination, and a Feed proposal goes to the connected account; the
+Feed shows it going out, published with the provider's receipt, or failed with a fixed
+reason and a Retry. The owner can let a bot file CMS drafts on a schedule for up to 30
+days, capped per day; social posts always need the owner's tap, on a card or in the Feed.
+Results fill from the owner's own search and traffic aggregates. Tokens are stored
+only as AES-256-GCM ciphertext under a server key, never logged, and deleted (with a
+best-effort revoke at the provider) when the owner revokes the connection; the row keeps no
+handle, email or label. Nothing is configured by default: each provider appears only when
+the operator sets its client credentials and `HUSH_VAULT_KEY`, and `HUSH_CONNECTIONS_FAKE=1`
+offers an offline provider for development. Setup per provider, costs and key rotation are
+in [docs/connections.md](docs/connections.md).
 
 ### Agent email and cards
 
@@ -127,8 +162,10 @@ Regenerate the Prisma client after updating the schema.
 
 - An account is a random 120-bit number. Onboarding collects nothing else; there are no
   email, name, phone, or IP columns anywhere.
-- Credentials are stored only as SHA-256 hashes. The account number appears once, in the
-  onboard response, and is never logged; session tokens are never logged.
+- Hush credentials are stored only as SHA-256 hashes. The account number appears once, in
+  the onboard response, and is never logged; session tokens are never logged. Tokens an
+  owner connects to third-party accounts are the one exception: ciphertext in one table,
+  decrypted only by an adapter, never logged, revocable.
 - No analytics, no telemetry, no third-party calls in the core product.
 - Losing the account number loses the account. That is the design, not a bug.
 
@@ -143,12 +180,13 @@ Regenerate the Prisma client after updating the schema.
 | `apps/worker`        | graphile-worker jobs                        |
 | `packages/core`      | identity, domain, repositories, services, agent + computer interfaces, run executor |
 | `packages/contracts` | oRPC contract + zod schemas                 |
-| `packages/adapters`  | NEAR AI runtime, E2B and Daytona computers, offline fakes |
+| `packages/adapters`  | AI Gateway runtime, E2B and Daytona computers, offline fakes |
 | `packages/db`        | Prisma schema + Postgres repositories       |
 | `infra/api`          | Production API image (web UI, API, migrations) |
 | `infra/compose`      | Postgres for `HUSH_REPOS=prisma`            |
 | `infra/computer`     | Bot computer image + in-container control server |
 | `infra/gcp`          | Terraform, manifests and scripts for the GCP pilot |
+| `infra/wordpress-plugin` | Companion plugin exposing Yoast and Rank Math SEO fields to connected bots |
 
 ## Commands
 

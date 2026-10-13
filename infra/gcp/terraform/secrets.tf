@@ -13,8 +13,8 @@ locals {
   operator_secrets = {
     E2B_API_KEY             = "E2B team API key"
     E2B_CONTROL_SECRET      = "Secret the per-machine control tokens derive from (openssl rand -hex 32)"
-    AI_GATEWAY_API_KEY      = "Vercel AI Gateway key; an empty line disables the gateway"
-    NEAR_AI_API_KEY         = "NEAR AI Cloud key; an empty line disables private inference"
+    AI_GATEWAY_API_KEY      = "Vercel AI Gateway key for the model every bot runs on; an empty line leaves bots without one"
+    NEAR_AI_API_KEY         = "No longer read (the gateway replaced NEAR AI); an empty line is enough"
     HUSH_ACCESS_CODE        = "Code required to create an account; an empty line opens sign-up to anyone"
     HUSH_EGRESS_ADDRESS     = "Browser egress proxy as host:port (scripts/egress-provision.sh); empty lines in all three HUSH_EGRESS_* turn egress off"
     HUSH_EGRESS_FINGERPRINT = "SHA-256 of the egress proxy's certificate (scripts/egress-provision.sh)"

@@ -11,6 +11,7 @@ import {
   SpaceNameInput,
 } from "@hush/contracts";
 import type { ChatDeps } from "./chat.js";
+import { cmoKeyOf, fixedChildCount, isCmoSpace } from "./cmo-structure.js";
 import type { Page, Space, Team } from "./domain.js";
 import { LimitReachedError } from "./errors.js";
 import { NoTeamError } from "./teams.js";
@@ -47,6 +48,25 @@ export class PageMoveError extends Error {
   }
 }
 
+/**
+ * Thrown when a change would rename, move or delete a CMO Space's section or
+ * fixed page; their bodies stay editable. Carries no content.
+ */
+export class PageFixedError extends Error {
+  constructor() {
+    super("That page is fixed");
+    this.name = "PageFixedError";
+  }
+}
+
+/** Thrown when the owner deletes the Space a ready CMO works in. */
+export class SpaceFixedError extends Error {
+  constructor() {
+    super("That space is in use");
+    this.name = "SpaceFixedError";
+  }
+}
+
 export type SpaceDeps = Pick<ChatDeps, "repos" | "now" | "locks">;
 
 /** A space with how many pages it holds. */
@@ -58,8 +78,27 @@ export interface SpaceWithCount extends Space {
  * Writes to a workspace's spaces and pages hold this key, never the bare workspace id:
  * bot runs use their own bot ids, so their writes cannot deadlock their runs.
  */
-function spacesLock(teamId: string): string {
+export function spacesLock(teamId: string): string {
   return `spaces:${teamId}`;
+}
+
+/**
+ * Tells every bot stream of the owner that a Space changed, with its id
+ * alone: no page content is ever evented. Best effort.
+ */
+export async function announceSpaceChange(
+  deps: Pick<ChatDeps, "repos" | "events">,
+  userId: string,
+  spaceId: string,
+): Promise<void> {
+  const bots = await deps.repos.bots.listByUserId(userId).catch(() => []);
+  await Promise.all(
+    bots.map((entry) =>
+      deps.events
+        .append(entry.id, (seq) => ({ type: "space.changed", seq, spaceId }))
+        .catch(() => {}),
+    ),
+  );
 }
 
 /** Only the account's owned workspace grants library access; joined teams do not. */
@@ -199,6 +238,9 @@ export async function editPage(
     if (input.revision !== undefined && input.revision !== current.revision) {
       throw new PageConflictError();
     }
+    if (title?.data !== undefined && title.data !== current.title && cmoKeyOf(current)) {
+      throw new PageFixedError();
+    }
     const next: Page = {
       ...current,
       title: title?.data ?? current.title,
@@ -253,12 +295,28 @@ export async function renameSpace(
   return withPageCount(deps, space);
 }
 
-/** Deletes the space with all its pages; a no-op for a missing space or another workspace's. */
+/**
+ * Deletes the space with all its pages; a no-op for a missing space or
+ * another workspace's. Throws SpaceFixedError for the Space a ready CMO
+ * works in.
+ */
 export async function deleteSpace(
   deps: SpaceDeps,
   input: { userId: string; spaceId: string },
 ): Promise<void> {
   const team = await requireWorkspace(deps, input.userId);
+  const bots = await deps.repos.bots.listByUserId(input.userId);
+  if (
+    bots.some(
+      (bot) =>
+        !bot.parentBotId &&
+        bot.templateId === "cmo" &&
+        bot.templateSetup === "ready" &&
+        bot.templateSpaceId === input.spaceId,
+    )
+  ) {
+    throw new SpaceFixedError();
+  }
   await deps.locks.withLock(spacesLock(team.id), () =>
     deps.repos.spaces.delete(team.id, input.spaceId),
   );
@@ -372,7 +430,9 @@ export async function updatePage(
  * the root's, for null), then numbers both sibling lists densely from 0. A
  * move changes no revision: it is not an edit. Returns the space's pages
  * afterwards. Throws NoTeamError, PageNotFoundError, PageMoveError (into
- * its own subtree) or LimitReachedError("depth").
+ * its own subtree), LimitReachedError("depth") or PageFixedError (a CMO
+ * Space's section or fixed page). In a CMO Space, a page never lands before
+ * the sections at the root or a section's fixed pages.
  */
 export async function movePage(
   deps: SpaceDeps,
@@ -390,6 +450,7 @@ export async function movePage(
     const byId = new Map(pages.map((page) => [page.id, page]));
     const page = byId.get(input.pageId);
     if (!page) throw new PageNotFoundError();
+    if (cmoKeyOf(page)) throw new PageFixedError();
     const parent = input.parentId === null ? null : byId.get(input.parentId);
     if (parent === undefined) throw new PageNotFoundError();
     const subtree = subtreeIds(pages, page.id);
@@ -407,7 +468,11 @@ export async function movePage(
     const siblings = (parentId: string | null) =>
       pages.filter((sibling) => sibling.parentId === parentId && sibling.id !== page.id);
     const target = siblings(input.parentId);
-    target.splice(Math.min(input.index, target.length), 0, { ...page, parentId: input.parentId });
+    const first = isCmoSpace(input.spaceId, pages)
+      ? fixedChildCount(input.spaceId, input.parentId)
+      : 0;
+    const index = Math.min(Math.max(input.index, first), target.length);
+    target.splice(index, 0, { ...page, parentId: input.parentId });
     const renumbered = [
       ...target,
       ...(page.parentId === input.parentId ? [] : siblings(page.parentId)),
@@ -426,7 +491,11 @@ export async function movePage(
   });
 }
 
-/** Deletes the page and its subpages; a no-op for a missing page. Throws NoTeamError. */
+/**
+ * Deletes the page and its subpages; a no-op for a missing page. Throws
+ * NoTeamError, or PageFixedError when a CMO Space's section or fixed page
+ * would go with it.
+ */
 export async function deletePage(
   deps: SpaceDeps,
   input: { userId: string; spaceId: string; pageId: string },
@@ -435,6 +504,8 @@ export async function deletePage(
   await deps.locks.withLock(spacesLock(team.id), async () => {
     const pages = await deps.repos.pages.listBySpace(team.id, input.spaceId);
     if (!pages.some((page) => page.id === input.pageId)) return;
-    await deps.repos.pages.deleteMany(team.id, subtreeIds(pages, input.pageId));
+    const ids = subtreeIds(pages, input.pageId);
+    if (ids.some((id) => cmoKeyOf({ id, spaceId: input.spaceId }))) throw new PageFixedError();
+    await deps.repos.pages.deleteMany(team.id, ids);
   });
 }

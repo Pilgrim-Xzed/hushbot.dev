@@ -26,6 +26,10 @@ RUN sed -i 's/\r$//' /src/wallpaper.sh \
 # Roman and Courier New metrics): pages lay out as their authors measured
 # them, and the browser's fonts look like any Debian install's, not a
 # kiosk's. DejaVu is named because fontconfig settles for Liberation alone.
+# git, ffmpeg, jq and python3-bs4 serve the CMO bot's channel skills: site
+# fixes as pull requests, video crops and captions, JSON in the shell and
+# parsing the pages it fetches. xdotool moves off PATH to /opt/hush/libexec,
+# where only control.py calls it: a bot's shell has no screen tool by name.
 FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251
 RUN apt-get update && apt-get install -y --no-install-recommends \
     xvfb \
@@ -40,6 +44,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gnome-themes-extra \
     xdotool \
     python3 \
+    python3-bs4 \
     python3-pil \
     fonts-dejavu-core \
     fonts-inter \
@@ -49,8 +54,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     procps \
     curl \
+    git \
+    jq \
+    ffmpeg \
     tini \
   && rm -rf /var/lib/apt/lists/* \
+  && mkdir -p /opt/hush/libexec \
+  && mv /usr/bin/xdotool /opt/hush/libexec/xdotool \
   && groupadd --gid 1000 hush \
   && useradd --uid 1000 --gid hush --create-home --home-dir /home/hush --shell /bin/bash hush
 # The chmod in the RUN below normalizes modes: a restrictive host umask would

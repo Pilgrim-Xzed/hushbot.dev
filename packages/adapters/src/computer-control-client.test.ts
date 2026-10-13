@@ -1,27 +1,35 @@
 import { readFileSync } from "node:fs";
 import { COMPUTER_FRAME_MAX_BYTES } from "@hush/contracts";
 import type { EgressRoute } from "@hush/core";
-import { ComputerFrameUnsupportedError } from "@hush/core";
+import {
+  ComputerChallengeError,
+  ComputerFrameUnsupportedError,
+  ComputerHandsOffError,
+} from "@hush/core";
 import { describe, expect, it, vi } from "vitest";
 import type { ComputerControlClientOptions } from "./computer-control-client.js";
 import {
+  actRequestBody,
   configureEgress,
   configureEgressRoutes,
   controlTokenFor,
   createComputerControlClient,
   createEgressSender,
   EGRESS_UNROUTED_MESSAGE,
-  REQUEST_TIMEOUT_MS,
   egressPasswordFor,
   ListFilesResponseSchema,
   LooseResponseSchema,
   MAX_EGRESS_ROUTES,
   ObserveResponseSchema,
+  REQUEST_TIMEOUT_MS,
   ReadFileResponseSchema,
   relayDesktopPasswordFor,
   relaySandboxPasswordFor,
   ShellResponseSchema,
+  shellRequestBody,
 } from "./computer-control-client.js";
+import { createFakeComputerProvider } from "./fake-computer.js";
+import { createFakeHostComputerProvider } from "./fake-host-computer.js";
 
 const BASE_URL = "http://127.0.0.1:7070";
 const TOKEN = "control-test-token";
@@ -198,6 +206,103 @@ describe("computer control client screens", () => {
         (cause: unknown) => cause as Error,
       );
     expect(error?.message).toBe("Computer control /v1/act failed (500): denied [redacted]");
+  });
+});
+
+describe("computer control client: runs nobody watches", () => {
+  const click = { type: "click", x: 1, y: 2, button: "left", double: false } as const;
+
+  it("says unattended on act and shell only when the run is, keeping the owner's holder", () => {
+    expect(actRequestBody([click])).toEqual({ actions: [click] });
+    expect(actRequestBody([click], { unattended: false })).toEqual({ actions: [click] });
+    expect(actRequestBody([click], { unattended: true })).toEqual({
+      actions: [click],
+      unattended: true,
+    });
+    expect(actRequestBody([click], { holder: "owner" })).toEqual({
+      actions: [click],
+      holder: "owner",
+    });
+    expect(shellRequestBody("ls", 1_000)).toEqual({ command: "ls", timeoutMs: 1_000 });
+    expect(shellRequestBody("ls", 1_000, { timeoutMs: 5, unattended: true })).toEqual({
+      command: "ls",
+      timeoutMs: 1_000,
+      unattended: true,
+    });
+  });
+
+  it("sends the flag on the screen routes as given", async () => {
+    const { client, sent } = clientFor({ screenId: "bot-1" });
+    await client.request(
+      LooseResponseSchema,
+      "/v1/act",
+      actRequestBody([click], { unattended: true }),
+      LIMITS,
+    );
+    await client.request(
+      ShellResponseSchema,
+      "/v1/shell",
+      shellRequestBody("ls", 1_000, { unattended: true }),
+      LIMITS,
+    );
+    expect(bodiesByPath(sent)).toEqual({
+      "/v1/act": { actions: [click], unattended: true, screen: "bot-1" },
+      "/v1/shell": { command: "ls", timeoutMs: 1_000, unattended: true, screen: "bot-1" },
+    });
+  });
+
+  it("reads whether the machine keeps hands off from observe; older images say nothing", async () => {
+    const shot = {
+      pngBase64: "iVBORw0KGgo=",
+      width: 400,
+      height: 250,
+      screen: { width: 1920, height: 1200 },
+    };
+    for (const [reply, handsOff] of [
+      [{ ...shot, handsOff: true }, true],
+      [shot, undefined],
+    ] as const) {
+      const { fetchImpl } = recordingFetch(() => Response.json(reply));
+      const client = createComputerControlClient({ baseUrl: BASE_URL, token: TOKEN, fetchImpl });
+      const observed = await client.request(ObserveResponseSchema, "/v1/observe", {}, LIMITS);
+      expect(observed.handsOff).toBe(handsOff);
+    }
+  });
+
+  it("has the offline fakes answer like a current image", async () => {
+    for (const provider of [createFakeComputerProvider(), createFakeHostComputerProvider()]) {
+      const computer = provider.computer({ machineId: "m-example", screenId: "bot-1" });
+      await computer.ensureRunning();
+      expect((await computer.observe()).handsOff).toBe(true);
+    }
+  });
+
+  /** The error a 409 with this body becomes. */
+  async function refusalOf(body: unknown): Promise<unknown> {
+    const { fetchImpl } = recordingFetch(() => Response.json(body, { status: 409 }));
+    const client = createComputerControlClient({ baseUrl: BASE_URL, token: TOKEN, fetchImpl });
+    return client.request(LooseResponseSchema, "/v1/act", { actions: [] }, LIMITS).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+  }
+
+  it("maps the computer's hands-off refusal, which names no site", async () => {
+    const refused = await refusalOf({ error: "hands_off", performed: 2 });
+    expect(refused).toBeInstanceOf(ComputerHandsOffError);
+    expect((refused as ComputerHandsOffError).performed).toBe(2);
+    expect(((await refusalOf({ error: "hands_off" })) as ComputerHandsOffError).performed).toBe(0);
+    // A human check keeps its own error.
+    const challenge = { kind: "cloudflare", origin: "https://example.test" };
+    const checked = await refusalOf({ error: "challenge", challenge, performed: 1 });
+    expect(checked).toBeInstanceOf(ComputerChallengeError);
+    expect((checked as ComputerChallengeError).challenge).toEqual(challenge);
+    // Any other 409 is an ordinary failure.
+    for (const body of [{ error: "hands_off", performed: -1 }, { error: "busy" }]) {
+      const other = await refusalOf(body);
+      expect(other).not.toBeInstanceOf(ComputerHandsOffError);
+      expect((other as Error).message).toContain("failed (409)");
+    }
   });
 });
 

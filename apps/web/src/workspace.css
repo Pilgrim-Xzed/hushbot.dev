@@ -64,7 +64,10 @@
   object-fit: contain;
   image-rendering: pixelated;
 }
+/* Takes the heading's free room: sized to its content, the title's -4px
+   margin left it 4px short, and even a short name lost its last letters. */
 .agent-heading-copy {
+  flex: 1;
   min-inline-size: 0;
   display: grid;
   gap: 0;

@@ -91,6 +91,23 @@ describe("bot introduction", () => {
       ...introQuestion,
     });
   });
+
+  it("asks a CMO's owner for the product's website, with one way to skip", () => {
+    const cmo = botIntroduction({ name: "Ada", character: "lens", templateId: "cmo" });
+    expect(cmo).toEqual({
+      text: "Hi, I'm Ada. Show me the product and I'll read the site, write our brief, and bring it to you for review.",
+      question: {
+        question: "Your product's website?",
+        field: { kind: "url", placeholder: "yourproduct.com" },
+        options: [{ label: "I'll describe it instead", description: "No site, or it's private" }],
+      },
+    });
+    const blocks = introductionBlocks({ name: "Ada", character: "lens", templateId: "cmo" });
+    expect(blocks[1].id).toBe(INTRO_QUESTION_BLOCK_ID);
+    expect(MessageBlockSchema.array().parse(blocks)).toEqual(blocks);
+    expect(cmo.question.multiple).toBeUndefined();
+    expect(cmo.question.recommended).toBeUndefined();
+  });
 });
 
 describe("answerText", () => {
@@ -140,5 +157,17 @@ describe("questionText", () => {
         options: [{ label: "Summary" }, { label: "Deep dive", description: "" }],
       }),
     ).toBe("Which format?\n1. Summary\n2. Deep dive");
+  });
+
+  it("puts a field where its row sits: under the question, before the options", () => {
+    expect(
+      questionText(botIntroduction({ name: "Ada", character: "hush", templateId: "cmo" }).question),
+    ).toBe(
+      [
+        "Your product's website?",
+        "(a website address)",
+        "1. I'll describe it instead — No site, or it's private",
+      ].join("\n"),
+    );
   });
 });

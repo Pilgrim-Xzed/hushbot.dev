@@ -1,24 +1,38 @@
 import type { ScheduleDay } from "@hush/contracts";
-import { SCHEDULE_OPTION_DEFAULTS, SCHEDULES_PER_BOT_MAX } from "@hush/contracts";
+import {
+  CMO_SLOTS,
+  findCmoSlot,
+  SCHEDULE_OPTION_DEFAULTS,
+  SCHEDULES_PER_BOT_MAX,
+  slotInstruction,
+  slotMinuteOffset,
+  slotTime,
+} from "@hush/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BotNotFoundError, sendMessage } from "./chat.js";
 import type { Schedule } from "./domain.js";
 import { SubscriptionRequiredError } from "./entitlements.js";
 import { LimitReachedError } from "./errors.js";
 import { createBotEvents } from "./events.js";
+import type { BotLocks } from "./locks.js";
 import { createBotLocks } from "./locks.js";
 import { createMemoryRepos } from "./memory.js";
 import type { ScheduleRule } from "./schedules.js";
 import {
   BUSY_RETRY_MS,
+  claimForRunNow,
   createSchedule,
   deleteSchedule,
   fireDueSchedules,
   listSchedules,
   MISSED_GRACE_MS,
   nextOccurrence,
+  previousOccurrence,
+  refreshedSlotFields,
   ScheduleNotFoundError,
+  SlotScheduleError,
   updateSchedule,
+  upsertCmoSlotSchedules,
 } from "./schedules.js";
 import { seedEntitlement } from "./test-support.js";
 
@@ -32,6 +46,44 @@ function next(rule: Partial<ScheduleRule> & Pick<ScheduleRule, "time">, after: s
     new Date(after),
   ).toISOString();
 }
+
+describe("previousOccurrence", () => {
+  const previous = (
+    rule: Partial<ScheduleRule> & Pick<ScheduleRule, "time">,
+    before: string,
+  ): string =>
+    previousOccurrence(
+      { days: EVERY_DAY, timeZone: "UTC", ...rule },
+      new Date(before),
+    ).toISOString();
+
+  it("finds the last firing strictly before the given instant", () => {
+    expect(previous({ time: "09:00" }, "2026-01-05T10:00:00.000Z")).toBe(
+      "2026-01-05T09:00:00.000Z",
+    );
+    expect(previous({ time: "09:00" }, "2026-01-05T09:00:00.000Z")).toBe(
+      "2026-01-04T09:00:00.000Z",
+    );
+    // Weekdays only: Monday morning looks back to Friday.
+    expect(previous({ time: "09:00", days: WEEKDAYS }, "2026-01-05T08:00:00.000Z")).toBe(
+      "2026-01-02T09:00:00.000Z",
+    );
+    // Once a week: a whole week back.
+    expect(previous({ time: "09:00", days: ["mon"] }, "2026-01-05T09:00:00.000Z")).toBe(
+      "2025-12-29T09:00:00.000Z",
+    );
+  });
+
+  it("agrees with nextOccurrence across a DST change", () => {
+    const rule = { days: EVERY_DAY, time: "08:30", timeZone: "America/New_York" };
+    // New York falls back on 2026-11-01: 08:30 is 12:30Z before and 13:30Z after.
+    const after = new Date("2026-11-01T14:00:00.000Z");
+    expect(previousOccurrence(rule, after).toISOString()).toBe("2026-11-01T13:30:00.000Z");
+    const before = previousOccurrence(rule, new Date("2026-11-01T13:30:00.000Z"));
+    expect(before.toISOString()).toBe("2026-10-31T12:30:00.000Z");
+    expect(nextOccurrence(rule, before).toISOString()).toBe("2026-11-01T13:30:00.000Z");
+  });
+});
 
 describe("nextOccurrence", () => {
   it("fires at the next local time, strictly after the given instant", () => {
@@ -299,6 +351,22 @@ describe("createSchedule", () => {
     expect(schedule).toMatchObject({ enabled: false, nextRunAt: null });
   });
 
+  it("stores the owner's model, never a slot, and leaves both off when not given", async () => {
+    const { deps } = await setup();
+    const plain = await createSchedule(deps, weekdays9am);
+    expect(plain).not.toHaveProperty("model");
+    expect(plain).not.toHaveProperty("slot");
+    const picked = await createSchedule(deps, {
+      ...weekdays9am,
+      model: " example/fast ",
+      // Only a template assigns slots; the owner's input drops it.
+      ...({ slot: "measure" } as object),
+    });
+    expect(picked.model).toBe("example/fast");
+    expect(picked).not.toHaveProperty("slot");
+    expect(await deps.repos.schedules.findById("bot-1", picked.id)).toEqual(picked);
+  });
+
   it("checks ownership, then the plan, and stores nothing when refused", async () => {
     const { repos, deps } = await setup({ plan: false });
     expect(
@@ -435,6 +503,28 @@ describe("updateSchedule", () => {
     expect((await deps.repos.schedules.findById("bot-1", scheduleId))?.enabled).toBe(false);
   });
 
+  it("sets, keeps and clears the model, and never touches a template's slot", async () => {
+    const { deps } = await setup();
+    const created = await createSchedule(deps, { ...weekdays9am, model: "example/fast" });
+    const scheduleId = created.id;
+    const kept = await updateSchedule(deps, { ...target, scheduleId, effort: "low" });
+    expect(kept.model).toBe("example/fast");
+    const changed = await updateSchedule(deps, { ...target, scheduleId, model: "example/deep" });
+    expect(changed.model).toBe("example/deep");
+    const cleared = await updateSchedule(deps, { ...target, scheduleId, model: null });
+    expect(cleared).not.toHaveProperty("model");
+    expect(await deps.repos.schedules.findById("bot-1", scheduleId)).toEqual(cleared);
+
+    await deps.repos.schedules.update({ ...cleared, slot: "measure" });
+    const slotted = await updateSchedule(deps, {
+      ...target,
+      scheduleId,
+      instruction: "Owner's words.",
+      ...({ slot: "content" } as object),
+    });
+    expect(slotted).toMatchObject({ slot: "measure", instruction: "Owner's words." });
+  });
+
   it("treats another bot's schedule as not found", async () => {
     const { deps } = await setup();
     const { id: scheduleId } = await createSchedule(deps, weekdays9am);
@@ -466,6 +556,240 @@ describe("deleteSchedule", () => {
     await deleteSchedule(deps, { userId: "user-1", botId: "bot-1", scheduleId });
     expect(await deps.repos.schedules.listByBot("bot-1")).toEqual([]);
   });
+
+  it("refuses to delete a template's slot schedule", async () => {
+    const { deps } = await setup();
+    const created = await createSchedule(deps, weekdays9am);
+    await deps.repos.schedules.update({ ...created, slot: "measure" });
+    await expect(
+      deleteSchedule(deps, { userId: "user-1", botId: "bot-1", scheduleId: created.id }),
+    ).rejects.toBeInstanceOf(SlotScheduleError);
+    expect(await deps.repos.schedules.listByBot("bot-1")).toHaveLength(1);
+  });
+});
+
+describe("upsertCmoSlotSchedules", () => {
+  const target = { userId: "user-1", botId: "bot-1" };
+  const slotOf = (schedules: Schedule[], id: string) =>
+    schedules.find((schedule) => schedule.slot === id) as Schedule;
+
+  it("creates the five slots once, on for the enabled skills and Measure, at the owner's offset", async () => {
+    const { deps } = await setup();
+    const first = await upsertCmoSlotSchedules(deps, {
+      ...target,
+      enabledSkills: ["reddit", "x"],
+      timeZone: "europe/london",
+    });
+    expect(first.map((schedule) => schedule.slot)).toEqual(CMO_SLOTS.map((slot) => slot.id));
+    expect(first.map((schedule) => schedule.enabled)).toEqual([true, false, true, true, false]);
+    const offset = slotMinuteOffset("user-1");
+    for (const slot of CMO_SLOTS) {
+      const schedule = slotOf(first, slot.id);
+      expect(schedule).toMatchObject({
+        botId: "bot-1",
+        instruction: slotInstruction(slot, ["reddit", "x"]),
+        days: [...slot.days],
+        time: slotTime(slot, "user-1"),
+        timeZone: "Europe/London",
+        useComputer: slot.useComputer,
+        freshStart: true,
+        effort: slot.effort,
+        lastRunAt: null,
+        lastOutcome: null,
+      });
+      expect(Number(schedule.time.slice(3)) % 60).toBe((Number(slot.time.slice(3)) + offset) % 60);
+      expect(schedule.nextRunAt === null).toBe(!schedule.enabled);
+      expect(schedule).not.toHaveProperty("model");
+    }
+    expect(slotOf(first, "measure").instruction).toContain("site_snapshot");
+    expect(slotOf(first, "communities").instruction).toContain("reddit");
+    expect(slotOf(first, "communities").instruction).not.toContain("hacker_news it");
+    expect(slotOf(first, "search").instruction).toContain("end the run");
+    // Stored as given; the list orders by id, so compare by slot.
+    const stored = await listSchedules(deps, target);
+    expect(CMO_SLOTS.map((slot) => slotOf(stored, slot.id))).toEqual(first);
+
+    // A second confirmation refreshes in place: same ids, a deselected channel's slot goes quiet.
+    // The owner's model and effort on a slot survive the new plan.
+    await deps.repos.schedules.update({
+      ...slotOf(first, "social"),
+      model: "example/fast",
+      effort: "high",
+    });
+    const second = await upsertCmoSlotSchedules(deps, {
+      ...target,
+      enabledSkills: ["articles"],
+      timeZone: "Europe/London",
+    });
+    expect(second.map((schedule) => schedule.id)).toEqual(first.map((schedule) => schedule.id));
+    expect(second.map((schedule) => schedule.enabled)).toEqual([true, false, false, false, true]);
+    expect(slotOf(second, "social")).toMatchObject({
+      enabled: false,
+      nextRunAt: null,
+      model: "example/fast",
+      effort: "high",
+    });
+    expect(slotOf(second, "content")).toMatchObject({
+      enabled: true,
+      nextRunAt: expect.any(Date),
+      instruction: slotInstruction(CMO_SLOTS[4]!, ["articles"]),
+    });
+    expect(slotOf(second, "measure").nextRunAt).toEqual(slotOf(first, "measure").nextRunAt);
+    expect(await listSchedules(deps, target)).toHaveLength(5);
+  });
+
+  it("falls back to UTC for a missing or invalid zone", async () => {
+    const { deps } = await setup();
+    const none = await upsertCmoSlotSchedules(deps, { ...target, enabledSkills: [] });
+    expect(new Set(none.map((schedule) => schedule.timeZone))).toEqual(new Set(["UTC"]));
+    const bad = await upsertCmoSlotSchedules(deps, {
+      ...target,
+      enabledSkills: [],
+      timeZone: "Mars/Olympus",
+    });
+    expect(new Set(bad.map((schedule) => schedule.timeZone))).toEqual(new Set(["UTC"]));
+  });
+
+  it("checks ownership and the plan, and keeps slots outside the owner's schedule cap", async () => {
+    const { deps } = await setup();
+    await expect(
+      upsertCmoSlotSchedules(deps, { userId: "user-2", botId: "bot-1", enabledSkills: [] }),
+    ).rejects.toBeInstanceOf(BotNotFoundError);
+    // The owner's cap is the owner's: a full owner leaves room for the five slots.
+    for (let index = 0; index < SCHEDULES_PER_BOT_MAX; index += 1) {
+      await createSchedule(deps, weekdays9am);
+    }
+    await expect(createSchedule(deps, weekdays9am)).rejects.toBeInstanceOf(LimitReachedError);
+    const slots = await upsertCmoSlotSchedules(deps, { ...target, enabledSkills: [] });
+    expect(slots).toHaveLength(5);
+    expect(await deps.repos.schedules.listByBot("bot-1")).toHaveLength(SCHEDULES_PER_BOT_MAX + 5);
+    // Slots never eat the owner's room either.
+    await expect(createSchedule(deps, weekdays9am)).rejects.toBeInstanceOf(LimitReachedError);
+
+    const unpaid = await setup({ plan: false });
+    await expect(
+      upsertCmoSlotSchedules(unpaid.deps, { ...target, enabledSkills: ["x"] }),
+    ).rejects.toBeInstanceOf(SubscriptionRequiredError);
+    expect(await unpaid.deps.repos.schedules.listByBot("bot-1")).toEqual([]);
+  });
+});
+
+describe("claimForRunNow", () => {
+  const target = { userId: "user-1", botId: "bot-1" };
+
+  it("queues the instruction as a scheduled message and leaves the next occurrence alone", async () => {
+    const { repos, deps, started, at } = await setup();
+    const schedule = await createSchedule(deps, { ...weekdays9am, enabled: false });
+    at("2026-03-02T08:30:00.000Z");
+    const claimed = await claimForRunNow(deps, { ...target, scheduleId: schedule.id });
+    expect(claimed).toEqual({ runId: expect.any(String) });
+    const [message] = await repos.messages.listByBot("bot-1");
+    expect(message).toMatchObject({
+      role: "user",
+      runId: claimed?.runId,
+      scheduleId: schedule.id,
+      blocks: [{ kind: "text", text: INSTRUCTION }],
+    });
+    expect(message?.clientNonce?.length).toBeLessThanOrEqual(64);
+    expect((await repos.runs.findById(claimed!.runId))?.status).toBe("queued");
+    expect(await repos.schedules.findById("bot-1", schedule.id)).toEqual({
+      ...schedule,
+      lastRunAt: new Date("2026-03-02T08:30:00.000Z"),
+      lastOutcome: "ran",
+      updatedAt: new Date("2026-03-02T08:30:00.000Z"),
+    });
+    // The claim is the caller's to start.
+    expect(started).toEqual([]);
+  });
+
+  it("returns null while the bot is busy and runs again once it is free", async () => {
+    const { repos, deps, at } = await setup();
+    const schedule = await createSchedule(deps, weekdays9am);
+    const first = await claimForRunNow(deps, { ...target, scheduleId: schedule.id });
+    expect(await claimForRunNow(deps, { ...target, scheduleId: schedule.id })).toBeNull();
+    expect(await repos.messages.listByBot("bot-1")).toHaveLength(1);
+    const run = (await repos.runs.findById(first!.runId))!;
+    await repos.runs.update({ ...run, status: "done" });
+    at("2026-03-02T08:00:01.000Z");
+    const second = await claimForRunNow(deps, { ...target, scheduleId: schedule.id });
+    expect(second?.runId).not.toBe(first?.runId);
+    expect(await repos.messages.listByBot("bot-1")).toHaveLength(2);
+  });
+
+  it("checks ownership, the schedule and the plan", async () => {
+    const { deps } = await setup();
+    const schedule = await createSchedule(deps, weekdays9am);
+    await expect(
+      claimForRunNow(deps, { userId: "user-2", botId: "bot-1", scheduleId: schedule.id }),
+    ).rejects.toBeInstanceOf(BotNotFoundError);
+    await expect(
+      claimForRunNow(deps, { ...target, botId: "bot-2", scheduleId: schedule.id }),
+    ).rejects.toBeInstanceOf(ScheduleNotFoundError);
+    const unpaid = await setup({ plan: false });
+    await unpaid.repos.schedules.create({ ...schedule, id: "unpaid" });
+    await expect(
+      claimForRunNow(unpaid.deps, { ...target, scheduleId: "unpaid" }),
+    ).rejects.toBeInstanceOf(SubscriptionRequiredError);
+    expect(await unpaid.repos.messages.listByBot("bot-1")).toEqual([]);
+  });
+
+  it("takes the run lock only after letting go of the schedules lock", async () => {
+    // A confirmed plan upserts the slots (schedules lock) from inside its send
+    // (run lock); a run-now nesting the two the other way round would wait for good.
+    const { repos, deps } = await setup();
+    const schedule = await createSchedule(deps, weekdays9am);
+    const inner = deps.locks;
+    const held: string[] = [];
+    const nested: string[] = [];
+    const locks: BotLocks = {
+      withLock: (key, work) =>
+        inner.withLock(key, async () => {
+          for (const outer of held) nested.push(`${outer} > ${key}`);
+          held.push(key);
+          try {
+            return await work();
+          } finally {
+            held.splice(held.lastIndexOf(key), 1);
+          }
+        }),
+    };
+    const claimed = await claimForRunNow(
+      { ...deps, locks },
+      { ...target, scheduleId: schedule.id },
+    );
+    expect(claimed).toEqual({ runId: expect.any(String) });
+    expect(nested).toEqual([]);
+    expect(held).toEqual([]);
+    expect(await repos.messages.listByBot("bot-1")).toHaveLength(1);
+  });
+
+  it("completes beside a decision that holds the run lock and then takes the schedules lock", async () => {
+    const { deps } = await setup();
+    const schedule = await createSchedule(deps, weekdays9am);
+    const inner = deps.locks;
+    let open = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    // The decision keeps the run lock until the run-now asks for it.
+    const locks: BotLocks = {
+      withLock: (key, work) => {
+        if (key === "bot-1") open();
+        return inner.withLock(key, work);
+      },
+    };
+    const decision = inner.withLock("bot-1", async () => {
+      await gate;
+      return upsertCmoSlotSchedules({ ...deps, locks }, { ...target, enabledSkills: [] });
+    });
+    const claimed = await claimForRunNow(
+      { ...deps, locks },
+      { ...target, scheduleId: schedule.id },
+    );
+    expect(claimed).toEqual({ runId: expect.any(String) });
+    expect(await decision).toHaveLength(CMO_SLOTS.length);
+    expect(await listSchedules(deps, target)).toHaveLength(CMO_SLOTS.length + 1);
+  });
 });
 
 describe("fireDueSchedules", () => {
@@ -479,6 +803,88 @@ describe("fireDueSchedules", () => {
   async function stored(repos: ReturnType<typeof createMemoryRepos>, id: string) {
     return (await repos.schedules.findById("bot-1", id)) as Schedule;
   }
+
+  it("runs a slot an older template wrote as the template now writes it, keeping its plan's skills", async () => {
+    const { repos, deps, at } = await setup();
+    const [, , , social] = await upsertCmoSlotSchedules(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      enabledSkills: ["x"],
+      timeZone: "UTC",
+    });
+    const slot = findCmoSlot("social")!;
+    // As the previous template wrote it: page proposals and a low effort.
+    const old =
+      "Slot Social. First read the Product brief's ## Summary and the Voice page. Read ## Changed since last run on Social; if it is empty and items_list shows no reply items, end the run. Otherwise, for each of x in turn: skill_read it and follow its daily routine. Claim saved, sent or published only after a tool confirmed it.";
+    await repos.schedules.update({ ...social!, instruction: old, effort: "low" });
+    expect(refreshedSlotFields({ slot: "social", instruction: old, effort: "low" })).toEqual({
+      instruction: slotInstruction(slot, ["x"]),
+      effort: "medium",
+    });
+    at(social!.nextRunAt!.toISOString());
+    await fireDueSchedules(deps);
+    const [message] = await repos.messages.listByBot("bot-1");
+    expect(message?.blocks).toEqual([{ kind: "text", text: slotInstruction(slot, ["x"]) }]);
+    expect(await stored(repos, social!.id)).toMatchObject({
+      instruction: slotInstruction(slot, ["x"]),
+      effort: "medium",
+    });
+    // Current slots, an owner's effort on one, and owners' own schedules are left alone.
+    expect(
+      refreshedSlotFields({
+        slot: "social",
+        instruction: slotInstruction(slot, ["x"]),
+        effort: "high",
+      }),
+    ).toBeNull();
+    expect(refreshedSlotFields({ instruction: "Post daily.", effort: "low" })).toBeNull();
+    expect(
+      refreshedSlotFields({ slot: "social", instruction: "My own words.", effort: "low" }),
+    ).toBeNull();
+  });
+
+  it("keeps the owner's effort on a digest-era slot through a wording change, and upgrades an older one's", async () => {
+    const social = findCmoSlot("social")!;
+    const current = slotInstruction(social, ["x"]);
+    // A later template rewords a slot written in the digest era: the owner chose high.
+    const reworded = current.replace("never present a card", "never present any card");
+    expect(reworded).not.toBe(current);
+    expect(refreshedSlotFields({ slot: "social", instruction: reworded, effort: "high" })).toEqual({
+      instruction: current,
+      effort: "high",
+    });
+    // Measure's digest-era words are its site snapshot.
+    const measure = findCmoSlot("measure")!;
+    const measureNow = slotInstruction(measure, []);
+    expect(measureNow).toContain("site_snapshot");
+    const measureReworded = measureNow.replace("do not present cards", "present no cards");
+    expect(measureReworded).not.toBe(measureNow);
+    expect(
+      refreshedSlotFields({ slot: "measure", instruction: measureReworded, effort: "medium" }),
+    ).toEqual({ instruction: measureNow, effort: "medium" });
+    // Before the digest era: the template's effort comes with its words.
+    const measureOld =
+      "Slot Measure. Call items_list for published items and note what shipped on the Results page.";
+    expect(
+      refreshedSlotFields({ slot: "measure", instruction: measureOld, effort: "high" }),
+    ).toEqual({ instruction: measureNow, effort: measure.effort });
+
+    // A due run keeps the owner's effort while it takes the new words.
+    const { repos, deps, at } = await setup();
+    const [, , , slotted] = await upsertCmoSlotSchedules(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      enabledSkills: ["x"],
+      timeZone: "UTC",
+    });
+    await repos.schedules.update({ ...slotted!, instruction: reworded, effort: "high" });
+    at(slotted!.nextRunAt!.toISOString());
+    await fireDueSchedules(deps);
+    expect(await stored(repos, slotted!.id)).toMatchObject({
+      instruction: current,
+      effort: "high",
+    });
+  });
 
   it("fires a due occurrence once, as a scheduled message in the bot's chat", async () => {
     const consoleSpies = (["log", "info", "warn", "error", "debug"] as const).map((method) =>

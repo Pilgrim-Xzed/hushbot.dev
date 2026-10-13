@@ -288,3 +288,158 @@ describe("computer.openApp", () => {
     },
   );
 });
+
+async function seedRequest(repos: Repos) {
+  return repos.messages.append("test-bot", (seq) => ({
+    id: "request-message",
+    botId: "test-bot",
+    seq,
+    role: "bot",
+    blocks: [
+      {
+        kind: "app",
+        id: "exact-app-request",
+        appId: "linkedin",
+        reason: "Check the launch destination",
+      },
+    ],
+    createdAt: NOW,
+  }));
+}
+
+describe("computer.openRequestedApp", () => {
+  const target = { botId: "test-bot", blockId: "exact-app-request" };
+
+  it("resolves the exact owned request, opens its allowlisted app, and leaves it unanswered", async () => {
+    const h = harness();
+    const { screen } = await h.setup();
+    const message = await seedRequest(h.repos);
+    expect(await h.client.computer.openRequestedApp(target)).toEqual({
+      status: { state: "running" },
+      control: OWNER_CONTROL,
+    });
+    expect(h.fake.inspect(screen.machineId).screens.get("test-bot")?.execs).toEqual([
+      computerAppCommand("linkedin"),
+    ]);
+    expect(await h.repos.messages.listByBot("test-bot")).toEqual([message]);
+    expect(await h.repos.runs.findLatestByBot("test-bot")).toBeNull();
+    expect(h.host.computer).not.toHaveBeenCalled();
+  });
+
+  it("refuses foreign, answered, superseded and fabricated requests before boot", async () => {
+    const h = harness();
+    await h.setup();
+    const message = await seedRequest(h.repos);
+    const other = connect(h.app);
+    await other.auth.onboard();
+    await expect(other.computer.openRequestedApp(target)).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    await expect(
+      h.client.computer.openRequestedApp({ ...target, blockId: "invented" }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(
+      h.client.computer.openRequestedApp({ ...target, appId: "x" } as typeof target),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    message.blocks = [
+      {
+        kind: "app",
+        id: target.blockId,
+        appId: "linkedin",
+        reason: "Done",
+        response: { action: "skip" },
+      },
+    ];
+    await h.repos.messages.update(message);
+    await expect(h.client.computer.openRequestedApp(target)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await h.repos.messages.append("test-bot", (seq) => ({
+      id: "newer",
+      botId: "test-bot",
+      seq,
+      role: "user",
+      blocks: [{ kind: "text", text: "Stop" }],
+      createdAt: NOW,
+    }));
+    await expect(h.client.computer.openRequestedApp(target)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(h.trace).toEqual([]);
+  });
+
+  it.each(["new-message", "answer", "logout", "expired"] as const)(
+    "rechecks %s after a slow boot before takeover or app access",
+    async (change) => {
+      const started = gate();
+      const boot = gate();
+      const h = harness({
+        beforeBoot: async () => {
+          started.release();
+          await boot.waiting;
+        },
+      });
+      const { team } = await h.setup();
+      const message = await seedRequest(h.repos);
+      const pending = h.client.computer.openRequestedApp(target);
+      await started.waiting;
+      if (change === "logout") await h.client.auth.logout();
+      else if (change === "expired") await expire(h.repos, team.id);
+      else if (change === "answer") {
+        message.blocks = [
+          {
+            kind: "app",
+            id: target.blockId,
+            appId: "linkedin",
+            reason: "Done",
+            response: { action: "skip" },
+          },
+        ];
+        await h.repos.messages.update(message);
+      } else
+        await h.repos.messages.append("test-bot", (seq) => ({
+          id: "newer",
+          botId: "test-bot",
+          seq,
+          role: "user",
+          blocks: [{ kind: "text", text: "Stop" }],
+          createdAt: NOW,
+        }));
+      boot.release();
+      await expect(pending).rejects.toMatchObject({
+        code:
+          change === "logout"
+            ? "UNAUTHORIZED"
+            : change === "expired"
+              ? "SUBSCRIPTION_REQUIRED"
+              : "CONFLICT",
+      });
+      expect(h.trace.map((entry) => entry.step)).toEqual(["boot"]);
+      expect(
+        (await h.repos.events.listSince("test-bot", 0)).some(
+          (event) => event.type === "computer.control",
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("revalidates the exact request after the takeover event is saved", async () => {
+    const h = harness();
+    await h.setup();
+    const message = await seedRequest(h.repos);
+    const append = h.repos.events.append.bind(h.repos.events);
+    vi.spyOn(h.repos.events, "append").mockImplementation(async (botId, build) => {
+      const event = await append(botId, build);
+      if (event.type === "computer.control") {
+        message.blocks = [{ kind: "app", id: target.blockId, appId: "x", reason: "Altered app" }];
+        await h.repos.messages.update(message);
+      }
+      return event;
+    });
+    await expect(h.client.computer.openRequestedApp(target)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(h.trace.map((entry) => entry.step)).toEqual(["boot"]);
+    expect((await h.client.computer.status({ botId: "test-bot" })).control).toEqual(OWNER_CONTROL);
+  });
+});

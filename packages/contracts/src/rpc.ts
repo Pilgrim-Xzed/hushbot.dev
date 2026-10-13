@@ -2,6 +2,8 @@ import { eventIterator, oc } from "@orpc/contract";
 import * as z from "zod";
 import { agentCardsContract } from "./agent-cards.js";
 import { agentMailContract } from "./agent-mail.js";
+import { OpenRequestedAppInput } from "./app-requests.js";
+import { autopilotContract } from "./autopilot-contract.js";
 import {
   ChatPreviewSchema,
   COMPUTER_SURFACE_DEFAULT,
@@ -20,6 +22,7 @@ import {
   SystemStatusSchema,
 } from "./chat.js";
 import { OpenComputerAppInput } from "./computer-apps.js";
+import { connectionsContract, grantsContract } from "./connections.js";
 import {
   AccountNumberInput,
   AccountNumberSchema,
@@ -36,6 +39,22 @@ import {
   TeamNameInput,
   TeamSchema,
 } from "./domain.js";
+import {
+  ApproveMarketingItemInput,
+  DismissMarketingItemInput,
+  EditMarketingItemInput,
+  ListMarketingItemsInput,
+  MARKETING_ITEMS_LIST_MAX,
+  MarketingFeedSchema,
+  MarketingItemSchema,
+  MarkMarketingItemPostedInput,
+  PostNowMarketingItemInput,
+  RetryMarketingItemInput,
+  StopMarketingItemInput,
+  TakeDownMarketingItemInput,
+  takeDownErrors,
+} from "./marketing-items.js";
+import { MarketingSpaceSchema } from "./marketing-space.js";
 import { CreateRuleInput, RuleSchema } from "./rules.js";
 import { CreateScheduleInput, ScheduleSchema, UpdateScheduleInput } from "./schedules.js";
 import { AddSkillInput, AddSkillResultSchema, BotSkillSchema, SkillIdSchema } from "./skills.js";
@@ -178,6 +197,10 @@ export const appContract = {
       .errors(subscriptionErrors)
       .input(CreateBotInput)
       .output(z.object({ bot: BotSchema })),
+    retryTemplateSetup: oc
+      .errors({ NOT_FOUND: { status: 404, message: "Bot not found" } })
+      .input(botTarget)
+      .output(z.object({ bot: BotSchema })),
     createSession: oc
       .errors({
         ...subscriptionErrors,
@@ -198,14 +221,22 @@ export const appContract = {
      * stream from it never skips an event, and `live` is the running reply
      * as it stands, so a chat opened mid-run shows it at once.
      */
-    get: oc.input(botTarget).output(
-      z.object({
-        messages: z.array(MessageSchema),
-        cursor: z.number().int().min(0),
-        run: RunSchema.nullable(),
-        live: LiveRunSchema.nullable(),
-      }),
-    ),
+    get: oc
+      .input(
+        botTarget.extend({
+          questions: z.boolean().optional(),
+          marketingCards: z.boolean().optional(),
+          appRequests: z.boolean().optional(),
+        }),
+      )
+      .output(
+        z.object({
+          messages: z.array(MessageSchema),
+          cursor: z.number().int().min(0),
+          run: RunSchema.nullable(),
+          live: LiveRunSchema.nullable(),
+        }),
+      ),
     send: oc
       .errors(subscriptionErrors)
       .input(SendMessageInput)
@@ -241,6 +272,16 @@ export const appContract = {
     openApp: oc
       .errors(subscriptionErrors)
       .input(OpenComputerAppInput)
+      .output(
+        z.object({
+          status: z.object({ state: z.literal("running") }),
+          control: ComputerControlSchema,
+        }),
+      ),
+    /** Opens only the exact app in the latest unanswered request; opening never answers it. */
+    openRequestedApp: oc
+      .errors(subscriptionErrors)
+      .input(OpenRequestedAppInput)
       .output(
         z.object({
           status: z.object({ state: z.literal("running") }),
@@ -321,8 +362,93 @@ export const appContract = {
       .errors(subscriptionErrors)
       .input(UpdateScheduleInput)
       .output(z.object({ schedule: ScheduleSchema })),
+    /** A template-owned slot schedule (`slot` set) cannot be deleted. */
     delete: oc.input(scheduleTarget).output(ok),
+    /** Fires the schedule now, claimed like a due one; `runId` is null while the bot is busy. */
+    runNow: oc
+      .errors(subscriptionErrors)
+      .input(scheduleTarget)
+      .output(z.object({ runId: Id.nullable() })),
   },
+  /**
+   * The CMO bot's work ledger. Never gated: reading and the owner's own
+   * receipts cost no compute. Errors never echo item content.
+   */
+  items: {
+    /** Newest first, at most MARKETING_ITEMS_LIST_MAX; `status` narrows. */
+    list: oc
+      .input(ListMarketingItemsInput)
+      .output(z.object({ items: z.array(MarketingItemSchema).max(MARKETING_ITEMS_LIST_MAX) })),
+    /**
+     * "I posted it": the URL becomes the item's remote id (or stays the URL
+     * for site and cms); waiting or authorized → published. CONFLICT when
+     * `version` is stale; BAD_REQUEST when the URL is not the channel's.
+     */
+    markPosted: oc
+      .input(MarkMarketingItemPostedInput)
+      .output(z.object({ item: MarketingItemSchema })),
+    /** "Not now": waiting or proposed → skipped. CONFLICT when `version` is stale. */
+    dismiss: oc.input(DismissMarketingItemInput).output(z.object({ item: MarketingItemSchema })),
+    /** "Try again": failed → authorized and delivery is queued again. CONFLICT when `version` is stale. */
+    retry: oc.input(RetryMarketingItemInput).output(z.object({ item: MarketingItemSchema })),
+    /**
+     * The owner's Post or Publish in the Feed: a proposed api item → authorized
+     * with `approvedAt`, and delivery is queued; a destination no longer
+     * connected hands the item to the owner instead. CONFLICT when `version` is
+     * stale; BAD_REQUEST when the item can't change that way.
+     */
+    approve: oc.input(ApproveMarketingItemInput).output(z.object({ item: MarketingItemSchema })),
+    /**
+     * The owner's edit of a proposed or waiting item no page backs, or of an
+     * autopilot item in Going out (it keeps its time): a new body and hash,
+     * the bot's original kept as `proposedHash`. CONFLICT when `version` is
+     * stale; BAD_REQUEST when the item can't change that way.
+     */
+    edit: oc.input(EditMarketingItemInput).output(z.object({ item: MarketingItemSchema })),
+    /**
+     * "Stop" in Going out: an autopilot item → proposed, held "stopped".
+     * CONFLICT when `version` is stale; BAD_REQUEST when the item can't change that way.
+     */
+    stop: oc.input(StopMarketingItemInput).output(z.object({ item: MarketingItemSchema })),
+    /**
+     * "Post now" in Going out: an autopilot item → authorized with
+     * `approvedAt`, and delivery is queued. CONFLICT when `version` is stale;
+     * BAD_REQUEST when the item can't change that way.
+     */
+    postNow: oc.input(PostNowMarketingItemInput).output(z.object({ item: MarketingItemSchema })),
+    /**
+     * "Take down": a published X post or thread is deleted, a live article
+     * goes back to draft; the item → removed with `takenDownAt`.
+     * TAKE_DOWN_FAILED says why the provider call failed; CONFLICT when
+     * `version` is stale; BAD_REQUEST when it can't be taken down.
+     */
+    takeDown: oc
+      .errors(takeDownErrors)
+      .input(TakeDownMarketingItemInput)
+      .output(z.object({ item: MarketingItemSchema })),
+  },
+  /** The Feed view's one read: what needs the owner, what is going out, what shipped, today's runs. */
+  feed: {
+    get: oc.input(botTarget).output(MarketingFeedSchema),
+  },
+  /**
+   * The CMO's autopilot: one Allow per channel, then posts go out on their
+   * own after their wait. Never gated: it spends no compute of its own.
+   */
+  autopilot: autopilotContract,
+  /**
+   * The CMO Space's Library beside `feed.get`: drafts on pages, unbound
+   * articles, the archive and the runs ahead. Never gated.
+   */
+  marketingSpace: {
+    get: oc.input(botTarget).output(MarketingSpaceSchema),
+  },
+  /**
+   * The owner's verified sign-ins to their own accounts and properties, and
+   * the standing grants that let scheduled runs publish drafts without a card.
+   */
+  connections: connectionsContract,
+  grants: grantsContract,
   /** The owned workspace's knowledge spaces. Never gated: they cost no compute. */
   spaces: {
     list: oc.input(workspaceTarget).output(z.object({ spaces: z.array(SpaceSchema) })),

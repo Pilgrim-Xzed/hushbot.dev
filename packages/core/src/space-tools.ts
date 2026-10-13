@@ -1,5 +1,7 @@
-import type { Limit } from "@hush/contracts";
+import type { CmoHoldingRole, Limit } from "@hush/contracts";
 import {
+  CMO_HOLDING_ROLES,
+  isCmoSectionKey,
   PAGE_DEPTH_MAX,
   PAGE_SEARCH_QUERY_MAX_LENGTH,
   PAGES_PER_SPACE_MAX,
@@ -11,13 +13,18 @@ import {
 import * as z from "zod";
 import type { AgentToolDef, AgentToolResult } from "./agent.js";
 import type { ChatDeps } from "./chat.js";
+import { ensureCmoStructures, findRolePage } from "./cmo-space.js";
+import { cmoCanonicalTitle, cmoKeyOf, holdingRoleOf, isCmoSpace } from "./cmo-structure.js";
 import type { Page } from "./domain.js";
 import { LimitReachedError } from "./errors.js";
+import { markMarketingItemsStale } from "./marketing-items.js";
 import {
   addPage,
   addSpace,
+  announceSpaceChange,
   editPage,
   PageConflictError,
+  PageFixedError,
   PageNotFoundError,
   requireWorkspace,
   SpaceNotFoundError,
@@ -48,9 +55,27 @@ const SPACE_TOOL_SCHEMAS = {
   page_write: z.object({
     pageId: id.optional().describe("The page to rewrite; omit it to create a page"),
     spaceId: id.optional().describe("The space a new page goes in"),
-    parentId: id.optional().describe("The page a new page goes under; omit it for the top level"),
+    parentId: id
+      .optional()
+      .describe(
+        "The page a new page goes under. In a product Space, a page inside one that holds pages; outside one, omit it for the top level.",
+      ),
+    under: z
+      .enum(CMO_HOLDING_ROLES)
+      .optional()
+      .describe(
+        "Product Space only: where a new page goes. media for articles and video plans, campaign for plans and notes, social or communities for drafts, or search, geo, fixes, creators, competitors, experiments.",
+      ),
     title: PageTitleInput.optional().describe("Required for a new page; renames an existing one"),
     body: PageBodyInput.describe("The page's whole markdown text; replaces what is there"),
+    revision: z
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe(
+        "Revision from page_read. Required when updating a product template page; stale revisions are refused.",
+      ),
   }),
   space_create: z.object({ name: SpaceNameInput.describe("A short name for the space") }),
 } as const;
@@ -67,6 +92,8 @@ export interface SpaceToolRun {
   runId: string;
   /** page_write and space_create calls made, capped at SPACE_WRITES_PER_RUN_MAX. */
   writes: number;
+  /** Undefined: shared library. Null: unavailable template workspace. Otherwise scoped to this product. */
+  templateSpaceId?: string | null;
 }
 
 /**
@@ -94,7 +121,7 @@ export function spaceToolDefs(): AgentToolDef[] {
     },
     {
       name: "page_write",
-      description: `Write a markdown page. With pageId, replace that page's text (and its title, if given). Without pageId, create a page in spaceId, under parentId if given; it needs a title. Pages nest at most ${PAGE_DEPTH_MAX} deep.`,
+      description: `Write a markdown page. With pageId, replace that page's text (and its title, if given). Without pageId, create a page in spaceId, under parentId if given; it needs a title. Pages nest at most ${PAGE_DEPTH_MAX} deep. In a product Space, new pages go inside its fixed pages: give under.`,
       inputSchema: SPACE_TOOL_SCHEMAS.page_write,
     },
     {
@@ -118,6 +145,21 @@ function clip(value: string, max: number): string {
   if (value.length <= max) return value;
   return `${value.slice(0, max)}\n(Clipped: ${value.length - max} more characters not shown.)`;
 }
+
+/** What a product Space's section or fixed page carries on its outline line. */
+function structureTag(page: Page): string {
+  const key = cmoKeyOf(page);
+  if (!key) return "";
+  if (isCmoSectionKey(key)) return " — section";
+  return (CMO_HOLDING_ROLES as readonly string[]).includes(key)
+    ? ` [${key}, holds pages]`
+    : ` [${key}]`;
+}
+
+const SECTION_WRITE = "Sections only hold pages. Write in one of their pages.";
+const FIXED_TITLE = "That page's title is fixed. Leave title out.";
+const NOT_IN_SECTIONS =
+  "New pages go inside your product Space's sections. Give under: media, campaign, social, communities, search, geo, fixes, creators, competitors or experiments.";
 
 /** A space's pages depth-first in position order; a root page is depth 1. */
 function outline(pages: readonly Page[]): { page: Page; depth: number }[] {
@@ -163,6 +205,7 @@ function failureText(error: unknown): string {
     return "The page changed while you were writing it. Read it again, then write.";
   }
   if (error instanceof LimitReachedError) return LIMIT_FAILURES[error.limit];
+  if (error instanceof PageFixedError) return FIXED_TITLE;
   return "Your spaces are unavailable right now. Try again later.";
 }
 
@@ -181,6 +224,12 @@ export async function executeSpaceTool(
   if (!parsed.success) {
     return failure(`Invalid ${name} input: ${parsed.error.issues[0]?.message ?? "bad shape"}`);
   }
+  if (run.templateSpaceId === null)
+    return failure(
+      "Your product workspace is unavailable. Ask your owner to retry template setup or restore the workspace.",
+    );
+  if (run.templateSpaceId && name === "space_create")
+    return failure("Use your existing product workspace. Do not create another space.");
   if (name === "page_write" || name === "space_create") {
     // Counted before the first await, so parallel calls cannot slip past the cap.
     if (run.writes >= SPACE_WRITES_PER_RUN_MAX) {
@@ -194,20 +243,13 @@ export async function executeSpaceTool(
     if (!bot) return failure("Your spaces are unavailable right now. Try again later.");
     const team = await requireWorkspace(deps, bot.userId);
     const teamId = team.id;
-    const changed = async (spaceId: string): Promise<void> => {
-      // Every bot in this owned workspace sees the shared-library refresh. No page content is evented.
-      const bots = await deps.repos.bots.listByUserId(bot.userId).catch(() => []);
-      await Promise.all(
-        bots.map((entry) =>
-          deps.events
-            .append(entry.id, (seq) => ({ type: "space.changed", seq, spaceId }))
-            .catch(() => {}),
-        ),
-      );
-    };
+    // Every bot in this owned workspace sees the shared-library refresh. No page content is evented.
+    const changed = (spaceId: string) => announceSpaceChange(deps, bot.userId, spaceId);
     switch (name) {
       case "spaces_list": {
-        const spaces = await deps.repos.spaces.listByTeamId(teamId);
+        const spaces = (await deps.repos.spaces.listByTeamId(teamId)).filter(
+          (space) => !run.templateSpaceId || space.id === run.templateSpaceId,
+        );
         if (spaces.length === 0) {
           return text("You have no spaces yet. Create one with space_create.");
         }
@@ -217,14 +259,23 @@ export async function executeSpaceTool(
           const rows = outline(await deps.repos.pages.listBySpace(teamId, space.id));
           if (rows.length === 0) lines.push("  (no pages)");
           for (const { page, depth } of rows) {
-            lines.push(`${"  ".repeat(depth)}- ${page.title} (id ${page.id})`);
+            lines.push(`${"  ".repeat(depth)}- ${page.title} (id ${page.id})${structureTag(page)}`);
           }
         }
         return text(clip(lines.join("\n"), LIST_OUTPUT_CHARS));
       }
       case "pages_search": {
         const { query, limit } = parsed.data as z.infer<typeof SPACE_TOOL_SCHEMAS.pages_search>;
-        const pages = await deps.repos.pages.searchByTeamId(teamId, query, limit);
+        const pages = run.templateSpaceId
+          ? (await deps.repos.pages.listBySpace(teamId, run.templateSpaceId))
+              .filter((page) =>
+                `${page.title}\n${page.body}`.toLowerCase().includes(query.toLowerCase()),
+              )
+              .sort(
+                (a, b) => b.updatedAt.getTime() - a.updatedAt.getTime() || a.id.localeCompare(b.id),
+              )
+              .slice(0, limit)
+          : await deps.repos.pages.searchByTeamId(teamId, query, limit);
         if (pages.length === 0) return text("No pages match.");
         const spaces = new Map(
           (await deps.repos.spaces.listByTeamId(teamId)).map((space) => [space.id, space.name]),
@@ -241,7 +292,8 @@ export async function executeSpaceTool(
       case "page_read": {
         const { pageId } = parsed.data as z.infer<typeof SPACE_TOOL_SCHEMAS.page_read>;
         const page = await deps.repos.pages.findById(teamId, pageId);
-        if (!page) return failure("Page not found.");
+        if (!page || (run.templateSpaceId && page.spaceId !== run.templateSpaceId))
+          return failure("Page not found.");
         const editor = page.updatedBy === "bot" ? "a workspace bot" : "your owner";
         return text(
           [
@@ -253,31 +305,92 @@ export async function executeSpaceTool(
         );
       }
       case "page_write": {
-        const { pageId, spaceId, parentId, title, body } = parsed.data as z.infer<
+        const { pageId, spaceId, parentId, under, title, body, revision } = parsed.data as z.infer<
           typeof SPACE_TOOL_SCHEMAS.page_write
         >;
         if (pageId) {
-          // The bot's writes always apply; the owner's own saves carry the revision check.
+          // Read first, on every run: a section holds no text and a fixed page
+          // keeps its title. On a template run the write must also name the
+          // revision, so on success this is the page as it stood just before.
+          const before = await deps.repos.pages.findById(teamId, pageId);
+          if (!before || (run.templateSpaceId && before.spaceId !== run.templateSpaceId))
+            return failure("Page not found.");
+          const key = cmoKeyOf(before);
+          if (key && isCmoSectionKey(key)) return failure(SECTION_WRITE);
+          if (key && title !== undefined && title !== before.title) return failure(FIXED_TITLE);
+          if (run.templateSpaceId && revision === undefined)
+            return failure("Read the product page first, then include its revision when writing.");
+          // Template writes require the revision just read, protecting owner edits.
+          // Ordinary bots retain their existing optional revision behavior.
           const page = await editPage(deps, teamId, {
             pageId,
             body,
             ...(title === undefined ? {} : { title }),
             author: "bot",
+            ...(revision === undefined ? {} : { revision }),
           });
+          // A proposal bound to the page the bot just rewrote follows it (its title
+          // too, when it was the page's), or goes stale.
+          if (run.templateSpaceId) {
+            await markMarketingItemsStale(
+              { repos: deps.repos, now: deps.now },
+              run.botId,
+              page,
+              before.title,
+            );
+          }
           await changed(page.spaceId);
           return text(`Saved page ${page.id} (revision ${page.revision}).`);
         }
-        if (!spaceId) return failure("Give spaceId to create a page, or pageId to rewrite one.");
+        // A template run writes in its own Space, named or not.
+        const target = run.templateSpaceId ?? spaceId;
+        if (!target) return failure("Give spaceId to create a page, or pageId to rewrite one.");
+        if (run.templateSpaceId && spaceId && spaceId !== run.templateSpaceId)
+          return failure("Space not found.");
         if (title === undefined) return failure("A new page needs a title.");
+        let pages = await deps.repos.pages.listBySpace(teamId, target);
+        if (!run.templateSpaceId && !isCmoSpace(target, pages)) {
+          if (under) return failure("under is only for a product Space.");
+          const page = await addPage(deps, teamId, {
+            spaceId: target,
+            parentId: parentId ?? null,
+            title,
+            body,
+            author: "bot",
+          });
+          await changed(page.spaceId);
+          return text(`Created page ${page.id} in space ${page.spaceId}.`);
+        }
+        // A product Space: every new page goes inside a fixed page that holds pages.
+        let holder: CmoHoldingRole | null = null;
+        let parent: string | null = null;
+        if (under) {
+          let fixed = findRolePage(pages, target, under);
+          if (!fixed) {
+            // Its structure is incomplete: heal it once, then look again.
+            await ensureCmoStructures(deps, bot.userId);
+            pages = await deps.repos.pages.listBySpace(teamId, target);
+            fixed = findRolePage(pages, target, under);
+          }
+          if (!fixed) return failure("Your product Space is still being set up. Try again later.");
+          if (parentId !== undefined && holdingRoleOf(target, pages, parentId) !== under)
+            return failure(NOT_IN_SECTIONS);
+          holder = under;
+          parent = parentId ?? fixed.id;
+        } else if (parentId !== undefined) {
+          holder = holdingRoleOf(target, pages, parentId);
+          parent = parentId;
+        }
+        if (!holder || !parent) return failure(NOT_IN_SECTIONS);
         const page = await addPage(deps, teamId, {
-          spaceId,
-          parentId: parentId ?? null,
+          spaceId: target,
+          parentId: parent,
           title,
           body,
           author: "bot",
         });
         await changed(page.spaceId);
-        return text(`Created page ${page.id} in space ${page.spaceId}.`);
+        return text(`Created page ${page.id} under ${cmoCanonicalTitle(holder)}.`);
       }
       case "space_create": {
         const { name: spaceName } = parsed.data as z.infer<typeof SPACE_TOOL_SCHEMAS.space_create>;

@@ -1,6 +1,9 @@
 import type {
   BotEvent,
+  DeliveryFailure,
   Inference,
+  ItemNeed,
+  MarketingItemChannel,
   MessageBlock,
   PageAuthor,
   PlanId,
@@ -13,11 +16,16 @@ import type {
 } from "@hush/contracts";
 import {
   DEFAULT_TASK_SESSION_NAME,
+  findBotTemplate,
+  MARKETING_ITEM_KINDS,
+  MARKETING_ITEMS_LIST_MAX,
   RUN_ACTIVE_STATUSES,
   SCHEDULE_DAYS,
   SCHEDULE_OPTION_DEFAULTS,
   ScheduleEffortSchema,
+  scopeForItem,
   TRANSIENT_EVENT_TYPES,
+  xThreadMillicents,
 } from "@hush/contracts";
 import type {
   AgentCardAccount,
@@ -26,6 +34,10 @@ import type {
   BotSkill,
   EgressGrant,
   LocalComputerGrant,
+  MarketingAutopilot,
+  MarketingItem,
+  MarketingItemCheck,
+  MarketingItemFilter,
   Message,
   OwnerRule,
   Page,
@@ -42,8 +54,15 @@ import type {
   User,
   WorkspaceEgressGrant,
 } from "@hush/core";
-import { TeamExistsError } from "@hush/core";
-import type { Inference as DbInference, Prisma, PrismaClient } from "./generated/client.js";
+import {
+  MarketingAutopilotConflictError,
+  MarketingItemConflictError,
+  nextMarketingScanAt,
+  TeamExistsError,
+} from "@hush/core";
+import { createPrismaConnectionRepos } from "./connections.js";
+import type { Inference as DbInference, PrismaClient } from "./generated/client.js";
+import { Prisma } from "./generated/client.js";
 
 type AgentCardRecordRow = Omit<AgentCardRecord, "assignedBotIds" | "cardType"> & {
   cardType: string | null;
@@ -79,6 +98,8 @@ interface MessageRow {
   clientNonce: string | null;
   scheduleId: string | null;
   inference: DbInference | null;
+  /** Absent on rows read before the column existed. */
+  contextTokens?: number | null;
   createdAt: Date;
 }
 
@@ -88,6 +109,9 @@ interface BotRow {
   name: string;
   description: string;
   character: Bot["character"];
+  templateId?: string | null;
+  templateSpaceId?: string | null;
+  templateSetup?: string | null;
   parentBotId: string | null;
   task: string | null;
   createdAt: Date;
@@ -98,6 +122,8 @@ interface RunRow {
   botId: string;
   status: string;
   error: string | null;
+  steps: number | null;
+  tokens: number | null;
   createdAt: Date;
   finishedAt: Date | null;
 }
@@ -113,6 +139,7 @@ function toMessage(row: MessageRow): Message {
     clientNonce: row.clientNonce ?? undefined,
     scheduleId: row.scheduleId ?? undefined,
     inference: row.inference ? INFERENCES[row.inference] : undefined,
+    contextTokens: row.contextTokens ?? undefined,
     createdAt: row.createdAt,
   };
 }
@@ -136,6 +163,13 @@ function toBot(row: BotRow): Bot {
     name: row.name,
     description: row.description,
     character: row.character,
+    ...(row.templateId && findBotTemplate(row.templateId)
+      ? { templateId: findBotTemplate(row.templateId)!.id }
+      : {}),
+    ...(row.templateSpaceId ? { templateSpaceId: row.templateSpaceId } : {}),
+    ...(row.templateSetup === "pending" || row.templateSetup === "ready"
+      ? { templateSetup: row.templateSetup }
+      : {}),
     ...(row.parentBotId ? { parentBotId: row.parentBotId } : {}),
     ...(row.task !== null ? { task: row.task } : {}),
     createdAt: row.createdAt,
@@ -148,8 +182,22 @@ function toRun(row: RunRow): Run {
     botId: row.botId,
     status: row.status as Run["status"],
     error: row.error ?? undefined,
+    ...(row.steps !== null ? { steps: row.steps } : {}),
+    ...(row.tokens !== null ? { tokens: row.tokens } : {}),
     createdAt: row.createdAt,
     finishedAt: row.finishedAt ?? undefined,
+  };
+}
+
+/** The columns a run update writes; id, botId and createdAt never change. */
+function runFields(run: Run) {
+  return {
+    status: run.status,
+    error: run.error ?? null,
+    // Metering arrives with the settling update; a write without it clears, as the memory repo does.
+    steps: run.steps ?? null,
+    tokens: run.tokens ?? null,
+    finishedAt: run.finishedAt ?? null,
   };
 }
 
@@ -223,6 +271,8 @@ interface ScheduleRow {
   useComputer: boolean;
   freshStart: boolean;
   effort: string;
+  slot: string | null;
+  model: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -270,6 +320,8 @@ function toSchedule(row: ScheduleRow): Schedule {
     useComputer: row.useComputer,
     freshStart: row.freshStart,
     effort: toEffort(row.effort),
+    ...(row.slot !== null ? { slot: row.slot } : {}),
+    ...(row.model !== null ? { model: row.model } : {}),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -289,6 +341,8 @@ function scheduleFields(schedule: Schedule) {
     useComputer: schedule.useComputer,
     freshStart: schedule.freshStart,
     effort: schedule.effort,
+    slot: schedule.slot ?? null,
+    model: schedule.model ?? null,
     updatedAt: schedule.updatedAt,
   };
 }
@@ -336,18 +390,206 @@ function toOwnerRule(row: OwnerRuleRow): OwnerRule {
   return { ...row, policy: row.policy as RulePolicy };
 }
 
-/** Prisma's unique-constraint violation, matched by code so no runtime import is needed. */
+interface MarketingItemRow {
+  id: string;
+  botId: string;
+  kind: string;
+  channel: string;
+  status: string;
+  path: string;
+  destinationId: string | null;
+  title: string;
+  body: string;
+  pageId: string | null;
+  revision: number | null;
+  bodyHash: string;
+  proposedHash: string | null;
+  blockId: string | null;
+  approvedAt: Date | null;
+  grantId: string | null;
+  rule: string | null;
+  community: string | null;
+  inReplyTo: string | null;
+  scheduledFor: Date | null;
+  remoteId: string | null;
+  url: string | null;
+  publishedAt: Date | null;
+  verifiedAt: Date | null;
+  checks: unknown;
+  metrics: unknown;
+  estimateCents: number | null;
+  chargedCents: number | null;
+  failure: string | null;
+  deliveryAttempts: number | null;
+  needs: string | null;
+  stoppedAt: Date | null;
+  takenDownAt: Date | null;
+  chargedMillicents: number | null;
+  /** A JSON array of strings, or null (Prisma's DbNull on a write). */
+  remoteParts: unknown;
+  version: number;
+  nextCheckAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** Samples live in JSON columns, so their times travel as ISO strings. */
+type StoredCheck = { at: string; state: MarketingItemCheck["state"] };
+type StoredMetrics = { at: string; source: string; values: Record<string, number> };
+
+function toMarketingItem(row: MarketingItemRow): MarketingItem {
+  const checks = (row.checks as StoredCheck[]).map(({ at, state }) => ({
+    at: new Date(at),
+    state,
+  }));
+  const metrics = (row.metrics as StoredMetrics[]).map(({ at, source, values }) => ({
+    at: new Date(at),
+    source,
+    values,
+  }));
+  return {
+    id: row.id,
+    botId: row.botId,
+    kind: row.kind as MarketingItem["kind"],
+    channel: row.channel as MarketingItem["channel"],
+    status: row.status as MarketingItem["status"],
+    path: row.path as MarketingItem["path"],
+    ...(row.destinationId !== null ? { destinationId: row.destinationId } : {}),
+    title: row.title,
+    body: row.body,
+    ...(row.pageId !== null ? { pageId: row.pageId } : {}),
+    ...(row.revision !== null ? { revision: row.revision } : {}),
+    bodyHash: row.bodyHash,
+    ...(row.proposedHash !== null ? { proposedHash: row.proposedHash } : {}),
+    ...(row.blockId !== null ? { blockId: row.blockId } : {}),
+    ...(row.approvedAt !== null ? { approvedAt: row.approvedAt } : {}),
+    ...(row.grantId !== null ? { grantId: row.grantId } : {}),
+    ...(row.rule !== null ? { rule: row.rule } : {}),
+    ...(row.community !== null ? { community: row.community } : {}),
+    ...(row.inReplyTo !== null ? { inReplyTo: row.inReplyTo } : {}),
+    ...(row.scheduledFor !== null ? { scheduledFor: row.scheduledFor } : {}),
+    ...(row.remoteId !== null ? { remoteId: row.remoteId } : {}),
+    ...(row.url !== null ? { url: row.url } : {}),
+    ...(row.publishedAt !== null ? { publishedAt: row.publishedAt } : {}),
+    ...(row.verifiedAt !== null ? { verifiedAt: row.verifiedAt } : {}),
+    checks,
+    metrics,
+    ...(row.estimateCents !== null ? { estimateCents: row.estimateCents } : {}),
+    ...(row.chargedCents !== null ? { chargedCents: row.chargedCents } : {}),
+    ...(row.failure !== null ? { failure: row.failure as DeliveryFailure } : {}),
+    ...(row.deliveryAttempts !== null ? { deliveryAttempts: row.deliveryAttempts } : {}),
+    ...(row.needs !== null ? { needs: row.needs as ItemNeed } : {}),
+    ...(row.stoppedAt !== null ? { stoppedAt: row.stoppedAt } : {}),
+    ...(row.takenDownAt !== null ? { takenDownAt: row.takenDownAt } : {}),
+    ...(row.chargedMillicents !== null ? { chargedMillicents: row.chargedMillicents } : {}),
+    ...(Array.isArray(row.remoteParts) ? { remoteParts: [...(row.remoteParts as string[])] } : {}),
+    version: row.version,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+/** Every column an item write sets at `version`; id, botId and createdAt never change. */
+function marketingItemFields(item: MarketingItem, version: number) {
+  const stored: MarketingItem = { ...item, version };
+  return {
+    kind: item.kind,
+    channel: item.channel,
+    status: item.status,
+    path: item.path,
+    destinationId: item.destinationId ?? null,
+    title: item.title,
+    body: item.body,
+    pageId: item.pageId ?? null,
+    revision: item.revision ?? null,
+    bodyHash: item.bodyHash,
+    proposedHash: item.proposedHash ?? null,
+    blockId: item.blockId ?? null,
+    approvedAt: item.approvedAt ?? null,
+    grantId: item.grantId ?? null,
+    rule: item.rule ?? null,
+    community: item.community ?? null,
+    inReplyTo: item.inReplyTo ?? null,
+    scheduledFor: item.scheduledFor ?? null,
+    remoteId: item.remoteId ?? null,
+    url: item.url ?? null,
+    publishedAt: item.publishedAt ?? null,
+    verifiedAt: item.verifiedAt ?? null,
+    checks: item.checks.map(({ at, state }): StoredCheck => ({ at: at.toISOString(), state })),
+    metrics: item.metrics.map(
+      ({ at, source, values }): StoredMetrics => ({ at: at.toISOString(), source, values }),
+    ),
+    estimateCents: item.estimateCents ?? null,
+    chargedCents: item.chargedCents ?? null,
+    failure: item.failure ?? null,
+    deliveryAttempts: item.deliveryAttempts ?? null,
+    needs: item.needs ?? null,
+    stoppedAt: item.stoppedAt ?? null,
+    takenDownAt: item.takenDownAt ?? null,
+    chargedMillicents: item.chargedMillicents ?? null,
+    // A nullable JSON column stores SQL NULL only through DbNull; plain null is JSON's null.
+    remoteParts: item.remoteParts ? [...item.remoteParts] : Prisma.DbNull,
+    version,
+    // When the scan next picks the item up (a liveness check or a lost delivery), kept on the
+    // row so the due query is one index scan rather than a JSON length check.
+    nextCheckAt: nextMarketingScanAt(stored),
+    updatedAt: item.updatedAt,
+  };
+}
+
+/** Prisma's unique-constraint violation. */
 function isUniqueViolation(error: unknown): boolean {
+  return hasPrismaCode(error, "P2002");
+}
+
+/**
+ * A Prisma known-request error with `code`, matched by its code alone (P2002: a unique
+ * constraint; P2025: the record an update required was not found).
+ */
+function hasPrismaCode(error: unknown, code: string): boolean {
   return (
     typeof error === "object" &&
     error !== null &&
     "code" in error &&
-    (error as { code: unknown }).code === "P2002"
+    (error as { code: unknown }).code === code
   );
+}
+
+/**
+ * The item kinds on `channel` that autopilot could carry (`scopeForItem`): a
+ * post on X, an article on a CMS, none elsewhere.
+ */
+function autopilotKinds(channel: MarketingItemChannel): MarketingItem["kind"][] {
+  return MARKETING_ITEM_KINDS.filter((kind) => scopeForItem({ channel, kind }) !== null);
+}
+
+interface MarketingAutopilotRow {
+  botId: string;
+  pausedAt: Date | null;
+  quietFrom: number;
+  quietTo: number;
+  discloseAi: boolean;
+  version: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+function toMarketingAutopilot(row: MarketingAutopilotRow): MarketingAutopilot {
+  return {
+    botId: row.botId,
+    pausedAt: row.pausedAt,
+    quietFrom: row.quietFrom,
+    quietTo: row.quietTo,
+    discloseAi: row.discloseAi,
+    version: row.version,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
 }
 
 export function createPrismaRepos(prisma: PrismaClient): Repos {
   return {
+    ...createPrismaConnectionRepos(prisma),
     agentMailBindings: {
       findByWorkspace(workspaceId) {
         return prisma.agentMailBinding.findUnique({ where: { workspaceId } });
@@ -699,6 +941,48 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
       async create(bot: Bot): Promise<void> {
         await prisma.bot.create({ data: bot });
       },
+      async createOnce(bot) {
+        return toBot(await prisma.bot.upsert({ where: { id: bot.id }, create: bot, update: {} }));
+      },
+      async completeTemplateSetup({ botId, userId, space, pages, skills }) {
+        return prisma.$transaction(async (tx) => {
+          const bot = await tx.bot.findUnique({ where: { id: botId } });
+          const team = await tx.team.findUnique({ where: { id: space.teamId } });
+          if (
+            !bot ||
+            bot.userId !== userId ||
+            bot.parentBotId ||
+            !bot.templateId ||
+            bot.templateSpaceId !== space.id ||
+            team?.ownerId !== userId ||
+            skills.some((skill) => skill.botId !== botId) ||
+            pages.some((page) => page.teamId !== space.teamId || page.spaceId !== space.id)
+          )
+            throw new Error("Template setup unavailable");
+          if (bot.templateSetup === "ready") return toBot(bot);
+          // This conditional update locks the bot through commit. A concurrent
+          // setup waits, then observes ready without replacing any user content.
+          const claim = await tx.bot.updateMany({
+            where: { id: botId, userId, templateSetup: "pending" },
+            data: { templateSetup: "ready" },
+          });
+          if (claim.count === 0) {
+            const current = await tx.bot.findUnique({ where: { id: botId } });
+            if (current?.templateSetup === "ready") return toBot(current);
+            throw new Error("Template setup unavailable");
+          }
+          await tx.space.create({ data: space });
+          for (const page of pages) await tx.page.create({ data: page });
+          for (const skill of skills) {
+            await tx.botSkill.upsert({
+              where: { botId_skillId: { botId, skillId: skill.skillId } },
+              create: skill,
+              update: {},
+            });
+          }
+          return toBot({ ...bot, templateSetup: "ready" });
+        });
+      },
       async createTaskSession(bot) {
         const saved = await prisma.bot.upsert({
           where: { id: bot.id },
@@ -756,6 +1040,7 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
               clientNonce: message.clientNonce ?? null,
               scheduleId: message.scheduleId ?? null,
               inference: message.inference ? DB_INFERENCES[message.inference] : null,
+              contextTokens: message.contextTokens ?? null,
               createdAt: message.createdAt,
             },
           });
@@ -769,6 +1054,10 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
           data: {
             blocks: message.blocks,
             inference: message.inference ? DB_INFERENCES[message.inference] : null,
+            // A write without a count keeps the last one, as the memory repo does.
+            ...(message.contextTokens !== undefined
+              ? { contextTokens: message.contextTokens }
+              : {}),
           },
         });
       },
@@ -796,14 +1085,7 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
     runs: {
       async create(run: Run): Promise<void> {
         await prisma.run.create({
-          data: {
-            id: run.id,
-            botId: run.botId,
-            status: run.status,
-            error: run.error ?? null,
-            createdAt: run.createdAt,
-            finishedAt: run.finishedAt ?? null,
-          },
+          data: { id: run.id, botId: run.botId, ...runFields(run), createdAt: run.createdAt },
         });
       },
       async findById(id: string): Promise<Run | null> {
@@ -830,14 +1112,10 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
         return rows.map(toRun);
       },
       async update(run: Run): Promise<void> {
-        await prisma.run.update({
-          where: { id: run.id },
-          data: {
-            status: run.status,
-            error: run.error ?? null,
-            finishedAt: run.finishedAt ?? null,
-          },
-        });
+        await prisma.run.update({ where: { id: run.id }, data: runFields(run) });
+      },
+      async countByBotSince(botId: string, since: Date): Promise<number> {
+        return prisma.run.count({ where: { botId, createdAt: { gte: since } } });
       },
     },
     events: {
@@ -1145,6 +1423,144 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
       },
       async delete(botId: string, skillId: SkillId): Promise<void> {
         await prisma.botSkill.deleteMany({ where: { botId, skillId } });
+      },
+    },
+    marketingItems: {
+      async create(item: MarketingItem): Promise<void> {
+        await prisma.marketingItem.create({
+          data: {
+            id: item.id,
+            botId: item.botId,
+            ...marketingItemFields(item, item.version),
+            createdAt: item.createdAt,
+          },
+        });
+      },
+      async findById(id: string): Promise<MarketingItem | null> {
+        const row = await prisma.marketingItem.findUnique({ where: { id } });
+        return row ? toMarketingItem(row) : null;
+      },
+      async listByBot(
+        botId: string,
+        filter?: MarketingItemFilter,
+        limit: number = MARKETING_ITEMS_LIST_MAX,
+      ): Promise<MarketingItem[]> {
+        const rows = await prisma.marketingItem.findMany({
+          where: {
+            botId,
+            ...(filter?.status ? { status: { in: [...filter.status] } } : {}),
+            ...(filter?.channel ? { channel: filter.channel } : {}),
+            ...(filter?.destinationId ? { destinationId: filter.destinationId } : {}),
+            ...(filter?.createdSince ? { createdAt: { gte: filter.createdSince } } : {}),
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: limit,
+        });
+        return rows.map(toMarketingItem);
+      },
+      async update(item: MarketingItem): Promise<MarketingItem> {
+        // The conditional update is the compare-and-set: a moved-on version writes nothing.
+        const version = item.version + 1;
+        const fields = marketingItemFields(item, version);
+        const { count } = await prisma.marketingItem.updateMany({
+          where: { id: item.id, botId: item.botId, version: item.version },
+          data: fields,
+        });
+        if (count !== 1) throw new MarketingItemConflictError();
+        // The matched version proves the caller read this row; createdAt never changes.
+        return toMarketingItem({
+          id: item.id,
+          botId: item.botId,
+          ...fields,
+          createdAt: item.createdAt,
+        });
+      },
+      async listDue(now: Date, limit: number = MARKETING_ITEMS_LIST_MAX): Promise<MarketingItem[]> {
+        const rows = await prisma.marketingItem.findMany({
+          where: { nextCheckAt: { lte: now } },
+          orderBy: [{ nextCheckAt: "asc" }, { id: "asc" }],
+          take: limit,
+        });
+        return rows.map(toMarketingItem);
+      },
+      async hasOwnerPublished(botId, channel) {
+        // R9: an X post or a CMS article that went out, sent by the owner's Feed approval or a
+        // card. Items that went out under a mandate alone carry neither.
+        const kinds = autopilotKinds(channel);
+        if (kinds.length === 0) return false;
+        const row = await prisma.marketingItem.findFirst({
+          where: {
+            botId,
+            channel,
+            kind: { in: kinds },
+            status: { in: ["published", "removed"] },
+            OR: [{ approvedAt: { not: null } }, { blockId: { not: null } }],
+          },
+          select: { id: true },
+        });
+        return row !== null;
+      },
+      async autopilotSpentMillicents(botId, channel, since) {
+        // Items a grant carried that the owner never approved: the owner's own approvals are
+        // their spend. The same per-item rule as core's memory repository (autopilotSpendOf).
+        const autopilot = { botId, channel, grantId: { not: null }, approvedAt: null };
+        const charged = await prisma.marketingItem.aggregate({
+          where: { ...autopilot, publishedAt: { gte: since } },
+          _sum: { chargedMillicents: true },
+        });
+        let spent = charged._sum.chargedMillicents ?? 0;
+        if (channel !== "x") return spent;
+        // On X, a queued post holds its price, whenever it was queued, as does one being sent (no
+        // receipt to charge yet), and a send that broke on the network in the window may have posted.
+        const reserved = await prisma.marketingItem.findMany({
+          where: {
+            ...autopilot,
+            OR: [
+              { status: "scheduled" },
+              { status: "delivering" },
+              { status: "failed", failure: "network", updatedAt: { gte: since } },
+            ],
+          },
+          select: { body: true },
+        });
+        for (const { body } of reserved) spent += xThreadMillicents(body);
+        return spent;
+      },
+    },
+    marketingAutopilot: {
+      async find(botId) {
+        const row = await prisma.marketingAutopilot.findUnique({ where: { botId } });
+        return row ? toMarketingAutopilot(row) : null;
+      },
+      async save(row, expectedVersion) {
+        const fields = {
+          pausedAt: row.pausedAt,
+          quietFrom: row.quietFrom,
+          quietTo: row.quietTo,
+          discloseAi: row.discloseAi,
+          version: (expectedVersion ?? 0) + 1,
+          updatedAt: row.updatedAt,
+        };
+        try {
+          // Both writes return the stored row, so its first createdAt comes back unchanged.
+          const stored =
+            expectedVersion === null
+              ? await prisma.marketingAutopilot.create({
+                  data: { botId: row.botId, ...fields, createdAt: row.createdAt },
+                })
+              : // The version in the filter is the compare-and-set: a moved-on row matches nothing.
+                await prisma.marketingAutopilot.update({
+                  where: { botId: row.botId, version: expectedVersion },
+                  data: fields,
+                });
+          return toMarketingAutopilot(stored);
+        } catch (error) {
+          // The row already exists (create), or is gone or moved on (update).
+          if (hasPrismaCode(error, "P2002") || hasPrismaCode(error, "P2025")) {
+            throw new MarketingAutopilotConflictError();
+          }
+          throw error;
+        }
       },
     },
     rules: {

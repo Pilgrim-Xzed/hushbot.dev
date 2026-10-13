@@ -86,7 +86,7 @@ test("the brief follows the chosen plan, and the one action names it", async () 
     within(brief().getByRole("list", { name: "Why pick it" }))
       .getAllByRole("listitem")
       .map((item) => item.textContent),
-  ).toEqual(["Up to 5 bots.", "Every bot on the private model."]);
+  ).toEqual(["Up to 5 bots.", "Chat and scheduled tasks."]);
 
   fireEvent.click(plans().getByRole("radio", { name: "Restricted" }));
 

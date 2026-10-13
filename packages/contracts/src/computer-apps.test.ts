@@ -10,6 +10,29 @@ describe("computer app destinations", () => {
       "slack",
       "notion",
       "github",
+      "linkedin",
+      "x",
+      "reddit",
+      "youtube",
+      "instagram",
+      "facebook",
+      "tiktok",
+      "google-analytics",
+      "google-search-console",
+      "wordpress",
+      "webflow",
+      "shopify",
+      "hubspot",
+      "canva",
+      "buffer",
+      "framer",
+      "wix",
+      "sanity",
+      "ghost",
+      "substack",
+      "medium",
+      "threads",
+      "hackernews",
     ]);
     for (const app of COMPUTER_APPS) {
       expect(ComputerAppIdSchema.parse(app.id)).toBe(app.id);
@@ -19,7 +42,7 @@ describe("computer app destinations", () => {
       const url = new URL(app.url);
       expect(url.protocol).toBe("https:");
       expect(url.username + url.password + url.search + url.hash).toBe("");
-      expect(app.url).toMatch(/^https:\/\/[a-z.-]+\/$/);
+      expect(app.url).toMatch(/^https:\/\/[a-z.-]+\/[a-z/-]*$/);
     }
   });
 

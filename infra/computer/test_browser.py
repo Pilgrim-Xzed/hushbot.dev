@@ -5,6 +5,8 @@ socket and keep a cookie jar the way chrome.cookies does. Stdlib only, offline:
     python3 -m unittest discover -s infra/computer -p 'test_*.py'
 """
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -16,12 +18,23 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from browser import MAX_BATCH_BYTES, BridgeServer, BrowserError, CookieBridge
+import browser
+from browser import (
+    MAX_BATCH_BYTES,
+    BridgeServer,
+    BrowserError,
+    CookieBridge,
+    active_state,
+    challenge_state,
+)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LATER = time.time() + 86_400
+# What a fake extension does with "active" when told to stay silent.
+NO_ANSWER = object()
 
 
 class FakeExtension:
@@ -32,6 +45,9 @@ class FakeExtension:
     def __init__(self, path, screen=None, hello=True):
         self.jar = {}
         self.ops = []
+        # The answer to "active": the tab on screen, NO_ANSWER for silence, or
+        # an exception for a refused call (an extension from before the op).
+        self.active = {"origin": None}
         self.lock = threading.Lock()
         self.conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.conn.connect(path)
@@ -65,6 +81,12 @@ class FakeExtension:
         with self.lock:
             return next(cookie for cookie in self.jar.values() if cookie["name"] == name)
 
+    def report(self, challenge):
+        """What the extension's background sends when the active tab's page
+        becomes, or stops being, a human check."""
+        line = json.dumps({"event": "challenge", "challenge": challenge}).encode() + b"\n"
+        self.conn.sendall(line)
+
     def close(self):
         # Shut down first: the reader thread's file keeps a plain close from
         # ending the connection, where a native host that exits ends it for good.
@@ -81,6 +103,12 @@ class FakeExtension:
                 message = json.loads(line)
                 op = message["op"]
                 self.ops.append((op, len(line)))
+                if op == "active":
+                    if self.active is NO_ANSWER:
+                        continue
+                    if isinstance(self.active, Exception):
+                        self.conn.sendall(json.dumps({"id": message["id"], "ok": False}).encode() + b"\n")
+                        continue
                 result = self._answer(op, message.get("cookies") or [])
                 reply = {"id": message["id"], "ok": True, "result": result}
                 self.conn.sendall(json.dumps(reply).encode() + b"\n")
@@ -97,6 +125,8 @@ class FakeExtension:
                 return [self._remove(details) for details in items]
             if op == "seeded":
                 return None
+            if op == "active":
+                return self.active
         raise ValueError(op)
 
     def _set(self, details):
@@ -238,6 +268,127 @@ class BridgeTest(unittest.TestCase):
             peer.call("getAll", timeout=0.1)
         silent.close()
 
+    def test_a_browser_reports_a_human_check_for_its_own_screen(self):
+        a = self.connect(screen="a")
+        self.connect(screen="b")
+        self.assertIsNone(self.server.challenge("a"))
+        report = {"kind": "cloudflare", "origin": "https://example.test"}
+        a.report(report)
+        self.assertTrue(eventually(lambda: self.server.challenge("a") == report))
+        self.assertIsNone(self.server.challenge("b"))
+        self.assertIsNone(self.server.challenge(None))
+        # The cookie calls still answer on the same connection.
+        a.add("sid", "1")
+        self.bridge.tick()
+        self.assertEqual(self.extensions[1].values(), {"sid": "1"})
+        a.report(None)
+        self.assertTrue(eventually(lambda: self.server.challenge("a") is None))
+
+    def test_a_report_is_taken_only_in_its_one_shape(self):
+        for value in (
+            None,
+            "cloudflare",
+            {"kind": "solved", "origin": "https://example.test"},
+            {"kind": "cloudflare"},
+            {"kind": "cloudflare", "origin": "https://example.test/login?next=1"},
+            {"kind": "cloudflare", "origin": "Just a moment..."},
+            {"kind": "cloudflare", "origin": "ftp://example.test"},
+        ):
+            with self.subTest(value=value):
+                self.assertIsNone(challenge_state(value))
+        self.assertEqual(
+            challenge_state({"kind": "other", "origin": "https://example.test:8443", "title": "x"}),
+            {"kind": "other", "origin": "https://example.test:8443"},
+        )
+        a = self.connect(screen="a")
+        a.report({"kind": "cloudflare", "origin": "https://example.test"})
+        self.assertTrue(eventually(lambda: self.server.challenge("a") is not None))
+        a.report({"kind": "cloudflare", "origin": "https://example.test/private/path"})
+        self.assertTrue(eventually(lambda: self.server.challenge("a") is None))
+
+    def test_the_newest_browser_of_a_screen_speaks_for_it(self):
+        old = self.connect(screen="a")
+        old.report({"kind": "hcaptcha", "origin": "https://example.test"})
+        self.assertTrue(eventually(lambda: self.server.challenge("a") is not None))
+        self.connect(screen="a")
+        self.assertIsNone(self.server.challenge("a"))
+
+    def test_the_site_on_screen_is_asked_of_that_screens_newest_browser(self):
+        a = self.connect(screen="a")
+        b = self.connect(screen="b")
+        a.active = {"origin": "https://x.com"}
+        b.active = {"origin": "https://example.test:8443"}
+        self.assertEqual(self.server.active_origin("a"), (True, "https://x.com"))
+        self.assertEqual(self.server.active_origin("b"), (True, "https://example.test:8443"))
+        # A tab without a web page (a new tab, a browser page): answered, no site.
+        a.active = {"origin": None}
+        self.assertEqual(self.server.active_origin("a"), (True, None))
+        # A screen without a browser has nobody to answer.
+        self.assertEqual(self.server.active_origin("c"), (False, None))
+        self.assertEqual(self.server.active_origin(None), (False, None))
+        # A replaced browser not yet reaped no longer speaks for its screen.
+        newer = self.connect(screen="a")
+        newer.active = {"origin": "https://example.test"}
+        self.assertEqual(self.server.active_origin("a"), (True, "https://example.test"))
+        self.assertEqual([op for op, _ in a.ops].count("active"), 2)
+        # The default screen's browser, however new, speaks only for its own.
+        default = self.connect()
+        default.active = {"origin": "https://example.org"}
+        self.assertEqual(self.server.active_origin(None), (True, "https://example.org"))
+        self.assertEqual(self.server.active_origin("a"), (True, "https://example.test"))
+        self.assertEqual(self.server.active_origin("c"), (False, None))
+
+    def test_an_answer_is_taken_only_in_its_one_shape(self):
+        for value in (
+            None,
+            "https://x.com",
+            [],
+            {},
+            {"origin": "https://x.com/home"},
+            {"origin": "https://x.com?draft=1"},
+            {"origin": "chrome://newtab"},
+            {"origin": "Just a moment..."},
+            {"origin": 7},
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(active_state(value), (False, None))
+        self.assertEqual(active_state({"origin": None}), (True, None))
+        self.assertEqual(
+            active_state({"origin": "https://www.reddit.com", "title": "x"}),
+            (True, "https://www.reddit.com"),
+        )
+        a = self.connect(screen="a")
+        a.active = {"origin": "https://x.com/compose/post"}
+        self.assertEqual(self.server.active_origin("a"), (False, None))
+
+    def test_a_browser_that_does_not_answer_has_answered_nothing(self):
+        a = self.connect(screen="a")
+        a.active = NO_ANSWER
+        with patch.object(browser, "ACTIVE_TIMEOUT_SEC", 0.05):
+            self.assertEqual(self.server.active_origin("a"), (False, None))
+        # An extension from before the op refuses it.
+        a.active = RuntimeError("unknown op")
+        self.assertEqual(self.server.active_origin("a"), (False, None))
+        # The connection still serves the next call, and the cookies.
+        a.active = {"origin": "https://example.test"}
+        self.assertEqual(self.server.active_origin("a"), (True, "https://example.test"))
+        a.add("sid", "1")
+        self.bridge.tick()
+        self.assertEqual(a.values(), {"sid": "1"})
+
+    def test_the_site_is_never_kept_or_written(self):
+        a = self.connect(screen="a")
+        a.active = {"origin": "https://mail.google.com"}
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(self.server.active_origin("a"), (True, "https://mail.google.com"))
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+        (peer,) = self.server.peers()
+        kept = repr(vars(peer)) + repr(vars(self.server)) + repr(vars(self.bridge))
+        self.assertNotIn("mail.google.com", kept)
+        self.assertIsNone(self.server.challenge("a"))
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["bridge.sock"])
+
     def test_the_bridge_directory_must_be_a_directory_of_ours(self):
         blocked = os.path.join(self.dir, "not-a-dir")
         with open(blocked, "w"):
@@ -287,6 +438,10 @@ class HostTest(unittest.TestCase):
         host.stdin.write(self.frame(b'{"id":1,"ok":true,"result":[]}'))
         host.stdin.flush()
         self.assertEqual(json.loads(reader.readline()), {"id": 1, "ok": True, "result": []})
+        # The browser's own report, with no id, travels the same way.
+        host.stdin.write(self.frame(b'{"event":"challenge","challenge":null}'))
+        host.stdin.flush()
+        self.assertEqual(json.loads(reader.readline()), {"event": "challenge", "challenge": None})
         # The browser closing the pipe ends the host.
         host.stdin.close()
         self.assertEqual(host.wait(timeout=5), 0)

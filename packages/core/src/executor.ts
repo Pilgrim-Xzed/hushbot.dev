@@ -1,21 +1,48 @@
 import { randomUUID } from "node:crypto";
 import type {
+  AppRequestBlock,
   BotEvent,
   ComputerSurface,
   LiveRun,
+  MarketingBlock,
+  MarketingItemChannel,
   MessageBlock,
   QuestionBlock,
   ScheduleEffort,
+  SiteBlock,
   Skill,
   TextBlock,
   ToolBlock,
+  WorkflowBlock,
+  WorkflowPhase,
 } from "@hush/contracts";
-import { SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
+import {
+  destinationAcceptsChannel,
+  findCmoSlot,
+  isAutopilotScope,
+  MARKETING_ITEM_CHANNELS,
+  productSiteHost,
+  SCHEDULE_OPTION_DEFAULTS,
+  SCOPE_RULES,
+  WORKFLOW_BRIEF_PHASE,
+  WORKFLOW_SITE_PHASE,
+  WORKFLOW_STEPS_MAX,
+  WorkflowBlockSchema,
+} from "@hush/contracts";
 import type { AgentHistoryMessage, AgentRuntime, AgentToolResult } from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
+import { storedAppAnswer } from "./app-answer.js";
+import { appRequestToolDefs, normalizeAppRequest, REQUEST_APP_TOOL } from "./app-request-tool.js";
+import type { AutopilotDeps } from "./autopilot-service.js";
+import { autopilotView, regateReturned } from "./autopilot-service.js";
+import type { BotTemplateContext } from "./bot-templates.js";
+import { botTemplateContext, isBriefUnset } from "./bot-templates.js";
 import { historyText, messageText, wireMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { CHAT_IMAGE_MAX_BYTES } from "./chat-images.js";
+import type { DigestAutopilot } from "./cmo-digest.js";
+import { slotDigest } from "./cmo-digest.js";
+import { cmoTimeZone } from "./cmo-slots.js";
 import type { BotComputer, ComputerAction, ComputerProvider } from "./computer.js";
 import { botComputerFor, isComputerGone, localComputerFor } from "./computer.js";
 import type { ComputerBoots } from "./computer-boot.js";
@@ -23,26 +50,66 @@ import type { ComputerControl } from "./computer-control.js";
 import type { ComputerToolSession } from "./computer-tools.js";
 import {
   ASK_OWNER_TOOL,
+  AskOwnerDuringChallengeInput,
   AskOwnerInput,
   ComputerObserveInput,
   computerToolDefs,
   computerToolTarget,
   createComputerToolSession,
   executeComputerTool,
+  HANDS_OFF_UPDATE_REFUSAL,
+  HUMAN_CHECK_EXHAUSTED,
+  HUMAN_CHECK_HANDOFF_LIMIT,
+  HUMAN_CHECK_REASON,
+  HUMAN_CHECK_TIMEOUT,
   isComputerToolName,
+  OBSERVE_BEFORE_ACTING,
 } from "./computer-tools.js";
-import { delegateToolDefs, executeDelegateTool, isDelegateToolName } from "./delegate-tool.js";
+import type { ConnectionDeps } from "./connections.js";
+import { listConnections } from "./connections.js";
+import type { Critic } from "./critic.js";
+import { voiceLearnedLines } from "./critic.js";
+import {
+  delegateToolDefs,
+  executeDelegateTool,
+  isDelegateToolName,
+  SCHEDULED_DELEGATES_MAX,
+  scheduledChildBudget,
+} from "./delegate-tool.js";
 import type { Bot, Message, OwnerRule, Run } from "./domain.js";
+import type { DraftLintBrand } from "./draft-lint.js";
 import { requireEntitlement } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
-import { agentInstructions } from "./instructions.js";
+import type { AutopilotOn } from "./instructions.js";
+import { agentInstructions, autopilotSummary } from "./instructions.js";
+import type { SiteSnapshotQueue } from "./item-tools.js";
+import {
+  draftGrantDestinations,
+  executeItemTool,
+  isItemToolName,
+  itemToolDefs,
+} from "./item-tools.js";
 import type { LiveRuns } from "./live-runs.js";
 import { isLocalGrantActive } from "./local-grant.js";
 import type { BotLocks } from "./locks.js";
 import { executeMailTool, isMailToolName, mailToolDefs } from "./mail-tools.js";
+import { activeStandingGrants, brandFromMessages } from "./marketing-items.js";
+import { isMarketingToolName, marketingToolDefs, normalizeMarketing } from "./marketing-tool.js";
+import type { ProposalReviewContext, PublishCard } from "./proposal-review.js";
+import { createCriticMemory, reviewPublishCopy } from "./proposal-review.js";
 import { isQuestionToolName, normalizeQuestion, questionToolDefs } from "./question-tool.js";
 import { clampRunError } from "./redact.js";
 import type { Repos } from "./repos.js";
+import type { BriefMirror, ResearchPage } from "./research.js";
+import {
+  crawlForBrief,
+  createBriefMirror,
+  researchPrompt,
+  sanitizeWorkflow,
+  settleWorkflow,
+} from "./research.js";
+import type { SafeFetch } from "./safe-fetch.js";
+import { MISSED_GRACE_MS, previousOccurrence } from "./schedules.js";
 import { executeSkillTool, isSkillToolName, skillToolDefs } from "./skill-tools.js";
 import { enabledSkills } from "./skills.js";
 import type { SpaceToolRun } from "./space-tools.js";
@@ -55,6 +122,8 @@ const STOP_WAIT_MS = 5_000;
 export const RETRY_ATTEMPTS = 3;
 const RETRY_BASE_MS = 1_000;
 const RETRY_JITTER = 0.25;
+/** No model holds two billion tokens: a count past this is nonsense, never stored. */
+const CONTEXT_TOKENS_MAX = 2 ** 31 - 1;
 
 /**
  * Leads a scheduled run's prompt. Volatile, so it sits in the prompt rather
@@ -63,7 +132,10 @@ const RETRY_JITTER = 0.25;
 export const SCHEDULED_PROMPT_PREFIX =
   "Scheduled task (runs on its own; the owner isn't watching). Instruction:\n";
 
-/** A scheduled run's step budget per effort. Runs the owner starts use the runtime's default. */
+/**
+ * A run's step budget per effort: a scheduled run's own, or the one its owner
+ * picked for a reply. Owner runs without one use the runtime's default.
+ */
 export const SCHEDULE_EFFORT_STEPS: Readonly<Record<ScheduleEffort, number>> = {
   low: 12,
   medium: 40,
@@ -75,8 +147,13 @@ export interface ExecutorDeps {
   events: BotEvents;
   /** The reply of every run in flight; shared with `chat.get` and the stream. */
   liveRuns: LiveRuns;
-  /** The private model every bot runs on. */
+  /** The default model: scheduled runs, sub tasks, and owner runs that pick none. */
   runtime: AgentRuntime;
+  /**
+   * The runtime for a model an owner picked; undefined for one not on offer,
+   * which then runs on the default.
+   */
+  runtimeFor?: (model: string) => AgentRuntime | undefined;
   /** The cloud backend serving each owner's shared Confidential machine; null when off. */
   computers: ComputerProvider | null;
   /**
@@ -101,9 +178,27 @@ export interface ExecutorDeps {
   images?: ChatImageStore;
   /** Optional read-only shared inbox; provider responses remain transient tool data. */
   mailProvider?: AgentMailProvider | null;
+  /** Takes the jobs a CMO run asks for; absent, site_snapshot says it is unavailable. */
+  jobs?: SiteSnapshotQueue | null;
+  /**
+   * Reads a publish card's copy before the owner does, in attended runs;
+   * absent or null, the deterministic lint is the only check.
+   */
+  critic?: Critic | null;
+  /**
+   * Reads the owner's site ahead of a research run (the SSRF-guarded fetch);
+   * absent or null, the workflow has only its Brief phase and the bot reads
+   * the site with its own computer.
+   */
+  fetch?: SafeFetch | null;
+  /** The connections hub, for the autopilot gate; absent or null where none runs. */
+  connections?: ConnectionDeps | null;
 }
 
-/** What the client that sent a run's prompt can show; only the sender knows. */
+/**
+ * What the client that sent a run's prompt can show, and what its owner
+ * chose for the reply; only the sender knows.
+ */
 export interface RunStartOptions {
   /**
    * It shows the bot's questions, so the bot may ask one. Off unless said:
@@ -111,6 +206,25 @@ export interface RunStartOptions {
    * reply waiting on an answer nobody can see.
    */
   questions?: boolean;
+  /** This client can render native product-marketing review cards. */
+  marketingCards?: boolean;
+  /** Client can render contextual browser app requests and respond durably. */
+  appRequests?: boolean;
+  /** The model the owner picked for this reply; the default when absent or not on offer. */
+  model?: string;
+  /** The owner's effort for this reply: its step budget and reasoning. Absent keeps the runtime's. */
+  effort?: ScheduleEffort;
+  /**
+   * The owner isn't waiting to review: no question or marketing card, the
+   * bot decides those itself. Sign-ins, passwords, codes and human checks
+   * still go to the owner.
+   */
+  autoApprove?: boolean;
+  /**
+   * A scheduled sub task's share of its parent's step budget, set by the
+   * delegate tool; ignored for any other run.
+   */
+  maxSteps?: number;
 }
 
 export interface RunExecutor {
@@ -158,7 +272,19 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       if (!bot) return null;
       run.status = "running";
       await deps.repos.runs.update(run);
-      const runtime = deps.runtime;
+      // A scheduled run uses its schedule's model (the owner set it there, not
+      // on a reply); the prompt is the latest message while the run is queued.
+      // A scheduled sub task follows its root bot's schedule.
+      const prompt = await deps.repos.messages.findLatestByBot(bot.id).catch(() => null);
+      const scheduleId = prompt?.runId === runId ? prompt.scheduleId : undefined;
+      const model = scheduleId
+        ? (
+            await deps.repos.schedules
+              .findById(bot.parentBotId ?? bot.id, scheduleId)
+              .catch(() => null)
+          )?.model
+        : options.model;
+      const runtime = (model ? deps.runtimeFor?.(model) : undefined) ?? deps.runtime;
       // The reply shell: written now, filled at each block boundary.
       const reply = await deps.repos.messages.append(bot.id, (seq) => ({
         id: randomUUID(),
@@ -217,14 +343,26 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     const scheduleId = promptMessage?.scheduleId;
     // A schedule fired this run on its own: nobody is there to watch or answer.
     const scheduled = scheduleId !== undefined;
-    // The schedule's run options as they stand now (scoped to this bot); the
-    // defaults when it was deleted since it fired. Null for the owner's runs.
+    // The schedule's run options as they stand now (scoped to the root bot,
+    // whose schedule a sub task inherits); the defaults when it was deleted
+    // since it fired. Null for the owner's runs.
     const options = scheduled
-      ? ((await deps.repos.schedules.findById(botId, scheduleId).catch(() => null)) ??
-        SCHEDULE_OPTION_DEFAULTS)
+      ? ((await deps.repos.schedules
+          .findById(bot.parentBotId ?? botId, scheduleId)
+          .catch(() => null)) ?? SCHEDULE_OPTION_DEFAULTS)
       : null;
     const instruction = promptMessage ? messageText(promptMessage) : "";
     const prompt = scheduled ? `${SCHEDULED_PROMPT_PREFIX}${instruction}` : instruction;
+    // A research run: the owner handed their root CMO bot a website. The
+    // reply opens on a workflow block the server keeps, and the model's
+    // prompt carries what the server read.
+    const siteBlock = promptMessage?.blocks.find(
+      (block): block is SiteBlock => block.kind === "site",
+    );
+    const researchUrl =
+      siteBlock && !scheduled && bot.templateId === "cmo" && !bot.parentBotId
+        ? siteBlock.url
+        : null;
     // A fresh start still posts into the bot's one chat; the model just sees none of it.
     const turns: AgentHistoryMessage[] = options?.freshStart
       ? []
@@ -259,21 +397,68 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           deps.localComputers,
           isLocalGrantActive(await deps.repos.localGrants.findByBot(botId).catch(() => null)),
         );
-    const spaceRun: SpaceToolRun = { botId, runId: run.id, writes: 0 };
+    let template: BotTemplateContext | undefined;
+    // The CMO bot's ledger tools, decided once the template is known (below):
+    // reading and the snapshot on every CMO run; a receipt only where the bot
+    // posts itself, so an unattended run without a browser never writes one.
+    let ledger = false;
+    let receipts = false;
+    // The CMS destinations a scheduled root run may draft at under a grant, by name.
+    let drafts: string[] = [];
+    // A scheduled root CMO run cannot show a card: it proposes into the owner's Feed.
+    let propose = false;
+    // The owner's zone the propose tools count their days in; UTC when none is known.
+    let proposeZone: string | undefined;
+    // Connected destinations an attended run may name on a publish card, with their channels.
+    let destinations: { id: string; name: string; channels: MarketingItemChannel[] }[] = [];
+    const spaceRun: SpaceToolRun = {
+      botId,
+      runId: run.id,
+      writes: 0,
+    };
     // Loaded once: a skill turned on or off mid-run takes effect from the next run.
     const skills = await enabledSkills(deps, botId).catch(() => [] as Skill[]);
     // The owner's rules, every bot's including a task session's; likewise loaded once.
     const rules = await deps.repos.rules.listByUser(bot.userId).catch(() => [] as OwnerRule[]);
     // Only a root bot delegates: a sub task of a sub task is refused anyway.
-    // Never an unattended run: its child would run attended, outside the
-    // schedule's step budget and free to wait on an owner who isn't there.
-    const delegation = !bot.parentBotId && !scheduled;
+    // A scheduled run's children inherit its schedule, so they run unattended
+    // too, on a share of its budget, at most SCHEDULED_DELEGATES_MAX of them.
+    const delegation = !bot.parentBotId;
+    // An owner who chose not to wait gets neither a question nor a review:
+    // the bot decides those itself. Sign-ins still go to them.
+    const autoApprove = !scheduled && started.autoApprove === true;
     // Only an owner who is watching can answer: never a scheduled run, and
     // never a sub task, whose owner reads only what it hands back. Only on a
     // client that shows the question, too.
-    const asking = !bot.parentBotId && !scheduled && started.questions === true;
-    // One question per reply.
-    let asked = false;
+    const asking = !bot.parentBotId && !scheduled && started.questions === true && !autoApprove;
+    const appRequests =
+      !bot.parentBotId && !scheduled && started.appRequests === true && ownComputer !== null;
+    const marketing =
+      !bot.parentBotId &&
+      !scheduled &&
+      !autoApprove &&
+      started.marketingCards === true &&
+      skills.some((skill) => skill.id === "product_marketing");
+    // A scheduled run's own effort; otherwise the owner's pick for this reply, if any.
+    const effort = options ? options.effort : started.effort;
+    // The step budget: a scheduled sub task's share from its parent, else the effort's.
+    const budget =
+      scheduled && bot.parentBotId && started.maxSteps
+        ? started.maxSteps
+        : effort
+          ? SCHEDULE_EFFORT_STEPS[effort]
+          : undefined;
+    let scheduledChildren = 0;
+    // Who the owner's posts speak for, from the chat as it stands: Reddit copy must say so.
+    const brand = brandFromMessages(all);
+    const lintBrand: DraftLintBrand = {
+      ...(brand.product ? { product: brand.product } : {}),
+      ...(brand.siteUrl ? { host: new URL(brand.siteUrl).hostname.replace(/^www\./, "") } : {}),
+    };
+    // A slot's schedule as it stands: the owner's zone counts the propose tools' days.
+    const slotSchedule = options && "slot" in options && options.slot ? options : null;
+    // A question or marketing card is the one terminal interaction for this reply.
+    let interaction: "ask" | "present_marketing" | "request_app" | null = null;
 
     // Concurrent tool calls share one boot of the bot's own machine, and join a
     // boot another bot on it began. A failed boot is retried once per run;
@@ -323,6 +508,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       own: makeSession("own"),
       local: makeSession("local"),
     };
+    // Nobody reviews a scheduled run or one in Auto approve: its own computer
+    // keeps it off the owner's accounts. Ask first is the one mode left as is.
+    sessions.own.unattended = scheduled || autoApprove;
 
     const stopped = (): AgentToolResult => ({
       parts: [{ type: "text", text: "Run stopped." }],
@@ -428,20 +616,63 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       }
     };
 
+    // Human checks the run has handed to its owner: past the limit, the task ends.
+    let humanCheckHandoffs = 0;
+    // What stopped a scheduled run for its owner, written on its schedule once the run is over.
+    let blocked: "human_check" | "needs_owner" | null = null;
+    // What the critic said this run, by copy: each is judged once, and only a PASS vouches.
+    const criticMemory = createCriticMemory();
+    /** The lint and the critic over publish copy, the same for a card and a proposal. */
+    const reviewCopy = (card: PublishCard, again: ProposalReviewContext["again"]) =>
+      reviewPublishCopy(
+        { critic: deps.critic ?? null },
+        {
+          voice: { neverSay: template?.neverSay ?? [] },
+          ...(template?.facts ? { facts: template.facts } : {}),
+          brand: lintBrand,
+          ...(template?.brief ? { brief: template.brief } : {}),
+          learned: () => voiceLearnedLines(deps, bot),
+          again,
+          signal,
+        },
+        card,
+        criticMemory,
+      );
     const askOwner = async (target: BotComputer, input: unknown): Promise<AgentToolResult> => {
-      const parsed = AskOwnerInput.safeParse(input ?? {});
-      if (!parsed.success) {
-        return failure(
-          `Invalid ${ASK_OWNER_TOOL} input: ${parsed.error.issues[0]?.message ?? "bad shape"}`,
-        );
+      // A human check on the bot's screen is the owner's to pass: the request
+      // says so, and the model need not find words for it.
+      const challenge = sessions.own.challenge;
+      const invalid = (error: { issues: { message: string }[] }): AgentToolResult =>
+        failure(`Invalid ${ASK_OWNER_TOOL} input: ${error.issues[0]?.message ?? "bad shape"}`);
+      let reason: string;
+      if (challenge) {
+        const parsed = AskOwnerDuringChallengeInput.safeParse(input ?? {});
+        if (!parsed.success) return invalid(parsed.error);
+        reason = parsed.data.reason || HUMAN_CHECK_REASON;
+        if (humanCheckHandoffs >= HUMAN_CHECK_HANDOFF_LIMIT) return failure(HUMAN_CHECK_EXHAUSTED);
+        humanCheckHandoffs += 1;
+      } else {
+        const parsed = AskOwnerInput.safeParse(input ?? {});
+        if (!parsed.success) return invalid(parsed.error);
+        reason = parsed.data.reason;
       }
       const unbooted = await bootFailure(target);
       if (unbooted) return unbooted;
       try {
-        const outcome = await deps.control.requestOwner(botId, parsed.data.reason, signal);
+        const outcome = await deps.control.requestOwner(
+          botId,
+          reason,
+          signal,
+          undefined,
+          challenge ? "human-check" : undefined,
+        );
         if (outcome === "aborted") return stopped();
         if (outcome === "timeout") {
-          return failure("Your owner did not take over. Continue without it or try again later.");
+          return failure(
+            challenge
+              ? HUMAN_CHECK_TIMEOUT
+              : "Your owner did not take over. Continue without it or try again later.",
+          );
         }
         return {
           parts: [
@@ -458,16 +689,77 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
 
     const executeTool = async (name: string, input: unknown): Promise<AgentToolResult> => {
       if (signal.aborted) return stopped();
+      if (interaction) return failure("Your owner has a review on screen; end your reply.");
+      if (name === REQUEST_APP_TOOL) {
+        if (!appRequests) return failure(`Unknown tool: ${name}`);
+        const parsed = normalizeAppRequest(input);
+        if (!parsed.ok) return failure(parsed.error);
+        interaction = "request_app";
+        closeText();
+        const block: AppRequestBlock = { kind: "app", id: randomUUID(), ...parsed.request };
+        blocks.push(block);
+        await persist();
+        publishBlock(block);
+        return {
+          parts: [
+            {
+              type: "text",
+              text: "Your app request is on screen. End your reply now; the owner will continue or skip in their next message. Opening does not verify sign-in or authorize external actions.",
+            },
+          ],
+        };
+      }
       // Spaces, skills and sub tasks need no computer: no surface, no wait for the desktop, no boot.
       if (isSpaceToolName(name)) return executeSpaceTool(deps, spaceRun, name, input);
       if (isSkillToolName(name)) return executeSkillTool(skills, name, input);
+      if (isItemToolName(name)) {
+        if (!ledger) return failure(`Unknown tool: ${name}`);
+        const result = await executeItemTool(
+          {
+            repos: deps.repos,
+            now: deps.now,
+            jobs: deps.jobs ?? null,
+            locks: deps.locks,
+            events: deps.events,
+            connections: deps.connections ?? null,
+          },
+          bot,
+          name,
+          input,
+          {
+            update: receipts,
+            drafts: drafts.length > 0,
+            propose,
+            ...(proposeZone ? { timeZone: proposeZone } : {}),
+            review: (card) => reviewCopy(card, "propose"),
+            competitors: template?.competitors ?? [],
+          },
+        );
+        return signal.aborted ? stopped() : result;
+      }
       if (isDelegateToolName(name)) {
         if (!delegation) return failure(`Unknown tool: ${name}`);
+        let inherited: { scheduleId: string; maxSteps: number } | undefined;
+        if (scheduled) {
+          if (scheduledChildren >= SCHEDULED_DELEGATES_MAX) {
+            return failure("No more sub tasks in this scheduled run. Finish the work yourself.");
+          }
+          scheduledChildren += 1;
+          inherited = {
+            scheduleId,
+            maxSteps: scheduledChildBudget(
+              budget ?? SCHEDULE_EFFORT_STEPS.medium,
+              toolCalls + modelTurns,
+            ),
+          };
+        }
         return executeDelegateTool(
           { ...deps, executor: { start, stop, wait } },
           {
             bot,
             signal,
+            ...(inherited ? { scheduled: inherited } : {}),
+            ...(autoApprove ? { autoApprove: true } : {}),
             onChild: (childBotId) => {
               const set = children.get(run.id) ?? new Set<string>();
               set.add(childBotId);
@@ -491,11 +783,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       }
       if (isQuestionToolName(name)) {
         if (!asking) return failure(`Unknown tool: ${name}`);
-        if (asked) return failure("You already asked; end your reply.");
         const parsed = normalizeQuestion(input);
         if (!parsed.ok) return failure(parsed.error);
         // Claimed before any await, so a second call in the same step is refused.
-        asked = true;
+        interaction = "ask";
         closeText();
         const block: QuestionBlock = { kind: "question", id: randomUUID(), ...parsed.question };
         blocks.push(block);
@@ -510,10 +801,66 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           ],
         };
       }
+      if (isMarketingToolName(name)) {
+        if (!marketing) return failure(`Unknown tool: ${name}`);
+        const parsed = normalizeMarketing(input, {
+          voice: { neverSay: template?.neverSay ?? [] },
+          ...(template?.facts ? { facts: template.facts } : {}),
+          brand: lintBrand,
+        });
+        if (!parsed.ok) return failure(parsed.error);
+        // A second reader for publish copy, once per copy: a flag sends the
+        // card back with reasons; the same copy again, or no critic, goes on.
+        if (parsed.card.type === "publish") {
+          const reviewed = await reviewCopy(parsed.card, "present");
+          if (signal.aborted) return stopped();
+          if (interaction) return failure("Your owner has a review on screen; end your reply.");
+          if (!reviewed.ok) return failure(reviewed.error);
+        }
+        interaction = "present_marketing";
+        closeText();
+        // The owner hears what happened before the document: the bot's own
+        // words right before this call (a runtime may report the call before
+        // or after running it), or else its intro.
+        const call = blocks.findLastIndex(
+          (candidate) =>
+            candidate.kind === "tool" && candidate.name === name && candidate.status === "running",
+        );
+        const before = blocks[(call === -1 ? blocks.length : call) - 1];
+        if (!(before?.kind === "text" && before.text.trim())) {
+          const intro: TextBlock = {
+            kind: "text",
+            id: randomUUID(),
+            text: parsed.intro,
+            status: "done",
+          };
+          blocks.push(intro);
+          publishBlock(intro);
+        }
+        const block: MarketingBlock = {
+          kind: "marketing",
+          id: randomUUID(),
+          version: parsed.version,
+          card: parsed.card,
+        };
+        blocks.push(block);
+        await persist();
+        publishBlock(block);
+        return {
+          parts: [
+            {
+              type: "text",
+              text: "Your marketing card is on screen. End your reply now; your owner's response arrives as their next message.",
+            },
+          ],
+        };
+      }
       if (!(isComputerToolName(name) || name === ASK_OWNER_TOOL)) {
         return failure(`Unknown tool: ${name}`);
       }
       if (name === ASK_OWNER_TOOL && scheduled) {
+        // A human check on screen is the owner's to pass; anything else just needs them.
+        blocked = sessions.own.challenge ? "human_check" : (blocked ?? "needs_owner");
         return failure("The owner isn't watching this scheduled run. Decide on your own or stop.");
       }
       // ask_owner and the shell/file tools are always the bot's own computer;
@@ -579,7 +926,15 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
             "Your owner used the desktop since you last looked. Observe the screen before acting.",
           );
         }
+        // A scheduled run acts only on a computer that keeps its hands off the
+        // owner's accounts, as an observe this run has shown; before its first
+        // look it is told to look, not that the computer is old. Auto approve
+        // on an older image goes on as before.
+        if (name === "computer_act" && scheduled && !sessions.own.handsOffSeen) {
+          return failure(sessions.own.observed ? HANDS_OFF_UPDATE_REFUSAL : OBSERVE_BEFORE_ACTING);
+        }
         const result = await executeComputerTool(ownComputer, name, input, sessions.own);
+        if (scheduled && sessions.own.challenge) blocked = "human_check";
         return await acceptComputerResult(name, input, result, "own", generation);
       } catch (error) {
         // Only a computer that went away is worth checking on again; a failed
@@ -604,7 +959,58 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         block: structuredClone(block),
       });
     };
+
+    // The research workflow: written by this run at step boundaries, never
+    // by the model, and fitted to its schema before every write so a stored
+    // reply always parses. Durations come from deps.now(), by id.
+    let workflow: WorkflowBlock | null = null;
+    const startedAt = new Map<string, number>();
+    const nowMs = (): number => deps.now().getTime();
+    const elapsed = (id: string): number | undefined => {
+      const at = startedAt.get(id);
+      return at === undefined ? undefined : nowMs() - at;
+    };
+    const fitWorkflow = (): void => {
+      if (!workflow) return;
+      sanitizeWorkflow(workflow);
+      // Belt and braces: whatever sanitizing left must parse, or nothing of it is kept.
+      if (!WorkflowBlockSchema.safeParse(workflow).success) workflow.phases = [];
+    };
+    const publishWorkflow = (): void => {
+      if (!workflow) return;
+      fitWorkflow();
+      publishBlock(workflow);
+    };
+    const openPhase = (id: string, title: string): WorkflowPhase => {
+      const phase: WorkflowPhase = { id, title, status: "running", steps: [] };
+      workflow?.phases.push(phase);
+      startedAt.set(id, nowMs());
+      return phase;
+    };
+    const closePhase = (phase: WorkflowPhase, status: "done" | "failed"): void => {
+      phase.status = status;
+      const ms = elapsed(phase.id);
+      if (ms !== undefined) phase.durationMs = ms;
+    };
+    // The Brief phase mirrors the model's tool calls as steps, by tool
+    // block; repeated calls with one label fold into one step.
+    let brief: BriefMirror | null = null;
+    const mirrorCall = (block: ToolBlock): void => {
+      if (!brief) return;
+      startedAt.set(block.id, nowMs());
+      brief.call(block.id, block.name);
+    };
+    const mirrorDone = (block: ToolBlock): void => {
+      brief?.settle(
+        block.id,
+        block.name,
+        block.status === "complete",
+        block.durationMs ?? elapsed(block.id),
+      );
+    };
+
     const persist = async (): Promise<void> => {
+      fitWorkflow();
       // Recorded as written; never inferred later from current config.
       reply.inference = runtime.inference;
       live.message.inference = runtime.inference;
@@ -671,6 +1077,13 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       return true;
     };
 
+    // Metering: tool calls and model turns (steps), and the context tokens of
+    // every call summed (tokens), written to the run when it settles.
+    let toolCalls = 0;
+    let modelTurns = 0;
+    let tokens = 0;
+    let reachedModel = false;
+
     const runtimeCallIds = new Map<string, string>();
     const callIdFor = (id: string): string => {
       const known = runtimeCallIds.get(id);
@@ -692,17 +1105,28 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       for (const block of toolBlocks()) {
         if (block.status !== "running") continue;
         block.status = "stopped";
+        mirrorDone(block);
         publishBlock(block);
       }
-      if (status === "done" && !blocks.some((block) => block.kind === "text")) {
+      if (workflow) {
+        settleWorkflow(
+          workflow,
+          status === "done" ? "done" : status === "cancelled" ? "stopped" : "failed",
+          elapsed,
+        );
+        publishWorkflow();
+      }
+      if (status === "done" && !interaction && !blocks.some((block) => block.kind === "text")) {
         // A runtime that streamed nothing hands its reply over whole.
         const text = doneText.trim();
         if (text.length > 0) blocks.push({ kind: "text", id: randomUUID(), text, status: "done" });
       }
       blocks.push(...imageBlocks);
-      // A question ends the reply, after anything else the reply holds.
-      const question = blocks.findIndex((block) => block.kind === "question");
-      if (question >= 0) blocks.push(...blocks.splice(question, 1));
+      // The owner's review stays last, after any attachment or completed tool.
+      const review = blocks.findIndex(
+        (block) => block.kind === "question" || block.kind === "marketing" || block.kind === "app",
+      );
+      if (review >= 0) blocks.push(...blocks.splice(review, 1));
       if (status === "done" && blocks.length === 0) {
         blocks.push({ kind: "text", id: randomUUID(), text: "Done.", status: "done" });
       }
@@ -721,13 +1145,23 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       run.status = status;
       run.finishedAt = deps.now();
       if (error) run.error = error;
+      // A runtime that streams no step events still made one call to reply.
+      run.steps = toolCalls + Math.max(modelTurns, reachedModel ? 1 : 0);
+      run.tokens = tokens;
       await deps.repos.runs.update(run);
+      const metering = { steps: run.steps, tokens: run.tokens };
       await appendEvent(botId, (seq) =>
         status === "done"
-          ? { type: "run.completed", seq, runId: run.id }
+          ? { type: "run.completed", seq, runId: run.id, ...metering }
           : status === "cancelled"
-            ? { type: "run.cancelled", seq, runId: run.id }
-            : { type: "run.failed", seq, runId: run.id, error: error ?? "Something went wrong." },
+            ? { type: "run.cancelled", seq, runId: run.id, ...metering }
+            : {
+                type: "run.failed",
+                seq,
+                runId: run.id,
+                error: error ?? "Something went wrong.",
+                ...metering,
+              },
       );
     };
 
@@ -759,51 +1193,249 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     // meanwhile. The host (local) computer is never in the boot registry.
     const release = own ? deps.boots.hold(botId, own) : undefined;
     try {
+      // Resolve inside the failure boundary: unavailable storage must never leave
+      // a running reply behind or silently open workspace-wide document access.
+      template = await botTemplateContext(deps, bot);
+      if (template) spaceRun.templateSpaceId = template.spaceId;
+      ledger = template?.id === "cmo";
+      receipts = ledger && !bot.parentBotId && (options ? options.useComputer : true);
+      // Drafts under a grant go out only from a scheduled root run: an
+      // attended one shows a card instead.
+      drafts =
+        ledger && scheduled && !bot.parentBotId
+          ? (await draftGrantDestinations(deps, botId).catch(() => [])).map((entry) => entry.name)
+          : [];
+      propose = ledger && scheduled && !bot.parentBotId;
+      // One owner day for every run that proposes (R7): the CMO slots' zone,
+      // the one the autopilot gate and its view count in too (an owner's own
+      // schedule, or a slot moved to another zone, never splits it), else
+      // this schedule's.
+      if (propose) {
+        const fallback =
+          slotSchedule?.timeZone ??
+          (options && "timeZone" in options ? options.timeZone : undefined);
+        proposeZone = await cmoTimeZone(deps, botId, fallback).catch(() => fallback);
+      }
+      // Where a card's items can go out: only a run that can show the card needs to know.
+      destinations =
+        ledger && marketing
+          ? (
+              await listConnections(deps, { userId: bot.userId, botId }).catch(() => ({
+                destinations: [],
+              }))
+            ).destinations
+              .map((entry) => ({
+                id: entry.id,
+                name: entry.name,
+                channels: MARKETING_ITEM_CHANNELS.filter((channel) =>
+                  destinationAcceptsChannel(entry, channel),
+                ),
+              }))
+              .filter((entry) => entry.channels.length > 0)
+          : [];
       // A queued run can outlive its plan before an executor claims it.
       await requireEntitlement(deps, bot.userId, { kind: "send" });
+      // The owner's autopilot (A§6.2): a live mandate anywhere changes who
+      // lets posts go out (R10), read on the root bot that holds it.
+      const liveMandate =
+        ledger &&
+        (
+          await activeStandingGrants(deps, bot.parentBotId ?? botId, deps.now()).catch(() => [])
+        ).some((grant) => isAutopilotScope(grant.scope));
+      // A scheduled root CMO run first carries on what waited for a cause that
+      // has cleared (A§3.9), then reads where autopilot is on.
+      const autopilotDeps: AutopilotDeps = {
+        repos: deps.repos,
+        now: deps.now,
+        locks: deps.locks,
+        connections: deps.connections ?? null,
+        jobs: deps.jobs ?? null,
+      };
+      if (propose && liveMandate) await regateReturned(autopilotDeps, botId).catch(() => 0);
+      const view =
+        propose && liveMandate
+          ? await autopilotView(autopilotDeps, { userId: bot.userId, botId }).catch(() => null)
+          : null;
+      const autopilotOn: AutopilotOn[] = [];
+      const digestAutopilot: DigestAutopilot[] = [];
+      for (const row of view?.rows ?? []) {
+        const mandate = row.mandate;
+        if (!mandate || (row.state !== "on" && row.state !== "paused")) continue;
+        digestAutopilot.push({
+          channel: SCOPE_RULES[row.scope].channel,
+          cap: mandate.cap,
+          sentToday: row.sentToday,
+          queued: row.queued,
+          paused: row.state === "paused",
+        });
+        if (row.state !== "on") continue;
+        const destination = row.destinations.find((entry) => entry.id === mandate.destinationId);
+        autopilotOn.push({
+          scope: row.scope,
+          cap: mandate.cap,
+          ...(destination ? { destinationName: destination.name } : {}),
+        });
+      }
+      const autopilot = autopilotSummary(autopilotOn);
+      // What is due since the slot last ran, built by code; a failed read leaves it out.
+      const slot = propose && slotSchedule?.slot ? findCmoSlot(slotSchedule.slot) : null;
+      const digest =
+        slot && slotSchedule && slot.skills.length > 0
+          ? await (async () =>
+              slotDigest(deps, {
+                bot,
+                slot,
+                enabledSkills: skills.map((skill) => skill.id),
+                // The occurrence before this one, even when this one fired late.
+                since: previousOccurrence(
+                  slotSchedule,
+                  new Date(deps.now().getTime() - MISSED_GRACE_MS),
+                ),
+                now: deps.now(),
+                // The day the propose tools count in, so the digest and the tools agree.
+                timeZone: proposeZone ?? slotSchedule.timeZone,
+                ...(digestAutopilot.length > 0 ? { autopilot: digestAutopilot } : {}),
+              }))().catch(() => "")
+          : "";
+      if (promptMessage) {
+        const app = await storedAppAnswer(deps, botId, promptMessage);
+        // A durable explicit Continue returns this screen exactly when its queued
+        // run starts. Replaying a completed run never changes current control.
+        if (app?.response.action === "continue" && !signal.aborted) {
+          await deps.control.returnControl(botId, "own");
+          observedGeneration.own = -1;
+        }
+      }
       await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
+      // The pages the server read for a research run; null when it never tried.
+      let pages: ResearchPage[] | null = null;
+      if (researchUrl) {
+        // First in the reply, and on the wire only after run.started: the
+        // web store drops live frames that precede it.
+        workflow = {
+          kind: "workflow",
+          id: randomUUID(),
+          title: productSiteHost(researchUrl),
+          status: "running",
+          phases: [],
+        };
+        startedAt.set(workflow.id, nowMs());
+        blocks.unshift(workflow);
+        await persist();
+        publishWorkflow();
+        if (deps.fetch) {
+          const site = openPhase(WORKFLOW_SITE_PHASE.id, WORKFLOW_SITE_PHASE.title);
+          await persist();
+          publishWorkflow();
+          // Published as each step starts, persisted as each one ends.
+          pages = await crawlForBrief(
+            deps.fetch,
+            researchUrl,
+            async (event) => {
+              if (event.type === "step.started") {
+                if (site.steps.length >= WORKFLOW_STEPS_MAX) return;
+                site.steps.push({ id: event.id, label: event.label, status: "running" });
+                startedAt.set(event.id, nowMs());
+                publishWorkflow();
+                return;
+              }
+              const step = site.steps.find((candidate) => candidate.id === event.id);
+              if (step?.status !== "running") return;
+              step.status = event.ok ? "done" : "error";
+              if (event.detail) step.detail = event.detail;
+              const ms = elapsed(step.id);
+              if (ms !== undefined) step.durationMs = ms;
+              await persist();
+              publishWorkflow();
+            },
+            signal,
+          );
+          closePhase(site, pages.length > 0 ? "done" : "failed");
+          await persist();
+          publishWorkflow();
+        }
+        if (!signal.aborted) {
+          brief = createBriefMirror(openPhase(WORKFLOW_BRIEF_PHASE.id, WORKFLOW_BRIEF_PHASE.title));
+          await persist();
+          publishWorkflow();
+        }
+      }
+      // The brief page as this run found it: written at once while the Space
+      // is new (a write then loses nothing), read once otherwise. Named only
+      // to a run that can present the brief for review, as the prompt asks.
+      const researchBrief =
+        researchUrl && marketing && template?.briefPage
+          ? {
+              ...template.briefPage,
+              unset: template.fresh === true && isBriefUnset(template.brief),
+              today: deps.now().toISOString().slice(0, 10),
+            }
+          : undefined;
       const request = {
         runId: run.id,
         system: agentInstructions(bot, {
           computer: ownComputer !== null,
           local: localComputer !== null,
           skills,
+          ...(template ? { template } : {}),
           rules: rules.map(({ action, policy }) => ({ action, policy })),
           mail: Boolean(deps.mailProvider),
           delegate: delegation,
+          ...(scheduled ? { scheduled } : {}),
+          ...(drafts.length > 0 ? { drafts } : {}),
+          ...(propose ? { propose } : {}),
+          ...(propose && autopilot ? { autopilot } : {}),
+          ...(liveMandate ? { liveMandate } : {}),
+          ...(destinations.length > 0 ? { destinations } : {}),
           ask: asking,
+          marketing,
+          appRequests,
+          autoApprove,
           ...(opening ? { opening } : {}),
         }),
         history,
-        prompt,
+        prompt: researchUrl
+          ? researchPrompt(researchUrl, pages, researchBrief)
+          : digest
+            ? `${prompt}\n\n${digest}`
+            : prompt,
         tools: [
           ...spaceToolDefs(),
           ...skillToolDefs(skills),
+          ...(ledger ? itemToolDefs({ update: receipts, drafts: drafts.length > 0, propose }) : []),
           ...(deps.mailProvider ? mailToolDefs() : []),
           ...(delegation ? delegateToolDefs(bot) : []),
           ...questionToolDefs({ enabled: asking }),
+          ...marketingToolDefs({ enabled: marketing }),
+          ...appRequestToolDefs({ enabled: appRequests }),
           ...(ownComputer || localComputer
             ? computerToolDefs({ local: localComputer !== null })
             : []),
         ],
-        ...(options ? { maxSteps: SCHEDULE_EFFORT_STEPS[options.effort] } : {}),
+        ...(budget !== undefined ? { maxSteps: budget } : {}),
+        ...(effort ? { reasoning: effort } : {}),
         executeTool,
         signal,
       };
       let doneText = "";
       let attempt = 0;
-      // A model call that fails before any block exists is tried again; one
+      // A model call that fails before any output exists is tried again; one
       // that failed mid-reply is not, its partial blocks stay.
       while (!signal.aborted) {
         let retry = false;
         for await (const event of runtime.run(request)) {
           if (signal.aborted) break;
+          reachedModel = true;
+          // A runtime must stop at a terminal interaction even if it ignores endsTurn.
+          // Accept its completion event only; never stream trailing model prose.
+          if (interaction && (event.type !== "tool.completed" || event.name !== interaction)) break;
           switch (event.type) {
             case "text":
               appendText(event.delta);
               break;
             case "tool.called": {
               closeText();
+              toolCalls += 1;
               const callId = event.callId ? callIdFor(event.callId) : randomUUID();
               const block: ToolBlock = {
                 kind: "tool",
@@ -813,8 +1445,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
                 status: "running",
               };
               blocks.push(block);
+              mirrorCall(block);
               await persist();
               publishBlock(block);
+              publishWorkflow();
               break;
             }
             case "tool.completed": {
@@ -831,6 +1465,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
                 block.status = status;
                 block.durationMs = event.durationMs;
               } else {
+                // A runtime that reports calls only on completion.
+                toolCalls += 1;
                 block = {
                   kind: "tool",
                   id: randomUUID(),
@@ -841,24 +1477,45 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
                 };
                 blocks.push(block);
               }
+              mirrorDone(block);
               await persist();
               publishBlock(block);
+              publishWorkflow();
               break;
             }
             case "step.finished":
+              modelTurns += 1;
               if (closeText()) await persist();
+              break;
+            case "usage":
+              // The latest call's count wins; written with the reply's next boundary.
+              if (
+                Number.isInteger(event.contextTokens) &&
+                event.contextTokens >= 0 &&
+                event.contextTokens <= CONTEXT_TOKENS_MAX
+              ) {
+                reply.contextTokens = event.contextTokens;
+                live.message.contextTokens = event.contextTokens;
+                // Every call re-sends its context, so the run's cost is their sum.
+                tokens = Math.min(tokens + event.contextTokens, CONTEXT_TOKENS_MAX);
+              }
               break;
             case "done":
               doneText = event.text;
               break;
             case "error":
-              if (event.retryable && blocks.length === 0 && attempt < RETRY_ATTEMPTS) {
+              // The workflow block is the server's, not output: it never bars a retry.
+              if (
+                event.retryable &&
+                !blocks.some((block) => block.kind !== "workflow") &&
+                attempt < RETRY_ATTEMPTS
+              ) {
                 retry = true;
                 break;
               }
               throw new Error(event.message);
           }
-          if (retry) break;
+          if (retry || interaction) break;
         }
         if (!retry) break;
         attempt += 1;
@@ -876,6 +1533,17 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       // Whatever finalize managed, nothing live outlives the run.
       deps.liveRuns.delete(botId);
       release?.();
+      // Written once the run is over, so the "ran" its firing wrote never
+      // hides it; a sub task writes on its root's schedule, whose id it
+      // carries, and a human check one of them met outranks needing the owner.
+      if (blocked && scheduleId !== undefined) {
+        const outcome = blocked;
+        await (async () => {
+          const current = await deps.repos.schedules.findById(bot.parentBotId ?? botId, scheduleId);
+          if (outcome === "needs_owner" && current?.lastOutcome === "human_check") return;
+          await deps.repos.schedules.setOutcome(scheduleId, outcome, deps.now());
+        })().catch(() => {});
+      }
     }
   };
 

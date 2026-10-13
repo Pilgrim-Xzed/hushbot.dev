@@ -1,12 +1,17 @@
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "@hush/core";
-import { computerToolDefs, normalizeQuestion, questionToolDefs, spaceToolDefs } from "@hush/core";
+import {
+  computerToolDefs,
+  marketingToolDefs,
+  normalizeQuestion,
+  questionToolDefs,
+  spaceToolDefs,
+} from "@hush/core";
 import type { ModelMessage, streamText } from "ai";
 import { APICallError } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { createGatewayRuntime } from "./gateway-runtime.js";
 import { createModelRuntime } from "./model-runtime.js";
-import { createNearRuntime, NEAR_AI_BASE_URL } from "./near-runtime.js";
 import type { ScriptedTurn } from "./scripted-runtime.js";
 import { createScriptedRuntime } from "./scripted-runtime.js";
 
@@ -132,6 +137,15 @@ describe("scripted runtime", () => {
     const events = await collect(createScriptedRuntime(), request);
 
     assertToolPairing(events);
+    expect(calls.map((call) => call.name)).toEqual(["shell", "computer_observe"]);
+    expect(events.at(-1)?.type).toBe("done");
+  });
+
+  it("reports no usage and ignores a request's reasoning, having no model", async () => {
+    const { request, calls } = makeRequest({ reasoning: "high" });
+    const events = await collect(createScriptedRuntime(), request);
+
+    expect(events.some((event) => event.type === "usage")).toBe(false);
     expect(calls.map((call) => call.name)).toEqual(["shell", "computer_observe"]);
     expect(events.at(-1)?.type).toBe("done");
   });
@@ -292,8 +306,6 @@ interface CapturedArgs {
     provider: string;
     config: {
       headers: () => Promise<Record<string, string>> | Record<string, string>;
-      url?: (options: { path: string; modelId: string }) => string;
-      supportsMultiPartToolContent?: boolean;
     };
   };
   system?: string;
@@ -302,6 +314,7 @@ interface CapturedArgs {
   abortSignal?: AbortSignal;
   stopWhen?: unknown;
   maxRetries?: number;
+  reasoning?: string;
 }
 
 function fakeStreamText(parts: (args: CapturedArgs) => AsyncGenerator<StreamPart>): {
@@ -370,6 +383,7 @@ describe("gateway runtime", () => {
       const events = await collect(runtime, makeRequest().request);
       expect(events).toEqual([
         { type: "text", delta: "Ready." },
+        { type: "usage", contextTokens: 2 },
         { type: "step.finished" },
         { type: "done", text: "Ready." },
       ]);
@@ -630,6 +644,47 @@ describe("gateway runtime", () => {
     );
   });
 
+  it("reports the real gateway's transient failures as retryable, and throws the rest", async () => {
+    // The gateway provider wraps every failure in its own error class rather
+    // than APICallError, so this drives it end to end over a fake fetch.
+    const gatewayFailing = (respond: () => Response | Promise<Response>) => {
+      const urls: string[] = [];
+      const runtime = createGatewayRuntime({
+        apiKey: "test-api-key",
+        model: "xiaomi/mimo-v2.6-pro",
+        fetchImpl: (async (input: Parameters<typeof fetch>[0]) => {
+          urls.push(String(input));
+          return respond();
+        }) as typeof fetch,
+      });
+      return { runtime, urls };
+    };
+    const failure = (status: number, type: string) => () =>
+      Response.json({ error: { message: `gateway ${status}`, type } }, { status });
+
+    for (const respond of [
+      failure(429, "rate_limit_exceeded"),
+      failure(500, "internal_server_error"),
+      failure(503, "internal_server_error"),
+      () => Promise.reject(new TypeError("fetch failed")),
+    ]) {
+      const { runtime, urls } = gatewayFailing(respond);
+      const events = await collect(runtime, makeRequest().request);
+      expect(events).toEqual([{ type: "error", message: expect.any(String), retryable: true }]);
+      expect(urls).toHaveLength(1);
+      expect(urls[0]?.startsWith("https://ai-gateway.vercel.sh/")).toBe(true);
+    }
+    for (const respond of [
+      failure(400, "invalid_request_error"),
+      failure(401, "authentication_error"),
+      failure(404, "model_not_found"),
+    ]) {
+      await expect(
+        collect(gatewayFailing(respond).runtime, makeRequest().request),
+      ).rejects.toThrow();
+    }
+  });
+
   it("passes the api key, model id, prompt and abort signal through", async () => {
     const { impl, captured } = fakeStreamText(async function* () {
       yield { type: "finish", finishReason: "stop" };
@@ -672,6 +727,79 @@ describe("gateway runtime", () => {
     expect([stopsAfter(11), stopsAfter(12), stopsAfter(40)]).toEqual([false, true, false]);
   });
 
+  it("asks for the request's reasoning only when it sets one", async () => {
+    const { impl, captured } = fakeStreamText(async function* () {
+      yield { type: "finish", finishReason: "stop" };
+    });
+    await collect(gatewayRuntime(impl), makeRequest().request);
+    expect(captured.args).not.toHaveProperty("reasoning");
+
+    for (const reasoning of ["low", "medium", "high"] as const) {
+      await collect(gatewayRuntime(impl), makeRequest({ reasoning }).request);
+      expect(captured.args?.reasoning).toBe(reasoning);
+    }
+  });
+
+  it("reports each step's context tokens before the step ends, never its contents", async () => {
+    const { impl } = fakeStreamText(async function* () {
+      yield { type: "text-delta", id: "t1", text: "Looking." };
+      yield {
+        type: "finish-step",
+        usage: { inputTokens: 1200, outputTokens: 34, totalTokens: 1234 },
+        response: { id: "private-response-fixture" },
+      };
+      // Unknown on both sides: nothing to report.
+      yield { type: "finish-step", usage: { inputTokens: undefined, outputTokens: undefined } };
+      yield { type: "finish-step" };
+      // One side known is still a count.
+      yield { type: "finish-step", usage: { inputTokens: 1500, outputTokens: undefined } };
+      yield { type: "finish-step", usage: { inputTokens: -1, outputTokens: 1.5 } };
+      yield { type: "finish", finishReason: "stop" };
+    });
+    const events = await collect(gatewayRuntime(impl), makeRequest().request);
+
+    expect(events).toEqual([
+      { type: "text", delta: "Looking." },
+      { type: "usage", contextTokens: 1234 },
+      { type: "step.finished" },
+      { type: "step.finished" },
+      { type: "step.finished" },
+      { type: "usage", contextTokens: 1500 },
+      { type: "step.finished" },
+      { type: "step.finished" },
+      { type: "done", text: "Looking." },
+    ]);
+    expect(JSON.stringify(events)).not.toContain("private-");
+  });
+
+  it("passes reasoning to the model and reports usage through the real SDK", async () => {
+    const usage = {
+      inputTokens: { total: 900, noCache: 900, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 100, text: 80, reasoning: 20 },
+    };
+    const model = new MockLanguageModelV4({
+      doStream: {
+        stream: convertArrayToReadableStream([
+          { type: "text-start", id: "t1" },
+          { type: "text-delta", id: "t1", delta: "Done." },
+          { type: "text-end", id: "t1" },
+          { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
+        ]),
+      },
+    });
+    const runtime = createModelRuntime({ model, inference: "standard" });
+    const events = await collect(runtime, makeRequest({ reasoning: "high" }).request);
+
+    expect(model.doStreamCalls[0]?.reasoning).toBe("high");
+    expect(events).toEqual([
+      { type: "text", delta: "Done." },
+      { type: "usage", contextTokens: 1000 },
+      { type: "step.finished" },
+      { type: "done", text: "Done." },
+    ]);
+    assertStepsFinished(events);
+  });
+
   it("also stops after a step in which a turn-ending tool succeeded", async () => {
     const { impl, captured } = fakeStreamText(async function* () {
       yield { type: "finish", finishReason: "stop" };
@@ -702,72 +830,99 @@ describe("gateway runtime", () => {
     expect(stops([idle, idle, idle])).toBe(true);
   });
 
-  it("ends the reply at a turn-ending tool through the real SDK", async () => {
-    const usage = {
-      inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
-      outputTokens: { total: 1, text: 1, reasoning: 0 },
-    };
-    const reply = (isError: boolean) => {
-      const model = new MockLanguageModelV4({
-        doStream: [
-          {
-            stream: convertArrayToReadableStream([
-              { type: "text-start", id: "t1" },
-              { type: "text-delta", id: "t1", delta: "Checked the notes." },
-              { type: "text-end", id: "t1" },
-              {
-                type: "tool-call",
-                toolCallId: "q1",
-                toolName: "ask",
-                input: JSON.stringify({
-                  question: "Which?",
-                  options: [{ label: "This" }, { label: "That" }],
-                }),
-              },
-              { type: "finish", finishReason: { unified: "tool-calls", raw: "tool_calls" }, usage },
-            ]),
-          },
-          {
-            stream: convertArrayToReadableStream([
-              { type: "text-start", id: "t2" },
-              { type: "text-delta", id: "t2", delta: "Went with this." },
-              { type: "text-end", id: "t2" },
-              { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
-            ]),
-          },
-        ],
-      });
-      const { request, calls } = makeRequest({
-        tools: [...spaceToolDefs(), ...questionToolDefs({ enabled: true })],
-        async executeTool(name, input) {
-          calls.push({ name, input });
-          return { parts: [{ type: "text", text: "noted" }], ...(isError ? { isError } : {}) };
+  it.each([
+    {
+      toolName: "ask",
+      definitions: questionToolDefs({ enabled: true }),
+      input: { question: "Which?", options: [{ label: "This" }, { label: "That" }] },
+    },
+    {
+      toolName: "present_marketing",
+      definitions: marketingToolDefs({ enabled: true }),
+      input: {
+        intro: "I drafted the brief from your site.",
+        card: {
+          type: "brief",
+          product: "Fictional planner",
+          audience: "Garden clubs",
+          promise: "Plan weekly tasks",
+          facts: [],
+          voice: "Clear",
+          constraints: [],
+          assumptions: ["Weekly planning is useful"],
         },
+      },
+    },
+  ])(
+    "ends the reply at $toolName through the real SDK",
+    async ({ toolName, definitions, input }) => {
+      const usage = {
+        inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 1, text: 1, reasoning: 0 },
+      };
+      const reply = (isError: boolean) => {
+        const model = new MockLanguageModelV4({
+          doStream: [
+            {
+              stream: convertArrayToReadableStream([
+                { type: "text-start", id: "t1" },
+                { type: "text-delta", id: "t1", delta: "Checked the notes." },
+                { type: "text-end", id: "t1" },
+                {
+                  type: "tool-call",
+                  toolCallId: "q1",
+                  toolName,
+                  input: JSON.stringify(input),
+                },
+                {
+                  type: "finish",
+                  finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                  usage,
+                },
+              ]),
+            },
+            {
+              stream: convertArrayToReadableStream([
+                { type: "text-start", id: "t2" },
+                { type: "text-delta", id: "t2", delta: "Went with this." },
+                { type: "text-end", id: "t2" },
+                { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
+              ]),
+            },
+          ],
+        });
+        const { request, calls } = makeRequest({
+          tools: [...spaceToolDefs(), ...definitions],
+          async executeTool(name, input) {
+            calls.push({ name, input });
+            return { parts: [{ type: "text", text: "noted" }], ...(isError ? { isError } : {}) };
+          },
+        });
+        return { model, request, calls };
+      };
+
+      const asked = reply(false);
+      const events = await collect(
+        createModelRuntime({ model: asked.model, inference: "standard" }),
+        asked.request,
+      );
+      expect(asked.model.doStreamCalls).toHaveLength(1);
+      expect(asked.calls.map((call) => call.name)).toEqual([toolName]);
+      assertToolPairing(events);
+      expect(events.at(-1)).toEqual({ type: "done", text: "Checked the notes." });
+
+      const refused = reply(true);
+      const carriedOn = await collect(
+        createModelRuntime({ model: refused.model, inference: "standard" }),
+        refused.request,
+      );
+      expect(refused.model.doStreamCalls).toHaveLength(2);
+      expect(carriedOn.at(-1)).toEqual({
+        type: "done",
+        text: "Checked the notes.\n\nWent with this.",
       });
-      return { model, request, calls };
-    };
-
-    const asked = reply(false);
-    const events = await collect(
-      createModelRuntime({ model: asked.model, inference: "standard" }),
-      asked.request,
-    );
-    expect(asked.model.doStreamCalls).toHaveLength(1);
-    expect(asked.calls.map((call) => call.name)).toEqual(["ask"]);
-    assertToolPairing(events);
-    expect(events.at(-1)).toEqual({ type: "done", text: "Checked the notes." });
-
-    const refused = reply(true);
-    const carriedOn = await collect(
-      createModelRuntime({ model: refused.model, inference: "standard" }),
-      refused.request,
-    );
-    expect(refused.model.doStreamCalls).toHaveLength(2);
-    expect(carriedOn.at(-1)).toEqual({
-      type: "done",
-      text: "Checked the notes.\n\nWent with this.",
-    });
-  });
+    },
+  );
 
   it("ends quietly on an abort part", async () => {
     const { impl } = fakeStreamText(async function* () {
@@ -800,169 +955,5 @@ describe("gateway runtime", () => {
     const { request } = makeRequest();
 
     await expect(collect(gatewayRuntime(impl), request)).rejects.toThrow("bang");
-  });
-});
-
-/** A fake NEAR model-metadata endpoint; records every lookup it serves. */
-function fakeModelLookup(respond: () => Response | Promise<Response>) {
-  const calls: { url: string; init?: RequestInit }[] = [];
-  const fetchImpl = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-    calls.push({ url: String(input), init });
-    return respond();
-  }) as typeof fetch;
-  return { fetchImpl, calls };
-}
-
-const teeModel = () =>
-  Response.json({ modelId: "z-ai/glm-5.3-flash", metadata: { attestationSupported: true } });
-
-const externalModel = () =>
-  Response.json({ metadata: { attestationSupported: false, providerType: "external" } });
-
-function nearRuntime(fetchImpl: typeof fetch) {
-  const { impl } = fakeStreamText(async function* () {
-    yield { type: "finish", finishReason: "stop" };
-  });
-  return createNearRuntime({
-    apiKey: "test-near-key",
-    model: "z-ai/glm-5.3-flash",
-    streamTextImpl: impl,
-    fetchImpl,
-  });
-}
-
-/** A privateOnly NEAR runtime that counts every time it reaches the model. */
-function privateNearRuntime(fetchImpl: typeof fetch) {
-  const model = { calls: 0 };
-  const { impl } = fakeStreamText(async function* () {
-    yield { type: "finish", finishReason: "stop" };
-  });
-  const runtime = createNearRuntime({
-    apiKey: "test-near-key",
-    model: "z-ai/glm-5.3-flash",
-    streamTextImpl: ((...args: Parameters<typeof streamText>) => {
-      model.calls += 1;
-      return impl(...args);
-    }) as typeof streamText,
-    fetchImpl,
-    privateOnly: true,
-  });
-  return { runtime, model };
-}
-
-describe("near runtime", () => {
-  it("is confidential only once NEAR confirms the model is served inside TEEs", async () => {
-    const { fetchImpl, calls } = fakeModelLookup(teeModel);
-    const runtime = nearRuntime(fetchImpl);
-    // Construction stays offline: nothing is looked up before the first run.
-    expect(runtime.inference).toBe("standard");
-    expect(calls).toHaveLength(0);
-
-    await collect(runtime, makeRequest().request);
-    expect(runtime.inference).toBe("confidential");
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.url).toBe(`${NEAR_AI_BASE_URL}/model/z-ai%2Fglm-5.3-flash`);
-    // The metadata endpoint is public: the API key never goes to it.
-    expect(new Headers(calls[0]?.init?.headers).has("authorization")).toBe(false);
-
-    await collect(runtime, makeRequest().request);
-    expect(calls).toHaveLength(1);
-  });
-
-  it("stays standard for external models and unconfirmed lookups", async () => {
-    const cases: (() => Response | Promise<Response>)[] = [
-      externalModel,
-      () => Response.json({ metadata: {} }),
-      () => Response.json({ unexpected: true }),
-      () => new Response("not json"),
-      () => new Response("gone", { status: 404 }),
-      () => Promise.reject(new Error("offline")),
-    ];
-    for (const respond of cases) {
-      const runtime = nearRuntime(fakeModelLookup(respond).fetchImpl);
-      await collect(runtime, makeRequest().request);
-      expect(runtime.inference).toBe("standard");
-    }
-  });
-
-  it("keeps a definite answer for the life of the runtime", async () => {
-    for (const respond of [teeModel, externalModel]) {
-      const { fetchImpl, calls } = fakeModelLookup(respond);
-      const runtime = nearRuntime(fetchImpl);
-      for (let run = 0; run < 3; run += 1) await collect(runtime, makeRequest().request);
-      expect(calls).toHaveLength(1);
-    }
-  });
-
-  it("privateOnly runs a model served inside TEEs as confidential", async () => {
-    const { runtime, model } = privateNearRuntime(fakeModelLookup(teeModel).fetchImpl);
-    const events = await collect(runtime, makeRequest().request);
-
-    expect(events).toEqual([{ type: "done", text: "" }]);
-    expect(model.calls).toBe(1);
-    expect(runtime.inference).toBe("confidential");
-  });
-
-  it("privateOnly refuses a model that isn't private without reaching it", async () => {
-    const { runtime, model } = privateNearRuntime(fakeModelLookup(externalModel).fetchImpl);
-    const events = await collect(runtime, makeRequest().request);
-
-    expect(events).toEqual([
-      {
-        type: "error",
-        message: "The configured model isn't private, so Confidential bots can't use it.",
-      },
-    ]);
-    expect(model.calls).toBe(0);
-    expect(runtime.inference).toBe("standard");
-  });
-
-  it("privateOnly fails while the lookup can't tell, and looks up again next run", async () => {
-    const answers = [() => Promise.reject(new Error("offline")), teeModel];
-    const { fetchImpl, calls } = fakeModelLookup(() => (answers.shift() ?? teeModel)());
-    const { runtime, model } = privateNearRuntime(fetchImpl);
-
-    expect(await collect(runtime, makeRequest().request)).toEqual([
-      { type: "error", message: "Couldn't reach the private model. Try again." },
-    ]);
-    expect(model.calls).toBe(0);
-    expect(runtime.inference).toBe("standard");
-
-    expect(await collect(runtime, makeRequest().request)).toEqual([{ type: "done", text: "" }]);
-    expect(calls).toHaveLength(2);
-    expect(model.calls).toBe(1);
-    expect(runtime.inference).toBe("confidential");
-  });
-
-  it("drives the NEAR AI gateway with the key, model and multipart tool results", async () => {
-    const { impl, captured } = fakeStreamText(async function* () {
-      yield { type: "finish", finishReason: "stop" };
-    });
-    const { request } = makeRequest();
-    const events = await collect(
-      createNearRuntime({
-        apiKey: "test-near-key",
-        model: "z-ai/glm-5.3-flash",
-        streamTextImpl: impl,
-        fetchImpl: fakeModelLookup(teeModel).fetchImpl,
-      }),
-      request,
-    );
-
-    expect(events).toEqual([{ type: "done", text: "" }]);
-    const model = captured.args?.model;
-    expect(model?.modelId).toBe("z-ai/glm-5.3-flash");
-    expect(model?.provider).toBe("near-ai.chat");
-    const headers = await model?.config.headers();
-    expect(headers?.authorization ?? headers?.Authorization).toBe("Bearer test-near-key");
-    expect(model?.config.url?.({ path: "/chat/completions", modelId: "z-ai/glm-5.3-flash" })).toBe(
-      `${NEAR_AI_BASE_URL}/chat/completions`,
-    );
-    // Screenshot tool results must reach the model as image parts, not JSON text.
-    expect(model?.config.supportsMultiPartToolContent).toBe(true);
-    expect(captured.args?.abortSignal).toBe(request.signal);
-    expect(Object.keys(captured.args?.tools ?? {})).toEqual(
-      computerToolDefs({ local: false }).map((def) => def.name),
-    );
   });
 });

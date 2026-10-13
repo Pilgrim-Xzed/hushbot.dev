@@ -5,7 +5,14 @@ import type {
   AgentToolResult,
   AgentToolResultPart,
 } from "@hush/core";
-import type { LanguageModel, ModelMessage, StopCondition, Tool, ToolSet } from "ai";
+import type {
+  LanguageModel,
+  LanguageModelUsage,
+  ModelMessage,
+  StopCondition,
+  Tool,
+  ToolSet,
+} from "ai";
 import { APICallError, stepCountIs, streamText, tool } from "ai";
 
 const DEFAULT_MAX_STEPS = 40;
@@ -27,7 +34,7 @@ type ModelToolOutput = Awaited<ReturnType<NonNullable<Tool["toModelOutput"]>>>;
  * Model runtime over any AI SDK language model. The SDK owns the multi-step
  * tool loop; every tool call is delegated back through `request.executeTool`,
  * so this adapter never touches computers or repositories. Provider factories
- * (gateway, NEAR AI) only construct the model. Retries are the executor's:
+ * (the gateway) only construct the model. Retries are the executor's:
  * the SDK's own are off, and a transient provider failure is reported as a
  * retryable error rather than thrown.
  */
@@ -50,6 +57,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
         messages: buildMessages(request),
         tools: buildTools(request, durations),
         stopWhen: endsTurn.size > 0 ? [budget, turnEnded(endsTurn)] : budget,
+        ...(request.reasoning ? { reasoning: request.reasoning } : {}),
         abortSignal: request.signal,
         maxRetries: 0,
         // The SDK otherwise logs provider errors, which can carry prompts,
@@ -67,12 +75,16 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
               text += part.text;
               yield { type: "text" as const, delta: part.text };
               break;
-            case "finish-step":
+            case "finish-step": {
+              // Counts only: what the context holds after this call, never its content.
+              const contextTokens = stepContextTokens(part.usage);
+              if (contextTokens !== null) yield { type: "usage" as const, contextTokens };
               // Each step's narration is its own block; the executor closes it here.
               if (text.trim().length > 0) stepTexts.push(text.trim());
               text = "";
               yield { type: "step.finished" as const };
               break;
+            }
             case "tool-call":
               yield { type: "tool.called" as const, name: part.toolName, callId: part.toolCallId };
               break;
@@ -200,6 +212,16 @@ function joinText(parts: readonly AgentToolResultPart[]): string {
     .join("\n");
 }
 
+/** A step's input plus output tokens; null when the provider reported neither. */
+function stepContextTokens(
+  usage: Pick<LanguageModelUsage, "inputTokens" | "outputTokens"> | undefined,
+): number | null {
+  const counts = [usage?.inputTokens, usage?.outputTokens].filter(
+    (count): count is number => Number.isSafeInteger(count) && (count as number) >= 0,
+  );
+  return counts.length > 0 ? counts.reduce((sum, count) => sum + count, 0) : null;
+}
+
 function takeDuration(durations: Map<string, number>, toolCallId: string): number {
   const duration = durations.get(toolCallId) ?? 0;
   durations.delete(toolCallId);
@@ -210,12 +232,23 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
+/** The marker on every Vercel AI Gateway error; `ai` does not export the class itself. */
+const GATEWAY_ERROR = Symbol.for("vercel.ai.gateway.error");
+
 /**
  * A provider failure worth another call: what the SDK marks retryable
- * (network failures included), a rate limit, or a server-side error.
+ * (network failures included), a rate limit, or a server-side error. The
+ * gateway wraps every failure in its own error, already marked retryable for
+ * timeouts, rate limits, server errors and network failures.
  */
-function isRetryable(error: unknown): error is APICallError {
-  if (!APICallError.isInstance(error)) return false;
-  const status = error.statusCode;
-  return error.isRetryable || status === 429 || (status !== undefined && status >= 500);
+function isRetryable(error: unknown): error is Error {
+  if (APICallError.isInstance(error)) {
+    const status = error.statusCode;
+    return error.isRetryable || status === 429 || (status !== undefined && status >= 500);
+  }
+  return (
+    error instanceof Error &&
+    (error as Error & Record<symbol, unknown>)[GATEWAY_ERROR] === true &&
+    (error as Error & { isRetryable?: unknown }).isRetryable === true
+  );
 }

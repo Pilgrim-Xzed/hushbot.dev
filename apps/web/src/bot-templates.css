@@ -1,0 +1,15 @@
+/* A bot before it exists: the identity card scrolls as one piece, and the
+   type question sits under it as the bot's first message would, in the
+   thread's own row. */
+.workspace-stage .new-bot-main {
+  overflow-y: auto;
+}
+
+.new-bot-main .new-bot-intro {
+  flex-shrink: 0;
+}
+
+.new-bot-type {
+  max-inline-size: 100%;
+  margin-block-start: 4px;
+}

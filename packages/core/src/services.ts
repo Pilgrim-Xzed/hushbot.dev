@@ -7,8 +7,10 @@ import {
   BOT_SESSION_LIMIT,
   CreateBotInput,
   CreateBotSessionInput,
+  findBotTemplate,
   RenameBotInput,
 } from "@hush/contracts";
+import { retryBotTemplateSetup, templateSpaceId } from "./bot-templates.js";
 import { BotNotFoundError, requireBot } from "./chat.js";
 import type { Bot, Session, User } from "./domain.js";
 import { requireEntitlement } from "./entitlements.js";
@@ -167,21 +169,58 @@ export async function createBot(
   if (!parsed.success) throw new Error("Invalid bot settings");
   // One create per user at a time, so the bot limit's count and the insert
   // it guards cannot interleave with another create.
-  return deps.locks.withLock(`user:${input.userId}`, async () => {
+  const bot = await deps.locks.withLock(`user:${input.userId}`, async () => {
+    const id = parsed.data.clientNonce
+      ? createHash("sha256")
+          .update(JSON.stringify(["hush-bot", input.userId, parsed.data.clientNonce]))
+          .digest("hex")
+      : randomUUID();
+    const existing = parsed.data.clientNonce ? await deps.repos.bots.findById(id) : null;
+    if (existing) {
+      if (
+        existing.userId !== input.userId ||
+        existing.parentBotId ||
+        existing.templateId !== parsed.data.templateId
+      )
+        throw new BotNotFoundError();
+      return existing;
+    }
     // Gate before anything is written: plan and bot limit.
     await requireEntitlement(deps, input.userId, { kind: "create_bot" });
     // Settings only: `introduce` is the caller's to act on (`introduceBot`).
     const bot: Bot = {
-      id: randomUUID(),
+      id,
       userId: input.userId,
       name: parsed.data.name,
-      description: parsed.data.description,
+      description:
+        parsed.data.description ||
+        (parsed.data.templateId
+          ? (findBotTemplate(parsed.data.templateId)?.description ?? "")
+          : ""),
       character: parsed.data.character,
+      ...(parsed.data.templateId
+        ? {
+            templateId: parsed.data.templateId,
+            templateSpaceId: templateSpaceId(id),
+            templateSetup: "pending" as const,
+          }
+        : {}),
       createdAt: deps.now(),
     };
+    if (parsed.data.clientNonce) {
+      const saved = await deps.repos.bots.createOnce(bot);
+      // A second process may have won after the earlier read. The nonce still
+      // names the first creation; it must never silently switch template kind.
+      if (saved.userId !== input.userId || saved.parentBotId || saved.templateId !== bot.templateId)
+        throw new BotNotFoundError();
+      return saved;
+    }
     await deps.repos.bots.create(bot);
     return bot;
   });
+  return bot.templateId
+    ? retryBotTemplateSetup(deps, { userId: input.userId, botId: bot.id })
+    : bot;
 }
 
 export async function listBots(deps: ServiceDeps, userId: string): Promise<Bot[]> {
@@ -236,6 +275,9 @@ export async function createBotSession(
       task: parsed.data.task,
       description: parent.description,
       character: parent.character,
+      ...(parent.templateId ? { templateId: parent.templateId } : {}),
+      ...(parent.templateSpaceId ? { templateSpaceId: parent.templateSpaceId } : {}),
+      ...(parent.templateSetup ? { templateSetup: parent.templateSetup } : {}),
       createdAt: deps.now(),
     };
     const saved = await deps.repos.bots.createTaskSession(session);

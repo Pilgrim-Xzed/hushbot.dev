@@ -148,6 +148,20 @@ test("a reply streams into the live copy and settles into the durable message", 
   expect(chat()?.cursor).toBe(4);
 });
 
+test("a terminal event's metering lands on the chat's run", () => {
+  const store = createWorkspaceStore();
+  store.apply(streamedReply("bot-a", "run-1", "m1", 1));
+  store.apply([
+    event("bot-a", { type: "run.completed", seq: 4, runId: "run-1", steps: 3, tokens: 12400 }),
+  ]);
+  expect(store.state.chats["bot-a"]?.run).toMatchObject({
+    id: "run-1",
+    status: "done",
+    steps: 3,
+    tokens: 12400,
+  });
+});
+
 test("interleaved deltas for two bots and two messages never cross", () => {
   const store = createWorkspaceStore();
   store.apply([

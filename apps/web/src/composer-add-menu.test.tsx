@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
+import type { ComposerWorkflow } from "./ComposerAddMenu";
 import { ComposerAddMenu } from "./ComposerAddMenu";
+import { CMO_WORKFLOWS } from "./cmo-workflows";
 import type * as TextFileModule from "./lib/composer-text-file";
 import { ComposerTextFileError, readComposerTextFile } from "./lib/composer-text-file";
 import { flush, renderWithProps } from "./test-solid";
@@ -16,9 +18,9 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function setup() {
+function setup(workflows?: readonly ComposerWorkflow[]) {
   const props = { onText: vi.fn(), onError: vi.fn(), onSkills: vi.fn(), onConnectApps: vi.fn() };
-  const view = renderWithProps(ComposerAddMenu, { ...props, disabled: false });
+  const view = renderWithProps(ComposerAddMenu, { ...props, workflows, disabled: false });
   const trigger = screen.getByRole<HTMLButtonElement>("button", { name: "Composer actions" });
   return { props, trigger, ...view };
 }
@@ -49,6 +51,88 @@ test("opens from the plus button, navigates every action, and restores focus on 
   fireEvent.keyDown(menu, { key: "Escape" });
   expect(screen.queryByRole("menu")).toBeNull();
   expect(document.activeElement).toBe(trigger);
+});
+
+test("Start work is offered only with workflows", () => {
+  const { trigger, setProps } = setup();
+  fireEvent.click(trigger);
+  expect(screen.queryByRole("menuitem", { name: "Start work" })).toBeNull();
+  fireEvent.click(trigger);
+  setProps({ workflows: [] });
+  fireEvent.click(trigger);
+  expect(screen.queryByRole("menuitem", { name: "Start work" })).toBeNull();
+});
+
+test("Start work swaps the same menu to the workflows and back", () => {
+  setup(CMO_WORKFLOWS);
+  fireEvent.click(screen.getByRole("button", { name: "Composer actions" }));
+  const start = screen.getByRole("menuitem", { name: "Start work" });
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+    "Start work",
+    "Attach text file",
+    "Use a skill",
+    "Connect apps",
+  ]);
+  expect(start.getAttribute("aria-haspopup")).toBe("menu");
+  expect(start.getAttribute("aria-expanded")).toBe("false");
+
+  fireEvent.click(start);
+  const menu = screen.getByRole("menu", { name: "Start work" });
+  const items = screen.getAllByRole("menuitem");
+  expect(items.map((item) => item.textContent)).toEqual([
+    "Back from Start work",
+    ...CMO_WORKFLOWS.map((workflow) => workflow.label),
+  ]);
+  expect(document.activeElement).toBe(items[1]);
+  fireEvent.keyDown(menu, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(items[0]);
+  fireEvent.keyDown(menu, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(items.at(-1));
+
+  fireEvent.click(screen.getByRole("menuitem", { name: "Back from Start work" }));
+  expect(screen.getByRole("menu", { name: "Composer actions" })).toBe(menu);
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Start work" }));
+});
+
+test("the keyboard enters and leaves Start work, and reopening starts at the root", () => {
+  const { trigger } = setup(CMO_WORKFLOWS);
+  fireEvent.click(trigger);
+  const menu = screen.getByRole("menu");
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  expect(menu.getAttribute("aria-label")).toBe("Start work");
+  expect(document.activeElement?.textContent).toBe(CMO_WORKFLOWS[0].label);
+
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+  expect(menu.getAttribute("aria-label")).toBe("Composer actions");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Start work" }));
+
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.getByRole("menu", { name: "Composer actions" })).toBe(menu);
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Start work" }));
+
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.click(trigger);
+  expect(screen.getByRole("menu", { name: "Composer actions" })).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Start work" }));
+});
+
+test("picking a workflow adds its text and closes the menu", () => {
+  const { props, trigger } = setup(CMO_WORKFLOWS);
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Start work" }));
+  const workflow = CMO_WORKFLOWS[2];
+  fireEvent.click(screen.getByRole("menuitem", { name: workflow.label }));
+  expect(props.onText).toHaveBeenCalledExactlyOnceWith(workflow.text, "workflow");
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
 });
 
 test("ArrowUp opens on the last action and clicking outside closes the menu", () => {
@@ -113,7 +197,7 @@ test("imports validated text to the draft only after the file is read", async ()
   expect(props.onText).not.toHaveBeenCalled();
   complete("A local draft.");
   await flush(2);
-  expect(props.onText).toHaveBeenCalledExactlyOnceWith("A local draft.");
+  expect(props.onText).toHaveBeenCalledExactlyOnceWith("A local draft.", "file");
   expect(props.onError).not.toHaveBeenCalled();
 });
 
@@ -146,7 +230,7 @@ test("a new selection cancels the old read and only applies the latest result", 
   expect(oldSignal?.aborted).toBe(true);
   oldResult("Stale draft");
   await flush(2);
-  expect(props.onText).toHaveBeenCalledExactlyOnceWith("New draft");
+  expect(props.onText).toHaveBeenCalledExactlyOnceWith("New draft", "file");
 });
 
 test("unmounting cancels pending import callbacks", async () => {

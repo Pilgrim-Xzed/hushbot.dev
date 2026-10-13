@@ -18,6 +18,8 @@ type WorkspaceSidebarProps = {
   area: WorkspaceArea;
   selectedId: string | undefined;
   selected: Bot | undefined;
+  /** The selected bot (or its parent) is a CMO, which has a Feed view. */
+  feed: boolean;
   /** The workspace assistant (or one of its tasks) is the open chat. */
   assistantSelected: boolean;
   assistant: Bot | undefined;
@@ -136,6 +138,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
             props.selected && props.counts?.botId === props.selected.id ? props.counts : undefined
           }
           botName={props.selected?.name}
+          feed={props.feed}
           spacesActive={props.area === "spaces"}
           onMailbox={() => props.onArea("mailbox")}
           mailboxActive={props.area === "mailbox"}

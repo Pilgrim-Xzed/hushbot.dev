@@ -1,22 +1,42 @@
-import type { BotEvent, QuestionBlock } from "@hush/contracts";
-import { INTRO_QUESTION_BLOCK_ID, introductionBlocks } from "@hush/contracts";
+import type {
+  AppAnswer,
+  BotEvent,
+  MarketingAnswer,
+  QuestionBlock,
+  WorkflowBlock,
+} from "@hush/contracts";
+import {
+  INTRO_QUESTION_BLOCK_ID,
+  introductionBlocks,
+  MessageSchema,
+  questionText,
+} from "@hush/contracts";
 import { describe, expect, it } from "vitest";
 import {
+  AppAnswerError,
   BotNotFoundError,
   enqueueUserMessage,
   getChat,
+  historyText,
   introduceBot,
+  MarketingAnswerError,
+  messageText,
   RunActiveError,
   reconcileStaleRuns,
   requireComputerStart,
+  SITE_BLOCK_ID,
+  SiteUrlError,
   sendMessage,
+  wireMessage,
 } from "./chat.js";
+import type { Bot } from "./domain.js";
 import { SubscriptionRequiredError } from "./entitlements.js";
 import { createBotEvents } from "./events.js";
 import { createLiveRuns } from "./live-runs.js";
 import { createBotLocks } from "./locks.js";
 import { createMemoryRepos } from "./memory.js";
 import type { Repos } from "./repos.js";
+import { productResearchPrompt } from "./research.js";
 import { seedEntitlement } from "./test-support.js";
 import { ensureWorkspaceAssistant } from "./workspace-assistant.js";
 
@@ -699,5 +719,301 @@ describe("getChat", () => {
     expect(snapshot.live).not.toBe(live);
     deps.liveRuns.delete("bot-1");
     expect((await getChat(deps, { userId: "user-1", botId: "bot-1" })).live).toBeNull();
+  });
+});
+
+describe("wireMessage", () => {
+  it("carries a reply's context tokens, zero included, and leaves them off when unknown", () => {
+    const reply = {
+      id: "00000000-0000-4000-8000-000000000001",
+      botId: "bot-1",
+      seq: 2,
+      role: "bot" as const,
+      blocks: [],
+      runId: "00000000-0000-4000-8000-000000000002",
+      inference: "standard" as const,
+      createdAt: now(),
+    };
+    for (const contextTokens of [0, 1850]) {
+      const wire = wireMessage({ ...reply, contextTokens });
+      expect(wire.contextTokens).toBe(contextTokens);
+      expect(MessageSchema.parse(wire)).toEqual(wire);
+    }
+    expect(wireMessage(reply)).not.toHaveProperty("contextTokens");
+  });
+});
+
+describe("site messages", () => {
+  const SITE = "https://acme.example/";
+
+  /** bot-1's owner also has a root CMO bot and one of its task sessions. */
+  async function cmoSetup() {
+    const fixture = await setup();
+    const cmo: Bot = {
+      id: "cmo-1",
+      userId: "user-1",
+      name: "CMO",
+      description: "",
+      character: "lens",
+      templateId: "cmo",
+      templateSpaceId: "space-1",
+      templateSetup: "ready",
+      createdAt: now(),
+    };
+    const task: Bot = { ...cmo, id: "cmo-task", parentBotId: cmo.id, task: "Draft a plan." };
+    await fixture.repos.bots.create(cmo);
+    await fixture.repos.bots.create(task);
+    return { ...fixture, cmo, task };
+  }
+
+  const send = (botId: string, site: string, extra: Record<string, unknown> = {}) => ({
+    userId: "user-1",
+    botId,
+    text: site,
+    site,
+    clientNonce: "cmo-site:intro-question",
+    ...extra,
+  });
+
+  async function nothingStored(repos: Repos, botId: string): Promise<void> {
+    expect(await repos.messages.listByBot(botId)).toEqual([]);
+    expect(await repos.runs.findLatestByBot(botId)).toBeNull();
+    expect(await repos.events.listSince(botId, 0)).toEqual([]);
+  }
+
+  it("stores the address alone as a site block, never the instruction or the tracking query", async () => {
+    const { repos, deps, cmo } = await cmoSetup();
+    const { runId, replayed } = await sendMessage(
+      deps,
+      send(cmo.id, "https://acme.example/?utm_source=x", { text: SITE }),
+    );
+    expect(replayed).toBe(false);
+    expect((await repos.runs.findById(runId))?.status).toBe("queued");
+    const [message] = await repos.messages.listByBot(cmo.id);
+    expect(message).toMatchObject({
+      role: "user",
+      runId,
+      blocks: [{ kind: "site", id: SITE_BLOCK_ID, url: SITE }],
+    });
+    expect(message?.blocks).toHaveLength(1);
+    const wire = wireMessage(message!);
+    expect(MessageSchema.parse(wire)).toEqual(wire);
+    const [event] = await repos.events.listSince(cmo.id, 0);
+    expect(event).toMatchObject({
+      type: "message.created",
+      message: { blocks: [{ kind: "site", url: SITE }] },
+    });
+    const serialized = JSON.stringify([message, event]);
+    expect(serialized).not.toContain("utm_source");
+    expect(serialized).not.toContain("Research my product website");
+    // A retry replays the same run.
+    await expect(sendMessage(deps, send(cmo.id, SITE))).resolves.toEqual({ runId, replayed: true });
+    expect(await repos.messages.listByBot(cmo.id)).toHaveLength(1);
+  });
+
+  it("answers the introduction's question with the site, and stores a bare host canonically", async () => {
+    const { repos, deps, cmo } = await cmoSetup();
+    const intro = await introduceBot(deps, cmo);
+    await sendMessage(
+      deps,
+      send(cmo.id, "Acme.example", {
+        text: "Acme.example",
+        answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [] },
+      }),
+    );
+    const [stored, sent] = await repos.messages.listByBot(cmo.id);
+    expect(stored?.id).toBe(intro?.id);
+    expect(stored?.blocks[1]).toMatchObject({
+      id: INTRO_QUESTION_BLOCK_ID,
+      answer: { selected: [] },
+    });
+    expect(sent?.blocks).toEqual([{ kind: "site", id: SITE_BLOCK_ID, url: SITE }]);
+  });
+
+  it("refuses an address it may not read, never naming it, and stores nothing", async () => {
+    const { repos, deps, cmo } = await cmoSetup();
+    for (const site of [
+      "not a website",
+      "https://user:secret@acme.example/",
+      "http://localhost/",
+      "https://app.test/",
+      "http://10.0.0.1/",
+      "https://[::1]/",
+      "https://example.onion/",
+      "https://box.home.arpa/",
+      "https://acme.example:8443/",
+      "ftp://acme.example/",
+      "",
+    ]) {
+      const error = await sendMessage(deps, send(cmo.id, site)).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(SiteUrlError);
+      expect((error as Error).message).toBe("Use a public website address.");
+      if (site.length > 3) expect(JSON.stringify(error)).not.toContain(site.slice(2));
+      await nothingStored(repos, cmo.id);
+    }
+  });
+
+  it("refuses a site on a blank bot, a task session, a schedule or beside a card answer", async () => {
+    const { repos, deps, cmo, task } = await cmoSetup();
+    await expect(sendMessage(deps, send("bot-1", SITE))).rejects.toBeInstanceOf(SiteUrlError);
+    await nothingStored(repos, "bot-1");
+    await expect(sendMessage(deps, send(task.id, SITE))).rejects.toBeInstanceOf(SiteUrlError);
+    await nothingStored(repos, task.id);
+    await expect(
+      enqueueUserMessage(deps, {
+        bot: cmo,
+        text: SITE,
+        site: SITE,
+        clientNonce: "s",
+        scheduleId: "s1",
+      }),
+    ).rejects.toBeInstanceOf(SiteUrlError);
+    await expect(
+      sendMessage(deps, send(cmo.id, SITE, { marketingAnswer: {} as MarketingAnswer })),
+    ).rejects.toBeInstanceOf(MarketingAnswerError);
+    await expect(
+      sendMessage(deps, send(cmo.id, SITE, { appAnswer: {} as AppAnswer })),
+    ).rejects.toBeInstanceOf(AppAnswerError);
+    await nothingStored(repos, cmo.id);
+    // The same bot still takes a plain message.
+    await expect(
+      sendMessage(deps, { userId: "user-1", botId: cmo.id, text: "hello", clientNonce: "n1" }),
+    ).resolves.toMatchObject({ replayed: false });
+  });
+
+  it("reads a site block to the model as the research instruction, a workflow block as nothing", () => {
+    const site = { blocks: [{ kind: "site" as const, id: SITE_BLOCK_ID, url: SITE }] };
+    expect(messageText(site)).toBe(productResearchPrompt(SITE));
+    expect(historyText(site)).toBe(productResearchPrompt(SITE));
+    const workflow: WorkflowBlock = {
+      kind: "workflow",
+      id: "w-1",
+      title: "acme.example",
+      status: "done",
+      phases: [
+        {
+          id: "site",
+          title: "Site",
+          status: "done",
+          steps: [{ id: "page-1", label: "/", detail: "Secret title", status: "done" }],
+        },
+      ],
+    };
+    const reply = {
+      blocks: [
+        workflow,
+        { kind: "text" as const, id: "t1", text: "Read it.", status: "done" as const },
+      ],
+    };
+    expect(messageText(reply)).toBe("Read it.");
+    expect(historyText(reply)).toBe("Read it.");
+    // The introduction's field reads as a line of the question.
+    const [, question] = introductionBlocks({ name: "CMO", character: "lens", templateId: "cmo" });
+    expect(historyText({ blocks: [question] })).toBe(questionText(question));
+    expect(historyText({ blocks: [question] })).toContain("(a website address)");
+  });
+
+  it("reconcileStaleRuns settles a running workflow as stopped", async () => {
+    const { repos, deps, cmo } = await cmoSetup();
+    const { runId } = await sendMessage(deps, send(cmo.id, SITE));
+    const run = (await repos.runs.findById(runId))!;
+    run.status = "running";
+    await repos.runs.update(run);
+    const reply = await repos.messages.append(cmo.id, (seq) => ({
+      id: "reply-1",
+      botId: cmo.id,
+      seq,
+      role: "bot",
+      blocks: [
+        {
+          kind: "workflow",
+          id: "w-1",
+          title: "acme.example",
+          status: "running",
+          phases: [
+            {
+              id: "site",
+              title: "Site",
+              status: "done",
+              durationMs: 400,
+              steps: [
+                { id: "page-1", label: "/", detail: "Home", status: "done", durationMs: 400 },
+              ],
+            },
+            {
+              id: "brief",
+              title: "Brief",
+              status: "running",
+              steps: [{ id: "tool-1", label: "Writing the brief", status: "running" }],
+            },
+          ],
+        },
+        { kind: "tool", id: "x1", name: "page_write", callId: "c1", status: "running" },
+      ],
+      runId,
+      createdAt: now(),
+    }));
+
+    await reconcileStaleRuns(deps);
+
+    expect((await repos.runs.findById(runId))?.status).toBe("cancelled");
+    const settled = (await repos.messages.listByBot(cmo.id)).at(-1)!;
+    expect(settled.id).toBe(reply.id);
+    expect(settled.blocks).toEqual([
+      {
+        kind: "workflow",
+        id: "w-1",
+        title: "acme.example",
+        status: "stopped",
+        phases: [
+          {
+            id: "site",
+            title: "Site",
+            status: "done",
+            durationMs: 400,
+            steps: [{ id: "page-1", label: "/", detail: "Home", status: "done", durationMs: 400 }],
+          },
+          {
+            id: "brief",
+            title: "Brief",
+            status: "failed",
+            steps: [{ id: "tool-1", label: "Writing the brief", status: "error" }],
+          },
+        ],
+      },
+      { kind: "tool", id: "x1", name: "page_write", callId: "c1", status: "stopped" },
+    ]);
+    const events = await repos.events.listSince(cmo.id, 0);
+    expect(events.slice(-2)).toMatchObject([
+      { type: "message.updated", message: { id: reply.id, blocks: settled.blocks } },
+      { type: "run.cancelled", runId },
+    ]);
+    expect(MessageSchema.parse(wireMessage(settled))).toEqual(wireMessage(settled));
+  });
+
+  it("reconcileStaleRuns leaves a settled workflow alone", async () => {
+    const { repos, deps, cmo } = await cmoSetup();
+    const { runId } = await sendMessage(deps, send(cmo.id, SITE));
+    const run = (await repos.runs.findById(runId))!;
+    run.status = "running";
+    await repos.runs.update(run);
+    await repos.messages.append(cmo.id, (seq) => ({
+      id: "reply-1",
+      botId: cmo.id,
+      seq,
+      role: "bot",
+      blocks: [
+        { kind: "workflow", id: "w-1", title: "acme.example", status: "done", phases: [] },
+        { kind: "text", id: "t1", text: "Done.", status: "done" },
+      ],
+      runId,
+      createdAt: now(),
+    }));
+    await reconcileStaleRuns(deps);
+    const types = (await repos.events.listSince(cmo.id, 0)).map((event) => event.type);
+    expect(types).toEqual(["message.created", "run.cancelled"]);
   });
 });

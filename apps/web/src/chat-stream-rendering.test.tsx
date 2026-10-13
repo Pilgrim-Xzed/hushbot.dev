@@ -1,4 +1,12 @@
-import type { Bot, BotEvent, LiveEvent, Message, StreamFrame } from "@hush/contracts";
+import type {
+  Bot,
+  BotEvent,
+  LiveEvent,
+  Message,
+  StreamFrame,
+  WorkflowBlock,
+} from "@hush/contracts";
+import { WORKFLOW_BRIEF_PHASE, WORKFLOW_SITE_PHASE, WORKFLOW_SITEMAP_STEP } from "@hush/contracts";
 import { render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
 import { ACTIVITY_DWELL_MS, ChatThread } from "./ChatThread";
@@ -767,4 +775,179 @@ test("a screenshot fetched while live keeps its bytes and nodes when the stored 
   expect(reply.querySelector(".chat-image")).toBe(figure);
   expect(reply.querySelector(".chat-image img")).toBe(img);
   expect(reply.querySelector(".chat-image-state")?.textContent).toBe("Loading image…");
+});
+
+test("a research reply's card arrives with the run, grows in place as pages are read, and sums up once the run settles", () => {
+  vi.useFakeTimers();
+  const reading: WorkflowBlock = {
+    kind: "workflow",
+    id: "research",
+    title: "acme.example",
+    status: "running",
+    phases: [
+      {
+        ...WORKFLOW_SITE_PHASE,
+        status: "running",
+        steps: [{ ...WORKFLOW_SITEMAP_STEP, status: "running" }],
+      },
+    ],
+  };
+  const { store } = startRun([block(reading)]);
+  const reply = screen.getByRole("article", { name: "Scout's message" });
+  const card = reply.querySelector(".workflow-card");
+  const cells = () =>
+    [...reply.querySelectorAll<HTMLElement>(".workflow-bar-track > i")].map(
+      (cell) => cell.dataset.status,
+    );
+  const status = () => within(reply).getByRole("status").textContent;
+  expect(card).toBeTruthy();
+  expect(reply.querySelector(".workflow-title")?.textContent).toBe("Reading acme.example");
+  expect(status()).toBe("Reading pages");
+  expect(reply.querySelector(".chat-activity")).toBeNull();
+  expect(reply.querySelector(".msg-bubble")).toBeNull();
+
+  // Pages land in the same card, in place: a step of its bar each.
+  const listed = { ...WORKFLOW_SITEMAP_STEP, status: "done" as const, detail: "3 pages listed" };
+  store.apply([
+    block({
+      ...reading,
+      phases: [
+        {
+          ...WORKFLOW_SITE_PHASE,
+          status: "running",
+          steps: [listed, { id: "home", label: "/", status: "running" }],
+        },
+      ],
+    }),
+  ]);
+  expect(reply.querySelector(".workflow-card")).toBe(card);
+  expect(cells()).toEqual(["done", "running"]);
+
+  // Words the bot narrates while it works stay out; the card's activity tells it.
+  const sitePhase = {
+    ...WORKFLOW_SITE_PHASE,
+    status: "done" as const,
+    durationMs: 2_000,
+    steps: [listed, { id: "home", label: "/", status: "done" as const, durationMs: 1_500 }],
+  };
+  store.apply([
+    block({
+      ...reading,
+      phases: [sitePhase, { ...WORKFLOW_BRIEF_PHASE, status: "running", steps: [] }],
+    }),
+    block({ kind: "text", id: "t1", text: "", status: "streaming" }),
+    delta("t1", "Let me write the brief."),
+  ]);
+  expect(reply.querySelector(".msg-bubble")).toBeNull();
+  vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
+  expect(status()).toBe("Typing");
+
+  const written = {
+    id: "write",
+    label: "Writing the brief",
+    status: "done" as const,
+    durationMs: 3_000,
+  };
+  const done: WorkflowBlock = {
+    ...reading,
+    status: "done",
+    durationMs: 12_000,
+    phases: [
+      sitePhase,
+      { ...WORKFLOW_BRIEF_PHASE, status: "done", durationMs: 10_000, steps: [written] },
+    ],
+  };
+  store.apply([
+    block({ kind: "text", id: "t1", text: "Let me write the brief.", status: "done" }),
+    block({
+      kind: "tool",
+      id: "k1",
+      name: "page_write",
+      callId: "c1",
+      status: "complete",
+      durationMs: 3_000,
+    }),
+    block({ kind: "text", id: "t2", text: "", status: "streaming" }),
+    delta("t2", "The brief is ready."),
+  ]);
+  expect(reply.querySelector(".msg-bubble")).toBeNull();
+  const message: Message = {
+    ...REPLY,
+    blocks: [
+      done,
+      { kind: "text", id: "t1", text: "Let me write the brief." },
+      {
+        kind: "tool",
+        id: "k1",
+        name: "page_write",
+        callId: "c1",
+        status: "complete",
+        durationMs: 3_000,
+      },
+      { kind: "text", id: "t2", text: "The brief is ready." },
+    ],
+  };
+  store.apply([
+    block({ kind: "text", id: "t2", text: "The brief is ready.", status: "done" }),
+    event({ type: "message.updated", seq: 3, message }),
+    event({ type: "run.completed", seq: 4, runId: "active-run" }),
+  ]);
+  // Settled: only the answer shows, and the same card sums up what it did.
+  expect([...reply.querySelectorAll(".msg-bubble")].map((bubble) => bubble.textContent)).toEqual([
+    "The brief is ready.",
+  ]);
+  expect(reply.querySelector(".workflow-card")).toBe(card);
+  expect(reply.querySelector(".workflow-title")?.textContent).toBe("Read acme.example");
+  expect(reply.querySelector(".workflow-caption")?.textContent).toBe("Research · 12s");
+  expect(reply.querySelector(".workflow-outcome")?.textContent).toBe("1 page read");
+  expect(cells()).toEqual(["done", "done", "done"]);
+  expect(
+    within(reply).getByRole("button", { name: "Read acme.example, workflow, done, 12 seconds" }),
+  ).toBeTruthy();
+  expect(within(reply).queryByRole("status")).toBeNull();
+});
+
+test("a research reply's question keeps its node as the run settles, and the words after its last working tool appear", () => {
+  const reading: WorkflowBlock = {
+    kind: "workflow",
+    id: "research",
+    title: "acme.example",
+    status: "running",
+    phases: [{ ...WORKFLOW_BRIEF_PHASE, status: "running", steps: [] }],
+  };
+  const tail: Message["blocks"] = [
+    { kind: "text", id: "t1", text: "Let me look at the site.", status: "done" },
+    { kind: "tool", id: "k1", name: "page_read", callId: "c1", status: "complete" },
+    { kind: "text", id: "t2", text: "Here is what I found.", status: "done" },
+    { kind: "tool", id: "k2", name: "ask", callId: "c2", status: "complete" },
+    {
+      kind: "question",
+      id: "q1",
+      question: "Which audience first?",
+      options: [{ label: "Founders" }, { label: "Marketers" }],
+    },
+  ];
+  const { store } = startRun([block(reading), ...tail.map(block)]);
+  const reply = screen.getByRole("article", { name: "Scout's message" });
+  const card = reply.querySelector(".question-card");
+  expect(card).toBeTruthy();
+  expect(reply.querySelector(".msg-bubble")).toBeNull();
+
+  const done: WorkflowBlock = {
+    ...reading,
+    status: "done",
+    durationMs: 9_000,
+    phases: [{ ...WORKFLOW_BRIEF_PHASE, status: "done", durationMs: 9_000, steps: [] }],
+  };
+  store.apply([
+    block(done),
+    event({ type: "message.updated", seq: 3, message: { ...REPLY, blocks: [done, ...tail] } }),
+    event({ type: "run.completed", seq: 4, runId: "active-run" }),
+  ]);
+  // The question stands where it was; only the words after the work join it.
+  expect(reply.querySelector(".question-card")).toBe(card);
+  expect([...reply.querySelectorAll(".msg-bubble")].map((bubble) => bubble.textContent)).toEqual([
+    "Here is what I found.",
+  ]);
+  expect(screen.queryByText("Let me look at the site.")).toBeNull();
 });

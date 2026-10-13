@@ -1,9 +1,9 @@
 import type { QuestionBlock } from "@hush/contracts";
-import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
+import { MESSAGE_TEXT_MAX_LENGTH, PRODUCT_URL_MAX_LENGTH } from "@hush/contracts";
 import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { expect, test, vi } from "vitest";
 import type { QuestionAnswer } from "./lib/question";
-import { QuestionCard } from "./QuestionCard";
+import { QuestionAnswerError, QuestionCard, siteAddress } from "./QuestionCard";
 import questionStyles from "./question.css?raw";
 import { flush, renderWithProps } from "./test-solid";
 
@@ -440,12 +440,227 @@ test("an arriving card rises in; one from the history renders still", () => {
   expect(card()?.hasAttribute("data-entering")).toBe(false);
 });
 
+const SITE: QuestionBlock = {
+  kind: "question",
+  id: "site-question",
+  question: "Your product's website?",
+  field: { kind: "url", placeholder: "yourproduct.com" },
+  options: [{ label: "I'll describe it instead", description: "No site, or it's private" }],
+};
+const urlField = () =>
+  screen.getByRole<HTMLInputElement>("textbox", { name: "Your product's website?" });
+const typeUrl = (text: string) => fireEvent.input(urlField(), { target: { value: text } });
+
+test("a website question puts its field first, keyed with a link, and its one option under it", () => {
+  render(() => <QuestionCard block={SITE} state="open" onAnswer={vi.fn()} />);
+  const rows = [...document.querySelectorAll<HTMLElement>(".question-row")];
+  expect(rows).toHaveLength(2);
+  expect(rows[0]?.contains(urlField())).toBe(true);
+  expect(rows[0]?.querySelector(".question-key svg")).toBeTruthy();
+  expect(urlField().placeholder).toBe("yourproduct.com");
+  expect(urlField().getAttribute("inputmode")).toBe("url");
+  expect(urlField().getAttribute("autocomplete")).toBe("off");
+  expect(urlField().getAttribute("spellcheck")).toBe("false");
+  // An address is the whole message: it may run to the longest one a site can carry.
+  expect(urlField().maxLength).toBe(PRODUCT_URL_MAX_LENGTH);
+  expect(option("I'll describe it instead").getAttribute("aria-keyshortcuts")).toBe("1");
+  expect(rows[1]?.contains(option("I'll describe it instead"))).toBe(true);
+  // The field is the owner's row: no second one for their own words, and no send until there are words.
+  expect(screen.queryByRole("textbox", { name: "Your own answer or request" })).toBeNull();
+  expect(sendButton()).toBeNull();
+});
+
+test("an address that is not a public website keeps its words and says so, until the next try", () => {
+  const onAnswer = vi.fn(async () => true);
+  render(() => <QuestionCard block={SITE} state="open" onAnswer={onAnswer} />);
+  typeUrl("https://user:secret@example.com");
+  expect(sendButton()).toBeTruthy();
+  fireEvent.keyDown(urlField(), { key: "Enter" });
+  expect(onAnswer).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toBe("Use a public website address.");
+  expect(urlField().value).toBe("https://user:secret@example.com");
+  expect(urlField().readOnly).toBe(false);
+  // The field itself carries the refusal, for whoever reaches it after the alert.
+  expect(urlField().getAttribute("aria-invalid")).toBe("true");
+  expect(urlField().getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+  typeUrl("example.com");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(urlField().getAttribute("aria-invalid")).toBeNull();
+  expect(urlField().getAttribute("aria-describedby")).toBeNull();
+});
+
+test("the caller's own refusal reads in the card; any other failure reads as before", async () => {
+  const onAnswer = vi
+    .fn<(answer: QuestionAnswer) => Promise<boolean>>()
+    .mockRejectedValueOnce(new QuestionAnswerError())
+    .mockRejectedValueOnce(new Error("x"));
+  render(() => <QuestionCard block={SITE} state="open" onAnswer={onAnswer} />);
+  typeUrl("acme.example");
+  fireEvent.keyDown(urlField(), { key: "Enter" });
+  await flush(2);
+  expect(screen.getByRole("alert").textContent).toBe("Use a public website address.");
+  expect(urlField().value).toBe("https://acme.example/");
+  fireEvent.keyDown(urlField(), { key: "Enter" });
+  await flush(2);
+  expect(screen.getByRole("alert").textContent).toBe("Couldn’t send. Try again.");
+  // A send that failed is no fault of the address: described, not invalid.
+  expect(urlField().getAttribute("aria-invalid")).toBeNull();
+  expect(urlField().getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+  expect(onAnswer).toHaveBeenCalledTimes(2);
+  expect(onAnswer).toHaveBeenLastCalledWith({ selected: [], text: "https://acme.example/" });
+});
+
+test("a tracking link is cleaned and sent as the address: Enter sends, Shift+Enter does not", async () => {
+  const answer = pendingAnswer();
+  render(() => <QuestionCard block={SITE} state="open" onAnswer={answer.onAnswer} />);
+  typeUrl("  https://Acme.example/?utm_source=x ");
+  fireEvent.keyDown(urlField(), { key: "Enter", shiftKey: true });
+  fireEvent.keyDown(urlField(), { key: "Enter", isComposing: true });
+  expect(answer.onAnswer).not.toHaveBeenCalled();
+  fireEvent.keyDown(urlField(), { key: "Enter" });
+  expect(answer.onAnswer).toHaveBeenCalledExactlyOnceWith({
+    selected: [],
+    text: "https://acme.example/",
+  });
+  // Sending, the field shows the address as it went out, and its key is the pick.
+  expect(urlField().value).toBe("https://acme.example/");
+  expect(urlField().readOnly).toBe(true);
+  const row = urlField().closest<HTMLElement>(".question-own-clip");
+  expect(row?.querySelector(".question-key")?.hasAttribute("data-picked")).toBe(true);
+  expect(row?.hasAttribute("data-dim")).toBe(false);
+  expect(option("I'll describe it instead").hasAttribute("data-dim")).toBe(true);
+  fireEvent.click(option("I'll describe it instead"));
+  expect(answer.onAnswer).toHaveBeenCalledOnce();
+  answer.settle();
+  await flush(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("the one option still answers by digit 1, but a digit typed into the field is a character", () => {
+  const onAnswer = vi.fn(async () => true);
+  render(() => <QuestionCard block={SITE} state="open" onAnswer={onAnswer} />);
+  fireEvent.keyDown(urlField(), { key: "1" });
+  expect(onAnswer).not.toHaveBeenCalled();
+  fireEvent.keyDown(option("I'll describe it instead"), { key: "1" });
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith({ selected: [0] });
+});
+
+test("words with whitespace inside are never an address, though the URL parser would take them", () => {
+  // As the parser has them: a page of the site named by the words, or two words joined into one host.
+  expect(siteAddress("acme.example/ a CRM for sales teams")).toBeNull();
+  expect(siteAddress("acme.example\ncrm")).toBeNull();
+  expect(siteAddress("acme.example\tcrm")).toBeNull();
+  expect(siteAddress("  https://Acme.example/pricing?utm_source=x ")).toBe(
+    "https://acme.example/pricing",
+  );
+
+  const onAnswer = vi.fn(async () => true);
+  render(() => <QuestionCard block={SITE} state="open" onAnswer={onAnswer} />);
+  typeUrl("acme.example/ a CRM for sales teams");
+  fireEvent.keyDown(urlField(), { key: "Enter" });
+  expect(onAnswer).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toBe("Use a public website address.");
+  expect(urlField().value).toBe("acme.example/ a CRM for sales teams");
+});
+
+test("a pick on a website question goes alone: what the field holds is an address, not words", async () => {
+  const onAnswer = vi.fn(async () => true);
+  render(() => <QuestionCard block={SITE} state="open" onAnswer={onAnswer} />);
+  typeUrl("acme.ex");
+  fireEvent.click(option("I'll describe it instead"));
+  await flush(2);
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith({ selected: [0] });
+});
+
+test("answered with an address, the field's row keeps it; answered with the option, the field folds", () => {
+  const view = renderWithProps(QuestionCard, {
+    block: { ...SITE, answer: { selected: [] } },
+    state: "answered",
+    reply: "https://acme.example/",
+    onAnswer: vi.fn(),
+  });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByRole("radio")).toBeNull();
+  const field = () => document.querySelector<HTMLElement>(".question-field");
+  expect(field()?.hasAttribute("data-folded")).toBe(false);
+  expect(field()?.querySelector(".question-own-words")?.textContent).toBe("https://acme.example/");
+  expect(field()?.querySelector(".question-key")?.hasAttribute("data-picked")).toBe(true);
+  expect(card()?.hasAttribute("data-bare")).toBe(false);
+
+  view.setProps({
+    block: { ...SITE, answer: { selected: [0] } },
+    reply: "I'll describe it instead",
+  });
+  expect(field()?.hasAttribute("data-folded")).toBe(true);
+  expect(option("I'll describe it instead").getAttribute("aria-checked")).toBe("true");
+});
+
+test("without an own-words row, the options are the whole card", () => {
+  render(() => <QuestionCard block={QUESTION} state="open" ownWords={false} onAnswer={vi.fn()} />);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(document.querySelector(".question-own")).toBeNull();
+  expect(document.querySelectorAll(".question-row")).toHaveLength(3);
+});
+
+test("a pick the caller keeps folds the card as a stored one would, and its kept row asks to choose again", async () => {
+  const onReopen = vi.fn();
+  const view = renderWithProps(QuestionCard, {
+    block: QUESTION,
+    state: "open",
+    ownWords: false,
+    onAnswer: vi.fn(async () => true),
+    onReopen,
+  });
+  option("Deep dive").focus();
+  fireEvent.click(option("Deep dive"));
+  await flush(2);
+  view.setProps({ answer: { selected: [1] } });
+  expect(card()?.dataset.state).toBe("answered");
+  // Focus stays on the kept row: it is still there, and the way back.
+  expect(document.activeElement).toBe(option("Deep dive"));
+  expect(screen.getAllByRole("radio").map((row) => row.textContent)).toEqual([
+    "2Deep diveEvery detail, with sources",
+  ]);
+  const kept = option("Deep dive");
+  expect(kept.getAttribute("aria-checked")).toBe("true");
+  expect(kept.getAttribute("aria-disabled")).toBeNull();
+  expect(kept.tabIndex).toBe(0);
+  expect(keyOf(kept)?.hasAttribute("data-picked")).toBe(true);
+  expect(document.querySelectorAll(".question-row[data-folded]")).toHaveLength(2);
+
+  fireEvent.keyDown(kept, { key: "Enter" });
+  expect(onReopen).toHaveBeenCalledOnce();
+  fireEvent.click(kept);
+  expect(onReopen).toHaveBeenCalledTimes(2);
+  // Disabled, the kept row is no way back.
+  view.setProps({ disabled: true });
+  expect(option("Deep dive").getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(option("Deep dive"));
+  expect(onReopen).toHaveBeenCalledTimes(2);
+
+  // The pick cleared, the card opens again with nothing chosen.
+  view.setProps({ disabled: false, answer: undefined });
+  expect(card()?.dataset.state).toBe("open");
+  expect(screen.getAllByRole("radio")).toHaveLength(3);
+  expect(
+    screen.getAllByRole("radio").every((row) => row.getAttribute("aria-checked") === "false"),
+  ).toBe(true);
+  expect(document.querySelectorAll(".question-row[data-folded]")).toHaveLength(0);
+});
+
 /** The rules a selector heads, as written in question.css. */
 function rule(selector: string): string {
   const at = questionStyles.indexOf(`${selector} {`);
   expect(at, selector).toBeGreaterThanOrEqual(0);
   return questionStyles.slice(at, questionStyles.indexOf("}", at));
 }
+
+test("in forced colors, a focused field is outlined, since its fill and inset line are gone", () => {
+  const forced = questionStyles.slice(questionStyles.indexOf("@media (forced-colors: active)"));
+  expect(forced).toMatch(
+    /\.question-card\[data-state="open"\] \.question-own-clip:focus-within \{\s+outline: 2px solid currentColor;/,
+  );
+});
 
 test("the styles keep entrances, the open width and the badges' give where they belong", () => {
   // Only an arriving card animates; the history sits still.

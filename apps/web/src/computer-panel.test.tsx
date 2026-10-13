@@ -513,6 +513,29 @@ test("the control bar names the holder, relays the bot's request, and waits on a
   expect(screen.getByRole("alert").textContent).toBe("Couldn’t confirm control. Try again.");
 });
 
+test("a human check is the site's ask: the bar says so and Take over still hands the bot the result", async () => {
+  const callbacks = handlers();
+  render(() => (
+    <Harness
+      control={{
+        holder: "bot",
+        request: { reason: "Verify you are human", kind: "human-check" },
+      }}
+      callbacks={callbacks}
+    />
+  ));
+
+  expect(barText()).toBe("This site wants a human check");
+  expect(screen.getByText("Verify you are human")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+  expect(callbacks.onTakeOver).toHaveBeenCalledOnce();
+  await waitFor(() => expect(barText()).toBe("You have control"));
+  // Handing back resumes the bot: the bar reads as before any request.
+  fireEvent.click(screen.getByRole("button", { name: "Return control" }));
+  await waitFor(() => expect(barText()).toBe("Archive has control"));
+  expect(callbacks.onReturnControl).toHaveBeenCalledOnce();
+});
+
 test("inline expansion preserves one canvas and stream, restores focus, and respects owner control", async () => {
   const callbacks = handlers();
   render(() => <Harness callbacks={callbacks} />);

@@ -1,0 +1,520 @@
+/* The CMO Space's marketing views (CmoSpaceHome, CmoLibrary, CmoItemPane,
+   CmoPreview): the Library's filters, groups, cards and table, the item pane,
+   and post blocks on pages. Built from the Spaces library's own pieces
+   (spaces.css) and the Feed's rows (cmo-feed.css); colors from tokens.css
+   only; type from the role fonts and the --type-* scale. Previews keep their
+   own look (post-preview.css). */
+
+/* The toast sits over the bottom of the Spaces view, as the Feed's does over the Feed. */
+.spaces-view {
+  position: relative;
+}
+.cmo-space-toast {
+  --feed-gutter: var(--space-6);
+}
+
+/* Filters: status chips (the quick filters) and the channel menu at the end. */
+.cmo-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  min-inline-size: 0;
+}
+.cmo-filters .spaces-quick-filters button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.cmo-count {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.cmo-channel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: 30px;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  white-space: nowrap;
+  transition:
+    border-color var(--duration),
+    background var(--duration);
+}
+.cmo-channel:hover,
+.cmo-channel[aria-expanded="true"] {
+  border-color: var(--line-strong);
+  background: var(--canvas);
+}
+.cmo-channel[data-marked] {
+  border-color: transparent;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.cmo-channel .spaces-chevron {
+  color: var(--ink-muted);
+}
+.cmo-channel:where([aria-expanded="true"]) .spaces-chevron {
+  rotate: 180deg;
+}
+
+/* Groups: a caption heading with its count over the cards, one after another. */
+.cmo-library {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-8);
+  min-inline-size: 0;
+}
+.cmo-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+.cmo-group-head {
+  margin-block-end: 0;
+}
+.cmo-group-head h2 {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.cmo-group-toggle {
+  inline-size: auto;
+  min-block-size: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+}
+.cmo-group-toggle .spaces-chevron {
+  margin-inline-start: 0;
+  align-self: center;
+}
+.cmo-group-toggle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+.cmo-group-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.cmo-group-body[hidden] {
+  display: none;
+}
+.cmo-more {
+  justify-self: start;
+  padding: var(--space-1) 0;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.cmo-more:hover {
+  color: var(--ink);
+}
+
+/* Cards follow .spaces-card: a hairline, a small radius, the surface; the
+   whole card opens through its title's button. */
+.cmo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cmo-grid > li {
+  display: flex;
+  min-inline-size: 0;
+}
+.cmo-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr auto auto;
+  inline-size: 100%;
+  min-inline-size: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--ink);
+  transition:
+    border-color var(--duration),
+    box-shadow var(--duration),
+    transform var(--duration) var(--ease-out);
+}
+/* Only a pointer that hovers lifts a card: a tap never leaves one raised. */
+@media (hover: hover) and (pointer: fine) {
+  .cmo-card:hover {
+    border-color: var(--line-strong);
+    box-shadow: var(--shadow-card);
+    transform: translateY(-2px);
+  }
+}
+.cmo-card[data-selected] {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+.cmo-card:has(.cmo-card-open:focus-visible) {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+.cmo-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-inline-size: 0;
+  padding: var(--space-3) var(--space-4);
+}
+/* The name keeps its words; a long time on the badge moves the badges to their own line. */
+.cmo-card-channel {
+  flex: 1 1 auto;
+  min-inline-size: min(8ch, 100%);
+  overflow: hidden;
+  color: var(--ink-muted);
+  font: 500 var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The preview, as it will show, on the canvas; long ones stop at 300px and fade out. */
+.cmo-card-preview {
+  position: relative;
+  max-block-size: 300px;
+  min-inline-size: 0;
+  margin-inline: var(--space-3);
+  padding: var(--space-4);
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+.cmo-card-preview::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  block-size: 56px;
+  background: linear-gradient(transparent, var(--canvas));
+  pointer-events: none;
+}
+/* A thumbnail: the preview at a smaller scale, so the post keeps its own proportions. */
+.cmo-card-preview > :is(.post-preview, .cmo-plain) {
+  inline-size: 100%;
+  zoom: 0.8;
+}
+.cmo-card-title {
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--space-3) var(--space-4) 0;
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+.cmo-card-open {
+  display: -webkit-box;
+  max-inline-size: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.cmo-card .cmo-card-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.cmo-card-open:focus-visible {
+  outline: none;
+}
+.cmo-card-meta {
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--space-1) var(--space-4) var(--space-4);
+  overflow: hidden;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Status badges stay soft and borderless; each group has its own tint. */
+.cmo-badge {
+  flex: none;
+}
+.cmo-badge[data-group="needs"] {
+  background: var(--warning-soft);
+  color: var(--ink);
+}
+.cmo-badge[data-group="going"] {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.cmo-badge[data-group="shipped"]:is([data-status="published"], [data-status="draft"]) {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.cmo-badge:is([data-status="failed"], [data-status="removed"]) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* Why it waits on the owner, as the Feed's chip says it, amber where the Feed's is. */
+.cmo-need {
+  flex: none;
+}
+.cmo-need:is([data-need="sensitive"], [data-need="check"], [data-need="missed"]) {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.cmo-col-status .cmo-need {
+  margin-inline-start: var(--space-1);
+}
+
+/* The list layout: the pages table, a mark beside each name. */
+.cmo-table .spaces-open .channel-glyph,
+.cmo-table .spaces-open .post-mark {
+  --glyph-size: 22px;
+}
+.cmo-col-channel {
+  inline-size: 16%;
+}
+.cmo-col-status {
+  inline-size: 24%;
+}
+.cmo-col-when {
+  inline-size: 22%;
+  font-variant-numeric: tabular-nums;
+}
+.cmo-table tbody tr:has(.cmo-card-open[aria-current="true"]) {
+  background: var(--primary-soft);
+}
+.cmo-table tbody tr:has(.cmo-card-open:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.cmo-table .marketing-badge {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmo-empty {
+  min-block-size: 200px;
+}
+
+/* A plain card: what no network shows as a post, as its title and its text. */
+.cmo-plain {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.cmo-plain-title {
+  margin: 0;
+  color: var(--ink);
+  font: 600 var(--type-ui-size) / var(--type-ui-leading) var(--font-display);
+}
+.cmo-plain-body {
+  margin: 0;
+  color: var(--ink);
+  font: var(--type-body-size) / var(--type-body-leading) var(--font-sans);
+  white-space: pre-line;
+}
+.cmo-card-preview .cmo-plain-body {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink-muted);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 8;
+  line-clamp: 8;
+}
+
+/* The item pane: the document surface (.spaces-page), the entry's title in the
+   page title's style, where it stands, then the Feed's own row. */
+.cmo-pane-doc {
+  gap: var(--space-3);
+}
+.cmo-pane-title {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: var(--type-title-size);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: var(--type-title-leading);
+  overflow-wrap: anywhere;
+}
+.cmo-pane-status {
+  display: grid;
+  gap: 2px;
+}
+.cmo-pane-consent {
+  color: var(--ink-muted);
+}
+.cmo-pane-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  margin-block-start: var(--space-2);
+  padding-block-start: var(--space-5);
+  border-block-start: 1px solid var(--line);
+}
+.cmo-pane-body > .cmo-feed-items {
+  margin-block-start: calc(-1 * var(--space-4));
+}
+/* The pane's own title names the row: the Feed's title over the post would say it twice.
+   A chip (why it waits, Comment or Reply) keeps the head. */
+.cmo-pane-body .feed-post-title {
+  display: none;
+}
+.cmo-pane-body .feed-post-head:not(:has(.marketing-badge)) {
+  display: none;
+}
+.cmo-pane-open {
+  justify-self: start;
+  padding-inline: 0;
+}
+.cmo-pane-gone {
+  padding-block: var(--space-16);
+}
+/* The Feed's buttons at the caption size of the rows around them (cmo-feed.css `.cmo-feed .btn`). */
+.cmo-pane .btn {
+  min-block-size: 30px;
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+  text-decoration: none;
+}
+.cmo-pane .btn.quiet {
+  background: var(--surface);
+}
+.cmo-pane .btn.quiet:hover:not(:disabled) {
+  background: var(--canvas);
+}
+.cmo-pane .cmo-pane-body .text-btn {
+  padding: 0;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.cmo-pane .cmo-pane-body .text-btn:hover:not(:disabled) {
+  color: var(--ink);
+}
+.cmo-pane .cmo-pane-open.text-btn {
+  color: var(--primary);
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+
+/* A post block on a page: the post as it will show, on its own stage. The
+   page's markdown rules stop at its edge (spaces.css `@scope`), so the
+   block spaces itself. */
+.cmo-post-block {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  padding: var(--space-4);
+  border-radius: var(--radius-small);
+  background: var(--canvas);
+  font: var(--type-body-size) / var(--type-body-leading) var(--font-sans);
+}
+.markdown > .cmo-post-block {
+  margin-block: var(--space-5);
+}
+.cmo-post-block > .post-preview,
+.cmo-post-block > .cmo-plain {
+  inline-size: min(100%, 560px);
+}
+
+/* A narrow pane lays its row out as the Feed's narrow stage does (cmo-feed.css,
+   `@container feed (width < 520px)`): the time under the actions, two buttons under the words. */
+.cmo-pane-body {
+  container: cmo-pane / inline-size;
+}
+@container cmo-pane (width < 520px) {
+  .feed-post-actions > .feed-post-line {
+    flex-basis: 100%;
+    margin-inline-start: 0;
+    white-space: normal;
+  }
+  .feed-post-posted {
+    flex-wrap: wrap;
+    border-radius: var(--radius-small);
+  }
+  .feed-post-posted .btn {
+    inline-size: 100%;
+  }
+  .cmo-feed-receipt:has(> .cmo-feed-open ~ .cmo-feed-open) {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+  .cmo-feed-receipt:has(> .cmo-feed-open ~ .cmo-feed-open) > .cmo-feed-receipt-text {
+    flex-basis: calc(100% - 20px - var(--space-3));
+  }
+  .cmo-feed-receipt:has(> .cmo-feed-open ~ .cmo-feed-open)
+    > .cmo-feed-receipt-text
+    + .cmo-feed-open {
+    margin-inline-start: calc(20px + var(--space-3));
+  }
+}
+
+@container spaces (width < 620px) {
+  .cmo-col-channel {
+    display: none;
+  }
+  .cmo-col-status {
+    inline-size: 38%;
+  }
+  .cmo-col-when {
+    inline-size: 30%;
+  }
+  .cmo-card-preview {
+    margin-inline: var(--space-2);
+    padding: var(--space-3);
+  }
+  .cmo-post-block {
+    padding: var(--space-2);
+  }
+}
+@container spaces (width < 420px) {
+  .cmo-col-when {
+    display: none;
+  }
+  .cmo-col-status {
+    inline-size: 42%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cmo-card {
+    transition: none;
+  }
+  .cmo-card:hover {
+    transform: none;
+  }
+}
+/* Forced colors drop fills and shadows: the open entry keeps an outline. */
+@media (forced-colors: active) {
+  .cmo-card[data-selected],
+  .cmo-table tbody tr:has(.cmo-card-open[aria-current="true"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

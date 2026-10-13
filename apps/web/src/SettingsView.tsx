@@ -1,4 +1,4 @@
-import type { Me, Plan, Rule, RulePolicy } from "@hush/contracts";
+import type { Bot, ConnectionProvider, Me, Plan, Rule, RulePolicy } from "@hush/contracts";
 import {
   findPlan,
   isValidTimeZone,
@@ -12,7 +12,18 @@ import {
 } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
 import type { JSX } from "solid-js";
-import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Match,
+  on,
+  Show,
+  Switch,
+} from "solid-js";
+import { ConnectionsView } from "./ConnectionsView";
 import type { Accent } from "./lib/accent";
 import { ACCENTS, accentPreference, setAccentPreference, subscribeAccent } from "./lib/accent";
 import {
@@ -41,7 +52,7 @@ import { localDeviceLabel } from "./lib/local-device";
 import { mascotPreference, setMascotPreference, subscribeMascot } from "./lib/mascot";
 import { rpc } from "./lib/rpc";
 import { deviceTimeZone, zoneLabel } from "./lib/schedule-format";
-import { createExternalStore } from "./lib/solid";
+import { createExternalStore, Keyed } from "./lib/solid";
 import type { TextSize } from "./lib/text-size";
 import {
   setTextSizePreference,
@@ -89,6 +100,17 @@ type SettingsViewProps = {
   version?: string;
   /** Root bots in use, without the workspace assistant; absent hides the usage meter. */
   botCount?: number;
+  /**
+   * The Connections section: the bots that may hold connections, the one to
+   * show first, and the providers this server connects. Absent hides it.
+   */
+  connections?: {
+    bots: readonly Bot[];
+    botId?: string;
+    providers: readonly ConnectionProvider[];
+  };
+  /** Opens this section on mount, and again on every new request. */
+  sectionRequest?: { section: SettingsSection };
 };
 
 const THEMES: readonly { value: ThemePreference; label: MessageKey; hint: MessageKey }[] = [
@@ -106,13 +128,22 @@ const ACCENT_LABELS: Record<Accent, MessageKey> = {
   mono: "settings.accent.mono",
 };
 
-const SECTIONS = ["general", "appearance", "rules", "account", "subscription"] as const;
+const SECTIONS = [
+  "general",
+  "appearance",
+  "rules",
+  "connections",
+  "account",
+  "subscription",
+] as const;
 type Section = (typeof SECTIONS)[number];
+export type SettingsSection = Section;
 
 const SECTION_LABELS: Record<Section, MessageKey> = {
   general: "settings.nav.general",
   appearance: "settings.nav.appearance",
   rules: "settings.nav.rules",
+  connections: "settings.nav.connections",
   account: "settings.nav.account",
   subscription: "settings.nav.subscription",
 };
@@ -145,7 +176,30 @@ const share = (part: number, whole: number) =>
 export function SettingsView(props: SettingsViewProps) {
   const id = createUniqueId();
   const t = createTranslator();
-  const [section, setSection] = createSignal<Section>("general");
+  const [section, setSection] = createSignal<Section>(props.sectionRequest?.section ?? "general");
+  // Connections exist only where the host names the bots that may hold them.
+  const sections = () =>
+    SECTIONS.filter((item) => item !== "connections" || props.connections !== undefined);
+  createEffect(
+    on(
+      () => props.sectionRequest,
+      (request) => {
+        if (request) openSection(request.section);
+      },
+      { defer: true },
+    ),
+  );
+  // Like rules, connections are read the first time their section opens.
+  const [connectionsOpened, setConnectionsOpened] = createSignal(
+    props.sectionRequest?.section === "connections",
+  );
+  /** The bot whose connections show: the host's pick until the owner changes it here. */
+  const [connectionsBot, setConnectionsBot] = createSignal<string>();
+  const connectionsBotChoice = createMemo(() => {
+    const bots = props.connections?.bots ?? [];
+    const chosen = connectionsBot() ?? props.connections?.botId;
+    return bots.find((bot) => bot.id === chosen) ?? bots[0];
+  });
   const preference = createExternalStore(subscribeTheme, themePreference);
   const accent = createExternalStore(subscribeAccent, accentPreference);
   const typography = createExternalStore(subscribeTypography, typographyPreference);
@@ -309,6 +363,7 @@ export function SettingsView(props: SettingsViewProps) {
       rulesOpened = true;
       void loadRules();
     }
+    if (next === "connections") setConnectionsOpened(true);
   }
 
   async function addRule() {
@@ -369,7 +424,7 @@ export function SettingsView(props: SettingsViewProps) {
         </span>
       </header>
       <nav class="settings-nav" aria-label={t("settings.sections")}>
-        <For each={SECTIONS}>
+        <For each={sections()}>
           {(item) => (
             <button
               type="button"
@@ -981,6 +1036,56 @@ export function SettingsView(props: SettingsViewProps) {
             </Show>
           </section>
 
+          <Show when={props.connections}>
+            {(connections) => (
+              <section
+                id={`${id}-connections-panel`}
+                class="settings-section"
+                aria-labelledby={`${id}-connections`}
+                hidden={section() !== "connections"}
+              >
+                <div class="settings-section-heading">
+                  <h2 id={`${id}-connections`}>{t("settings.nav.connections")}</h2>
+                  <p>{t("settings.connections.lead")}</p>
+                </div>
+                <Show when={connections().bots.length > 1}>
+                  <section class="settings-group connections-bot">
+                    <div class="settings-card">
+                      <SettingsRow
+                        title={t("settings.connections.bot")}
+                        titleId={`${id}-connections-bot`}
+                      >
+                        <span class="settings-select">
+                          <select
+                            aria-labelledby={`${id}-connections-bot`}
+                            value={connectionsBotChoice()?.id ?? ""}
+                            onChange={(event) => setConnectionsBot(event.currentTarget.value)}
+                          >
+                            <For each={connections().bots}>
+                              {(bot) => <option value={bot.id}>{bot.name}</option>}
+                            </For>
+                          </select>
+                          <ChevronGlyph />
+                        </span>
+                      </SettingsRow>
+                    </div>
+                  </section>
+                </Show>
+                <Show
+                  when={connectionsBotChoice()}
+                  fallback={<p class="settings-note">{t("settings.connections.none")}</p>}
+                >
+                  {(bot) => (
+                    <Show when={connectionsOpened()}>
+                      <Keyed by={() => bot().id}>
+                        {() => <ConnectionsView bot={bot()} providers={connections().providers} />}
+                      </Keyed>
+                    </Show>
+                  )}
+                </Show>
+              </section>
+            )}
+          </Show>
           <section
             id={`${id}-account-panel`}
             class="settings-section"
@@ -1165,8 +1270,8 @@ export function SettingsView(props: SettingsViewProps) {
                       </Show>
                     </div>
                     <SettingsRow
-                      title={t("settings.subscription.confidential")}
-                      description={t("settings.subscription.confidentialHint")}
+                      title={t("settings.subscription.service")}
+                      description={t("settings.subscription.serviceHint")}
                     >
                       <span class="settings-row-glyph" data-tone="primary">
                         <CheckGlyph />

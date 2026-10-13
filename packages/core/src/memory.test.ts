@@ -138,6 +138,28 @@ describe("createMemoryRepos", () => {
     expect((await repos.messages.findLatestByBot("b1"))?.inference).toBeUndefined();
   });
 
+  it("stores a reply's context tokens with its blocks, and none until it has some", async () => {
+    const repos = createMemoryRepos();
+    const reply = await repos.messages.append("b1", (seq) => ({
+      id: "m1",
+      botId: "b1",
+      seq,
+      role: "bot",
+      blocks: [],
+      runId: "r1",
+      createdAt,
+    }));
+    await repos.messages.update({ ...reply, blocks: [{ kind: "text", text: "Reading." }] });
+    expect((await repos.messages.listByBot("b1"))[0]).not.toHaveProperty("contextTokens");
+    await repos.messages.update({ ...reply, contextTokens: 1850 });
+    expect((await repos.messages.findLatestByBot("b1"))?.contextTokens).toBe(1850);
+    // A later write that doesn't carry a count keeps the last one.
+    await repos.messages.update({ ...reply, blocks: [{ kind: "text", text: "Done." }] });
+    expect(await repos.messages.listByBot("b1")).toEqual([
+      { ...reply, blocks: [{ kind: "text", text: "Done." }], contextTokens: 1850 },
+    ]);
+  });
+
   it("keeps stores independent of the caller's objects", async () => {
     const repos = createMemoryRepos();
     const mutable: Bot = { ...bot, id: "b2" };
@@ -537,5 +559,24 @@ describe("createMemoryRepos", () => {
     await repos.skills.delete("b1", "note_keeper");
     expect(await repos.skills.find("b1", "researcher")).toBeNull();
     expect(await repos.skills.find("b2", "researcher")).not.toBeNull();
+  });
+});
+
+describe("createMemoryRepos — run metering", () => {
+  it("counts a bot's runs created since an instant, any status", async () => {
+    const repos = createMemoryRepos();
+    const since = new Date("2026-01-02T00:00:00.000Z");
+    await repos.runs.create({ id: "r1", botId: "b1", status: "done", createdAt: since });
+    await repos.runs.create({
+      id: "r2",
+      botId: "b1",
+      status: "failed",
+      createdAt: new Date("2026-01-02T05:00:00.000Z"),
+    });
+    await repos.runs.create({ id: "r3", botId: "b1", status: "done", createdAt });
+    await repos.runs.create({ id: "r4", botId: "b2", status: "done", createdAt: since });
+    expect(await repos.runs.countByBotSince("b1", since)).toBe(2);
+    expect(await repos.runs.countByBotSince("b1", new Date("2026-01-03T00:00:00.000Z"))).toBe(0);
+    expect(await repos.runs.countByBotSince("missing", since)).toBe(0);
   });
 });

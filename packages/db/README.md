@@ -180,3 +180,148 @@ upgrade requires restoring the backup and its matching application version.
 
 Offline PGlite tests cover issuance preservation, shared-card relationship cascades,
 deterministic mailbox selection, invalid legacy ownership rollback, empty tables and retry.
+
+### Bot templates
+
+The `bot_templates` migration adds nullable template identity, reserved Space ID, and setup
+status to `Bot`. Existing bots remain ordinary bots; no chats or documents change. The
+CMO kit commits its Space, three pages, enabled skill and ready status together. A failed
+kit leaves the bot pending for retry; completed kits are never rebuilt over owner edits.
+
+For a database without migration history, apply the reviewed one-time
+[`prisma/upgrades/bot-templates.sql`](prisma/upgrades/bot-templates.sql) with writers stopped
+after testing a restorable backup, then regenerate the client. Use the committed migration
+for databases with the repository migration history. No external service is required.
+
+### Message context tokens
+
+The `message_context_tokens` migration adds a nullable, non-negative `Message.contextTokens`:
+the token count of a reply's latest model call, shown as the composer's context ring. It is
+a count only, never content. Existing messages keep no count; nothing else changes.
+
+For a database without migration history, apply the reviewed one-time
+[`prisma/upgrades/message-context-tokens.sql`](prisma/upgrades/message-context-tokens.sql)
+with writers stopped after testing a restorable backup, then regenerate the client.
+
+### CMO work ledger
+
+The `marketing_items` migration adds `MarketingItem`: the CMO bot's ledger of proposed,
+authorized and shipped work, with its liveness checks and metric samples as JSON. The
+title, body and rule are user content; the one URL column is the owner's own site and a
+check constraint refuses it on every other channel. No handle or address is stored.
+`Run.steps` and `Run.tokens` meter a settled run (counts only, null for existing runs), and
+`Schedule.slot` and `Schedule.model` mark a template-owned slot and the owner's model
+choice (null for existing schedules). Existing chats, runs and schedules are unchanged.
+
+For a database without migration history, apply the reviewed one-time
+[`prisma/upgrades/marketing-items.sql`](prisma/upgrades/marketing-items.sql) with writers
+stopped after testing a restorable backup, then regenerate the client. It runs once in a
+transaction; a repeated run fails without modifying stored rows. Offline PGlite tests cover
+preservation, the constraints, bot deletion cascades and retry.
+
+### Connections and the vault
+
+The `connections` migration adds `Connection`, `Secret` and `StandingGrant`, and gives
+`MarketingItem` a nullable `destinationId` ("<connectionId>:<targetId>") and `failure`
+(one of `auth`, `rate_limit`, `provider`, `network`). Existing items carry neither.
+
+A `Connection` row holds ids and status only: the bot, the owner (so account deletion
+revokes everything), the provider, kind, status, granted scopes, the provider's own names
+for the owner's destinations (collections, blogs, repos, sites, properties), and opaque
+ids of vault records. No token, handle, email or account label is ever stored; a label is
+fetched on an explicit Check and returned once. Check constraints keep a connected
+connection pointing at exactly one secret and a revoked one at none, with `revokedAt` set.
+The single-use `stateHash` (sha256 hex) and both secret ids are unique.
+
+`Secret` is the envelope vault's table, written only by the adapter: AES-256-GCM ciphertext
+under the key `keyId` names, with a 96-bit nonce per record (enforced) and the row id as
+associated data. Nothing in it decrypts without `HUSH_VAULT_KEY`. Vault records are not
+tied to a bot by foreign key, so a plain `DELETE` of a bot or owner leaves their ciphertext
+behind; the application revokes connections (deleting their secrets) before it deletes a
+bot or an account. A record no connection names can be removed at any time.
+
+`StandingGrant` bounds card-less publishing: drafts or pull requests only, a daily cap of
+at most fifty, and an expiry at most thirty days after creation, all enforced by check
+constraints. "Used today" is derived from the ledger: the bot's items that name the grant
+in `grantId`, created since 00:00 UTC. The rows, repository interfaces and
+`ConnectionConflictError` are `@hush/core`'s; this package only implements them.
+
+For a database without migration history, apply the reviewed one-time
+[`prisma/upgrades/connections.sql`](prisma/upgrades/connections.sql) with writers stopped
+after testing a restorable backup, then regenerate the client. It runs once in a
+transaction; a repeated run fails without modifying stored rows. Offline PGlite tests cover
+preservation, every constraint, bot and owner deletion cascades and retry.
+
+### Feed approvals
+
+The `marketing_item_approvals` migration adds six nullable `MarketingItem` columns:
+`approvedAt` (when the owner tapped Post or Publish in the Feed), `grantId` (the standing
+grant an item went out under, a plain column), `proposedHash` (sha256 hex of the body the bot
+proposed, so an owner's edit is measurable without keeping the old text), for Reddit
+only, `community` ("r/<name>") and `inReplyTo` (the answered thread or comment as
+`<post>` or `<post>/<comment>`: an id, never its text or URL), and `deliveryAttempts` (how
+many deliveries in a row broke before the provider was called, 1 to 3; the third fails the
+item, and any status change clears it). Check constraints keep the hash hex, the two Reddit
+columns on Reddit items in those shapes, and the count small.
+
+Until now a card-less `api` item was a grant's by definition. The upgrade names that grant:
+the newest one the bot held at the item's destination when the item was made. Card items,
+browser and handoff items keep no grant. A grant's daily use then counts `grantId`, so an
+item the owner approved in the Feed uses no grant slot and is delivered live, not as a draft.
+
+`nextCheckAt` becomes the time the ledger scan next reads an item: a published item's next
+liveness check, as before, an approved `api` item's delivery (at `scheduledFor`, or ten
+minutes after its last write, and never sooner than that after a delivery that broke), so a
+delivery the in-process queue lost on a restart is queued again, or a delivering `api`
+item's retry an hour after its last write, so a delivery a crash cut short is tried again
+under the same idempotency key. The upgrade sets it on existing approved and delivering
+`api` items that name a destination (nothing can deliver one without): **any such item
+still waiting for its delivery goes out once the new version runs.** Review them on the
+database copy (`status IN ('authorized', 'delivering') AND path = 'api' AND "destinationId"
+IS NOT NULL`) before deploying.
+
+For a database without migration history, apply the reviewed one-time
+[`prisma/upgrades/marketing-item-approvals.sql`](prisma/upgrades/marketing-item-approvals.sql)
+with writers stopped after testing a restorable backup, then regenerate the client. It runs
+once in a transaction; a repeated run fails without modifying stored rows. Offline PGlite
+tests cover the backfill, preservation of every other column, the constraints and retry.
+
+### Autopilot
+
+The `marketing_autopilot` migration lets a standing grant also be an autopilot **mandate**:
+`x_posts` or `cms_publish`, under which X posts or live articles go out on their own after a
+hold the owner can stop. The scope check now lists those two beside `cms_drafts` and
+`repo_prs`, and six nullable columns carry what a mandate needs: `holdMinutes` and
+`minGapMinutes` (0 to 10080), `feeCapMillicents` (X fees per rolling 30 days, in millicents),
+`consentVersion` (the consent text the owner allowed, 1 or more), and a breaker's `pausedAt`
+and `pauseReason` (`removed`, `reconnect`, `rate_limit`, `refused`, `failures`, `spend`, or
+`stops` when three Stops ended it). A check constraint keeps every one of them off card
+grants, and on a mandate requires the hold, the gap and the consent version, with a fee limit
+exactly when it covers X. The existing cap and thirty-day bounds apply to mandates too.
+
+`MarketingItem` gains five nullable columns: `needs` (why a proposal waits for the owner:
+`first_post`, `sensitive`, `check`, `budget`, `paused`, `missed` or `stopped`, and only while
+its status is `proposed`), `stoppedAt` and `takenDownAt` (the owner's Stop and Take down),
+`chargedMillicents` (what sending it cost, never negative) and `remoteParts` (a JSON array of
+the ids of an X thread's replies after its head, at most five, on X only). They are ids,
+codes, times and counts: no text, handle or URL.
+
+`MarketingAutopilot` holds one row per bot, created at its first Allow or change: the
+bot-wide `pausedAt`, quiet hours as minutes of the local day (`quietFrom` 1260 and `quietTo`
+480 by default, 9:00 PM to 8:00 AM), `discloseAi` (off by default) and a `version` every save
+is checked against. It holds no content and goes with its bot.
+
+Mandates change only through targeted writes: a pause or resume writes `pausedAt` and
+`pauseReason`, and a revoke writes `revokedAt` (and `stops`), each only while the grant is
+unrevoked, so a stale pause can never bring a revoked mandate back. The blind grant update
+writes card-grant columns only. Existing grants and items carry none of the new values; there
+is no backfill and no new index, since the ledger scan's `nextCheckAt` already covers queued
+items.
+
+For a database without migration history, apply the reviewed one-time
+[`prisma/upgrades/marketing-autopilot.sql`](prisma/upgrades/marketing-autopilot.sql) with
+writers stopped after testing a restorable backup, then regenerate the client, before the API
+that reads these columns deploys. It runs once in a transaction that gives up after ten
+seconds of lock contention; a repeated run fails without modifying stored rows. Offline
+PGlite tests cover preservation, every constraint, the settings row's defaults and cascade,
+both scripts building the same shape, and retry.

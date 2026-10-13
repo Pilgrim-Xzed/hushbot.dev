@@ -192,6 +192,15 @@ export function createChatSession(options: ChatSessionOptions): ChatSession {
   const returnHeldControl = () => {
     const botId = heldBotId;
     if (!botId) return;
+    // Returning to an app request is not the owner's decision to resume checking access.
+    // Its validated Continue response performs the handoff on the server.
+    const awaitingApp = untrack(() => {
+      const last = store.state.chats[botId]?.messages.at(-1);
+      return (
+        last?.role === "bot" && last.blocks.some((block) => block.kind === "app" && !block.response)
+      );
+    });
+    if (awaitingApp) return;
     heldBotId = null;
     void rpc.computer
       .returnControl({ botId })
@@ -231,7 +240,9 @@ export function createChatSession(options: ChatSessionOptions): ChatSession {
       generation += 1;
       setSnapshotFailed(false);
       void (async () => {
-        const snapshot = await rpc.chat.get({ botId }).catch(() => null);
+        const snapshot = await rpc.chat
+          .get({ botId, questions: true, marketingCards: true, appRequests: true })
+          .catch(() => null);
         if (!snapshot) {
           // A cached chat stays readable; only a chat never loaded here is unusable.
           if (live() && !store.state.chats[botId]?.loaded) setSnapshotFailed(true);
@@ -274,7 +285,7 @@ export function createChatSession(options: ChatSessionOptions): ChatSession {
     resnapshot() {
       const botId = untrack(options.selectedId);
       if (!botId) return;
-      rpc.chat.get({ botId }).then(
+      rpc.chat.get({ botId, questions: true, marketingCards: true, appRequests: true }).then(
         (snapshot) => store.loadChat(botId, snapshot),
         () => {},
       );

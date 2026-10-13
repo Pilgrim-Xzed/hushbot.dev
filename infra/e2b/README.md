@@ -1,9 +1,8 @@
 # Bot computers on E2B
 
 Operator runbook for serving bots' computers from [E2B](https://e2b.dev) sandboxes. They
-start fast and resume where they left off, but E2B can read everything in them; only the
-model (`NEAR_AI_API_KEY`) is private. Computers are optional: leave `HUSH_COMPUTER_CLOUD`
-unset (or `none`) and no bot has one.
+start fast and resume where they left off, but E2B can read everything in them. Computers
+are optional: leave `HUSH_COMPUTER_CLOUD` unset (or `none`) and no bot has one.
 
 ## One-time setup
 

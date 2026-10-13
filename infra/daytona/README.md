@@ -2,8 +2,8 @@
 
 Operator runbook for serving bots' computers from [Daytona](https://www.daytona.io)
 sandboxes. They start fast and keep their files between sessions, but Daytona can read
-everything in them; only the model (`NEAR_AI_API_KEY`) is private. Computers are optional:
-leave `HUSH_COMPUTER_CLOUD` unset (or `none`) and no bot has one.
+everything in them. Computers are optional: leave `HUSH_COMPUTER_CLOUD` unset (or `none`)
+and no bot has one.
 
 hush calls Daytona's REST API directly. It does not load the Daytona SDK, which opens a
 WebSocket on startup and can trace all of the host's HTTP traffic.

@@ -1,3 +1,4 @@
+import type { ModelOption } from "@hush/contracts";
 import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
 import type { JSX } from "solid-js";
 import {
@@ -12,14 +13,19 @@ import {
   Show,
   Switch,
 } from "solid-js";
+import type { ComposerWorkflow } from "./ComposerAddMenu";
 import { ComposerAddMenu } from "./ComposerAddMenu";
+import { ComposerControls } from "./ComposerControls";
 import { ComposerVoiceDialog } from "./ComposerVoiceDialog";
+import type { ComposerSettings } from "./lib/composer-settings";
 import { startLocalDictation } from "./lib/local-speech";
 
 type MessageComposerProps = {
   botName: string;
   value: string;
   onChange: (value: string) => void;
+  /** What the empty field invites; the bot's name when left out. */
+  placeholder?: string;
   modelConnected: boolean;
   running: boolean;
   /** Drafting stays possible, but nothing sends until the chat has loaded. */
@@ -31,10 +37,19 @@ type MessageComposerProps = {
   onStop: () => void;
   onSkills?: () => void;
   onConnectApps?: () => void;
+  /** Ready-made requests offered under Start work in the add menu. */
+  workflows?: readonly ComposerWorkflow[];
   onVoiceSend?: (text: string) => Promise<void>;
   reply?: { id: string; text: string };
   /** Company behind the field, such as the bot peeking over it. */
   mascot?: JSX.Element;
+  /** This bot's reply settings, offered under the field while it can send. */
+  settings?: ComposerSettings;
+  onSettings?: (patch: Partial<ComposerSettings>) => void;
+  /** The models the owner may pick, default first. */
+  models?: readonly ModelOption[];
+  /** Tokens in the conversation's context after the latest reply; undefined when unknown. */
+  contextTokens?: number;
 };
 
 export function MessageComposer(rawProps: MessageComposerProps) {
@@ -54,6 +69,9 @@ export function MessageComposer(rawProps: MessageComposerProps) {
   // A memo, so the teardown effect below runs when this flips, not on every input to it.
   const toolsDisabled = createMemo(() => props.disabled || props.locked || props.running || busy());
   const textLength = () => props.value.trim().length;
+  // Choices about replies mean nothing while the plan or a missing model stops them.
+  const settings = () =>
+    props.locked || !props.modelConnected || !props.onSettings ? undefined : props.settings;
   const canSend = createMemo(
     () =>
       !props.disabled &&
@@ -191,11 +209,18 @@ export function MessageComposer(rawProps: MessageComposerProps) {
           disabled={busy() || dictating() || checkingMic()}
           onSkills={props.onSkills}
           onConnectApps={props.onConnectApps}
+          workflows={props.workflows}
           onError={setNotice}
-          onText={(text) => {
-            const next = [props.value, text].filter(Boolean).join("\n\n");
+          onText={(text, source) => {
+            // Added after the owner's draft, never in place of it.
+            const draft = props.value.trimEnd();
+            const next = draft ? `${draft}\n\n${text}` : text;
             if (next.length > MESSAGE_TEXT_MAX_LENGTH) {
-              setNotice("That file won’t fit. Choose a shorter file or clear your draft.");
+              setNotice(
+                source === "workflow"
+                  ? "That won’t fit. Shorten your draft first."
+                  : "That file won’t fit. Choose a shorter file or clear your draft.",
+              );
               return;
             }
             setNotice("");
@@ -208,7 +233,7 @@ export function MessageComposer(rawProps: MessageComposerProps) {
           class="message-composer-input"
           aria-label={`Message ${props.botName}`}
           aria-describedby="composer-help composer-status"
-          placeholder={`Message ${props.botName}…`}
+          placeholder={props.placeholder ?? `Message ${props.botName}…`}
           rows={1}
           maxlength={MESSAGE_TEXT_MAX_LENGTH}
           value={props.value}
@@ -331,7 +356,7 @@ export function MessageComposer(rawProps: MessageComposerProps) {
       <span id="composer-help" class="sr-only">
         Enter to send. Shift+Enter for a new line.
       </span>
-      <div class="message-composer-note">
+      <div class="message-composer-note" data-controls={settings() ? "" : undefined}>
         <span
           id="composer-status"
           aria-live="polite"
@@ -357,6 +382,16 @@ export function MessageComposer(rawProps: MessageComposerProps) {
           >
             See plans
           </button>
+        </Show>
+        <Show when={settings()}>
+          {(current) => (
+            <ComposerControls
+              settings={current()}
+              models={props.models ?? []}
+              contextTokens={props.contextTokens}
+              onChange={(patch) => props.onSettings?.(patch)}
+            />
+          )}
         </Show>
       </div>
       <Show when={voiceOpen()}>

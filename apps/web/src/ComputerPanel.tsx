@@ -500,7 +500,12 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                 >
                   <p class="computer-bar-text">
                     <Show when={props.control.holder !== "owner"} fallback="You have control">
-                      <strong>{props.botName}</strong> {request() ? "needs you" : "has control"}
+                      <Show
+                        when={request()?.kind !== "human-check"}
+                        fallback="This site wants a human check"
+                      >
+                        <strong>{props.botName}</strong> {request() ? "needs you" : "has control"}
+                      </Show>
                     </Show>
                   </p>
                   <Show when={request()}>

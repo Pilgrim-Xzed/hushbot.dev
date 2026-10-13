@@ -14,7 +14,7 @@ import type {
   User,
 } from "@hush/core";
 import { TeamExistsError } from "@hush/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "./generated/client.js";
 import { createPrismaRepos } from "./repos.js";
 
@@ -57,6 +57,9 @@ interface BotRow {
   character: Bot["character"];
   parentBotId: string | null;
   task: string | null;
+  templateId?: string | null;
+  templateSpaceId?: string | null;
+  templateSetup?: string | null;
   nextMessageSeq: number;
   nextEventSeq: number;
   createdAt: Date;
@@ -72,6 +75,7 @@ interface MessageRow {
   clientNonce: string | null;
   scheduleId: string | null;
   inference: "confidential" | "standard" | null;
+  contextTokens?: number | null;
   createdAt: Date;
 }
 
@@ -80,6 +84,8 @@ interface RunRow {
   botId: string;
   status: string;
   error: string | null;
+  steps: number | null;
+  tokens: number | null;
   createdAt: Date;
   finishedAt: Date | null;
 }
@@ -107,6 +113,8 @@ interface ScheduleRow {
   useComputer: boolean;
   freshStart: boolean;
   effort: string;
+  slot: string | null;
+  model: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -261,8 +269,10 @@ function createStubPrisma() {
       const snapshot = {
         users: [...users],
         sessions: [...sessions],
-        spaces: [...spaces],
-        pages: [...pages],
+        spaces: spaces.map((row) => ({ ...row })),
+        pages: pages.map((row) => ({ ...row })),
+        bots: bots.map((row) => ({ ...row })),
+        botSkills: botSkills.map((row) => ({ ...row })),
       };
       try {
         return await fn(stub);
@@ -271,6 +281,8 @@ function createStubPrisma() {
         sessions.splice(0, sessions.length, ...snapshot.sessions);
         spaces.splice(0, spaces.length, ...snapshot.spaces);
         pages.splice(0, pages.length, ...snapshot.pages);
+        bots.splice(0, bots.length, ...snapshot.bots);
+        botSkills.splice(0, botSkills.length, ...snapshot.botSkills);
         throw error;
       }
     },
@@ -421,18 +433,22 @@ function createStubPrisma() {
       }: {
         where: {
           id: string;
-          name: string;
-          parentBotId: { not: null };
-          OR: { task: string | null }[];
+          name?: string;
+          userId?: string;
+          templateSetup?: string;
+          parentBotId?: { not: null };
+          OR?: { task: string | null }[];
         };
-        data: { name: string; task: string };
+        data: Partial<BotRow>;
       }) => {
         const matching = bots.filter(
           (row) =>
             row.id === where.id &&
-            row.name === where.name &&
-            row.parentBotId !== where.parentBotId.not &&
-            where.OR.some((condition) => condition.task === row.task),
+            (where.name === undefined || row.name === where.name) &&
+            (where.userId === undefined || row.userId === where.userId) &&
+            (where.templateSetup === undefined || row.templateSetup === where.templateSetup) &&
+            (where.parentBotId === undefined || row.parentBotId !== where.parentBotId.not) &&
+            (where.OR === undefined || where.OR.some((condition) => condition.task === row.task)),
         );
         for (const row of matching) Object.assign(row, data);
         return { count: matching.length };
@@ -481,7 +497,7 @@ function createStubPrisma() {
         data,
       }: {
         where: { id: string; botId: string };
-        data: Pick<MessageRow, "blocks" | "inference">;
+        data: Pick<MessageRow, "blocks" | "inference" | "contextTokens">;
       }) => {
         const matching = messages.filter((row) => row.id === where.id && row.botId === where.botId);
         for (const row of matching) Object.assign(row, structuredClone(data));
@@ -517,6 +533,14 @@ function createStubPrisma() {
         if (!row) throw new Error(`no run ${where.id}`);
         Object.assign(row, data);
         return { ...row };
+      },
+      count: async (args: { where: { botId: string; createdAt: { gte: Date } } }) => {
+        expect(Object.keys(args)).toEqual(["where"]);
+        return runs.filter(
+          (row) =>
+            row.botId === args.where.botId &&
+            row.createdAt.getTime() >= args.where.createdAt.gte.getTime(),
+        ).length;
       },
     },
     event: {
@@ -1011,6 +1035,89 @@ describe("createPrismaRepos", () => {
     expect(await repos.bots.findById("bot-3")).toBeNull();
   });
 
+  it("persists template identity and creates once without resetting an existing bot", async () => {
+    const { prisma, bots } = createStubPrisma();
+    const repos = createPrismaRepos(prisma);
+    const bot = createBot({
+      templateId: "cmo",
+      templateSpaceId: "space-1",
+      templateSetup: "pending",
+    });
+    expect(await repos.bots.createOnce(bot)).toEqual(bot);
+    await repos.bots.rename(bot.id, "Owner's chosen title");
+    const restarted = createPrismaRepos(prisma);
+    expect(await restarted.bots.createOnce(bot)).toEqual({ ...bot, name: "Owner's chosen title" });
+    expect(await restarted.bots.findById(bot.id)).toEqual({ ...bot, name: "Owner's chosen title" });
+    expect(bots).toHaveLength(1);
+  });
+
+  it("rolls back a partial template kit and retries without overwriting completed owner work", async () => {
+    const { prisma, bots, spaces, pages, botSkills } = createStubPrisma();
+    const repos = createPrismaRepos(prisma);
+    const bot = createBot({
+      templateId: "cmo",
+      templateSpaceId: "space-1",
+      templateSetup: "pending",
+    });
+    await repos.teams.create({
+      id: "team-1",
+      ownerId: bot.userId,
+      name: "Fictional workspace",
+      createdAt: CREATED_AT,
+    });
+    await repos.bots.create(bot);
+    const kit = {
+      botId: bot.id,
+      userId: bot.userId,
+      space: createSpace(),
+      pages: ["Product brief", "Campaign", "Results"].map((title, index) =>
+        createPage({ id: `page-${index}`, title, position: index }),
+      ),
+      skills: [
+        createBotSkill({ skillId: "product_marketing" }),
+        createBotSkill({ skillId: "seo" }),
+      ],
+    };
+    // A conflicting second insert fails after the space and first page were written.
+    const writePage = prisma.page.create.bind(prisma.page);
+    const create = vi
+      .spyOn(prisma.page, "create")
+      .mockImplementationOnce(writePage)
+      .mockRejectedValueOnce(new Error("simulated storage failure"));
+    await expect(repos.bots.completeTemplateSetup(kit)).rejects.toThrow(
+      "simulated storage failure",
+    );
+    expect(bots[0]?.templateSetup).toBe("pending");
+    expect(spaces).toEqual([]);
+    expect(pages).toEqual([]);
+    expect(botSkills).toEqual([]);
+    create.mockRestore();
+    const restarted = createPrismaRepos(prisma);
+    expect(await restarted.bots.completeTemplateSetup(kit)).toEqual({
+      ...bot,
+      templateSetup: "ready",
+    });
+    expect(spaces).toHaveLength(1);
+    expect(pages).toHaveLength(3);
+    expect(botSkills.map((row) => row.skillId)).toEqual(["product_marketing", "seo"]);
+    const edited = { ...kit.pages[0]!, body: "Owner's revised fictional brief", revision: 2 };
+    expect(await repos.pages.update(edited, 1)).toBe(true);
+    await repos.skills.delete(bot.id, "product_marketing");
+    await restarted.bots.completeTemplateSetup(kit);
+    expect(await restarted.pages.findById("team-1", edited.id)).toEqual(edited);
+    expect(botSkills.map((row) => row.skillId)).toEqual(["seo"]);
+    await expect(
+      restarted.bots.completeTemplateSetup({
+        ...kit,
+        skills: [createBotSkill({ botId: "bot-2", skillId: "seo" })],
+      }),
+    ).rejects.toThrow();
+    await expect(
+      restarted.bots.completeTemplateSetup({ ...kit, userId: "other-owner" }),
+    ).rejects.toThrow();
+    expect(spaces).toHaveLength(1);
+  });
+
   it("round-trips task sessions without adding session fields to root bots", async () => {
     const { prisma, bots } = createStubPrisma();
     const repos = createPrismaRepos(prisma);
@@ -1172,6 +1279,57 @@ describe("createPrismaRepos", () => {
     expect(messages[0]?.blocks).toHaveLength(2);
   });
 
+  it("stores a reply's context tokens, keeps them across writes without one, and reads none as absent", async () => {
+    const { prisma, messages } = createStubPrisma();
+    const repos = createPrismaRepos(prisma);
+    await repos.bots.create(createBot());
+    const prompt = await repos.messages.append("bot-1", (seq) => ({
+      id: "prompt-1",
+      botId: "bot-1",
+      seq,
+      role: "user",
+      blocks: [{ kind: "text", text: "Plan the launch." }],
+      runId: "run-1",
+      clientNonce: "nonce-1",
+      createdAt: CREATED_AT,
+    }));
+    const reply = await repos.messages.append("bot-1", (seq) => ({
+      id: "reply-1",
+      botId: "bot-1",
+      seq,
+      role: "bot",
+      blocks: [],
+      runId: "run-1",
+      inference: "standard",
+      createdAt: CREATED_AT,
+    }));
+    expect(messages.map((row) => row.contextTokens)).toEqual([null, null]);
+
+    await repos.messages.update({ ...reply, contextTokens: 1200 });
+    const blocks: Message["blocks"] = [{ kind: "text", id: "t1", text: "Done.", status: "done" }];
+    await repos.messages.update({ ...reply, blocks });
+    expect(messages[1]?.contextTokens).toBe(1200);
+    await repos.messages.update({ ...reply, blocks, contextTokens: 0 });
+    expect(messages[1]?.contextTokens).toBe(0);
+
+    const listed = await repos.messages.listByBot("bot-1");
+    expect(listed.map((message) => message.contextTokens)).toEqual([undefined, 0]);
+    expect(listed[0]).toEqual(prompt);
+    expect(await repos.messages.findLatestByBot("bot-1")).toMatchObject({
+      id: "reply-1",
+      blocks,
+      contextTokens: 0,
+    });
+    // A message appended with a count keeps it from the start.
+    await repos.messages.append("bot-1", (seq) => ({
+      ...reply,
+      id: "reply-2",
+      seq,
+      contextTokens: 5,
+    }));
+    expect(messages[2]?.contextTokens).toBe(5);
+  });
+
   it("finds a bot's latest message by sequence even when the clock moves backwards", async () => {
     const { prisma, messages, messageFindFirstCalls } = createStubPrisma();
     const repos = createPrismaRepos(prisma);
@@ -1303,6 +1461,39 @@ describe("createPrismaRepos", () => {
     expect(await repos.runs.findActiveByBot("bot-1")).toBeNull();
   });
 
+  it("counts a bot's runs created at or after a moment, any status", async () => {
+    const { prisma } = createStubPrisma();
+    const repos = createPrismaRepos(prisma);
+    const at = (offset: number) => new Date(CREATED_AT.getTime() + offset);
+    const run = (id: string, createdAt: Date, botId = "bot-1"): Run => ({
+      id,
+      botId,
+      status: "done",
+      createdAt,
+    });
+    await repos.runs.create(run("run-1", at(-1)));
+    await repos.runs.create(run("run-2", at(0)));
+    await repos.runs.create(run("run-3", at(1)));
+    await repos.runs.create(run("run-4", at(1), "bot-2"));
+    expect(await repos.runs.countByBotSince("bot-1", at(0))).toBe(2);
+    expect(await repos.runs.countByBotSince("bot-1", at(2))).toBe(0);
+    expect(await repos.runs.countByBotSince("bot-3", at(-10))).toBe(0);
+  });
+
+  it("stores a run's metering when it settles and reads none until then", async () => {
+    const { prisma, runs } = createStubPrisma();
+    const repos = createPrismaRepos(prisma);
+    const run: Run = { id: "run-1", botId: "bot-1", status: "running", createdAt: CREATED_AT };
+    await repos.runs.create(run);
+    expect(runs[0]).toMatchObject({ steps: null, tokens: null });
+    expect(await repos.runs.findById("run-1")).toEqual(run);
+    const settled: Run = { ...run, status: "done", steps: 7, tokens: 0, finishedAt: CREATED_AT };
+    await repos.runs.update(settled);
+    expect(runs[0]).toMatchObject({ steps: 7, tokens: 0 });
+    expect(await repos.runs.findById("run-1")).toEqual(settled);
+    expect(await repos.runs.findLatestByBot("bot-1")).toEqual(settled);
+  });
+
   it("round-trips the schedule that fired a message and leaves it absent on sends", async () => {
     const { prisma, messages } = createStubPrisma();
     const repos = createPrismaRepos(prisma);
@@ -1376,6 +1567,24 @@ describe("createPrismaRepos", () => {
     expect((await repos.schedules.findById("bot-1", "schedule-1"))?.effort).toBe("medium");
   });
 
+  it("round-trips a template's slot and the owner's model, absent on plain schedules", async () => {
+    const { prisma, schedules } = createStubPrisma();
+    const repos = createPrismaRepos(prisma);
+    await repos.schedules.create(createSchedule());
+    expect(schedules[0]).toMatchObject({ slot: null, model: null });
+    expect(await repos.schedules.findById("bot-1", "schedule-1")).toEqual(createSchedule());
+    const slotted = createSchedule({ id: "schedule-2", slot: "measure", model: "fake-model" });
+    await repos.schedules.create(slotted);
+    expect(schedules[1]).toMatchObject({ slot: "measure", model: "fake-model" });
+    expect(await repos.schedules.findById("bot-1", "schedule-2")).toEqual(slotted);
+    // The owner returns to the default model; the template's slot stays.
+    await repos.schedules.update({ ...slotted, model: undefined });
+    expect(schedules[1]).toMatchObject({ slot: "measure", model: null });
+    expect(await repos.schedules.findById("bot-1", "schedule-2")).toEqual(
+      createSchedule({ id: "schedule-2", slot: "measure" }),
+    );
+  });
+
   it("lists a bot's schedules by creation, then id", async () => {
     const { prisma, scheduleCalls } = createStubPrisma();
     const repos = createPrismaRepos(prisma);
@@ -1435,6 +1644,8 @@ describe("createPrismaRepos", () => {
             useComputer: false,
             freshStart: true,
             effort: "high",
+            slot: null,
+            model: null,
             updatedAt: later,
           },
         },

@@ -1,5 +1,14 @@
 import * as z from "zod";
+import { AppAnswerSchema, AppReceiptSchema, AppRequestBlockSchema } from "./app-requests.js";
+import { ConnectionProviderSchema } from "./connections.js";
 import { BotSchema, Id, IsoDate } from "./domain.js";
+import { ScheduleEffortSchema } from "./effort.js";
+import {
+  MarketingAnswerSchema,
+  MarketingBlockSchema,
+  MarketingReceiptSchema,
+} from "./marketing.js";
+import { normalizeProductUrl, PRODUCT_URL_MAX_LENGTH } from "./product-url.js";
 
 export const MESSAGE_TEXT_MAX_LENGTH = 4000;
 export const RUN_ERROR_MAX_LENGTH = 300;
@@ -25,6 +34,10 @@ export const TextBlockSchema = z.object({
   id: BlockId.optional(),
   text: z.string(),
   status: BlockStatusSchema.optional(),
+  /** Server-only durable review receipt; client send inputs cannot set it. */
+  marketingReceipt: MarketingReceiptSchema.optional(),
+  /** Server-only durable response to a contextual browser app request. */
+  appReceipt: AppReceiptSchema.optional(),
 });
 
 export const TOOL_STATUSES = ["running", "complete", "error", "stopped"] as const;
@@ -79,7 +92,10 @@ export const QUESTION_TEXT_MAX_LENGTH = 300;
 export const QUESTION_LABEL_MAX_LENGTH = 60;
 export const QUESTION_DESCRIPTION_MAX_LENGTH = 160;
 export const QUESTION_OPTIONS_MIN = 2;
+/** A question with a field already offers one way to answer, so one option beside it is enough. */
+export const QUESTION_FIELD_OPTIONS_MIN = 1;
 export const QUESTION_OPTIONS_MAX = 4;
+export const QUESTION_FIELD_PLACEHOLDER_MAX_LENGTH = 40;
 
 const OptionIndex = z
   .number()
@@ -91,22 +107,131 @@ export const QuestionOptionSchema = z.object({
   label: z.string().min(1).max(QUESTION_LABEL_MAX_LENGTH),
   description: z.string().max(QUESTION_DESCRIPTION_MAX_LENGTH).optional(),
 });
+export type QuestionOption = z.infer<typeof QuestionOptionSchema>;
+
+/**
+ * A typed input the question's first row offers instead of free words; the
+ * answer goes out as the owner's message text. Server-written only: the ask
+ * tool never offers one.
+ */
+export const QuestionFieldSchema = z.object({
+  kind: z.literal("url"),
+  placeholder: z.string().max(QUESTION_FIELD_PLACEHOLDER_MAX_LENGTH),
+});
+export type QuestionField = z.infer<typeof QuestionFieldSchema>;
 
 /**
  * A question the bot put to its owner, ending its reply. The owner's next
  * message answers it; `answer` records which options they picked (empty when
- * they answered in their own words). No answer yet means still open.
+ * they answered in their own words or in the field). No answer yet means
+ * still open.
  */
-export const QuestionBlockSchema = z.object({
-  kind: z.literal("question"),
-  id: BlockId,
-  question: z.string().min(1).max(QUESTION_TEXT_MAX_LENGTH),
-  options: z.array(QuestionOptionSchema).min(QUESTION_OPTIONS_MIN).max(QUESTION_OPTIONS_MAX),
-  multiple: z.boolean().optional(),
-  recommended: OptionIndex.optional(),
-  answer: z.object({ selected: z.array(OptionIndex).max(QUESTION_OPTIONS_MAX) }).optional(),
-});
+export const QuestionBlockSchema = z
+  .object({
+    kind: z.literal("question"),
+    id: BlockId,
+    question: z.string().min(1).max(QUESTION_TEXT_MAX_LENGTH),
+    field: QuestionFieldSchema.optional(),
+    options: z
+      .array(QuestionOptionSchema)
+      .min(QUESTION_FIELD_OPTIONS_MIN)
+      .max(QUESTION_OPTIONS_MAX),
+    multiple: z.boolean().optional(),
+    recommended: OptionIndex.optional(),
+    answer: z.object({ selected: z.array(OptionIndex).max(QUESTION_OPTIONS_MAX) }).optional(),
+  })
+  .refine(
+    (block) =>
+      block.options.length >= (block.field ? QUESTION_FIELD_OPTIONS_MIN : QUESTION_OPTIONS_MIN),
+    { message: "A question needs at least two options", path: ["options"] },
+  );
 export type QuestionBlock = z.infer<typeof QuestionBlockSchema>;
+
+/**
+ * The website the owner handed their bot, as their message: the transcript
+ * keeps the address, never the instruction the server builds from it. Always
+ * the canonical form `normalizeProductUrl` returns.
+ */
+export const SiteBlockSchema = z.object({
+  kind: z.literal("site"),
+  id: BlockId.optional(),
+  url: z
+    .string()
+    .max(PRODUCT_URL_MAX_LENGTH)
+    .refine((url) => normalizeProductUrl(url) === url, "Use a public website address."),
+});
+export type SiteBlock = z.infer<typeof SiteBlockSchema>;
+
+export const WORKFLOW_PHASES_MAX = 8;
+export const WORKFLOW_STEPS_MAX = 40;
+export const WORKFLOW_ID_MAX_LENGTH = 32;
+export const WORKFLOW_LABEL_MAX_LENGTH = 80;
+export const WORKFLOW_PHASE_TITLE_MAX_LENGTH = 40;
+
+export const WORKFLOW_STATUSES = ["running", "done", "failed", "stopped"] as const;
+export const WorkflowStatusSchema = z.enum(WORKFLOW_STATUSES);
+export type WorkflowStatus = z.infer<typeof WorkflowStatusSchema>;
+
+export const WORKFLOW_PHASE_STATUSES = ["pending", "running", "done", "failed"] as const;
+export const WorkflowPhaseStatusSchema = z.enum(WORKFLOW_PHASE_STATUSES);
+export type WorkflowPhaseStatus = z.infer<typeof WorkflowPhaseStatusSchema>;
+
+export const WORKFLOW_STEP_STATUSES = ["pending", "running", "done", "error"] as const;
+export const WorkflowStepStatusSchema = z.enum(WORKFLOW_STEP_STATUSES);
+export type WorkflowStepStatus = z.infer<typeof WorkflowStepStatusSchema>;
+
+/** The research workflow's fixed phases and its first step; summaries count pages by them. */
+export const WORKFLOW_SITE_PHASE = { id: "site", title: "Site" } as const;
+export const WORKFLOW_BRIEF_PHASE = { id: "brief", title: "Brief" } as const;
+export const WORKFLOW_SITEMAP_STEP = { id: "sitemap", label: "Sitemap" } as const;
+
+const WorkflowId = z.string().min(1).max(WORKFLOW_ID_MAX_LENGTH);
+const DurationMs = z.number().int().min(0);
+
+/** The most calls one merged step counts. */
+export const WORKFLOW_STEP_COUNT_MAX = 999;
+
+/**
+ * One unit of a workflow's work: a public page path of the owner's own site
+ * with its title, or a tool's label. Never a tool's arguments or results,
+ * never page text, never a reason for an error.
+ */
+export const WorkflowStepSchema = z.object({
+  id: WorkflowId,
+  label: z.string().min(1).max(WORKFLOW_LABEL_MAX_LENGTH),
+  detail: z.string().max(WORKFLOW_LABEL_MAX_LENGTH).optional(),
+  status: WorkflowStepStatusSchema,
+  durationMs: DurationMs.optional(),
+  /** Repeated calls with one label fold into one step; absent means one. */
+  count: z.number().int().min(2).max(WORKFLOW_STEP_COUNT_MAX).optional(),
+});
+export type WorkflowStep = z.infer<typeof WorkflowStepSchema>;
+
+export const WorkflowPhaseSchema = z.object({
+  id: WorkflowId,
+  title: z.string().min(1).max(WORKFLOW_PHASE_TITLE_MAX_LENGTH),
+  status: WorkflowPhaseStatusSchema,
+  durationMs: DurationMs.optional(),
+  steps: z.array(WorkflowStepSchema).max(WORKFLOW_STEPS_MAX),
+});
+export type WorkflowPhase = z.infer<typeof WorkflowPhaseSchema>;
+
+/**
+ * Work the server did around a reply, as phases of steps: written by the
+ * executor at step boundaries, never by the model. Opens the reply to a site
+ * message (the research run) and settles with the run. `title` names the
+ * work's subject, the site as `productSiteHost` names it ("acme.example"), so a
+ * preview that sees only this message can still say what was read.
+ */
+export const WorkflowBlockSchema = z.object({
+  kind: z.literal("workflow"),
+  id: BlockId,
+  title: z.string().min(1).max(WORKFLOW_LABEL_MAX_LENGTH),
+  status: WorkflowStatusSchema,
+  phases: z.array(WorkflowPhaseSchema).max(WORKFLOW_PHASES_MAX),
+  durationMs: DurationMs.optional(),
+});
+export type WorkflowBlock = z.infer<typeof WorkflowBlockSchema>;
 
 export const MessageBlockSchema = z.discriminatedUnion("kind", [
   TextBlockSchema,
@@ -114,10 +239,61 @@ export const MessageBlockSchema = z.discriminatedUnion("kind", [
   StepsBlockSchema,
   ImageBlockSchema,
   QuestionBlockSchema,
+  MarketingBlockSchema,
+  AppRequestBlockSchema,
+  SiteBlockSchema,
+  WorkflowBlockSchema,
 ]);
 export type MessageBlock = z.infer<typeof MessageBlockSchema>;
 export type TextBlock = z.infer<typeof TextBlockSchema>;
 export type ToolBlock = z.infer<typeof ToolBlockSchema>;
+
+/** A duration as the chat shows it: "0.8s", "12s", "1m 12s", "2m". */
+export function formatDuration(ms: number): string {
+  const safe = Number.isFinite(ms) && ms > 0 ? ms : 0;
+  const tenths = Math.round(safe / 100);
+  if (tenths < 100) return `${(tenths / 10).toFixed(1)}s`;
+  const seconds = Math.round(safe / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
+}
+
+/** Page steps that finished in the Site phase; null when the workflow never had that phase. */
+function pagesRead(block: Pick<WorkflowBlock, "phases">): number | null {
+  const site = block.phases.find((phase) => phase.id === WORKFLOW_SITE_PHASE.id);
+  if (!site) return null;
+  return site.steps.filter((step) => step.id !== WORKFLOW_SITEMAP_STEP.id && step.status === "done")
+    .length;
+}
+
+/**
+ * A workflow in one line, for its folded card and for previews: what was read
+ * from the site, how many pages, how long. `host` is the site as
+ * `productSiteHost` names it; the block's title when left out. Counts only
+ * pages that completed.
+ */
+export function workflowSummary(
+  block: Pick<WorkflowBlock, "title" | "status" | "phases" | "durationMs">,
+  host: string = block.title,
+): string {
+  switch (block.status) {
+    case "running":
+      return `Reading ${host}…`;
+    case "failed":
+      return "Stopped before the brief";
+    case "stopped":
+      return "Stopped";
+    case "done": {
+      const pages = pagesRead(block);
+      const duration = block.durationMs === undefined ? [] : [formatDuration(block.durationMs)];
+      if (pages === 0) return [`Couldn't read ${host}`, ...duration].join(" · ");
+      const count = pages === null ? [] : [`${pages} ${pages === 1 ? "page" : "pages"}`];
+      return [`Read ${host}`, ...count, ...duration].join(" · ");
+    }
+  }
+}
 
 export const MessageRoleSchema = z.enum(["user", "bot"]);
 export type MessageRole = z.infer<typeof MessageRoleSchema>;
@@ -141,6 +317,11 @@ export const MessageSchema = z.object({
   scheduleId: Id.optional(),
   /** Set on bot messages: whether the model that wrote it ran confidentially. */
   inference: InferenceSchema.optional(),
+  /**
+   * Set on bot messages: tokens in the model's context at the end of the
+   * reply (its last call's input and output), for the composer's context ring.
+   */
+  contextTokens: z.number().int().nonnegative().optional(),
   createdAt: IsoDate,
 });
 export type Message = z.infer<typeof MessageSchema>;
@@ -149,11 +330,18 @@ export const RUN_ACTIVE_STATUSES = ["queued", "running"] as const;
 export const RunStatusSchema = z.enum(["queued", "running", "done", "failed", "cancelled"]);
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
+/** Metering, set when the run settles: tool calls plus model turns, and tokens used. */
+const RunMetering = {
+  steps: z.number().int().min(0).optional(),
+  tokens: z.number().int().min(0).optional(),
+};
+
 export const RunSchema = z.object({
   id: Id,
   status: RunStatusSchema,
   /** Clamped and secret-sanitized before it ever reaches the wire. */
   error: z.string().max(RUN_ERROR_MAX_LENGTH).optional(),
+  ...RunMetering,
   createdAt: IsoDate,
 });
 export type Run = z.infer<typeof RunSchema>;
@@ -171,7 +359,13 @@ export type ComputerHolder = z.infer<typeof ComputerHolderSchema>;
 
 export const ComputerControlSchema = z.object({
   holder: ComputerHolderSchema,
-  request: z.object({ reason: z.string().max(COMPUTER_HANDOFF_REASON_MAX_LENGTH) }).nullable(),
+  request: z
+    .object({
+      reason: z.string().max(COMPUTER_HANDOFF_REASON_MAX_LENGTH),
+      /** A human check on the bot's screen: the site's ask, not the bot's. */
+      kind: z.literal("human-check").optional(),
+    })
+    .nullable(),
 });
 export type ComputerControl = z.infer<typeof ComputerControlSchema>;
 
@@ -311,14 +505,16 @@ export const BotEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("message.created"), seq, message: MessageSchema }),
   /** The bot's reply as settled: every block finished, in order. */
   z.object({ type: z.literal("message.updated"), seq, message: MessageSchema }),
-  z.object({ type: z.literal("run.completed"), seq, runId: Id }),
+  /** The run's terminal events carry its metering, so an open chat shows it without a reload. */
+  z.object({ type: z.literal("run.completed"), seq, runId: Id, ...RunMetering }),
   z.object({
     type: z.literal("run.failed"),
     seq,
     runId: Id,
     error: z.string().max(RUN_ERROR_MAX_LENGTH),
+    ...RunMetering,
   }),
-  z.object({ type: z.literal("run.cancelled"), seq, runId: Id }),
+  z.object({ type: z.literal("run.cancelled"), seq, runId: Id, ...RunMetering }),
   z.object({
     type: z.literal("computer.status"),
     seq,
@@ -430,29 +626,84 @@ export const StreamFrameSchema = z.discriminatedUnion("kind", [
 ]);
 export type StreamFrame = z.infer<typeof StreamFrameSchema>;
 
-export const SendMessageInput = z.object({
-  botId: Id,
-  text: z.string().trim().min(1).max(MESSAGE_TEXT_MAX_LENGTH),
-  /** Client-generated idempotency key; retried sends return the same run. */
-  clientNonce: z.string().min(1).max(64),
-  /**
-   * The open question this message answers (in the bot's latest message) and
-   * the options picked; empty when answered in the owner's own words.
-   */
-  answering: z
-    .object({ blockId: BlockId, selected: z.array(OptionIndex).max(QUESTION_OPTIONS_MAX) })
-    .optional(),
-  /**
-   * The sending client shows the bot's questions, so the reply may ask one.
-   * Clients from before questions leave it out and are never asked: they
-   * would drop the question and wait on an answer nobody can see.
-   */
-  questions: z.boolean().optional(),
+/** Gateway ids such as "deepseek/deepseek-v4.1-flash" stay well under this. */
+export const MODEL_ID_MAX_LENGTH = 120;
+
+/** A model the owner may pick for a bot's replies. */
+export const ModelOptionSchema = z.object({
+  id: z.string().min(1).max(MODEL_ID_MAX_LENGTH),
+  /** Display name such as "DeepSeek V4.1 Flash"; the id when unknown. */
+  name: z.string().min(1).max(120),
+  /** Tokens the model can hold; null when unknown. */
+  contextWindow: z.number().int().positive().nullable(),
 });
+export type ModelOption = z.infer<typeof ModelOptionSchema>;
+
+export const SendMessageInput = z
+  .object({
+    botId: Id,
+    text: z.string().trim().min(1).max(MESSAGE_TEXT_MAX_LENGTH),
+    /** Client-generated idempotency key; retried sends return the same run. */
+    clientNonce: z.string().min(1).max(64),
+    /**
+     * The owner hands their bot a website: the message is stored as a site
+     * block, not as prose, and the server builds the research instruction
+     * from it. `text` carries the same address in its canonical form. It may
+     * answer an open question, in the field only: never with an option picked,
+     * and never beside a card decision.
+     */
+    site: z.string().max(PRODUCT_URL_MAX_LENGTH).optional(),
+    /**
+     * The open question this message answers (in the bot's latest message) and
+     * the options picked; empty when answered in the owner's own words.
+     */
+    answering: z
+      .object({ blockId: BlockId, selected: z.array(OptionIndex).max(QUESTION_OPTIONS_MAX) })
+      .optional(),
+    /**
+     * The sending client shows the bot's questions, so the reply may ask one.
+     * Clients from before questions leave it out and are never asked: they
+     * would drop the question and wait on an answer nobody can see.
+     */
+    questions: z.boolean().optional(),
+    /** An owner decision on one immutable marketing card; core supplies its canonical message text. */
+    marketingAnswer: MarketingAnswerSchema.optional(),
+    /** Only capable clients receive native marketing cards. Older clients receive text instead. */
+    marketingCards: z.boolean().optional(),
+    /** Owner continuation of one exact browser app request. */
+    appAnswer: AppAnswerSchema.optional(),
+    /** Only capable clients receive contextual browser app requests. */
+    appRequests: z.boolean().optional(),
+    /** One of SystemStatus.models; the server's default model when left out. */
+    model: z.string().trim().min(1).max(MODEL_ID_MAX_LENGTH).optional(),
+    /** Steps and reasoning for this reply, as scheduled tasks have; the runtime's default when left out. */
+    effort: ScheduleEffortSchema.optional(),
+    /**
+     * The owner isn't waiting to review: the bot decides questions and reviews
+     * itself. Passwords, codes, human checks, sign-ins and anything that
+     * publishes, sends or pays still go to the owner.
+     */
+    autoApprove: z.boolean().optional(),
+  })
+  .refine((input) => input.site === undefined || normalizeProductUrl(input.site) === input.text, {
+    message: "Use a public website address.",
+    path: ["site"],
+  })
+  .refine(
+    (input) =>
+      input.site === undefined ||
+      (input.marketingAnswer === undefined && input.appAnswer === undefined),
+    { message: "A site message answers no card", path: ["site"] },
+  )
+  .refine((input) => input.site === undefined || !input.answering?.selected.length, {
+    message: "A site message picks no option",
+    path: ["site"],
+  });
 export type SendMessageInput = z.input<typeof SendMessageInput>;
 
 const TOOL_LABELS: Record<string, string> = {
   shell: "Shell",
+  request_app: "Open app",
   computer_observe: "Look at screen",
   computer_act: "Use desktop",
   read_file: "Read file",
@@ -480,10 +731,12 @@ export function toolLabel(name: string): string {
 const CloudBackendSchema = z.enum(["e2b", "daytona", "none"]);
 
 export const SystemStatusSchema = z.object({
-  /** The private model every bot runs on; there is no other. */
+  /** The model every bot runs on; there is no other. */
   modelConnected: z.boolean(),
-  /** Catalog id such as "z-ai/glm-5.3-flash"; null when no model. */
+  /** The default model's gateway id, such as "xiaomi/mimo-v2.6-pro"; null when no model. */
   model: z.string().nullable(),
+  /** The models an owner may pick, default first; empty when no model or from an older server. */
+  models: z.array(ModelOptionSchema).default([]),
   computers: z.object({
     /** The cloud backend serving each owner's Confidential machine. */
     cloud: CloudBackendSchema,
@@ -492,5 +745,12 @@ export const SystemStatusSchema = z.object({
     /** Whether a bot's browser can be routed through its owner's Mac (a relay is configured). */
     egress: z.boolean(),
   }),
+  connections: z
+    .object({
+      /** Providers this server can connect: those with client credentials, plus "fake" in development. */
+      providers: z.array(ConnectionProviderSchema),
+    })
+    /** Empty from an older server. */
+    .default({ providers: [] }),
 });
 export type SystemStatus = z.infer<typeof SystemStatusSchema>;

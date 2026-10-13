@@ -5,6 +5,20 @@ import type { AgentMailProvider, AgentMailScope } from "@hush/core";
 import { AgentMailNotFoundError, AgentMailProviderError, createBotLocks } from "@hush/core";
 import * as z from "zod";
 
+/** One outbound message from the workspace's assigned inbox; the address is used once and never kept. */
+export interface AgentMailSendInput {
+  to: string;
+  subject: string;
+  text: string;
+  /** The provider's id of the message this answers, so the reply threads. */
+  inReplyTo?: string;
+  /** Repeats with the same key send once: the first message id is returned again. */
+  idempotencyKey: string;
+}
+export interface AgentMailSender {
+  send(scope: AgentMailScope, input: AgentMailSendInput): Promise<{ messageId: string }>;
+}
+
 const ORIGIN = "https://api.agentmail.to/v0";
 const opaque = (value: string) => createHash("sha256").update(value).digest("hex");
 const podClientId = (scope: AgentMailScope) => `hush-workspace-${opaque(scope.workspaceId)}`;
@@ -55,6 +69,21 @@ const messagesSchema = z.object({
   messages: z.array(messageSchema).max(100),
   next_page_token: cursor,
 });
+const sentSchema = z.object({ message_id: identifier });
+const sendInputSchema = z.object({
+  to: z
+    .string()
+    .trim()
+    .min(3)
+    .max(320)
+    .refine((value) => value.includes("@") && !/[\s,;<>]/.test(value)),
+  subject: z.string().trim().min(1).max(2000),
+  text: z.string().min(1).max(200000),
+  inReplyTo: identifier.optional(),
+  idempotencyKey: z.string().min(1).max(200),
+});
+/** Sent message ids remembered per process, so a retried job never mails twice. */
+const SENT_MAX = 1000;
 
 function mailbox(inbox: Inbox): AgentMailbox {
   const address = inbox.email ?? (inbox.inbox_id.includes("@") ? inbox.inbox_id : null);
@@ -89,25 +118,35 @@ async function responseText(response: Response): Promise<string> {
   }
 }
 
-/** Optional server adapter. It never sends email, stores provider content, or exposes credentials. */
+/**
+ * Optional server adapter. It sends only through `send`, from the
+ * workspace's own inbox, and never stores provider content or exposes
+ * credentials.
+ */
 export function createAgentMailProvider(options: {
   apiKey: string;
   fetch?: typeof fetch;
-}): AgentMailProvider {
+}): AgentMailProvider & AgentMailSender {
   if (!options.apiKey.trim()) throw new AgentMailProviderError();
   const fetcher = options.fetch ?? fetch;
   const locks = createBotLocks();
   const podIds = new Map<string, string>();
+  const sent = new Map<string, string>();
   async function request<T>(
     method: "GET" | "POST" | "PATCH",
     path: string,
     schema: z.ZodType<T>,
     body?: unknown,
+    headers: Record<string, string> = {},
   ): Promise<T> {
     try {
       const response = await fetcher(`${ORIGIN}${path}`, {
         method,
-        headers: { Authorization: `Bearer ${options.apiKey}`, "Content-Type": "application/json" },
+        headers: {
+          Authorization: `Bearer ${options.apiKey}`,
+          "Content-Type": "application/json",
+          ...headers,
+        },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(15000),
         redirect: "error",
@@ -256,6 +295,35 @@ export function createAgentMailProvider(options: {
           createdAt: message.timestamp,
         })),
         ...(result.next_page_token ? { nextCursor: result.next_page_token } : {}),
+      });
+    },
+    async send(scope, input) {
+      const parsed = sendInputSchema.safeParse(input);
+      if (!parsed.success) throw new AgentMailProviderError();
+      const message = parsed.data;
+      // Serialised per workspace so two retries of one job cannot both miss the sent map.
+      return locks.withLock(scope.workspaceId, async () => {
+        const inbox = await requireInbox(scope);
+        const key = `${inbox.inbox_id}\n${message.idempotencyKey}`;
+        const known = sent.get(key);
+        if (known) return { messageId: known };
+        const result = await request(
+          "POST",
+          `/inboxes/${encodeURIComponent(inbox.inbox_id)}/messages/send`,
+          sentSchema,
+          {
+            to: [message.to],
+            subject: message.subject,
+            text: message.text,
+            ...(message.inReplyTo
+              ? { in_reply_to: message.inReplyTo, references: [message.inReplyTo] }
+              : {}),
+          },
+          { "Idempotency-Key": message.idempotencyKey },
+        );
+        if (sent.size >= SENT_MAX) sent.delete(sent.keys().next().value as string);
+        sent.set(key, result.message_id);
+        return { messageId: result.message_id };
       });
     },
   };

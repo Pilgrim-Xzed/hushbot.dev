@@ -3,9 +3,11 @@ import type { ComputerEgress } from "@hush/adapters";
 import { relayDesktopPasswordFor } from "@hush/adapters";
 import type {
   BootProgress,
+  ComputerAppId,
   ComputerState,
   ComputerStatus,
   EgressState,
+  ModelOption,
   SystemStatus,
   BotSkill as WireBotSkill,
   Page as WirePage,
@@ -14,7 +16,7 @@ import type {
   Space as WireSpace,
   Team as WireTeam,
 } from "@hush/contracts";
-import { appContract } from "@hush/contracts";
+import { appContract, autopilotErrors, takeDownErrors } from "@hush/contracts";
 import type {
   AgentCardProvider,
   AgentMailProvider,
@@ -27,6 +29,8 @@ import type {
   ComputerBoots,
   ComputerControl,
   ComputerProvider,
+  ConnectionDeps,
+  JobQueue,
   LiveRuns,
   LocalComputerGrant,
   Page,
@@ -37,10 +41,16 @@ import type {
   Team,
 } from "@hush/core";
 import {
+  AppAnswerError,
   addSkill,
+  allowAutopilot,
+  approveMarketingItem,
   authenticate,
+  autopilotView,
   BotNotFoundError,
   botComputerFor,
+  claimForRunNow,
+  cmoKeyOf,
   confirmBackup,
   createBot,
   createBotSession,
@@ -54,9 +64,12 @@ import {
   deleteRule,
   deleteSchedule,
   deleteSpace,
+  dismissMarketingItem,
+  editMarketingItem,
   effectiveEgressGrant,
   egressGrantBotId,
   egressGrantState,
+  ensureCmoStructures,
   ensureWorkspaceAssistant,
   followAccountEvents,
   getChat,
@@ -74,6 +87,7 @@ import {
   listAllPages,
   listBots,
   listChatPreviews,
+  listMarketingItems,
   listPages,
   listRules,
   listSchedules,
@@ -84,12 +98,26 @@ import {
   localGrantState,
   login,
   logout,
+  MandateRefusedError,
+  MarketingAnswerError,
+  MarketingAutopilotConflictError,
+  MarketingItemConflictError,
+  MarketingItemNotFoundError,
+  MarketingItemTransitionError,
+  MarketingItemUrlError,
+  marketingFeed,
+  marketingSpace,
+  markMarketingItemPosted,
+  markMarketingItemsStale,
   movePage,
   NoTeamError,
   onboard,
   PageConflictError,
+  PageFixedError,
   PageMoveError,
   PageNotFoundError,
+  pauseAutopilot,
+  postNowMarketingItem,
   RunActiveError,
   removeSkill,
   removeTeamMember,
@@ -98,32 +126,47 @@ import {
   renameTeam,
   requireBot,
   requireComputerStart,
+  requirePendingAppRequest,
+  resumeAutopilot,
+  retryBotTemplateSetup,
+  retryMarketingItem,
   revokeTeamInvite,
   ScheduleNotFoundError,
+  SiteUrlError,
   SkillNotFoundError,
+  SlotScheduleError,
+  SpaceFixedError,
   SpaceNotFoundError,
   SubscriptionRequiredError,
   searchPages,
   sendMessage,
+  setAutopilot,
   setSkillEnabled,
+  stopMarketingItem,
   subscribe,
+  TakeDownError,
   TeamExistsError,
   TeamForbiddenError,
   TeamMemberExistsError,
   TeamNotFoundError,
+  takeDownMarketingItem,
   toWireSubscription,
+  turnOffAutopilot,
   updatePage,
   updateSchedule,
   wireBot,
+  wireMarketingItem,
   wireMessage,
   wireRule,
   wireRun,
 } from "@hush/core";
+import type { Router } from "@orpc/server";
 import { implement, ORPCError } from "@orpc/server";
 import { accessCodeMatches } from "./access.js";
 import { createAgentCardsRouter } from "./agent-cards-router.js";
 import { createAgentMailRouter } from "./agent-mail-router.js";
 import { computerAppCommand } from "./computer-apps.js";
+import { createConnectionsRouter } from "./connections-router.js";
 import type { RateLimiter } from "./rate-limit.js";
 import { createRateLimiter, LOGIN_LIMIT, ONBOARD_LIMIT } from "./rate-limit.js";
 import { watchSession } from "./session-watch.js";
@@ -149,7 +192,11 @@ export interface RequestContext {
 export interface SystemInfo {
   modelConnected: boolean;
   model: string | null;
+  /** The models an owner may pick, default first; a send naming another is refused. */
+  models: ModelOption[];
   computers: SystemStatus["computers"];
+  /** Which providers this server can connect; empty offers no Connections. */
+  connections: SystemStatus["connections"];
 }
 
 export interface RouterDeps {
@@ -183,6 +230,10 @@ export interface RouterDeps {
   sessionRecheckMs: number;
   /** Required to create an account when set; null leaves sign-up open. */
   accessCode?: string | null;
+  /** Takes the deliveries an authorization or a retry queues; null leaves api items waiting. */
+  jobs?: Pick<JobQueue, "enqueue"> | null;
+  /** The connections hub; null when no provider is configured. */
+  hub?: ConnectionDeps | null;
 }
 
 function wireTeam(team: Team): WireTeam {
@@ -205,6 +256,8 @@ function wireSchedule(schedule: Schedule): WireSchedule {
     useComputer: schedule.useComputer,
     freshStart: schedule.freshStart,
     effort: schedule.effort,
+    ...(schedule.slot !== undefined ? { slot: schedule.slot } : {}),
+    ...(schedule.model !== undefined ? { model: schedule.model } : {}),
     createdAt: schedule.createdAt.toISOString(),
     updatedAt: schedule.updatedAt.toISOString(),
   };
@@ -221,8 +274,13 @@ function wireSpace(space: SpaceWithCount): WireSpace {
   };
 }
 
-/** A page without its body, for listings. The workspace id never goes on the wire. */
+/**
+ * A page without its body, for listings. The workspace id never goes on the
+ * wire. A CMO Space's sections and fixed pages carry their role, derived
+ * from the page's id.
+ */
 function wirePageSummary(page: Page): WirePageSummary {
+  const role = cmoKeyOf(page);
   return {
     id: page.id,
     spaceId: page.spaceId,
@@ -232,6 +290,7 @@ function wirePageSummary(page: Page): WirePageSummary {
     revision: page.revision,
     updatedBy: page.updatedBy,
     updatedAt: page.updatedAt.toISOString(),
+    ...(role ? { role } : {}),
   };
 }
 
@@ -253,28 +312,71 @@ async function serviceCall<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
-    // Another bot's (or account's) schedule, space, page or skill reads as missing.
+    // Another bot's (or account's) schedule, space, page, skill or item reads as missing.
     if (
       error instanceof BotNotFoundError ||
       error instanceof ScheduleNotFoundError ||
       error instanceof SpaceNotFoundError ||
       error instanceof PageNotFoundError ||
       error instanceof SkillNotFoundError ||
-      error instanceof TeamNotFoundError
+      error instanceof TeamNotFoundError ||
+      error instanceof MarketingItemNotFoundError
     ) {
       throw new ORPCError("NOT_FOUND");
     }
-    // A busy bot, or a stale page revision: someone saved since it was read.
+    // A busy bot, or a stale page or item: someone saved since it was read,
+    // or the item no longer stands where that receipt applies.
     if (
       error instanceof RunActiveError ||
+      error instanceof MarketingAnswerError ||
+      error instanceof AppAnswerError ||
       error instanceof PageConflictError ||
+      error instanceof MarketingItemConflictError ||
+      error instanceof MarketingItemTransitionError ||
       error instanceof TeamMemberExistsError
     ) {
       throw new ORPCError("CONFLICT");
     }
+    // The bot's autopilot settings moved on since the owner read them.
+    if (error instanceof MarketingAutopilotConflictError) {
+      throw new ORPCError("CONFLICT", { status: 409, message: autopilotErrors.CONFLICT.message });
+    }
+    // An account or a CMS that cannot carry a mandate: which one, or why, is never said.
+    if (error instanceof MandateRefusedError) {
+      throw new ORPCError("MANDATE_REFUSED", {
+        status: 400,
+        message: autopilotErrors.MANDATE_REFUSED.message,
+      });
+    }
+    // Matches the contract's takeDownErrors: the reason's code alone, never the provider's words.
+    if (error instanceof TakeDownError) {
+      throw new ORPCError("TAKE_DOWN_FAILED", {
+        status: 502,
+        message: takeDownErrors.TAKE_DOWN_FAILED.message,
+        data: { reason: error.reason },
+      });
+    }
     if (error instanceof NoTeamError) throw new ORPCError("PRECONDITION_FAILED");
-    if (error instanceof TeamForbiddenError) throw new ORPCError("FORBIDDEN");
-    if (error instanceof PageMoveError) throw new ORPCError("BAD_REQUEST");
+    // A template's slot schedule, or the Space a CMO works in, is not the owner's to delete.
+    if (
+      error instanceof TeamForbiddenError ||
+      error instanceof SlotScheduleError ||
+      error instanceof SpaceFixedError
+    ) {
+      throw new ORPCError("FORBIDDEN");
+    }
+    // A fixed page's title and place: refused without a word, never echoing content.
+    if (error instanceof PageMoveError || error instanceof PageFixedError) {
+      throw new ORPCError("BAD_REQUEST");
+    }
+    // The link is never repeated: only that it is not the channel's.
+    if (error instanceof MarketingItemUrlError) {
+      throw new ORPCError("BAD_REQUEST", { message: "That link isn't on this channel." });
+    }
+    // The address is never repeated: only that the bot may not read it.
+    if (error instanceof SiteUrlError) {
+      throw new ORPCError("BAD_REQUEST", { message: "Use a public website address." });
+    }
     if (error instanceof LimitReachedError) {
       // Matches the contract's limitErrors; `limit` names the cap, never content.
       throw new ORPCError("LIMIT_REACHED", {
@@ -293,6 +395,24 @@ async function serviceCall<T>(work: () => Promise<T>): Promise<T> {
     }
     throw error;
   }
+}
+
+/**
+ * The Feed's own moves (Post, Edit): like serviceCall, except an item that
+ * cannot make the move is the owner's refusal, not a stale read, so it says
+ * so in fixed words. Nothing of the item, its body above all, is repeated.
+ */
+async function itemMove<T>(work: () => Promise<T>): Promise<T> {
+  return serviceCall(async () => {
+    try {
+      return await work();
+    } catch (error) {
+      if (error instanceof MarketingItemTransitionError) {
+        throw new ORPCError("BAD_REQUEST", { message: "That item can't change that way." });
+      }
+      throw error;
+    }
+  });
 }
 
 export function createRouter({
@@ -314,7 +434,9 @@ export function createRouter({
   cardProvider = null,
   cardReturnUrl = null,
   accessCode = null,
-}: RouterDeps) {
+  jobs = null,
+  hub = null,
+}: RouterDeps): Router<typeof appContract, RequestContext> {
   const services = { repos, now };
   const limits: Record<"onboard" | "login", RateLimiter> = {
     onboard: createRateLimiter(ONBOARD_LIMIT, () => now().getTime()),
@@ -323,7 +445,38 @@ export function createRouter({
   const throttle = (limiter: RateLimiter, context: RequestContext): void => {
     if (!limiter.take(context.clientAddress)) throw new ORPCError("TOO_MANY_REQUESTS");
   };
-  const chat = { repos, events, now, locks, liveRuns };
+  // The queue rides along so an authorized api item is queued for delivery as it is recorded.
+  const chat = { repos, events, now, locks, liveRuns, jobs };
+  /**
+   * What autopilot and the Going out moves need beyond a chat: the hub, so
+   * Allow can check a destination and Take down can reach the provider. Null
+   * when no provider is configured; then nothing is allowed or taken down.
+   */
+  const ledger = { ...chat, connections: hub };
+  /** A model an owner names must be one on offer; refused before anything is stored, never repeated. */
+  const requireOfferedModel = (model: string | null | undefined): void => {
+    if (typeof model !== "string") return;
+    if (!system.models.some((offered) => offered.id === model)) {
+      throw new ORPCError("BAD_REQUEST", { message: "That model isn't available." });
+    }
+  };
+  /**
+   * A saved page of a template Space outdates the open items drafted from an
+   * earlier revision of it; given the title it had before the save, a
+   * proposal named after it takes the new one. The save stands either way:
+   * the ledger catches up on the next write.
+   */
+  const outdateItemsFrom = async (
+    userId: string,
+    page: Page,
+    previousTitle: string | undefined,
+  ): Promise<void> => {
+    const bots = await repos.bots.listByUserId(userId).catch(() => []);
+    for (const bot of bots) {
+      if (bot.templateSpaceId !== page.spaceId) continue;
+      await markMarketingItemsStale(chat, bot.id, page, previousTitle).catch(() => {});
+    }
+  };
   /** The owner's own machine for a bot, or null when the host is off or there is no active grant. */
   const localComputerForBot = async (botId: string): Promise<Computer | null> => {
     const grant = await repos.localGrants.findByBot(botId).catch(() => null);
@@ -383,6 +536,52 @@ export function createRouter({
       .then(() => boots.start(bot.id, target))
       .catch(() => {});
   };
+  /** Shared secure launch path; a contextual request re-resolves its server-owned app each time. */
+  const openBrowserApp = async (
+    token: string,
+    userId: string,
+    botId: string,
+    resolveApp: () => Promise<ComputerAppId>,
+  ) => {
+    const authorized = async () => {
+      if (!(await isSessionValid(services, token))) throw new ORPCError("UNAUTHORIZED");
+      const bot = await serviceCall(() => requireComputerStart(services, userId, botId));
+      return { bot, appId: await resolveApp() };
+    };
+    const initial = await authorized();
+    const target = botComputerFor(computers, initial.bot);
+    if (!target) throw new ORPCError("NOT_FOUND");
+    try {
+      await boots.start(botId, target);
+    } catch {
+      throw new ORPCError("INTERNAL_SERVER_ERROR");
+    }
+    // Slow boot never holds the bot lock. Once ready, an answer or newer message
+    // cannot race the final validation, takeover and browser launch.
+    return locks.withLock(botId, async () => {
+      const check = async () => {
+        const current = await authorized();
+        if (current.appId !== initial.appId) throw new ORPCError("CONFLICT");
+      };
+      await check();
+      await control.takeOver(botId, "own");
+      await check();
+      if (control.snapshot(botId, "own").holder !== "owner") throw new ORPCError("CONFLICT");
+      try {
+        const result = await target.computer.exec(computerAppCommand(initial.appId), {
+          timeoutMs: 5_000,
+        });
+        if (result.exitCode !== 0) throw new Error("Browser did not open");
+      } catch (error) {
+        // Keep owner control after uncertain launches. Browser output and provider
+        // errors never enter responses, events or logs.
+        throw new ORPCError(isComputerGone(error) ? "CONFLICT" : "INTERNAL_SERVER_ERROR");
+      }
+      boots.touch(botId, target);
+      control.touch(botId, "own");
+      return { status: { state: "running" as const }, control: control.snapshot(botId, "own") };
+    });
+  };
   /** The bot whose grant decides this bot's egress: itself, or a task session's parent. */
   const egressRootOf = (userId: string, bot: Bot): Promise<Bot> =>
     bot.parentBotId
@@ -432,9 +631,12 @@ export function createRouter({
     if (session.renewed) context.cookies.set(token, session.expiresAt);
     return next({ context: { user: session.user, token } });
   });
+  const hubRouter = createConnectionsRouter({ repos, now, locks, hub });
   return os.router({
     agentMail: createAgentMailRouter({ repos, now, mailProvider }),
     agentCards: createAgentCardsRouter({ repos, now, cardProvider, returnUrl: cardReturnUrl }),
+    connections: hubRouter.connections,
+    grants: hubRouter.grants,
     health: {
       ping: os.health.ping.handler(async () => ({ ok: true })),
     },
@@ -557,10 +759,24 @@ export function createRouter({
         // The bot's introduction, stored now so its new chat opens on it. A
         // courtesy: the bot works without it, and failing the create here
         // would only send the owner to make a second bot.
-        if (input.introduce) await introduceBot(chat, bot).catch(() => null);
+        if (input.introduce ?? !!bot.templateId) await introduceBot(chat, bot).catch(() => null);
         // Announced before its computer boots, so the boot's events find it known.
         events.publishBot(bot);
         autoStart(bot);
+        return { bot: wireBot(bot) };
+      }),
+      retryTemplateSetup: authed.bots.retryTemplateSetup.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() =>
+          retryBotTemplateSetup(
+            { ...services, locks },
+            {
+              userId: context.user.id,
+              botId: input.botId,
+            },
+          ),
+        );
+        await introduceBot(chat, bot).catch(() => null);
+        events.publishBot(bot);
         return { bot: wireBot(bot) };
       }),
       createSession: authed.bots.createSession.handler(async ({ context, input }) => {
@@ -593,6 +809,12 @@ export function createRouter({
         const snapshot = await serviceCall(() =>
           getChat(chat, { userId: context.user.id, botId: input.botId }),
         );
+        if (snapshot.recoveredRunId)
+          executor.start(snapshot.recoveredRunId, {
+            questions: input.questions === true,
+            marketingCards: input.marketingCards === true,
+            appRequests: input.appRequests === true,
+          });
         return {
           messages: snapshot.messages.map(wireMessage),
           cursor: snapshot.cursor,
@@ -601,19 +823,34 @@ export function createRouter({
         };
       }),
       send: authed.chat.send.handler(async ({ context, input }) => {
+        // Refused before anything is stored; the error never repeats what was sent.
+        if (input.model !== undefined && !system.models.some((model) => model.id === input.model)) {
+          throw new ORPCError("BAD_REQUEST", { message: "That model isn't available." });
+        }
         const { runId, bot } = await serviceCall(() =>
           sendMessage(chat, {
             userId: context.user.id,
             botId: input.botId,
             text: input.text,
             clientNonce: input.clientNonce,
+            // The website the owner hands their CMO: stored as a site block, never as prose.
+            ...(input.site !== undefined ? { site: input.site } : {}),
             ...(input.answering ? { answering: input.answering } : {}),
+            ...(input.marketingAnswer ? { marketingAnswer: input.marketingAnswer } : {}),
+            ...(input.appAnswer ? { appAnswer: input.appAnswer } : {}),
           }),
         );
         // Unconditional: start() claims only queued runs, so a replayed send
         // whose run already finished (or is running) is a no-op, while one
         // whose driver died gets a new driver.
-        executor.start(runId, { questions: input.questions === true });
+        executor.start(runId, {
+          questions: input.questions === true,
+          marketingCards: input.marketingCards === true,
+          appRequests: input.appRequests === true,
+          ...(input.model !== undefined ? { model: input.model } : {}),
+          ...(input.effort !== undefined ? { effort: input.effort } : {}),
+          autoApprove: input.autoApprove === true,
+        });
         // A sub task's first message names it; every open client hears.
         if (bot) events.publishBot(bot);
         return { runId, ...(bot ? { bot: wireBot(bot) } : {}) };
@@ -700,44 +937,22 @@ export function createRouter({
         // A boot resolves only once the computer accepts commands.
         return { status: { state: "running" as const } };
       }),
-      openApp: authed.computer.openApp.handler(async ({ context, input }) => {
-        const authorizedBot = async () => {
-          if (!(await isSessionValid(services, context.token))) {
-            throw new ORPCError("UNAUTHORIZED");
-          }
-          return serviceCall(() => requireComputerStart(services, context.user.id, input.botId));
-        };
-        const bot = await authorizedBot();
-        const target = botComputerFor(computers, bot);
-        if (!target) throw new ORPCError("NOT_FOUND");
-        try {
-          await boots.start(bot.id, target);
-        } catch {
-          throw new ORPCError("INTERNAL_SERVER_ERROR");
-        }
-        // Provisioning can take minutes. A revoked session, removed bot or
-        // expired plan must never open a browser once that wait has finished.
-        await authorizedBot();
-        await control.takeOver(bot.id, "own");
-        // The control event is asynchronous too; check again before executing.
-        await authorizedBot();
-        if (control.snapshot(bot.id, "own").holder !== "owner") {
-          throw new ORPCError("CONFLICT");
-        }
-        try {
-          const result = await target.computer.exec(computerAppCommand(input.appId), {
-            timeoutMs: 5_000,
-          });
-          if (result.exitCode !== 0) throw new Error("Browser did not open");
-        } catch (error) {
-          // Keep the owner's hold: a timeout can leave a sign-in page open.
-          // Provider errors and command output never enter logs or the response.
-          throw new ORPCError(isComputerGone(error) ? "CONFLICT" : "INTERNAL_SERVER_ERROR");
-        }
-        boots.touch(bot.id, target);
-        control.touch(bot.id, "own");
-        return { status: { state: "running" as const }, control: control.snapshot(bot.id, "own") };
-      }),
+      openApp: authed.computer.openApp.handler(({ context, input }) =>
+        openBrowserApp(context.token, context.user.id, input.botId, async () => input.appId),
+      ),
+      openRequestedApp: authed.computer.openRequestedApp.handler(({ context, input }) =>
+        openBrowserApp(
+          context.token,
+          context.user.id,
+          input.botId,
+          async () =>
+            (
+              await serviceCall(() =>
+                requirePendingAppRequest(chat, context.user.id, input.botId, input.blockId),
+              )
+            ).appId,
+        ),
+      ),
       takeOver: authed.computer.takeOver.handler(async ({ context, input }) => {
         const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
         if (input.surface === "local") {
@@ -772,7 +987,8 @@ export function createRouter({
         }
         control.touch(input.botId, surface);
         try {
-          await computer.act(input.actions);
+          // The owner's own hands: a human check on the screen is theirs to pass.
+          await computer.act(input.actions, { holder: "owner" });
         } catch (error) {
           // A computer that went away sends the client back to resync its state.
           throw new ORPCError(isComputerGone(error) ? "CONFLICT" : "INTERNAL_SERVER_ERROR");
@@ -953,12 +1169,14 @@ export function createRouter({
         return { schedules: schedules.map(wireSchedule) };
       }),
       create: authed.schedules.create.handler(async ({ context, input }) => {
+        requireOfferedModel(input.model);
         const schedule = await serviceCall(() =>
           createSchedule(chat, { ...input, userId: context.user.id }),
         );
         return { schedule: wireSchedule(schedule) };
       }),
       update: authed.schedules.update.handler(async ({ context, input }) => {
+        requireOfferedModel(input.model);
         const schedule = await serviceCall(() =>
           updateSchedule(chat, { ...input, userId: context.user.id }),
         );
@@ -968,9 +1186,118 @@ export function createRouter({
         await serviceCall(() => deleteSchedule(chat, { ...input, userId: context.user.id }));
         return { ok: true as const };
       }),
+      runNow: authed.schedules.runNow.handler(async ({ context, input }) => {
+        const started = await serviceCall(() =>
+          claimForRunNow(chat, { ...input, userId: context.user.id }),
+        );
+        if (started) executor.start(started.runId);
+        return { runId: started?.runId ?? null };
+      }),
+    },
+    items: {
+      list: authed.items.list.handler(async ({ context, input }) => {
+        const items = await serviceCall(() =>
+          listMarketingItems(chat, { ...input, userId: context.user.id }),
+        );
+        return { items: items.map(wireMarketingItem) };
+      }),
+      markPosted: authed.items.markPosted.handler(async ({ context, input }) => {
+        const item = await serviceCall(() =>
+          markMarketingItemPosted(chat, { ...input, userId: context.user.id }),
+        );
+        return { item: wireMarketingItem(item) };
+      }),
+      dismiss: authed.items.dismiss.handler(async ({ context, input }) => {
+        const item = await serviceCall(() =>
+          dismissMarketingItem(chat, { ...input, userId: context.user.id }),
+        );
+        return { item: wireMarketingItem(item) };
+      }),
+      retry: authed.items.retry.handler(async ({ context, input }) => {
+        const item = await serviceCall(() =>
+          retryMarketingItem(chat, { ...input, userId: context.user.id }),
+        );
+        return { item: wireMarketingItem(item) };
+      }),
+      approve: authed.items.approve.handler(async ({ context, input }) => {
+        const item = await itemMove(() =>
+          approveMarketingItem(chat, { ...input, userId: context.user.id }),
+        );
+        return { item: wireMarketingItem(item) };
+      }),
+      edit: authed.items.edit.handler(async ({ context, input }) => {
+        const item = await itemMove(() =>
+          editMarketingItem(chat, { ...input, userId: context.user.id }),
+        );
+        return { item: wireMarketingItem(item) };
+      }),
+      stop: authed.items.stop.handler(async ({ context, input }) => {
+        const item = await itemMove(() =>
+          stopMarketingItem(ledger, { ...input, userId: context.user.id }),
+        );
+        return { item: wireMarketingItem(item) };
+      }),
+      postNow: authed.items.postNow.handler(async ({ context, input }) => {
+        const item = await itemMove(() =>
+          postNowMarketingItem(ledger, { ...input, userId: context.user.id }),
+        );
+        return { item: wireMarketingItem(item) };
+      }),
+      takeDown: authed.items.takeDown.handler(async ({ context, input }) => {
+        const item = await itemMove(() =>
+          takeDownMarketingItem(ledger, { ...input, userId: context.user.id }),
+        );
+        return { item: wireMarketingItem(item) };
+      }),
+    },
+    feed: {
+      get: authed.feed.get.handler(async ({ context, input }) => {
+        const feed = await serviceCall(() =>
+          marketingFeed(chat, { ...input, userId: context.user.id }),
+        );
+        return {
+          ...feed,
+          waiting: feed.waiting.map(wireMarketingItem),
+          needsYou: feed.needsYou.map(wireMarketingItem),
+          goingOut: feed.goingOut.map(wireMarketingItem),
+          shipped: feed.shipped.map(wireMarketingItem),
+        };
+      }),
+    },
+    // Never gated: autopilot spends no compute of its own, and Pause must always work.
+    autopilot: {
+      get: authed.autopilot.get.handler(({ context, input }) =>
+        serviceCall(() => autopilotView(ledger, { userId: context.user.id, botId: input.botId })),
+      ),
+      allow: authed.autopilot.allow.handler(({ context, input }) =>
+        serviceCall(() => allowAutopilot(ledger, { ...input, userId: context.user.id })),
+      ),
+      set: authed.autopilot.set.handler(({ context, input }) =>
+        serviceCall(() => setAutopilot(ledger, { ...input, userId: context.user.id })),
+      ),
+      pause: authed.autopilot.pause.handler(({ context, input }) =>
+        serviceCall(() => pauseAutopilot(ledger, { userId: context.user.id, botId: input.botId })),
+      ),
+      resume: authed.autopilot.resume.handler(({ context, input }) =>
+        serviceCall(() => resumeAutopilot(ledger, { ...input, userId: context.user.id })),
+      ),
+      turnOff: authed.autopilot.turnOff.handler(({ context, input }) =>
+        serviceCall(() => turnOffAutopilot(ledger, { ...input, userId: context.user.id })),
+      ),
+    },
+    // Never gated: a read of the owner's own Space and ledger.
+    marketingSpace: {
+      get: authed.marketingSpace.get.handler(async ({ context, input }) => {
+        const space = await serviceCall(() =>
+          marketingSpace(chat, { userId: context.user.id, botId: input.botId }),
+        );
+        return { ...space, archived: space.archived.map(wireMarketingItem) };
+      }),
     },
     spaces: {
       list: authed.spaces.list.handler(async ({ context }) => {
+        // A CMO's Space is put in its structure before anyone reads it; best effort.
+        await ensureCmoStructures(chat, context.user.id).catch(() => {});
         const spaces = await serviceCall(() => listSpaces(chat, { userId: context.user.id }));
         return { spaces: spaces.map(wireSpace) };
       }),
@@ -993,6 +1320,7 @@ export function createRouter({
     },
     pages: {
       list: authed.pages.list.handler(async ({ context, input }) => {
+        await ensureCmoStructures(chat, context.user.id).catch(() => {});
         const pages = await serviceCall(() =>
           listPages(chat, { ...input, userId: context.user.id }),
         );
@@ -1000,6 +1328,7 @@ export function createRouter({
         return { pages: pages.map(wirePageSummary) };
       }),
       all: authed.pages.all.handler(async ({ context }) => {
+        await ensureCmoStructures(chat, context.user.id).catch(() => {});
         const pages = await serviceCall(() => listAllPages(chat, { userId: context.user.id }));
         return { pages: pages.map(wirePageSummary) };
       }),
@@ -1020,9 +1349,26 @@ export function createRouter({
         return { page: wirePage(page) };
       }),
       update: authed.pages.update.handler(async ({ context, input }) => {
+        // A rename: the title it replaces, read at the revision the save names, so on
+        // success it is the page as it stood just before.
+        const before =
+          input.title === undefined
+            ? null
+            : await getPage(chat, {
+                userId: context.user.id,
+                spaceId: input.spaceId,
+                pageId: input.pageId,
+              }).catch(() => null);
         const page = await serviceCall(() =>
           updatePage(chat, { ...input, userId: context.user.id }),
         );
+        const previousTitle =
+          input.title === undefined
+            ? page.title
+            : before?.revision === input.revision
+              ? before.title
+              : undefined;
+        await outdateItemsFrom(context.user.id, page, previousTitle);
         return { page: wirePage(page) };
       }),
       move: authed.pages.move.handler(async ({ context, input }) => {
@@ -1080,7 +1426,9 @@ export function createRouter({
       status: authed.system.status.handler(async () => ({
         modelConnected: system.modelConnected,
         model: system.model,
+        models: system.models,
         computers: system.computers,
+        connections: system.connections,
       })),
     },
   });

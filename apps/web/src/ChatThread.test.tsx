@@ -1,10 +1,37 @@
-import type { Bot, Message, QuestionBlock } from "@hush/contracts";
-import { botIntroduction, introductionBlocks } from "@hush/contracts";
+import type {
+  Bot,
+  MarketingAnswer,
+  MarketingBlock,
+  Message,
+  MessageBlock,
+  QuestionBlock,
+  Run,
+  WorkflowBlock,
+} from "@hush/contracts";
+import {
+  botIntroduction,
+  introductionBlocks,
+  marketingAnswerText,
+  validateMarketingAnswer,
+  WORKFLOW_BRIEF_PHASE,
+  WORKFLOW_SITE_PHASE,
+  WORKFLOW_SITEMAP_STEP,
+} from "@hush/contracts";
 import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
 import { ChatThread, INTRO_TYPING_MS } from "./ChatThread";
+import chatStyles from "./chat.css?raw";
 import type { BotChat } from "./lib/workspace-store";
 import { emptyBotChat } from "./lib/workspace-store";
+import { MarketingReviewProvider } from "./MarketingReview";
+import {
+  MARKETING_BRIEF,
+  MARKETING_DRAFTS,
+  MARKETING_FIXES,
+  MARKETING_PLAN,
+  MARKETING_PUBLISH,
+  MARKETING_RESULTS,
+} from "./test-marketing";
 import { flush, renderWithProps } from "./test-solid";
 
 const bot: Bot = {
@@ -14,6 +41,141 @@ const bot: Bot = {
   character: "lens",
   createdAt: "2026-10-03T12:00:00.000Z",
 };
+
+function ReviewChatThread(props: Parameters<typeof ChatThread>[0]) {
+  return (
+    <MarketingReviewProvider scope="test">
+      <ChatThread {...props} />
+    </MarketingReviewProvider>
+  );
+}
+
+test("native marketing cards render in the transcript and submit only while current and settled", async () => {
+  const message: Message = {
+    id: "review-message",
+    seq: 1,
+    role: "bot",
+    blocks: [MARKETING_BRIEF],
+    createdAt: bot.createdAt,
+  };
+  const onMarketingResponse = vi.fn(async () => true);
+  const view = renderWithProps(ReviewChatThread, {
+    bot,
+    chat: chatWith({ messages: [message] }),
+    onMarketingResponse,
+  });
+  // One line in the transcript; the decision lives in the review pane.
+  const row = screen.getByRole("button", { name: /^Product brief v1/ });
+  expect(screen.queryByRole("button", { name: "Use brief" })).toBeNull();
+  fireEvent.click(row);
+  fireEvent.click(screen.getByRole("button", { name: "Use brief" }));
+  await flush(3);
+  expect(onMarketingResponse).toHaveBeenCalledExactlyOnceWith(
+    message.id,
+    { blockId: "brief-card", version: 1, action: "confirm" },
+    expect.any(String),
+  );
+  view.setProps({ chat: chatWith({ messages: [message, { ...user, seq: 2 }] }) });
+  expect(screen.queryByRole("button", { name: "Use brief" })).toBeNull();
+});
+
+test("a live marketing card waits for the run to finish before enabling a decision", () => {
+  const message: Message = { ...reply, blocks: [MARKETING_BRIEF] };
+  const view = renderWithProps(ReviewChatThread, {
+    bot,
+    chat: chatWith({
+      messages: [message],
+      run: { id: reply.runId!, status: "running", createdAt: reply.createdAt },
+    }),
+    onMarketingResponse: vi.fn(async () => true),
+  });
+  fireEvent.click(screen.getByRole("button", { name: /^Product brief v1/ }));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Use brief" }).disabled).toBe(true);
+  view.setProps({
+    chat: chatWith({
+      messages: [message],
+      run: { id: reply.runId!, status: "done", createdAt: reply.createdAt },
+    }),
+  });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Use brief" }).disabled).toBe(false);
+});
+
+test.each<{
+  block: MarketingBlock;
+  decision: Omit<MarketingAnswer, "blockId" | "version">;
+  label: string;
+}>([
+  {
+    block: MARKETING_BRIEF,
+    decision: { action: "confirm" },
+    label: "Confirmed product brief · v1",
+  },
+  {
+    block: MARKETING_PLAN,
+    decision: { action: "confirm", selectedIds: ["linkedin", "article"] },
+    label: "Confirmed campaign plan · 2 channels · v2",
+  },
+  {
+    block: MARKETING_DRAFTS,
+    decision: {
+      action: "approve",
+      selectedIds: ["post"],
+      edits: [{ id: "post", body: "Exact owner-edited launch copy." }],
+    },
+    label: "Approved 1 draft · v3",
+  },
+  {
+    block: MARKETING_DRAFTS,
+    decision: { action: "approve", selectedIds: ["post", "guide"] },
+    label: "Approved 2 drafts · v3",
+  },
+  {
+    block: MARKETING_BRIEF,
+    decision: { action: "revise", note: "Make the audience more specific." },
+    label: "Requested changes · v1",
+  },
+  {
+    block: MARKETING_RESULTS,
+    decision: { action: "experiment" },
+    label: "Selected next experiment · v1",
+  },
+  {
+    block: MARKETING_PUBLISH,
+    decision: { action: "authorize", selectedIds: ["x-post"] },
+    label: "Authorized 1 item · v4",
+  },
+  {
+    block: MARKETING_FIXES,
+    decision: { action: "apply", selectedIds: ["pricing-title", "pricing-meta"] },
+    label: "Applied 2 fixes · v1",
+  },
+])(
+  "a marketing receipt shows $label and copies its exact saved content",
+  async ({ block, decision, label }) => {
+    const answer = { ...decision, blockId: block.id, version: block.version };
+    const response = validateMarketingAnswer(block, answer);
+    if (!response) throw new Error("Test review must be valid");
+    const canonical = marketingAnswerText(block, answer);
+    const message: Message = {
+      ...user,
+      blocks: [
+        { kind: "text", text: canonical, marketingReceipt: { blockId: block.id, response } },
+      ],
+    };
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    render(() => <ChatThread bot={bot} chat={chatWith({ messages: [message] })} />);
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(
+      screen.getByRole("article", { name: "Your message" }).querySelector(".msg-text")?.textContent,
+    ).toBe(label);
+    expect(message.blocks[0]).toMatchObject({ text: canonical });
+    fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+    await flush(2);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(canonical);
+  },
+);
+
 const user: Message = {
   id: "message-user",
   seq: 1,
@@ -902,4 +1064,447 @@ test("left while it types, the introduction never types again when its bot comes
   expect(screen.queryByRole("status")).toBeNull();
   vi.advanceTimersByTime(INTRO_TYPING_MS);
   expect(onIntroRevealed).toHaveBeenCalledOnce();
+});
+
+const siteMessage: Message = {
+  id: "message-site",
+  seq: 3,
+  role: "user",
+  blocks: [{ kind: "site", id: "site", url: "https://acme.example/" }],
+  runId: "research-run",
+  createdAt: "2026-10-03T12:05:00.000Z",
+};
+const readingSite: WorkflowBlock = {
+  kind: "workflow",
+  id: "research",
+  title: "acme.example",
+  status: "running",
+  phases: [
+    {
+      ...WORKFLOW_SITE_PHASE,
+      status: "running",
+      steps: [
+        { ...WORKFLOW_SITEMAP_STEP, status: "done", durationMs: 500 },
+        { id: "home", label: "/", status: "running" },
+      ],
+    },
+    { ...WORKFLOW_BRIEF_PHASE, status: "pending", steps: [] },
+  ],
+};
+const readSite: WorkflowBlock = {
+  ...readingSite,
+  status: "done",
+  durationMs: 72_000,
+  phases: [
+    {
+      ...WORKFLOW_SITE_PHASE,
+      status: "done",
+      durationMs: 4_200,
+      steps: [
+        { ...WORKFLOW_SITEMAP_STEP, status: "done", durationMs: 500 },
+        { id: "home", label: "/", status: "done", durationMs: 900 },
+        { id: "pricing", label: "/pricing", status: "done", durationMs: 1_100 },
+      ],
+    },
+    {
+      ...WORKFLOW_BRIEF_PHASE,
+      status: "done",
+      durationMs: 60_000,
+      steps: [{ id: "write", label: "Writing the brief", status: "done", durationMs: 30_000 }],
+    },
+  ],
+};
+const research = (blocks: MessageBlock[]): Message => ({
+  id: "message-research",
+  seq: 4,
+  role: "bot",
+  runId: "research-run",
+  blocks,
+  createdAt: "2026-10-03T12:05:01.000Z",
+});
+const researchRun = (status: Run["status"]): Run => ({
+  id: "research-run",
+  status,
+  createdAt: siteMessage.createdAt,
+});
+
+test("the owner's website is a chip: a secure address links out, a plain one shows on hover, and copy takes the whole address", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const view = renderWithProps(ChatThread, {
+    bot,
+    chat: chatWith({ messages: [siteMessage], run: researchRun("running") }),
+  });
+  const bubble = () => screen.getByRole("article", { name: "Your message" });
+  const link = within(bubble()).getByRole("link", { name: "acme.example" });
+  expect(link.getAttribute("href")).toBe("https://acme.example/");
+  expect(link.getAttribute("title")).toBe("https://acme.example/");
+  expect(link.getAttribute("target")).toBe("_blank");
+  expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  expect(link.classList.contains("msg-bubble")).toBe(true);
+  expect(bubble().querySelector(".msg-text")).toBeNull();
+  // The chip keeps the receipts every owner bubble has.
+  expect(within(bubble()).getByText("Sent")).toBeTruthy();
+  expect(within(bubble()).getByText("Replying")).toBeTruthy();
+  fireEvent.click(within(bubble()).getByRole("button", { name: "Copy message" }));
+  await flush(2);
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("https://acme.example/");
+
+  view.setProps({
+    chat: chatWith({
+      messages: [
+        {
+          ...siteMessage,
+          blocks: [{ kind: "site", id: "site", url: "http://example.com/pricing" }],
+        },
+      ],
+    }),
+  });
+  expect(within(bubble()).queryByRole("link")).toBeNull();
+  const chip = bubble().querySelector(".msg-site");
+  expect(chip?.tagName).toBe("SPAN");
+  expect(chip?.getAttribute("title")).toBe("http://example.com/pricing");
+  expect(chip?.textContent).toBe("example.com/pricing");
+});
+
+test("a long site address ends in an ellipsis inside its chip, while the link and its title keep it whole", () => {
+  const url = `https://acme.example/${"pricing/".repeat(40)}`;
+  render(() => (
+    <ChatThread
+      bot={bot}
+      chat={chatWith({
+        messages: [{ ...siteMessage, blocks: [{ kind: "site", id: "site", url }] }],
+      })}
+    />
+  ));
+  const link = screen.getByRole("link");
+  expect(link.getAttribute("href")).toBe(url);
+  expect(link.getAttribute("title")).toBe(url);
+  // The host and path sit in their own span, the one that clips.
+  expect(link.querySelector(".msg-site-host")?.textContent).toBe(url.slice("https://".length));
+  expect(chatStyles).toMatch(/\.msg-site \{[^}]*max-inline-size: 100%;[^}]*overflow: hidden;/);
+  expect(chatStyles).toMatch(
+    /\.msg-site-host \{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/,
+  );
+});
+
+test("a research reply shows its work as a card: no separate status line, and no narration while the run is active", () => {
+  const liveReply = research([
+    readingSite,
+    { kind: "text", id: "t1", text: "Let me look at the site.", status: "done" },
+    { kind: "tool", id: "k1", name: "page_read", callId: "c1", status: "running" },
+  ]);
+  // The run claims its reply first; the card arrives with the first live block.
+  const claimed = chatWith({ messages: [siteMessage, research([])], run: researchRun("running") });
+  const view = renderWithProps(ChatThread, { bot, chat: claimed });
+  const reply = screen.getByRole("article", { name: "Archive's message" });
+  expect(within(reply).getByRole("status").textContent).toBe("Thinking");
+  expect(reply.querySelector(".workflow-card")).toBeNull();
+  view.setProps({
+    chat: { ...claimed, live: { runId: "research-run", message: liveReply } },
+  });
+  const card = reply.querySelector<HTMLElement>(".workflow-card");
+  expect(card).toBeTruthy();
+  expect(card?.dataset.status).toBe("running");
+  expect(card?.hasAttribute("data-entering")).toBe(true);
+  // The card is the status: no separate line, and its activity is the one live word.
+  expect(reply.querySelector(".chat-activity")).toBeNull();
+  expect(within(reply).getAllByRole("status")).toHaveLength(1);
+  expect(within(reply).getByRole("status").closest(".workflow-card")).toBe(card);
+  expect(within(reply).getByRole("status").textContent).toBe("Reading pages");
+  expect(
+    within(reply).getByRole("button", { name: /^Reading acme\.example, workflow, running/ }),
+  ).toBeTruthy();
+  expect(reply.querySelector(".msg-bubble")).toBeNull();
+  expect(screen.queryByText("Let me look at the site.")).toBeNull();
+  expect(screen.queryByRole("article", { name: "Archive's response" })).toBeNull();
+});
+
+test("settled, a research reply's card sums up in one line and shows only the words after its last working tool", () => {
+  const settledReply = research([
+    readSite,
+    { kind: "text", id: "t1", text: "Let me look at the site." },
+    { kind: "tool", id: "k1", name: "page_read", callId: "c1", status: "complete" },
+    { kind: "text", id: "t2", text: "Here is the brief." },
+  ]);
+  render(() => (
+    <ChatThread
+      bot={bot}
+      chat={chatWith({ messages: [siteMessage, settledReply], run: researchRun("done") })}
+    />
+  ));
+  const reply = screen.getByRole("article", { name: "Archive's message" });
+  const card = reply.querySelector<HTMLElement>(".workflow-card");
+  expect(card?.hasAttribute("data-entering")).toBe(false);
+  expect(
+    within(reply).getByRole("button", {
+      name: "Read acme.example, workflow, done, 1 minute 12 seconds",
+    }),
+  ).toBeTruthy();
+  expect(card?.querySelector(".workflow-caption")?.textContent).toBe("Research · 1m 12s");
+  expect(card?.querySelector(".workflow-outcome")?.textContent).toBe("2 pages read");
+  expect([...reply.querySelectorAll(".msg-bubble")].map((bubble) => bubble.textContent)).toEqual([
+    "Here is the brief.",
+  ]);
+  expect(reply.querySelector(".chat-activity")).toBeNull();
+  expect(within(reply).queryByRole("status")).toBeNull();
+  const body = reply.querySelector(".msg-body") as HTMLElement;
+  expect([...body.children].map((child) => child.className)).toEqual([
+    "msg-author",
+    "workflow-card",
+    "msg-bubble",
+    "msg-footer",
+  ]);
+  expect(
+    within(screen.getByRole("article", { name: "Your message" })).getByText("Read"),
+  ).toBeTruthy();
+});
+
+test("the card opens its workflow in the side pane, with the tokens of the reply's own run once it settles", () => {
+  const settledReply = research([readSite, { kind: "text", id: "t2", text: "Here is the brief." }]);
+  const view = renderWithProps(ReviewChatThread, {
+    bot,
+    chat: chatWith({ messages: [siteMessage, settledReply], run: researchRun("running") }),
+  });
+  const card = screen.getByRole("button", { name: /^Read acme\.example, workflow, done/ });
+  fireEvent.click(card);
+  const pane = screen.getByRole("dialog", { name: "Read acme.example" });
+  expect(card.getAttribute("aria-expanded")).toBe("true");
+  expect(within(pane).getByRole("button", { name: "Close workflow" })).toBeTruthy();
+  const tiles = () =>
+    [...pane.querySelectorAll(".workflow-stat")].map((tile) => tile.textContent).join(" · ");
+  expect(tiles()).toBe("StatusDone · Time1m 12s · Pages2 · Steps1");
+  view.setProps({
+    chat: chatWith({
+      messages: [siteMessage, settledReply],
+      run: { ...researchRun("done"), tokens: 12_400 },
+    }),
+  });
+  expect(tiles()).toBe("StatusDone · Time1m 12s · Pages2 · Steps1 · Tokens12.4k");
+  // Another run's tokens are not this reply's.
+  view.setProps({
+    chat: chatWith({
+      messages: [siteMessage, settledReply],
+      run: { ...researchRun("done"), id: "later-run", tokens: 99_000 },
+    }),
+  });
+  expect(tiles()).toBe("StatusDone · Time1m 12s · Pages2 · Steps1");
+});
+
+test("a research reply that carries the brief offers it on its card while the brief waits, opening the brief's own document", () => {
+  const withBrief = research([
+    readSite,
+    { kind: "text", id: "t2", text: "Here is the brief." },
+    MARKETING_BRIEF,
+  ]);
+  const view = renderWithProps(ReviewChatThread, {
+    bot,
+    chat: chatWith({ messages: [siteMessage, withBrief], run: researchRun("done") }),
+    onMarketingResponse: async () => true,
+  });
+  const card = () => document.querySelector<HTMLElement>(".workflow-card") as HTMLElement;
+  expect(card().querySelector(".workflow-outcome")?.textContent).toBe(
+    "2 pages readProduct brief v1",
+  );
+  fireEvent.click(within(card()).getByRole("button", { name: "Product brief v1" }));
+  // The brief's own document, not the workflow.
+  expect(screen.getByRole("dialog", { name: "Product brief" })).toBeTruthy();
+  expect(
+    within(card())
+      .getByRole("button", { name: /^Read acme\.example, workflow/ })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+  fireEvent.click(screen.getByRole("button", { name: "Close review" }));
+
+  // The owner moved on: the brief has passed, and the card still opens it.
+  view.setProps({
+    chat: chatWith({
+      messages: [siteMessage, withBrief, { ...user, id: "message-later", seq: 5 }],
+      run: researchRun("done"),
+    }),
+  });
+  expect(card().querySelector(".workflow-outcome")?.textContent).toBe(
+    "2 pages readProduct brief v1",
+  );
+});
+
+test("a research run that failed or stopped says so on its card alone, and Try again hands the site back", () => {
+  const onRetryResearch = vi.fn();
+  const view = renderWithProps(ChatThread, {
+    bot,
+    chat: chatWith({
+      messages: [siteMessage, research([{ ...readingSite, status: "failed" }])],
+      run: { ...researchRun("failed"), error: "Sample" },
+    }),
+    onRetryResearch,
+  });
+  expect(screen.queryByText("Something went wrong.")).toBeNull();
+  expect(screen.queryByText("Sample")).toBeNull();
+  // A reply holding only its card is still a reply: the owner's chip reads as read.
+  const chip = within(screen.getByRole("article", { name: "Your message" }));
+  expect(chip.getByText("Read")).toBeTruthy();
+  expect(chip.getByText("Reply failed")).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Stopped before the brief, workflow, failed" }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(onRetryResearch).toHaveBeenCalledExactlyOnceWith("https://acme.example/");
+
+  view.setProps({
+    chat: chatWith({
+      messages: [siteMessage, research([{ ...readingSite, status: "stopped" }])],
+      run: researchRun("cancelled"),
+    }),
+  });
+  expect(screen.queryByText("Response stopped.")).toBeNull();
+  expect(screen.getByRole("button", { name: "Stopped, workflow, stopped" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+
+  // Without a handler the card stands alone; an ordinary failed run still gets its line.
+  view.setProps({ onRetryResearch: undefined });
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  view.setProps({
+    chat: chatWith({
+      messages: [user],
+      run: { id: "sample-run", status: "failed", createdAt: user.createdAt },
+    }),
+  });
+  expect(screen.getByText("Something went wrong.")).toBeTruthy();
+});
+
+test("a card still running after its run ended renders as stopped", () => {
+  render(() => (
+    <ChatThread
+      bot={bot}
+      chat={chatWith({
+        messages: [siteMessage, research([readingSite])],
+        run: { ...researchRun("failed"), error: "Sample" },
+      })}
+    />
+  ));
+  const card = document.querySelector<HTMLElement>(".workflow-card");
+  expect(card?.dataset.status).toBe("stopped");
+  expect(screen.getByRole("button", { name: "Stopped, workflow, stopped" })).toBeTruthy();
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.queryByText("Something went wrong.")).toBeNull();
+});
+
+test("Try again belongs to the latest reply while nothing runs, and says when its send failed", async () => {
+  const failed = research([{ ...readingSite, status: "failed" }]);
+  const later: Message = {
+    ...user,
+    id: "message-later",
+    seq: 5,
+    runId: "later-run",
+    createdAt: "2026-10-03T12:06:00.000Z",
+  };
+  const onRetryResearch = vi.fn().mockRejectedValue(new Error("Chat is not ready."));
+  const view = renderWithProps(ChatThread, {
+    bot,
+    chat: chatWith({
+      messages: [siteMessage, failed, later],
+      run: { id: "later-run", status: "running", createdAt: later.createdAt },
+    }),
+    onRetryResearch,
+  });
+  // The owner moved on: the old card is history, with nothing to try.
+  expect(screen.getByRole("button", { name: /^Stopped before the brief/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+  view.setProps({
+    chat: chatWith({
+      messages: [siteMessage, failed],
+      run: { ...researchRun("failed"), error: "Sample" },
+    }),
+  });
+  const retry = screen.getByRole("button", { name: "Try again" });
+  fireEvent.click(retry);
+  expect(onRetryResearch).toHaveBeenCalledExactlyOnceWith("https://acme.example/");
+  // One send at a time; a second click while it is in flight sends nothing.
+  expect(retry.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(retry);
+  expect(onRetryResearch).toHaveBeenCalledOnce();
+  await flush(2);
+  expect(screen.getByRole("alert").textContent).toBe("Couldn’t send. Try again.");
+  expect(retry.hasAttribute("disabled")).toBe(false);
+  expect(screen.queryByText("Chat is not ready.")).toBeNull();
+});
+
+test("a research run that starts in the open chat opens its workflow beside it without taking focus; history does not", () => {
+  // The review layout's own observer reports its width; the thread's observers watch other nodes.
+  let resize: (width: number) => void = () => {};
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        if (!target.classList.contains("marketing-review-layout")) return;
+        resize = (width) =>
+          this.callback(
+            [{ target, contentRect: { width } } as unknown as ResizeObserverEntry],
+            {} as ResizeObserver,
+          );
+      }
+      disconnect() {}
+    },
+  );
+  const claimed = chatWith({ messages: [siteMessage, research([])], run: researchRun("running") });
+  const view = renderWithProps(ReviewChatThread, { bot, chat: claimed });
+  resize(1100);
+  const log = screen.getByRole("log");
+  log.focus();
+  expect(screen.queryByRole("complementary")).toBeNull();
+
+  view.setProps({
+    chat: { ...claimed, live: { runId: "research-run", message: research([readingSite]) } },
+  });
+  const pane = screen.getByRole("complementary", { name: "Reading acme.example" });
+  expect(within(pane).getByRole("button", { name: "Close workflow" })).toBeTruthy();
+  expect(document.activeElement).toBe(log);
+  expect(
+    screen
+      .getByRole("button", { name: /^Reading acme\.example, workflow/ })
+      .getAttribute("aria-expanded"),
+  ).toBe("true");
+  // The work settles: the same pane follows it.
+  view.setProps({
+    chat: {
+      ...claimed,
+      live: {
+        runId: "research-run",
+        message: research([readSite]),
+      },
+    },
+  });
+  expect(screen.getByRole("complementary", { name: "Read acme.example" })).toBe(pane);
+  view.unmount();
+
+  // The same reply loaded with the conversation sits still.
+  render(() => (
+    <ReviewChatThread
+      bot={bot}
+      chat={chatWith({
+        messages: [siteMessage, research([readingSite])],
+        run: researchRun("running"),
+      })}
+    />
+  ));
+  resize(1100);
+  expect(screen.queryByRole("complementary")).toBeNull();
+});
+
+test("a card leaving with its live copy, mid-run, closes its pane without reading a block that is gone", () => {
+  // Mid-run the stored reply is still the empty shell; the card lives in the live copy.
+  const claimed = chatWith({ messages: [siteMessage, research([])], run: researchRun("running") });
+  const working: BotChat = {
+    ...claimed,
+    live: { runId: "research-run", message: research([readingSite]) },
+  };
+  const view = renderWithProps(ReviewChatThread, { bot, chat: working });
+  fireEvent.click(screen.getByRole("button", { name: /^Reading acme\.example, workflow/ }));
+  expect(screen.getByRole("dialog", { name: "Reading acme.example" })).toBeTruthy();
+  // Another conversation takes the thread: the reply's row goes, and its card with it.
+  expect(() => view.setProps({ chat: chatWith({ messages: [user] }) })).not.toThrow();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.querySelector(".workflow-card")).toBeNull();
 });

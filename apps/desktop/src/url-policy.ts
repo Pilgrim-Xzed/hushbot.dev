@@ -73,3 +73,65 @@ export function packagedUpdateUrl(manifest: string): string | undefined {
     return undefined;
   }
 }
+
+/**
+ * The desktop's own scheme. `hush://connections/wordpress?…` is how a
+ * WordPress site hands an application password back to this app (deep-link.ts);
+ * it never passes `isAllowedUrl`, so a page can neither open nor navigate to it.
+ */
+export const DEEP_LINK_SCHEME = "hush";
+/** Longer than any handoff once encoded (state ≤512, site ≤500, login and password ≤200). */
+export const MAX_DEEP_LINK_LENGTH = 4096;
+/** The owner's site URL, as long as the API's contract allows. */
+export const MAX_SITE_URL_LENGTH = 500;
+
+/** True for a `hush:` URL of a sane length: what the OS hands the app, not yet a route. */
+export function isDeepLinkUrl(raw: string): boolean {
+  if (raw.length > MAX_DEEP_LINK_LENGTH) return false;
+  try {
+    return new URL(raw).protocol === `${DEEP_LINK_SCHEME}:`;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The one deep link in a launch's arguments: Windows and Linux pass it in
+ * argv (macOS uses `open-url`). Exactly one; two links in a launch is not a
+ * browser handing back a password.
+ */
+export function deepLinkFromArgv(argv: readonly string[]): string | null {
+  const links = argv.filter(isDeepLinkUrl);
+  return links.length === 1 ? (links[0] ?? null) : null;
+}
+
+/**
+ * Arguments for `app.setAsDefaultProtocolClient`: a packaged build registers
+ * by its bundle; a development run (`electron .`) must name the Electron
+ * binary and this app's entry, or the OS would launch a bare Electron. Null
+ * when there is no entry to name.
+ */
+export function protocolClientArgs(
+  defaultApp: boolean,
+  execPath: string,
+  argv: readonly string[],
+  resolve: (entry: string) => string,
+): [protocol: string, path?: string, args?: string[]] | null {
+  if (!defaultApp) return [DEEP_LINK_SCHEME];
+  const entry = argv[1];
+  return entry ? [DEEP_LINK_SCHEME, execPath, [resolve(entry)]] : null;
+}
+
+/** The owner's own site as WordPress names it: https, with a host and no credentials in it. */
+export function isSiteUrl(raw: string): boolean {
+  if (raw.length > MAX_SITE_URL_LENGTH) return false;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" && url.hostname !== "" && url.username === "" && url.password === ""
+  );
+}

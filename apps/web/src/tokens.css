@@ -58,6 +58,7 @@
   /* The product signature stays consistent across application themes. */
   --brand-icon-background: #080808;
   --brand-icon-foreground: #ffffff;
+  --app-logo-surface: #ffffff;
   --overlay: var(--artwork-scrim);
   --emphasis: #e6e6e6;
   --line: #e5e5e5;
@@ -324,4 +325,56 @@
   --site-signal: #de4f38;
   --site-display: "Inter", Arial, sans-serif;
   --site-font: "Inter", Arial, sans-serif;
+}
+
+/* Previews of other products' pages: a search result (serp-preview.css) and
+   posts as their platforms show them. These hexes live here and only here;
+   they follow the light or dark theme and no accent changes them. */
+:root {
+  --serp-surface: #ffffff;
+  --serp-icon-surface: #f1f3f4;
+  --serp-site: #202124;
+  --serp-url: #4d5156;
+  --serp-title: #1a0dab;
+  --serp-snippet: #4d5156;
+  --serp-line: #e8eaed;
+  --post-surface: #ffffff;
+  --post-line: #e6e9ec;
+  --post-muted: #536471;
+  --platform-x-link: #0f6cbd;
+  --platform-linkedin: #0a66c2;
+  --platform-reddit: #d93a00;
+  --platform-hn: #ff6600;
+  --platform-instagram-a: #f9ce34;
+  --platform-instagram-b: #ee2a7b;
+  --platform-instagram-c: #6228d7;
+  --platform-threads: #000000;
+  --hn-surface: #f6f6ef;
+  --hn-accent: #ff6600;
+  --hn-ink: #000000;
+  --hn-muted: #6b6b66;
+}
+:root[data-theme="dark"] {
+  --serp-surface: #1f1f1f;
+  --serp-icon-surface: #303134;
+  --serp-site: #dadce0;
+  --serp-url: #bdc1c6;
+  --serp-title: #8ab4f8;
+  --serp-snippet: #bdc1c6;
+  --serp-line: #3c4043;
+  --post-surface: #15171a;
+  --post-line: #2f3336;
+  --post-muted: #8b98a5;
+  --platform-x-link: #1d9bf0;
+  --platform-linkedin: #71b7fb;
+  --platform-reddit: #ff4500;
+  --platform-hn: #ff6600;
+  --platform-instagram-a: #f9ce34;
+  --platform-instagram-b: #ee2a7b;
+  --platform-instagram-c: #6228d7;
+  --platform-threads: #f3f5f7;
+  --hn-surface: #1a1a17;
+  --hn-accent: #ff6600;
+  --hn-ink: #e8e6de;
+  --hn-muted: #9a9a92;
 }

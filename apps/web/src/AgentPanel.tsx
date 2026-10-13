@@ -12,6 +12,8 @@ import {
   onMount,
   Show,
 } from "solid-js";
+import type { CmoSpaceEntryProps } from "./CmoSpaceEntry";
+import { CmoSpaceEntry } from "./CmoSpaceEntry";
 import { ComputerGlyph } from "./icons";
 import { botArt } from "./lib/bot-identity";
 import { isRunActive } from "./lib/chat-state";
@@ -35,6 +37,10 @@ type AgentPanelProps = {
   onSlack: () => void;
   onComputer: () => void;
   onResources?: () => void;
+  /** A template bot's own Space; only the CMO has one. */
+  templateSpace?: CmoSpaceEntryProps;
+  /** Opens the bot's connections: the accounts and sites it publishes to. */
+  onConnections?: () => void;
   /** Open the pane on the owner's own machine (local surface). */
   onOpenLocalComputer?: () => void;
   /** Ask to grant this bot access to the owner's own machine. */
@@ -294,6 +300,30 @@ export function AgentPanel(rawProps: AgentPanelProps) {
         </button>
       </div>
 
+      <Show when={props.templateSpace}>
+        {(space) => (
+          <CmoSpaceEntry
+            bot={space().bot}
+            onOpen={(spaceId) => space().onOpen(spaceId)}
+            onRetry={(botId) => space().onRetry(botId)}
+          />
+        )}
+      </Show>
+      <Show when={props.onConnections}>
+        <button
+          type="button"
+          class="agent-resources-entry"
+          aria-label="Open connections"
+          aria-description="Accounts and sites"
+          onClick={() => props.onConnections?.()}
+        >
+          <LinkGlyph />
+          <span>
+            Connections<small>Accounts and sites</small>
+          </span>
+          <ResourceIcon kind="arrow" />
+        </button>
+      </Show>
       <Show when={props.onResources}>
         <button
           type="button"
@@ -471,6 +501,14 @@ function LaptopGlyph() {
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <rect x="5" y="5" width="14" height="10" rx="1.5" />
       <path d="M3 19h18l-1.5-2H4.5L3 19Z" />
+    </svg>
+  );
+}
+
+function LinkGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.5 1.5M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5" />
     </svg>
   );
 }

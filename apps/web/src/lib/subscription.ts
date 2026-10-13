@@ -20,25 +20,21 @@ export function botsLine(plan: Plan): string {
   return `${plan.maxBots} ${plan.maxBots === 1 ? "bot" : "bots"}`;
 }
 
-/** Every plan runs its bots on the private model; plans differ only in room for bots. */
+/** Every plan runs its bots on the same model; plans differ only in room for bots. */
 const PLAN_BRIEFS: Record<PlanId, (plan: Plan) => ChoiceBriefContent> = {
   restricted: (plan) => ({
     bestFor: "Best for one bot doing everyday tasks.",
-    pros: [`${botsLine(plan)} on the private model.`, "Chat and scheduled tasks."],
+    pros: [`${botsLine(plan)}.`, "Chat and scheduled tasks."],
     cons: [`Room for ${botsLine(plan)}.`],
   }),
   classified: (plan) => ({
     bestFor: "Best for a small crew doing private work.",
-    pros: [`Up to ${botsLine(plan)}.`, "Every bot on the private model."],
+    pros: [`Up to ${botsLine(plan)}.`, "Chat and scheduled tasks."],
     cons: [`${botsLine(plan)} at most.`],
   }),
   top_secret: (plan) => ({
     bestFor: "Best for running many bots side by side.",
-    pros: [
-      `Up to ${botsLine(plan)}.`,
-      "Every bot on the private model.",
-      "Room to grow without switching plans.",
-    ],
+    pros: [`Up to ${botsLine(plan)}.`, "Room to grow without switching plans."],
     cons: ["More room than a small crew needs."],
   }),
 };

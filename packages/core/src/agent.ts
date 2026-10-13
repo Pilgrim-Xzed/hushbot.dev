@@ -31,6 +31,11 @@ export interface AgentRunRequest {
    * own default. Runtimes without such a loop may ignore it.
    */
   maxSteps?: number;
+  /**
+   * How hard the model should think on each call; absent means the
+   * provider's default. Runtimes without such a setting may ignore it.
+   */
+  reasoning?: "low" | "medium" | "high";
   executeTool(name: string, input: unknown): Promise<AgentToolResult>;
   signal: AbortSignal;
 }
@@ -72,6 +77,11 @@ export type AgentRuntimeEvent =
     }
   /** The model finished a step: its prose so far is complete, tools follow or it is done. */
   | { type: "step.finished" }
+  /**
+   * Tokens in the model's context after a call: its input plus its output.
+   * Optional; the latest one a run reports is what its reply records.
+   */
+  | { type: "usage"; contextTokens: number }
   /** `text` is the whole reply, used only by runtimes that stream no deltas. */
   | { type: "done"; text: string }
   /**

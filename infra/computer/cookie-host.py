@@ -4,9 +4,10 @@
 Chromium starts it when the extension connects and stops it when the
 connection ends. It relays between the browser (stdin/stdout, each message a
 4-byte native-endian length and UTF-8 JSON) and control.py's cookie bridge
-(browser.py: a unix socket, one JSON object per line). The first line it
-sends names its screen (HUSH_SCREEN, which Chromium passed down from its own
-environment; null on the default screen).
+(browser.py: a unix socket, one JSON object per line): the bridge's cookie
+calls and their answers, and the extension's own report of a human check on
+screen. The first line it sends names its screen (HUSH_SCREEN, which Chromium
+passed down from its own environment; null on the default screen).
 
 Stdlib only. It never logs or inspects what it relays: cookies are credentials.
 """

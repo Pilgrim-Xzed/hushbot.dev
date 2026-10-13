@@ -2,8 +2,13 @@ import type { ComputerSurface } from "@hush/contracts";
 import { COMPUTER_HANDOFF_REASON_MAX_LENGTH, ComputerSurfaceSchema } from "@hush/contracts";
 import * as z from "zod";
 import type { AgentToolDef, AgentToolResult } from "./agent.js";
-import type { Computer, ComputerAction } from "./computer.js";
-import { ComputerActionSchema } from "./computer.js";
+import type { Computer, ComputerAction, ComputerChallenge } from "./computer.js";
+import {
+  ComputerActionSchema,
+  ComputerChallengeError,
+  ComputerChallengeSchema,
+  ComputerHandsOffError,
+} from "./computer.js";
 
 const EXEC_TIMEOUT_MAX_MS = 120_000;
 const OUTPUT_TAIL_CHARS = 8_000;
@@ -13,6 +18,61 @@ export const OBSERVE_MAX_WIDTH = 1280;
 const COORDINATE_MAX = 4096;
 
 export const ASK_OWNER_TOOL = "ask_owner";
+
+/** Told to the model with every screenshot of a human check; the policy itself lives in the harness. */
+export const CHALLENGE_OBSERVE_NOTICE =
+  "This page is a human verification check. Do not attempt it: call ask_owner.";
+/** computer_act is refused while a human check stands, by the computer itself and by the last screenshot. */
+export const CHALLENGE_ACT_REFUSAL =
+  "This site is asking for a human check. Call ask_owner so your owner can complete it.";
+/** The owner's request when the bot asks during a human check without saying why. */
+export const HUMAN_CHECK_REASON = "Verify you are human";
+/** A run asks its owner to pass this many human checks; the next ask ends the task instead. */
+export const HUMAN_CHECK_HANDOFF_LIMIT = 2;
+/** The model's answer when the owner does not come for a human check: there is no retry. */
+export const HUMAN_CHECK_TIMEOUT = "Your owner did not take over. Stop this task.";
+/** The model's answer once the run's human-check handoffs are spent. */
+export const HUMAN_CHECK_EXHAUSTED = "This site keeps asking for human checks. Stop this task.";
+/** An unattended run's input the computer refused on its owner's account (ComputerHandsOffError). */
+export const HANDS_OFF_ACT_REFUSAL =
+  "Your owner's accounts on this site are theirs to use: read and scroll, but don't click or type here. Go back or close the tab.";
+/** A scheduled run's computer_act after it looked and its computer did not say it keeps hands off. */
+export const HANDS_OFF_UPDATE_REFUSAL = "This computer needs an update before it works on its own.";
+/** A scheduled run's computer_act before it has looked at the screen at all. */
+export const OBSERVE_BEFORE_ACTING = "Observe the screen before acting.";
+
+/**
+ * The owner's accounts an unattended run never clicks or types on, each with
+ * its subdomains: the computer's own list (infra/computer/control.py
+ * `HANDS_OFF_HOSTS`, which a test holds this to). The computer enforces it.
+ */
+export const HANDS_OFF_HOSTS: readonly string[] = [
+  "x.com",
+  "twitter.com",
+  "linkedin.com",
+  "instagram.com",
+  "threads.net",
+  "threads.com",
+  "facebook.com",
+  "tiktok.com",
+  "reddit.com",
+  "news.ycombinator.com",
+  "substack.com",
+  "producthunt.com",
+  "indiehackers.com",
+  "medium.com",
+  "quora.com",
+  "youtube.com",
+  "bsky.app",
+  "discord.com",
+  "pinterest.com",
+  "mastodon.social",
+  "mail.google.com",
+  "outlook.live.com",
+  "outlook.office.com",
+  "ads.google.com",
+  "ads.microsoft.com",
+];
 
 const relativePath = z
   .string()
@@ -78,6 +138,11 @@ export const AskOwnerInput = z.object({
     .describe("What you need your owner to do on the desktop"),
 });
 
+/** During a human check the screen says why; the model may leave the reason out. */
+export const AskOwnerDuringChallengeInput = z.object({
+  reason: z.string().trim().max(COMPUTER_HANDOFF_REASON_MAX_LENGTH).optional(),
+});
+
 export type ComputerToolName = keyof typeof TOOL_SCHEMAS;
 
 export function isComputerToolName(name: string): name is ComputerToolName {
@@ -91,6 +156,21 @@ export function isComputerToolName(name: string): name is ComputerToolName {
  */
 export interface ComputerToolSession {
   scale: number;
+  /**
+   * The human check the last screenshot showed, or null. While set,
+   * computer_act is refused: solving it is the owner's, never the model's.
+   */
+  challenge: ComputerChallenge | null;
+  /**
+   * Nobody watches this run (a scheduled run, or Auto approve): its input
+   * and shells go to the computer marked so, and the computer keeps them
+   * off the owner's accounts.
+   */
+  unattended?: boolean;
+  /** This run has looked at the screen at least once. */
+  observed: boolean;
+  /** An observe this run said the computer keeps an unattended run's hands off. */
+  handsOffSeen: boolean;
   /** Called with scaled actions after they succeed, before the next action. */
   onActions?(actions: ComputerAction[]): Promise<void> | void;
   /** Checked before each action of a batch; false stops the remainder. */
@@ -98,7 +178,7 @@ export interface ComputerToolSession {
 }
 
 export function createComputerToolSession(): ComputerToolSession {
-  return { scale: 1 };
+  return { scale: 1, challenge: null, observed: false, handsOffSeen: false };
 }
 
 /**
@@ -135,7 +215,7 @@ export function computerToolDefs({ local }: { local: boolean }): AgentToolDef[] 
     {
       name: ASK_OWNER_TOOL,
       description:
-        "Pause and ask your owner to take over the desktop themselves — for sign-ins, passwords, verification codes, payments, or anything you must not do yourself. Returns when they hand the desktop back.",
+        "Pause and ask your owner to take over the desktop themselves — for sign-ins, passwords, verification codes, payments, CAPTCHAs and other human checks, or anything you must not do yourself. Returns when they hand the desktop back.",
       inputSchema: AskOwnerInput,
     },
     {
@@ -173,6 +253,10 @@ function scaleCoordinate(value: number, scale: number): number {
   return Math.min(COORDINATE_MAX, Math.max(0, Math.round(value * scale)));
 }
 
+function performedText(count: number): string {
+  return `Performed ${count} action${count === 1 ? "" : "s"}.`;
+}
+
 function controlChanged(): AgentToolResult {
   return failure("Your owner took over the desktop. Observe the screen before continuing.");
 }
@@ -186,6 +270,11 @@ async function observeComputer(
   const shot = await computer.observe({ maxWidth: OBSERVE_MAX_WIDTH });
   if (checkControl && session.shouldContinue?.() === false) return controlChanged();
   session.scale = shot.width > 0 ? shot.screen.width / shot.width : 1;
+  // The report crossed from the machine: take it only in its one shape.
+  const challenge = ComputerChallengeSchema.safeParse(shot.challenge);
+  session.challenge = challenge.success ? challenge.data : null;
+  session.observed = true;
+  if (shot.handsOff === true) session.handsOffSeen = true;
   return {
     parts: [
       {
@@ -196,6 +285,7 @@ async function observeComputer(
         height: shot.height,
       },
       { type: "text", text: `Screenshot ${shot.width}x${shot.height}.` },
+      ...(session.challenge ? [{ type: "text" as const, text: CHALLENGE_OBSERVE_NOTICE }] : []),
     ],
   };
 }
@@ -225,6 +315,7 @@ export async function executeComputerTool(
       const { command, timeoutSeconds } = parsed.data as z.infer<typeof TOOL_SCHEMAS.shell>;
       const result = await computer.exec(command, {
         timeoutMs: Math.min(timeoutSeconds * 1000, EXEC_TIMEOUT_MAX_MS),
+        ...(session.unattended ? { unattended: true } : {}),
       });
       const body = [
         `exit code: ${result.exitCode}`,
@@ -239,17 +330,40 @@ export async function executeComputerTool(
       return observeComputer(computer, session);
     }
     case "computer_act": {
+      // The harness, not the model, keeps a human check untouched: nothing is
+      // performed until a later screenshot shows the check gone.
+      if (session.challenge) return failure(CHALLENGE_ACT_REFUSAL);
       const { actions, observe } = parsed.data as z.infer<typeof TOOL_SCHEMAS.computer_act>;
       const scaled = scaleActions(actions, session.scale);
       // One action at a time, so a takeover stops the batch within an action.
+      let done = 0;
       for (const action of scaled) {
         if (session.shouldContinue?.() === false) {
           return controlChanged();
         }
-        await computer.act([action]);
+        try {
+          if (session.unattended) await computer.act([action], { unattended: true });
+          else await computer.act([action]);
+        } catch (error) {
+          // The computer kept this run off its owner's account: the batch
+          // ends here, and the model hears where it may go instead.
+          if (error instanceof ComputerHandsOffError) {
+            return failure(
+              done ? `${performedText(done)} ${HANDS_OFF_ACT_REFUSAL}` : HANDS_OFF_ACT_REFUSAL,
+            );
+          }
+          // The computer itself saw the check, whatever the last screenshot
+          // showed: the batch ends here and the model hears the one answer.
+          if (!(error instanceof ComputerChallengeError)) throw error;
+          session.challenge = error.challenge;
+          return failure(
+            done ? `${performedText(done)} ${CHALLENGE_ACT_REFUSAL}` : CHALLENGE_ACT_REFUSAL,
+          );
+        }
+        done += 1;
         await session.onActions?.([action]);
       }
-      const performed = `Performed ${actions.length} action${actions.length === 1 ? "" : "s"}.`;
+      const performed = performedText(actions.length);
       if (!observe) return text(performed);
       const result = await observeComputer(computer, session, true);
       if (result.isError) return result;

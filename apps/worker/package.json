@@ -10,6 +10,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@hush/adapters": "workspace:*",
+    "@hush/core": "workspace:*",
+    "@hush/db": "workspace:*",
     "graphile-worker": "0.17.3"
   },
   "devDependencies": {

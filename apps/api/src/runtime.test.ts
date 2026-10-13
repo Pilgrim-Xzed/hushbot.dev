@@ -2,16 +2,17 @@ import type * as Adapters from "@hush/adapters";
 import {
   createDaytonaComputerProvider,
   createE2bComputerProvider,
-  createNearRuntime,
-  NEAR_AI_BASE_URL,
+  createGatewayRuntime,
 } from "@hush/adapters";
-import type { AgentRunRequest, AgentRuntimeEvent } from "@hush/core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMemoryRepos } from "@hush/core";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  createPostgresJobQueue,
   resolveAgentRuntime,
   resolveComputerEgress,
   resolveComputerIdleMs,
   resolveComputerProvider,
+  resolveJobQueue,
 } from "./runtime.js";
 
 // Records what the composition root hands the adapters; the real ones still
@@ -20,11 +21,15 @@ vi.mock("@hush/adapters", async (importOriginal) => {
   const actual = await importOriginal<typeof Adapters>();
   return {
     ...actual,
-    createNearRuntime: vi.fn(actual.createNearRuntime),
+    createGatewayRuntime: vi.fn(actual.createGatewayRuntime),
     createE2bComputerProvider: vi.fn(actual.createE2bComputerProvider),
     createDaytonaComputerProvider: vi.fn(actual.createDaytonaComputerProvider),
   };
 });
+
+// The external queue's only database use is one insert; Prisma itself never loads here.
+const executeRaw = vi.fn(async () => 1);
+vi.mock("@hush/db", () => ({ createDb: vi.fn(() => ({ $executeRaw: executeRaw })) }));
 
 const DAYTONA_ENV = {
   HUSH_COMPUTER_CLOUD: "daytona",
@@ -327,101 +332,157 @@ describe("resolveComputerEgress", () => {
 });
 
 describe("resolveAgentRuntime", () => {
-  const NEAR_KEY = "test-near-key";
+  const GATEWAY_KEY = "test-gateway-key";
 
   beforeEach(() => {
-    vi.mocked(createNearRuntime).mockClear();
+    vi.mocked(createGatewayRuntime).mockClear();
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("keeps every bot offline in scripted mode", () => {
+  it("keeps every bot offline in scripted mode", async () => {
     const resolved = resolveAgentRuntime({
       HUSH_AGENT_RUNTIME: "scripted",
-      NEAR_AI_API_KEY: NEAR_KEY,
+      AI_GATEWAY_API_KEY: GATEWAY_KEY,
+      HUSH_MODELS: "example/other",
     });
-    expect(resolved).toMatchObject({ model: "scripted", secrets: [] });
+    expect(resolved).toMatchObject({ model: "scripted", models: ["scripted"], secrets: [] });
     expect(resolved?.runtime.inference).toBe("standard");
-    expect(createNearRuntime).not.toHaveBeenCalled();
+    expect(resolved?.runtimeFor("scripted")).toBe(resolved?.runtime);
+    expect(resolved?.runtimeFor("example/other")).toBeUndefined();
+    // Described without asking anyone.
+    const fetchImpl = vi.fn<typeof fetch>();
+    expect(await resolved?.describeModels({ fetchImpl })).toEqual([
+      { id: "scripted", name: "Scripted", contextWindow: null },
+    ]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(createGatewayRuntime).not.toHaveBeenCalled();
   });
 
-  it.each([{}, { AI_GATEWAY_API_KEY: "test-gateway-key" }])(
-    "serves a private-only NEAR model whenever its key is set (%j)",
+  it("serves HUSH_MODEL through the gateway whenever its key is set", () => {
+    const resolved = resolveAgentRuntime({
+      AI_GATEWAY_API_KEY: GATEWAY_KEY,
+      HUSH_MODEL: "example/model",
+    });
+    expect(resolved?.model).toBe("example/model");
+    expect(resolved?.secrets).toEqual([GATEWAY_KEY]);
+    expect(createGatewayRuntime).toHaveBeenCalledExactlyOnceWith({
+      apiKey: GATEWAY_KEY,
+      model: "example/model",
+    });
+  });
+
+  it.each([{}, { HUSH_MODEL: "" }, { HUSH_MODEL: "  " }])(
+    "defaults to MiMo V2.6 Pro (%j)",
     (env) => {
-      const resolved = resolveAgentRuntime({
-        ...env,
-        NEAR_AI_API_KEY: NEAR_KEY,
-        NEAR_AI_MODEL: "example/model",
-      });
-      expect(resolved?.model).toBe("example/model");
-      expect(resolved?.secrets).toEqual([NEAR_KEY]);
-      expect(createNearRuntime).toHaveBeenCalledExactlyOnceWith({
-        apiKey: NEAR_KEY,
-        model: "example/model",
-        privateOnly: true,
-      });
+      const resolved = resolveAgentRuntime({ ...env, AI_GATEWAY_API_KEY: GATEWAY_KEY });
+      expect(resolved?.model).toBe("xiaomi/mimo-v2.6-pro");
+      expect(resolved?.models).toEqual(["xiaomi/mimo-v2.6-pro"]);
     },
   );
 
-  it("claims no confidential inference before the model is confirmed", () => {
-    // NEAR AI turns confidential only after its model lookup confirms TEE
-    // serving on the first run (covered in the adapters' runtime tests).
-    expect(resolveAgentRuntime({ NEAR_AI_API_KEY: NEAR_KEY })?.runtime.inference).toBe("standard");
+  it("offers HUSH_MODELS after the default, trimmed and once each", () => {
+    const resolved = resolveAgentRuntime({
+      AI_GATEWAY_API_KEY: GATEWAY_KEY,
+      HUSH_MODEL: "deepseek/deepseek-v4.1-flash",
+      HUSH_MODELS:
+        " xiaomi/mimo-v2.6-pro, deepseek/deepseek-v4.1-flash,,anthropic/claude-sonnet-4.5 ,xiaomi/mimo-v2.6-pro ",
+    });
+    expect(resolved?.model).toBe("deepseek/deepseek-v4.1-flash");
+    expect(resolved?.models).toEqual([
+      "deepseek/deepseek-v4.1-flash",
+      "xiaomi/mimo-v2.6-pro",
+      "anthropic/claude-sonnet-4.5",
+    ]);
+    expect(
+      resolveAgentRuntime({ AI_GATEWAY_API_KEY: GATEWAY_KEY, HUSH_MODELS: "" })?.models,
+    ).toEqual(["xiaomi/mimo-v2.6-pro"]);
   });
 
-  it.each([{}, { AI_GATEWAY_API_KEY: "test-gateway-key" }])(
-    "leaves bots without a model when no NEAR key is set (%j)",
+  it("makes each offered model's runtime once, on first use, and none for any other", () => {
+    const resolved = resolveAgentRuntime({
+      AI_GATEWAY_API_KEY: GATEWAY_KEY,
+      HUSH_MODEL: "example/default",
+      HUSH_MODELS: "example/picked",
+    });
+    // Only the default is made up front.
+    expect(createGatewayRuntime).toHaveBeenCalledExactlyOnceWith({
+      apiKey: GATEWAY_KEY,
+      model: "example/default",
+    });
+    expect(resolved?.runtimeFor("example/default")).toBe(resolved?.runtime);
+    const picked = resolved?.runtimeFor("example/picked");
+    expect(picked?.inference).toBe("standard");
+    expect(resolved?.runtimeFor("example/picked")).toBe(picked);
+    expect(resolved?.runtimeFor("example/not-offered")).toBeUndefined();
+    expect(resolved?.runtimeFor("")).toBeUndefined();
+    expect(vi.mocked(createGatewayRuntime).mock.calls).toEqual([
+      [{ apiKey: GATEWAY_KEY, model: "example/default" }],
+      [{ apiKey: GATEWAY_KEY, model: "example/picked" }],
+    ]);
+  });
+
+  it("describes the offered models from the public catalog, without the key", async () => {
+    const resolved = resolveAgentRuntime({
+      AI_GATEWAY_API_KEY: GATEWAY_KEY,
+      HUSH_MODEL: "example/default",
+      HUSH_MODELS: "example/picked",
+    });
+    const requests: Request[] = [];
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      requests.push(new Request(input, init));
+      return Response.json({
+        data: [{ id: "example/picked", name: "Picked Model", context_window: 262144 }],
+      });
+    }) as typeof fetch;
+    expect(await resolved?.describeModels({ fetchImpl })).toEqual([
+      { id: "example/default", name: "example/default", contextWindow: null },
+      { id: "example/picked", name: "Picked Model", contextWindow: 262144 },
+    ]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.headers.get("authorization")).toBeNull();
+    const sent = JSON.stringify([requests[0]?.url, [...(requests[0]?.headers ?? [])]]);
+    expect(sent).not.toContain(GATEWAY_KEY);
+  });
+
+  it.each([
+    ["HUSH_MODEL", { HUSH_MODEL: "no-slash-model" }],
+    ["HUSH_MODEL", { HUSH_MODEL: `example/${"x".repeat(120)}` }],
+    ["HUSH_MODELS", { HUSH_MODELS: "example/ok,private model fixture" }],
+    ["HUSH_MODELS", { HUSH_MODELS: "example/ok,https://evil.test/x" }],
+    ["HUSH_MODELS", { HUSH_MODELS: "example/a/b" }],
+    ["HUSH_MODELS", { HUSH_MODELS: `example/${"x".repeat(120)}` }],
+  ])("refuses a malformed %s, naming the variable but never its value", (name, env) => {
+    let message = "";
+    try {
+      resolveAgentRuntime({ ...env, AI_GATEWAY_API_KEY: GATEWAY_KEY });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toMatch(new RegExp(`^${name} must be `));
+    for (const value of Object.values(env).flatMap((list) => list.split(","))) {
+      expect(message).not.toContain(value);
+    }
+    expect(message).not.toContain(GATEWAY_KEY);
+    expect(createGatewayRuntime).not.toHaveBeenCalled();
+  });
+
+  it("never claims confidential inference", () => {
+    expect(resolveAgentRuntime({ AI_GATEWAY_API_KEY: GATEWAY_KEY })?.runtime.inference).toBe(
+      "standard",
+    );
+  });
+
+  it.each([{}, { AI_GATEWAY_API_KEY: "" }, { NEAR_AI_API_KEY: "test-near-key" }])(
+    "leaves bots without a model when no gateway key is set (%j)",
     (env) => {
       expect(resolveAgentRuntime(env)).toBeNull();
+      expect(createGatewayRuntime).not.toHaveBeenCalled();
     },
   );
 
   it.each(["gateway", "near", "other"])("rejects HUSH_AGENT_RUNTIME=%s", (mode) => {
     expect(() =>
-      resolveAgentRuntime({ HUSH_AGENT_RUNTIME: mode, NEAR_AI_API_KEY: NEAR_KEY }),
+      resolveAgentRuntime({ HUSH_AGENT_RUNTIME: mode, AI_GATEWAY_API_KEY: GATEWAY_KEY }),
     ).toThrow('expected "scripted" or empty');
-  });
-
-  it("refuses a model NEAR doesn't serve privately, without reaching it", async () => {
-    const lookups: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: Parameters<typeof fetch>[0]) => {
-        lookups.push(String(input));
-        return Response.json({ metadata: { attestationSupported: false } });
-      }),
-    );
-    const resolved = resolveAgentRuntime({
-      NEAR_AI_API_KEY: NEAR_KEY,
-      NEAR_AI_MODEL: "example/model",
-    });
-    if (!resolved) throw new Error("expected a private runtime");
-    // Construction stays offline and claims nothing.
-    expect(resolved.runtime.inference).toBe("standard");
-    expect(lookups).toEqual([]);
-
-    const request: AgentRunRequest = {
-      runId: "run-1",
-      system: "",
-      history: [],
-      prompt: "Hello.",
-      tools: [],
-      executeTool: async () => ({ parts: [], isError: true }),
-      signal: new AbortController().signal,
-    };
-    const events: AgentRuntimeEvent[] = [];
-    for await (const event of resolved.runtime.run(request)) events.push(event);
-    expect(events).toEqual([
-      {
-        type: "error",
-        message: "The configured model isn't private, so Confidential bots can't use it.",
-      },
-    ]);
-    // Only the public metadata lookup went out; the model itself was never called.
-    expect(lookups).toEqual([`${NEAR_AI_BASE_URL}/model/example%2Fmodel`]);
-    expect(resolved.runtime.inference).toBe("standard");
   });
 });
 
@@ -440,5 +501,86 @@ describe("resolveComputerIdleMs", () => {
     expect(() => resolveComputerIdleMs({ HUSH_COMPUTER_IDLE_MINUTES: value })).toThrow(
       "HUSH_COMPUTER_IDLE_MINUTES must be a whole number of minutes, 0 or more",
     );
+  });
+});
+
+describe("resolveJobQueue", () => {
+  const deps = { repos: createMemoryRepos(), now: () => new Date() };
+
+  it("runs jobs in this process unless told otherwise", async () => {
+    const resolved = await resolveJobQueue({}, deps);
+    try {
+      expect(resolved.mode).toBe("memory");
+      expect(typeof resolved.queue.enqueue).toBe("function");
+    } finally {
+      resolved.stop();
+    }
+    expect((await resolveJobQueue({ HUSH_WORKER: "  " }, deps)).mode).toBe("memory");
+  });
+
+  it("hands them to the worker's queue in Postgres when external", async () => {
+    const resolved = await resolveJobQueue(
+      {
+        HUSH_WORKER: "external",
+        HUSH_REPOS: "prisma",
+        DATABASE_URL: "postgres://hush:secret@127.0.0.1:5435/hush",
+      },
+      deps,
+    );
+    expect(resolved.mode).toBe("external");
+    const runAt = new Date("2026-03-01T07:00:00.000Z");
+    await resolved.queue.enqueue("measure.item", { botId: "bot-1", itemId: "item-1" }, runAt);
+    const [strings, ...values] = executeRaw.mock.calls.at(-1) as unknown as [
+      TemplateStringsArray,
+      ...unknown[],
+    ];
+    // Parameters only: the name, the payload and the time are never spliced into the SQL.
+    expect(strings.join("?")).toContain(
+      "graphile_worker.add_job(?, ?::json, run_at => ?::timestamptz)",
+    );
+    expect(values).toEqual([
+      "measure.item",
+      '{"botId":"bot-1","itemId":"item-1"}',
+      "2026-03-01T07:00:00.000Z",
+    ]);
+    resolved.stop();
+  });
+
+  it("names the missing variable, never a value, and refuses unknown modes", async () => {
+    const secret = "postgres://hush:secret@127.0.0.1:5435/hush";
+    await expect(
+      resolveJobQueue({ HUSH_WORKER: "external", DATABASE_URL: secret }, deps),
+    ).rejects.toThrow("HUSH_WORKER=external requires HUSH_REPOS=prisma");
+    await expect(
+      resolveJobQueue({ HUSH_WORKER: "external", HUSH_REPOS: "prisma" }, deps),
+    ).rejects.toThrow("HUSH_WORKER=external requires DATABASE_URL");
+    await expect(
+      resolveJobQueue({ HUSH_WORKER: "cron", DATABASE_URL: secret }, deps),
+    ).rejects.toThrow('Unknown HUSH_WORKER value "cron"');
+    await expect(
+      resolveJobQueue(
+        { HUSH_WORKER: "external", HUSH_REPOS: "memory", DATABASE_URL: secret },
+        deps,
+      ),
+    ).rejects.not.toThrow(secret);
+  });
+});
+
+describe("createPostgresJobQueue", () => {
+  it("enqueues now when no time is given", async () => {
+    const calls: unknown[][] = [];
+    const queue = createPostgresJobQueue({
+      async $executeRaw(_query, ...values) {
+        calls.push(values);
+        return 1;
+      },
+    });
+    const before = Date.now();
+    await queue.enqueue("site.snapshot", { botId: "bot-1", url: "https://example.com/" });
+    expect(calls[0]?.[0]).toBe("site.snapshot");
+    expect(calls[0]?.[1]).toBe('{"botId":"bot-1","url":"https://example.com/"}');
+    const at = Date.parse(calls[0]?.[2] as string);
+    expect(at).toBeGreaterThanOrEqual(before);
+    expect(at).toBeLessThanOrEqual(Date.now());
   });
 });

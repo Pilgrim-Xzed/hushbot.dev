@@ -6,6 +6,7 @@ import type {
   ComputerFrameRequest,
   ComputerState,
 } from "@hush/contracts";
+import * as z from "zod";
 import type { Bot } from "./domain.js";
 
 export type { BootProgress, ComputerAction } from "@hush/contracts";
@@ -114,8 +115,11 @@ export interface Computer {
   ensureRunning(options?: EnsureRunningOptions): Promise<void>;
   /** Stops the whole machine, every screen on it. */
   stop(): Promise<void>;
-  /** Runs in the shared home, with GUI programs opening on this screen. */
-  exec(command: string, options?: { timeoutMs?: number }): Promise<ExecResult>;
+  /**
+   * Runs in the shared home, with GUI programs opening on this screen; for a
+   * run nobody watches (`unattended`), with no way to the screen at all.
+   */
+  exec(command: string, options?: ComputerExecOptions): Promise<ExecResult>;
   /**
    * Screenshot of this screen as a PNG, scaled down to `maxWidth` when given.
    * Actions always take screen coordinates; callers that act on a scaled
@@ -132,7 +136,15 @@ export interface Computer {
    * next boot. Never boots.
    */
   refreshEgress?(): Promise<void>;
-  act(actions: ComputerAction[]): Promise<void>;
+  /**
+   * Performs the actions in order. While the screen shows a human check
+   * (`ComputerChallenge`), the computer performs none of the bot's and throws
+   * `ComputerChallengeError`; the owner's, from their takeover, go through.
+   * A run nobody watches (`unattended`) never clicks or types on its owner's
+   * social, mail or ads accounts: the computer refuses with
+   * `ComputerHandsOffError`.
+   */
+  act(actions: ComputerAction[], options?: ComputerActOptions): Promise<void>;
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;
   listFiles(path: string): Promise<FileEntry[]>;
@@ -145,6 +157,68 @@ export interface ComputerScreenshot {
   height: number;
   /** Pixel size of the desktop the PNG was taken from. */
   screen: { width: number; height: number };
+  /** The human check the screen's browser reports on it; null or absent is none. */
+  challenge?: ComputerChallenge | null;
+  /**
+   * True when this computer keeps an unattended run's hands off its owner's
+   * accounts (infra/computer/control.py); an older image says nothing.
+   */
+  handsOff?: boolean;
+}
+
+export interface ComputerActOptions {
+  /** The owner driving the desktop from their takeover: a human check is theirs to pass. */
+  holder?: "owner";
+  /** A run nobody watches: a scheduled run, or one in Auto approve. */
+  unattended?: boolean;
+}
+
+export interface ComputerExecOptions {
+  timeoutMs?: number;
+  /** A run nobody watches: its shell gets no display to drive. */
+  unattended?: boolean;
+}
+
+/**
+ * A human-verification page on screen, as the computer's own browser reports
+ * it (infra/computer/control.py `challenge`): a CAPTCHA, Turnstile or managed
+ * challenge the bot must leave to its owner. The origin names the site only
+ * (browser.py bounds it at scheme, host and port), never a path, query or
+ * title; it reaches the owner's request and nothing else.
+ */
+export const ComputerChallengeSchema = z.object({
+  kind: z.enum(["cloudflare", "hcaptcha", "recaptcha", "other"]),
+  origin: z.string().min(1).max(268),
+});
+export type ComputerChallenge = z.infer<typeof ComputerChallengeSchema>;
+
+/** The computer refused the bot's actions because its screen shows a human check. */
+export class ComputerChallengeError extends Error {
+  readonly challenge: ComputerChallenge;
+  /** How many of the batch's actions ran before the refusal. */
+  readonly performed: number;
+
+  constructor(challenge: ComputerChallenge, performed = 0) {
+    super("The computer is showing a human check.");
+    this.name = "ComputerChallengeError";
+    this.challenge = challenge;
+    this.performed = performed;
+  }
+}
+
+/**
+ * The computer refused an unattended run's input on its owner's account (or
+ * with the site on screen unknown). It never says which site.
+ */
+export class ComputerHandsOffError extends Error {
+  /** How many of the batch's actions ran before the refusal. */
+  readonly performed: number;
+
+  constructor(performed = 0) {
+    super("The computer kept an unattended run off its owner's accounts.");
+    this.name = "ComputerHandsOffError";
+    this.performed = performed;
+  }
 }
 
 export interface ComputerStream {

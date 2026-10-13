@@ -59,19 +59,24 @@
   color: var(--muted);
 }
 
+/* Under the field: any status first, then how the bot runs its replies. */
 .message-composer .message-composer-note {
+  /* Anchors the row's menus. */
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 8px;
-  padding: 6px 12px 0;
+  gap: 2px 4px;
+  min-inline-size: 0;
+  padding: 4px 4px 0;
 }
 
-.message-composer .message-composer-note:has(.message-composer-status:empty) {
+.message-composer .message-composer-note:not([data-controls]):has(.message-composer-status:empty) {
   display: none;
 }
 
 .message-composer-status {
+  padding-inline: 8px;
   color: var(--ink-muted);
   font-size: var(--type-caption-size);
   line-height: var(--type-caption-leading);
@@ -180,6 +185,10 @@
   inset-block-end: calc(100% + 12px);
   z-index: 10;
   inline-size: 210px;
+  /* Eight workflows still fit above the field on a short window. */
+  max-block-size: min(60dvh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
@@ -211,6 +220,149 @@
   inline-size: 17px;
   block-size: 17px;
   color: var(--ink-muted);
+}
+
+.composer-menu-item .composer-menu-chevron {
+  inline-size: 14px;
+  block-size: 14px;
+  margin-inline-start: auto;
+}
+
+.composer-controls-end {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-inline-size: 0;
+  margin-inline-start: auto;
+}
+
+.composer-choice {
+  min-inline-size: 0;
+}
+
+.composer-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-inline-size: 100%;
+  min-block-size: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+  white-space: nowrap;
+  transition: color var(--duration);
+}
+
+button.composer-control {
+  cursor: pointer;
+}
+
+button.composer-control:hover,
+.composer-control[aria-expanded="true"],
+.composer-approval[data-value="auto"] {
+  color: var(--ink);
+}
+
+.composer-control:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 0;
+}
+
+.composer-control-label {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-model .composer-control-label {
+  max-inline-size: 22ch;
+}
+
+.composer-control-chevron {
+  flex-shrink: 0;
+  inline-size: 14px;
+  block-size: 14px;
+  stroke-width: 1.75;
+}
+
+/* Lined up with the row's edge rather than the trigger, so it never leaves the composer. */
+.composer-add-menu.composer-choice-menu {
+  inset-block-end: calc(100% + 6px);
+  inline-size: max-content;
+  min-inline-size: 160px;
+  max-inline-size: min(280px, 100%);
+}
+
+.composer-choice-menu[data-align="end"] {
+  inset-inline: auto 0;
+}
+
+.composer-choice-menu .composer-menu-item {
+  align-items: flex-start;
+}
+
+.composer-choice-text {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.composer-choice-hint {
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+
+.composer-menu-item .composer-choice-check {
+  flex-shrink: 0;
+  inline-size: 16px;
+  block-size: 16px;
+  margin-block-start: 2px;
+  margin-inline-start: auto;
+  color: var(--ink);
+  visibility: hidden;
+}
+
+.composer-menu-item[aria-checked="true"] .composer-choice-check {
+  visibility: visible;
+}
+
+/* How full the selected model's context is; just the track while unknown. */
+.composer-context {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 6px;
+  color: var(--ink-muted);
+}
+
+.composer-context svg {
+  inline-size: 16px;
+  block-size: 16px;
+  rotate: -90deg;
+  fill: none;
+  stroke-width: 2;
+}
+
+.composer-context-track {
+  stroke: var(--line-strong);
+}
+
+.composer-context-used {
+  stroke: currentColor;
+  stroke-linecap: round;
+}
+
+.composer-context[data-level="high"] {
+  color: var(--warning);
+}
+
+.composer-context[data-level="full"] {
+  color: var(--danger);
 }
 
 .composer-feedback {
@@ -342,6 +494,15 @@
 
   .message-composer-input {
     font-size: 16px;
+  }
+
+  /* The row stays on one line at phone width unless a status needs room. */
+  .composer-control {
+    padding-inline: 6px;
+  }
+
+  .composer-model .composer-control-label {
+    max-inline-size: 10ch;
   }
 }
 

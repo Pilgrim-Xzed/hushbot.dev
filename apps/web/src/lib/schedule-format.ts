@@ -83,11 +83,16 @@ export function recurrenceLabel(
   return `${days} · ${formatTimeOfDay(schedule.time, locale)}`;
 }
 
-/** The last outcome worth a word; a task that ran says nothing. */
+/**
+ * The last outcome worth a word; a task that ran says nothing, and so does a
+ * code a newer server sends that this web doesn't know.
+ */
 export function outcomeLabel(outcome: ScheduleOutcome | null): string | null {
   if (outcome === "busy") return "Skipped: busy";
   if (outcome === "needs_plan") return "Needs a plan";
   if (outcome === "missed") return "Missed";
+  if (outcome === "human_check") return "Stopped: a human check";
+  if (outcome === "needs_owner") return "Stopped: needs you on the computer";
   return null;
 }
 

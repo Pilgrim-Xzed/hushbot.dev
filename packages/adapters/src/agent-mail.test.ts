@@ -15,8 +15,9 @@ type FakeInbox = {
   metadata: Record<string, string>;
 };
 
-function harness(options: { existing?: boolean; assigned?: boolean } = {}) {
+function harness(options: { existing?: boolean; assigned?: boolean; sendStatus?: number } = {}) {
   let podExists = options.existing ?? true;
+  let sends = 0;
   const inboxes: FakeInbox[] = podExists
     ? [
         {
@@ -101,6 +102,15 @@ function harness(options: { existing?: boolean; assigned?: boolean } = {}) {
         ],
         next_page_token: "older-message",
       });
+    if (
+      url.pathname === `/v0/inboxes/${encodeURIComponent(address)}/messages/send` &&
+      method === "POST"
+    ) {
+      if (options.sendStatus && options.sendStatus !== 200)
+        return new Response("sensitive provider error", { status: options.sendStatus });
+      sends += 1;
+      return json({ message_id: `sent-${sends}`, thread_id: "thread-one" });
+    }
     return new Response("sensitive provider error", { status: 500 });
   });
   return {
@@ -267,5 +277,63 @@ describe("AgentMail server adapter", () => {
     await expect(
       createAgentMailProvider({ apiKey: "test", fetch: looping }).get(scope),
     ).rejects.toThrow(/^Mail service unavailable$/);
+  });
+});
+
+describe("AgentMail send", () => {
+  const message = {
+    to: "owner@example.test",
+    subject: "Draft for review",
+    text: "The post is ready.",
+    idempotencyKey: "item-one:send",
+  };
+  it("sends once per idempotency key from the assigned inbox, with the key on the wire", async () => {
+    const { provider, calls } = harness();
+    const first = await provider.send(scope, message);
+    const second = await provider.send(scope, message);
+    expect(first).toEqual({ messageId: "sent-1" });
+    expect(second).toEqual(first);
+    const sends = calls.filter((call) => call.method === "POST");
+    expect(sends).toHaveLength(1);
+    const call = sends[0]!;
+    expect(call.url.pathname).toBe(`/v0/inboxes/${encodeURIComponent(address)}/messages/send`);
+    expect(call.headers.get("Authorization")).toBe("Bearer fake-test-key");
+    expect(call.headers.get("Idempotency-Key")).toBe(message.idempotencyKey);
+    expect(call.body).toEqual({ to: [message.to], subject: message.subject, text: message.text });
+    const third = await provider.send(scope, { ...message, idempotencyKey: "item-one:again" });
+    expect(third).toEqual({ messageId: "sent-2" });
+  });
+  it("threads a reply through the message it answers", async () => {
+    const { provider, calls } = harness();
+    await provider.send(scope, { ...message, inReplyTo: "message-one" });
+    expect(calls.at(-1)!.body).toMatchObject({
+      in_reply_to: "message-one",
+      references: ["message-one"],
+    });
+  });
+  it("refuses bad input and an unassigned workspace without calling the provider", async () => {
+    const { provider, calls } = harness();
+    for (const bad of [
+      { ...message, to: "not-an-address" },
+      { ...message, to: "two@example.test, three@example.test" },
+      { ...message, subject: "" },
+      { ...message, text: "" },
+      { ...message, idempotencyKey: "" },
+    ]) {
+      await expect(provider.send(scope, bad)).rejects.toThrow("Mail service unavailable");
+    }
+    expect(calls).toHaveLength(0);
+    await expect(provider.send({ workspaceId: scope.workspaceId }, message)).rejects.toThrow(
+      "Mailbox not found",
+    );
+    expect(calls).toHaveLength(0);
+  });
+  it("maps a provider failure to fixed text and does not remember it as sent", async () => {
+    const { provider, calls } = harness({ sendStatus: 502 });
+    const failure = await provider.send(scope, message).catch((error: Error) => error);
+    expect((failure as Error).message).toBe("Mail service unavailable");
+    expect(String(failure)).not.toContain("sensitive");
+    await expect(provider.send(scope, message)).rejects.toThrow("Mail service unavailable");
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(2);
   });
 });
