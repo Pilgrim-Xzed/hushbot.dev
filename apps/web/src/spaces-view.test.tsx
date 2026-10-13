@@ -1975,13 +1975,13 @@ async function renderCmoViews(
 
 const marketingViews = () => within(screen.getByRole("group", { name: "Marketing views" }));
 
-test("a CMO's Space offers Pages and its Library, remembered on this device as one word", async () => {
+test("a CMO's Space offers Pages, its Library, Calendar and Results, remembered on this device as one word", async () => {
   await renderCmoViews();
   expect(
     marketingViews()
       .getAllByRole("button")
       .map((button) => button.textContent),
-  ).toEqual(["Pages", "Library"]);
+  ).toEqual(["Pages", "Library", "Calendar", "Results"]);
   // Pages first, its sections as before, and no ledger read for it.
   expect(marketingViews().getByRole("button", { name: "Pages" }).getAttribute("aria-pressed")).toBe(
     "true",
@@ -1998,8 +1998,15 @@ test("a CMO's Space offers Pages and its Library, remembered on this device as o
   expect(ledger.marketingSpace.get).toHaveBeenCalledWith({ botId: CMO_BOT.id });
   expect(screen.getByText("Drafts and posts show up here.")).toBeTruthy();
   expect(sections()).toEqual([]);
-  // The grid and list tools still lay the Library out.
+  // The grid and list tools still lay the Library out; the Calendar has one layout.
   expect(screen.getByRole("button", { name: "Grid view" })).toBeTruthy();
+  fireEvent.click(marketingViews().getByRole("button", { name: "Calendar" }));
+  await flushAsyncWork(20);
+  expect(localStorage.getItem(CMO_VIEW_KEY)).toBe("calendar");
+  expect(screen.queryByRole("button", { name: "Grid view" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Previous week" })).toBeTruthy();
+  fireEvent.click(marketingViews().getByRole("button", { name: "Library" }));
+  await flushAsyncWork(20);
   cleanup();
 
   // The next visit opens where the owner left it.

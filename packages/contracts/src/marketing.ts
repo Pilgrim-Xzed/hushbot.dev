@@ -5,6 +5,7 @@ import { Id, IsoDate } from "./domain.js";
 import {
   DestinationIdSchema,
   HttpsUrlSchema,
+  MARKETING_FIX_KINDS,
   MARKETING_ITEM_BODY_MAX_LENGTH,
   MARKETING_ITEM_CHANNELS,
   MARKETING_ITEM_PATHS,
@@ -70,16 +71,8 @@ export const MarketingPublishItemSchema = z.object({
 });
 export type MarketingPublishItem = z.infer<typeof MarketingPublishItemSchema>;
 
-export const MARKETING_FIX_KINDS = [
-  "title",
-  "meta",
-  "h1",
-  "canonical",
-  "schema",
-  "alt",
-  "link",
-  "other",
-] as const;
+/** The ledger's own list (`marketing-items.ts`), the same binding. */
+export { MARKETING_FIX_KINDS };
 export const MARKETING_FIX_PATHS = ["cms", "pr", "manual"] as const;
 export const MarketingFixSchema = z.object({
   id: ItemId,

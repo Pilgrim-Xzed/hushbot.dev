@@ -682,12 +682,14 @@ focused on the current account, workspace, plan or bot choice.
   The breadcrumb follows the structure: `All / Example Co · Marketing / Content / Media /
   Launch week`.
 - With a ready CMO's Space selected (and no search), `fieldset.spaces-quick-filters`
-  `Marketing views` offers **Pages** and **Library** (`aria-pressed`) where the page filters
-  were; the choice is a per-device convenience under localStorage `hush-cmo-view` (the word
-  only, try/catch), Pages by default, and a request may open a view
-  (`openTemplateSpace(spaceId, pageId?, view?)`). Search sets the switch aside. Pages is the
-  section list above and reads nothing more; the Library reads the CMO's ledger and its Space
-  only while it, or an item from it, is open.
+  `Marketing views` offers **Pages**, **Library**, **Calendar** and **Results**
+  (`aria-pressed`) where the page filters were; it wraps onto two lines on a narrow library
+  and never scrolls sideways. The choice is a per-device convenience under localStorage
+  `hush-cmo-view` (the word only, try/catch), Pages by default, and a request may open a view
+  (`openTemplateSpace(spaceId, pageId?, view?)`). Search sets the switch aside. The grid and
+  list tools lay out Pages and the Library only. Pages is the section list above and reads
+  nothing more; the other views read the CMO's ledger and its Space (one store, so every view
+  and the item pane agree) only while one of them, or an item from it, is open.
 - **Library**: everything the CMO made, as it will show where it goes. Needs you, Going out
   and Shipped are the Feed's own sections (`feed.get`, through the Feed's one store), so the
   Feed and the Library always agree; Drafts (post blocks on pages, article and video pages
@@ -736,6 +738,73 @@ focused on the current account, workspace, plan or bot choice.
   down's dialog closes only the dialog, and in an open editor keeps what was typed. After
   Stop, Post now or Take down, focus stays with the row wherever it now stands, in the pane
   as in the Feed. Toasts are the Feed's (`.cmo-feed-toast`).
+- **Site fixes** are listed by page: a page of the owner's site is one Library entry
+  (`fixes:{page}`, titled by its address, `example.com/pricing`), in the group of its most
+  pressing fix, its card previewing the page as a results page lists it after its fixes
+  (`SerpPreview`, unchanged, at the cards' 0.8 scale) and its meta line counting them
+  (`3 fixes · You post it`). Its pane is the fixes card's document over ledger rows
+  (`lib/fix-pages.ts` holds the rules both read, so a page shows the same result in each):
+  `Desktop` / `Mobile`, the result with `Now` / `After` (After only once nothing waits; a fix
+  the owner set aside is no part of After) and its length meters, then each fix, oldest first:
+  its kind (`Title`, `Meta description`…), its reason, its text before and after
+  (`marketing-diff`), and the Feed's own row with the fix in place of a post (Copy, I posted
+  it, Not now) or, once done, its receipt; a skipped or expired one says so. An older row
+  without the structured fix reads its change back from its text; one that can't be read
+  shows its text as it is and stays a card of its own.
+- **Calendar**: one week at a time, Monday first, in the reader's zone (`effectiveTimeZone`).
+  Its head holds `‹` / `›` (`Previous week` / `Next week`), the week as an `h2`
+  (`Oct 12 – 18`, from `formatRange`, with the year only when it isn't this one), `Today`
+  (quiet, only away from this week; it returns focus to the range) and, at the end,
+  `{n} need you` on `--warning-soft` (`1 needs you`): proposals and handoffs with no time,
+  or a time past the weeks the Calendar reaches, among them a post autopilot handed back on a
+  pause, counted as the Library lists them (a page's fixes once); it opens the Library
+  filtered to Needs you. It reaches from last week to two weeks
+  ahead, the span the ledger and the runs it holds cover, and the arrows disable at either
+  end (focus moves to the way back). The week is `ol.cmo-week`: seven `li.cmo-day` columns
+  under one hairline frame, each an `h3` (`Mon 12`, the full date and `today` for a screen
+  reader; today with a `--primary` top edge) over its entries in time order. An entry is a
+  `button.cmo-entry-open` (`data-item`, the Library's key, so it opens the item pane and
+  Escape brings focus back to it) with the network's tile, its time on the 12-hour clock and
+  its title on up to two lines, plus a liveness dot once out, filled while live and an empty
+  ring once removed (`Live` / `Removed` for a screen reader, which also hears the
+  `receiptBadge` word and any hold chip). Shipped sits at `publishedAt` (a failed send when
+  it failed) on `--canvas`; going out at its `goesOutAt` (now once sending) on
+  `--primary-soft` with a dashed edge, an autopilot post at its `scheduledFor`; waiting on
+  the owner at the time it carries, on `--warning-soft` with a solid edge; removed and
+  failed on `--danger-soft` in `--danger`, with their `receiptBadge` word (`Failed`,
+  `Removed`) under the title so the state never rests on red alone. Slot runs still
+  ahead sit muted between them with no fill (`8:37 AM Social run`). Notices above the week:
+  `No model connected.` and `Needs a plan`, each hiding the runs. An empty week reads
+  `Nothing this week.` Loading (`Loading the calendar…`) and failure
+  (`Couldn’t load the calendar.` with `Try again`) follow the Library's; on an older API
+  without the Space read the ledger still shows, without runs. Below 760px of its own width
+  (`@container calendar`) the week becomes an agenda: a row per day that holds anything, and
+  today (marked at its start edge), the day beside its entries. Fills drop in forced colors;
+  the edges, outlines and words still carry the state.
+- **Results**: the weekly review first (the Feed's own This week card, `WeekCard`, hidden
+  until a review exists), then `dl.cmo-results-strip` (`Out this week`, `Live` and `Removed`
+  over the last 12 weeks, `Edit-free`, `—` before any approval), `Out per week` as twelve
+  bars on the chart tokens (`--chart-bar` for this week, `--chart-bar-muted` before it,
+  `--chart-grid`, `--chart-label`), labelled axes, each bar named in words, a table beside
+  it and the channels' totals; `Search and visits` from the owner's own Search Console and
+  Analytics only: three small inline-SVG line charts (Clicks, Impressions, Visits), each on
+  its own round axis (`7-day total`) over the 90 days to the newest reading, each point the
+  7 days to its day (rows are never summed), a 2px `--chart-line` broken wherever a day has
+  no reading (never drawn through as 0), a ringed dot on the newest, Mondays four weeks
+  apart on the time axis, and its newest total with the change on the reading exactly a
+  week before (`+8.1% vs the week before`; `No change` stays muted). A pointer or the arrow
+  keys (the plot is a `slider` over the days, its value said in words, `7 days to Oct 13:
+  120 clicks`) move a hairline and a small card; the `Table` under them lists every reading.
+  A figure no connected property reads (visits with Search Console alone, clicks and
+  impressions with Analytics alone) says `No reading` with no chart, and `—` in the table.
+  `Connect Google in Settings to see search and visits.` without them, `Search and visits
+  show after the next Measure run.` before the first reading. `What worked`, the top five by
+  visits then clicks from each item's latest reading, each opening its item pane (a site fix
+  opens its page's fixes; `Figures arrive a week after something goes out.` until then);
+  then the Experiments and Results pages the review writes, each with `Open page`. States:
+  This week shows from the ledger whatever the figures do; `Loading results…`, `Couldn’t
+  load results.` with `Try again`, and `Nothing has gone out yet.` Every number shown is one
+  that was measured.
 - A post block on a CMO Space page (```` ```post channel="x" title="…" ````, see
   `post-fence.ts`) previews as the real post on a `--canvas` stage, with `Approved` on a draft
   code kept from an approved card; Edit shows its text; a block that breaks the grammar is

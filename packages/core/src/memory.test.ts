@@ -1,8 +1,12 @@
-import { SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
+import type { MarketingItemFix, WeeklyPlan, WeeklyReview } from "@hush/contracts";
+import { QUIET_FROM_DEFAULT, QUIET_TO_DEFAULT, SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
 import { describe, expect, it } from "vitest";
 import type {
   Bot,
   BotSkill,
+  MarketingAutopilot,
+  MarketingItem,
+  MarketingMeasure,
   Message,
   Page,
   Schedule,
@@ -12,7 +16,8 @@ import type {
   Team,
   User,
 } from "./domain.js";
-import { createMemoryRepos } from "./memory.js";
+import { marketingBodyHash } from "./marketing-items.js";
+import { createMemoryRepos, MemoryCheckViolationError } from "./memory.js";
 import { TeamExistsError } from "./repos.js";
 
 const createdAt = new Date("2026-01-01T00:00:00.000Z");
@@ -578,5 +583,224 @@ describe("createMemoryRepos — run metering", () => {
     expect(await repos.runs.countByBotSince("b1", since)).toBe(2);
     expect(await repos.runs.countByBotSince("b1", new Date("2026-01-03T00:00:00.000Z"))).toBe(0);
     expect(await repos.runs.countByBotSince("missing", since)).toBe(0);
+  });
+});
+
+describe("createMemoryRepos — growth loop", () => {
+  const plan: WeeklyPlan = {
+    weekOf: "2026-10-12",
+    cadence: { x: 14, linkedin: 3 },
+    topics: ["Setup at Example Co in five minutes"],
+    experiment: {
+      channel: "x",
+      change: "Open each post with a question",
+      startsOn: "2026-10-12",
+      endsOn: "2026-10-18",
+      baseline: 0.026,
+    },
+  };
+  const review: WeeklyReview = {
+    weekOf: "2026-10-05",
+    channels: [
+      {
+        channel: "x",
+        out: 12,
+        removed: 0,
+        measured: 9,
+        impressions: 4210,
+        engagedRate: 0.029,
+        visits: 31,
+      },
+      { channel: "linkedin", out: 3, removed: 0 },
+    ],
+    learned: "Questions drew more replies than links.",
+  };
+  const settings = (over: Partial<MarketingAutopilot> = {}): MarketingAutopilot => ({
+    botId: "b1",
+    pausedAt: null,
+    quietFrom: QUIET_FROM_DEFAULT,
+    quietTo: QUIET_TO_DEFAULT,
+    discloseAi: false,
+    version: 0,
+    createdAt,
+    updatedAt: createdAt,
+    ...over,
+  });
+  const fix: MarketingItemFix = {
+    kind: "title",
+    before: "Example Co",
+    after: "Example Co: invoices in one minute",
+    why: "The title names no benefit.",
+  };
+  const item = (over: Partial<MarketingItem> = {}): MarketingItem => {
+    const body = over.body ?? "Fictional fix for https://example.com/pricing.";
+    return {
+      id: "item-1",
+      botId: "b1",
+      kind: "fix",
+      channel: "site",
+      status: "proposed",
+      path: "handoff",
+      title: "Pricing title",
+      body,
+      bodyHash: marketingBodyHash(body),
+      checks: [],
+      metrics: [],
+      version: 1,
+      createdAt,
+      updatedAt: createdAt,
+      ...over,
+    };
+  };
+  const measure = (day: string, over: Partial<MarketingMeasure> = {}): MarketingMeasure => ({
+    botId: "b1",
+    day,
+    clicks: 12,
+    impressions: 340,
+    sessions: 40,
+    ...over,
+  });
+
+  it("stores a weekly plan and review on the autopilot row, as copies", async () => {
+    const repos = createMemoryRepos();
+    const saved = await repos.marketingAutopilot.save(settings({ plan, review }), null);
+    expect(saved).toEqual(settings({ plan, review, version: 1 }));
+    expect(await repos.marketingAutopilot.find("b1")).toEqual(saved);
+    // Neither what save returned nor what a read returned reaches the store.
+    saved.plan?.topics.push("Changed");
+    const found = await repos.marketingAutopilot.find("b1");
+    if (found?.review) found.review.learned = "Changed";
+    expect(await repos.marketingAutopilot.find("b1")).toEqual(
+      settings({ plan, review, version: 1 }),
+    );
+    // A settings write spreads the row it read, so the plan and review stay.
+    const paused = await repos.marketingAutopilot.save(
+      { ...settings({ plan, review }), pausedAt: createdAt },
+      1,
+    );
+    expect(paused).toMatchObject({ plan, review, pausedAt: createdAt, version: 2 });
+    // Every field is written as given: a row without them clears both.
+    const cleared = await repos.marketingAutopilot.save(settings(), 2);
+    expect(cleared).toEqual(settings({ version: 3 }));
+    expect(cleared).not.toHaveProperty("plan");
+    expect(cleared).not.toHaveProperty("review");
+  });
+
+  it("reads an invalid stored plan or review as absent and the rest of the row as stored", async () => {
+    const repos = createMemoryRepos();
+    const badPlan = { ...plan, topics: [] } as WeeklyPlan;
+    const badReview = { ...review, weekOf: "5 Oct" } as WeeklyReview;
+    await repos.marketingAutopilot.save(
+      settings({ plan: badPlan, review, discloseAi: true }),
+      null,
+    );
+    const withoutPlan = await repos.marketingAutopilot.find("b1");
+    expect(withoutPlan).toEqual(settings({ review, discloseAi: true, version: 1 }));
+    expect(withoutPlan).not.toHaveProperty("plan");
+    const saved = await repos.marketingAutopilot.save(
+      settings({ plan, review: badReview, discloseAi: true }),
+      1,
+    );
+    expect(saved).toEqual(settings({ plan, discloseAi: true, version: 2 }));
+    expect(await repos.marketingAutopilot.find("b1")).toEqual(saved);
+  });
+
+  it("round-trips a fix row's change and reads an invalid one as absent", async () => {
+    const repos = createMemoryRepos();
+    await repos.marketingItems.create(item({ fix }));
+    expect((await repos.marketingItems.findById("item-1"))?.fix).toEqual(fix);
+    const [listed] = await repos.marketingItems.listByBot("b1");
+    expect(listed?.fix).toEqual(fix);
+    // A copy: changing what a read returned never reaches the store.
+    if (listed?.fix) listed.fix.after = "Changed";
+    const stored = await repos.marketingItems.findById("item-1");
+    expect(stored?.fix).toEqual(fix);
+    // An update stores a new change; an invalid one reads absent and the item still reads.
+    const updated = await repos.marketingItems.update({
+      ...stored!,
+      fix: { kind: "meta", before: "None", after: "Invoices for Example Co in one minute." },
+    });
+    expect(updated.fix).toEqual({
+      kind: "meta",
+      before: "None",
+      after: "Invoices for Example Co in one minute.",
+    });
+    const bad = { ...fix, kind: "bogus" } as unknown as MarketingItemFix;
+    const broken = await repos.marketingItems.update({ ...updated, fix: bad });
+    expect(broken).not.toHaveProperty("fix");
+    expect(await repos.marketingItems.findById("item-1")).toEqual(broken);
+    expect(broken).toMatchObject({ id: "item-1", kind: "fix", version: 3 });
+    // A row without one has none.
+    await repos.marketingItems.create(item({ id: "item-2" }));
+    expect(await repos.marketingItems.findById("item-2")).not.toHaveProperty("fix");
+  });
+
+  it("upserts one row per bot and day and lists them newest day first", async () => {
+    const repos = createMemoryRepos();
+    await repos.marketingMeasures.upsert(measure("2026-10-10"));
+    await repos.marketingMeasures.upsert(measure("2026-10-12"));
+    await repos.marketingMeasures.upsert(measure("2026-10-11"));
+    await repos.marketingMeasures.upsert(measure("2026-10-12", { botId: "b2", clicks: 1 }));
+    // The same day again replaces its counts.
+    await repos.marketingMeasures.upsert(measure("2026-10-11", { clicks: 0, sessions: 41 }));
+    expect(await repos.marketingMeasures.list("b1", 10)).toEqual([
+      measure("2026-10-12"),
+      measure("2026-10-11", { clicks: 0, sessions: 41 }),
+      measure("2026-10-10"),
+    ]);
+    expect(await repos.marketingMeasures.list("b1", 2)).toEqual([
+      measure("2026-10-12"),
+      measure("2026-10-11", { clicks: 0, sessions: 41 }),
+    ]);
+    expect(await repos.marketingMeasures.list("b2", 10)).toEqual([
+      measure("2026-10-12", { botId: "b2", clicks: 1 }),
+    ]);
+    expect(await repos.marketingMeasures.list("missing", 10)).toEqual([]);
+    // Copies: a caller's change never reaches the store.
+    const [newest] = await repos.marketingMeasures.list("b1", 1);
+    if (newest) newest.clicks = 999;
+    expect((await repos.marketingMeasures.list("b1", 1))[0]?.clicks).toBe(12);
+  });
+
+  it("prunes a bot's days before the given day and keeps that day and other bots'", async () => {
+    const repos = createMemoryRepos();
+    for (const day of ["2026-06-13", "2026-06-14", "2026-06-15", "2026-10-12"]) {
+      await repos.marketingMeasures.upsert(measure(day));
+    }
+    await repos.marketingMeasures.upsert(measure("2026-06-13", { botId: "b2" }));
+    expect(await repos.marketingMeasures.prune("b1", "2026-06-14")).toBe(1);
+    expect((await repos.marketingMeasures.list("b1", 10)).map((row) => row.day)).toEqual([
+      "2026-10-12",
+      "2026-06-15",
+      "2026-06-14",
+    ]);
+    expect(await repos.marketingMeasures.prune("b1", "2026-06-14")).toBe(0);
+    expect(await repos.marketingMeasures.list("b2", 10)).toHaveLength(1);
+  });
+
+  it("refuses what the database refuses: a malformed day, a negative, fractional or too large count", async () => {
+    const repos = createMemoryRepos();
+    for (const [bad, check] of [
+      [measure("12 Oct"), "MarketingMeasure_day_check"],
+      [measure("2026-10-12T00:00"), "MarketingMeasure_day_check"],
+      [measure("2026-10-12", { clicks: -1 }), "MarketingMeasure_counts_check"],
+      [measure("2026-10-12", { impressions: 1.5 }), "MarketingMeasure_counts_check"],
+      [measure("2026-10-12", { sessions: Number.NaN }), "MarketingMeasure_counts_check"],
+      // Past the INTEGER column's range, which PostgreSQL refuses too.
+      [measure("2026-10-12", { sessions: 2_147_483_648 }), "MarketingMeasure_counts_check"],
+    ] as const) {
+      const refused = repos.marketingMeasures.upsert(bad);
+      await expect(refused).rejects.toThrow(MemoryCheckViolationError);
+      await expect(refused).rejects.toMatchObject({ check });
+    }
+    expect(await repos.marketingMeasures.list("b1", 10)).toEqual([]);
+  });
+
+  it("keeps a figure nobody read as null, never 0 (R20)", async () => {
+    const repos = createMemoryRepos();
+    // Search Console alone: no sessions were read.
+    const searchOnly = measure("2026-10-12", { sessions: null });
+    await repos.marketingMeasures.upsert(searchOnly);
+    expect(await repos.marketingMeasures.list("b1", 1)).toEqual([searchOnly]);
   });
 });

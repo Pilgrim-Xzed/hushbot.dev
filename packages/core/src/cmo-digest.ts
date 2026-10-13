@@ -1,19 +1,35 @@
-import type { CmoSlot, SkillId } from "@hush/contracts";
+import type { CmoSlot, ScheduleDay, SkillId, TriedExperiment, WeeklyPlan } from "@hush/contracts";
 import {
   CMO_DIGEST_HEADING,
   CMO_NOTHING_DUE,
+  CMO_REVIEW_DUE,
   ITEM_NEEDS,
   isValidTimeZone,
+  localDateKey,
   MARKETING_ITEMS_LIST_MAX,
   marketingNeedLabel,
+  PLAN_CHANNEL_NAMES,
+  PLAN_CHANNELS,
+  VERDICT_WORDS,
 } from "@hush/contracts";
 import { cmoPageId } from "./cmo-structure.js";
 import type { Bot, MarketingItem } from "./domain.js";
-import type { ProposeChannel } from "./item-tools.js";
+import type { ReviewFacts } from "./growth.js";
 import {
+  channelFigures,
+  countLabel,
+  dayLabel,
+  percentLabel,
+  planInForce,
+  reviewWindow,
+} from "./growth.js";
+import type { PlanAllowance, ProposeChannel } from "./item-tools.js";
+import {
+  isProposal,
   PROPOSE_DAILY_LIMITS,
   PROPOSE_REDDIT_PER_COMMUNITY,
   PROPOSE_WAITING_MAX,
+  planAllowance,
   proposedOnDay,
   waitingProposals,
 } from "./item-tools.js";
@@ -56,7 +72,8 @@ const SKILL_NAMES: Readonly<Partial<Record<SkillId, string>>> = {
 
 export interface SlotDigestInput {
   bot: Pick<Bot, "id" | "userId" | "templateSpaceId" | "templateSetup">;
-  slot: Pick<CmoSlot, "skills">;
+  /** The slot; its days are the template's, the schedule's own `days` win. */
+  slot: Pick<CmoSlot, "skills" | "days">;
   /** The bot's enabled skills; the slot's own that are among them get a line. */
   enabledSkills: readonly SkillId[];
   /** The slot's previous occurrence: the ledger lines count from here. */
@@ -70,6 +87,15 @@ export interface SlotDigestInput {
    * paused. A channel left out keeps slice 1's lines.
    */
   autopilot?: readonly DigestAutopilot[];
+  /**
+   * The plan the last weekly review stored (A§4.3): a channel it sets a
+   * number for proposes at most today's share of it, and the digest says
+   * the week's count, the topics and X's experiment. Absent, slice 1's and
+   * autopilot's limits stand alone.
+   */
+  plan?: WeeklyPlan;
+  /** The slot schedule's days, for the plan's days left this week; the slot's own when absent. */
+  days?: readonly ScheduleDay[];
 }
 
 /** One channel under the owner's autopilot, as the digest counts it. */
@@ -90,6 +116,35 @@ const clip = (value: string, max: number) =>
   value.length <= max ? value : `${value.slice(0, max - 1).trimEnd()}…`;
 
 const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
+
+/** Today's share of the plan on the channel within `dailyMax`, as propose_post reads it; null without one. */
+function planned(
+  channel: ProposeChannel,
+  items: readonly MarketingItem[],
+  input: SlotDigestInput,
+  dailyMax: number,
+): PlanAllowance | null {
+  return planAllowance({
+    plan: input.plan,
+    channel,
+    items,
+    days: input.days ?? input.slot.days,
+    now: input.now,
+    timeZone: input.timeZone,
+    dailyMax,
+  });
+}
+
+/** The day's limit on the channel: `dailyMax`, lowered to the plan's share of the day when it has one. */
+function dayLimit(
+  channel: ProposeChannel,
+  items: readonly MarketingItem[],
+  input: SlotDigestInput,
+  dailyMax: number,
+): number {
+  const allowance = planned(channel, items, input, dailyMax);
+  return allowance ? Math.min(dailyMax, allowance.quota) : dailyMax;
+}
 
 /**
  * The Site snapshot's changes since `since`: empty unless the snapshot job
@@ -147,7 +202,12 @@ function autopilotLines(
     });
   } else {
     const today = proposedOnDay(items, channel, input.now, input.timeZone).length;
-    const limit = Math.max(PROPOSE_DAILY_LIMITS[channel], autopilot.cap);
+    const limit = dayLimit(
+      channel,
+      items,
+      input,
+      Math.max(PROPOSE_DAILY_LIMITS[channel], autopilot.cap),
+    );
     const n = Math.min(limit - today, autopilot.cap - autopilot.queued);
     lines.push(
       n > 0
@@ -174,9 +234,10 @@ function autopilotLines(
 }
 
 /**
- * A posting skill's line: due while today's proposals are under the limit and
- * fewer than PROPOSE_WAITING_MAX wait (three posts, one article), the same
- * rules the propose tools enforce. A proposal past its expiry waits no more.
+ * A posting skill's line: due while today's proposals are under the limit
+ * (lowered to the week's plan's share of the day when it sets one) and fewer
+ * than PROPOSE_WAITING_MAX wait (three posts, one article), the same rules
+ * the propose tools enforce. A proposal past its expiry waits no more.
  */
 function postingLine(
   name: string,
@@ -186,7 +247,7 @@ function postingLine(
 ): SkillLine {
   const waiting = waitingProposals(items, channel, input.now).length;
   const today = proposedOnDay(items, channel, input.now, input.timeZone).length;
-  const limit = PROPOSE_DAILY_LIMITS[channel];
+  const limit = dayLimit(channel, items, input, PROPOSE_DAILY_LIMITS[channel]);
   if (channel === "cms") {
     if (waiting >= PROPOSE_WAITING_MAX.cms) {
       return {
@@ -255,14 +316,59 @@ function editsLine(items: readonly MarketingItem[], since: Date): string | null 
 }
 
 /**
+ * The week's plan as the slot's posting channels read it (A§4.3): for each
+ * channel the plan sets a number for, the week's count so far and today's
+ * share (`Plan: X 5 of 14 this week; today up to 2.`), then the topics, and
+ * X's experiment while it runs. None without a plan in force or a posting
+ * channel.
+ */
+function planLines(
+  skills: readonly SkillId[],
+  items: readonly MarketingItem[],
+  input: SlotDigestInput,
+): string[] {
+  const plan = planInForce(input.plan, reviewWindow(input.now, input.timeZone));
+  const channels = skills.flatMap((skill) => {
+    const channel = SKILL_CHANNELS[skill];
+    return channel ? [channel] : [];
+  });
+  if (!plan || channels.length === 0) return [];
+  const lines: string[] = [];
+  for (const channel of channels) {
+    const autopilot = input.autopilot?.find((entry) => entry.channel === channel && !entry.paused);
+    const dailyMax = autopilot
+      ? Math.max(PROPOSE_DAILY_LIMITS[channel], autopilot.cap)
+      : PROPOSE_DAILY_LIMITS[channel];
+    const allowance = planned(channel, items, input, dailyMax);
+    if (!allowance) continue;
+    lines.push(
+      `Plan: ${PLAN_CHANNEL_NAMES[channel]} ${allowance.done} of ${allowance.target} this week; today up to ${allowance.quota}.`,
+    );
+  }
+  lines.push(`Topics: ${plan.topics.join("; ")}.`);
+  const today = localDateKey(input.now, input.timeZone);
+  const experiment = plan.experiment;
+  if (
+    channels.includes("x") &&
+    experiment &&
+    experiment.startsOn <= today &&
+    today <= experiment.endsOn
+  ) {
+    lines.push(`Experiment on X this week: ${experiment.change}.`);
+  }
+  return lines;
+}
+
+/**
  * The digest appended to a skill slot's message, headed CMO_DIGEST_HEADING:
  * up to eight of the Site snapshot's changes, a due / not due / full line
  * for each of the slot's enabled skills (under the owner's autopilot, its
- * limits, queue and holds instead), what happened to the ledger since the
- * last run, and how many proposals the owner edited. CMO_NOTHING_DUE alone
- * when no skill is due and the site did not change. At most
- * CMO_DIGEST_MAX_LENGTH characters; counts and fixed words only, never an
- * item's title or body.
+ * limits, queue and holds instead; under the week's plan, its share of the
+ * day), the plan's count, topics and experiment, what happened to the ledger
+ * since the last run, and how many proposals the owner edited.
+ * CMO_NOTHING_DUE alone when no skill is due and the site did not change. At
+ * most CMO_DIGEST_MAX_LENGTH characters; counts, fixed words and the plan's
+ * own words only, never an item's title or body.
  */
 export async function slotDigest(
   deps: { repos: Pick<Repos, "marketingItems" | "teams" | "pages"> },
@@ -289,6 +395,7 @@ export async function slotDigest(
   }
   const tail = [
     ...lines.map((line) => line.text),
+    ...planLines(skills, items, input),
     ledgerLine(items, input.since),
     editsLine(items, input.since),
   ].filter((line): line is string => line !== null);
@@ -305,4 +412,75 @@ export async function slotDigest(
     digest = render(site.slice(0, kept));
   }
   return clip(digest, CMO_DIGEST_MAX_LENGTH);
+}
+
+/** The judged experiment as the review reads it: "3.6% vs 2.6% before, 12 posts: better". */
+function experimentLine(tried: TriedExperiment): string {
+  const rates =
+    tried.rate !== undefined && tried.baseline !== undefined
+      ? `${percentLabel(tried.rate)} vs ${percentLabel(tried.baseline)} before, `
+      : "";
+  const posts = `${countLabel(tried.posts)} ${plural(tried.posts, "post", "posts")}`;
+  return `Experiment on X (${tried.change}): ${rates}${posts}: ${VERDICT_WORDS[tried.verdict]}.`;
+}
+
+/**
+ * The plan as it stands and the most each of the owner's channels may take
+ * a week: "Plan now: X 14 a week · LinkedIn 3. Most: X 14 (your owner's
+ * autopilot), LinkedIn 7."
+ */
+function planNowLine(facts: Pick<ReviewFacts, "row" | "channels" | "ceilings" | "autopilot">) {
+  const cadence = facts.row.plan?.cadence ?? {};
+  const set = PLAN_CHANNELS.flatMap((channel) => {
+    const count = cadence[channel];
+    return count === undefined ? [] : [`${PLAN_CHANNEL_NAMES[channel]} ${count}`];
+  });
+  const [first, ...rest] = set;
+  const now = first ? [`${first} a week`, ...rest].join(" · ") : "none yet";
+  const most = facts.channels.map((channel) => {
+    const mandate = channel === "x" || channel === "cms" ? facts.autopilot[channel] : undefined;
+    const by = mandate !== undefined ? " (your owner's autopilot)" : "";
+    return `${PLAN_CHANNEL_NAMES[channel]} ${facts.ceilings[channel] ?? 0}${by}`;
+  });
+  return `Plan now: ${now}. ${
+    most.length > 0 ? `Most: ${most.join(", ")}.` : "No posting channel is in your owner's plan."
+  }`;
+}
+
+/** How the owner handled the reviewed week's proposals: "Your owner edited 2 of 15 and stopped 1."; null without any. */
+function ownerHandsLine(facts: Pick<ReviewFacts, "items" | "window" | "timeZone">): string | null {
+  const { lastMonday, lastSunday } = facts.window;
+  const inWeek = (at: Date | undefined) => {
+    if (!at) return false;
+    const day = localDateKey(at, facts.timeZone);
+    return day >= lastMonday && day <= lastSunday;
+  };
+  const proposals = facts.items.filter((item) => isProposal(item) && inWeek(item.createdAt));
+  if (proposals.length === 0) return null;
+  const edited = proposals.filter((item) => item.proposedHash !== item.bodyHash).length;
+  const stopped = facts.items.filter((item) => inWeek(item.stoppedAt)).length;
+  return `Your owner edited ${edited} of ${proposals.length}${stopped > 0 ? ` and stopped ${stopped}` : ""}.`;
+}
+
+/**
+ * The digest a Measure run reads when the weekly review is due (A§4.2),
+ * headed CMO_DIGEST_HEADING and led by CMO_REVIEW_DUE: last week's numbers
+ * per channel, the experiment's verdict, the plan as it stands with each
+ * channel's most within the owner's limits, and how the owner handled the
+ * week's proposals. At most CMO_DIGEST_MAX_LENGTH characters; counts and
+ * fixed words, the plan's own experiment aside, never an item's title or
+ * body.
+ */
+export function reviewDigest(facts: ReviewFacts): string {
+  const lines = [
+    `${CMO_REVIEW_DUE} (week of ${dayLabel(facts.window.lastMonday)}).`,
+    ...facts.numbers.map((entry) => `${channelFigures(entry, "digest")}.`),
+    ...(facts.tried ? [experimentLine(facts.tried)] : []),
+    planNowLine(facts),
+    ownerHandsLine(facts),
+  ].filter((line): line is string => line !== null);
+  return clip(
+    `${CMO_DIGEST_HEADING}:\n${lines.map((line) => `- ${line}`).join("\n")}`,
+    CMO_DIGEST_MAX_LENGTH,
+  );
 }

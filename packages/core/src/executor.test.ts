@@ -8,12 +8,15 @@ import type {
 } from "@hush/contracts";
 import {
   CMO_PAGE_TITLES,
+  campaignTag,
   destinationId,
+  findCmoSlot,
   findSkill,
   INTRO_QUESTION_BLOCK_ID,
   introductionBlocks,
   MessageSchema,
   SCHEDULE_OPTION_DEFAULTS,
+  slotInstruction,
   WORKFLOW_BRIEF_PHASE,
   WORKFLOW_SITE_PHASE,
   workflowSummary,
@@ -28,6 +31,7 @@ import {
   getChat,
   historyText,
   introduceBot,
+  SITE_BLOCK_ID,
   sendMessage,
   wireMessage,
 } from "./chat.js";
@@ -4340,9 +4344,22 @@ describe("run executor — proposals into the Feed", () => {
     fixture.executor.start(child.runId);
     await fixture.executor.wait(child.runId);
     expect(requests[2]?.tools.map((tool) => tool.name)).not.toContain("propose_post");
-    // The Measure slot proposes nothing, so it reads no digest.
+    // The Measure slot proposes nothing: it reads only the weekly review's digest, due before the first.
     await fireSlot(fixture, bot, "measure", "1");
-    expect(requests[3]?.prompt).toBe(`${SCHEDULED_PROMPT_PREFIX}Slot measure.`);
+    expect(requests[3]?.prompt).toBe(
+      [
+        `${SCHEDULED_PROMPT_PREFIX}Slot measure.`,
+        "",
+        "Since your last run:",
+        "- Weekly review due (week of 22 Dec).",
+        "- X: 0 out · 0 removed · 0 measured.",
+        "- LinkedIn: 0 out · LinkedIn shares no numbers.",
+        "- Reddit: 0 posted by your owner.",
+        "- Articles: 0 out.",
+        "- Plan now: none yet. Most: X 21, LinkedIn 7, Reddit 14, Articles 3.",
+      ].join("\n"),
+    );
+    expect(requests[3]?.tools.map((tool) => tool.name)).toContain("plan_review");
   });
 
   it("counts an owner's own schedule's proposals in the owner's day, the CMO slots' zone", async () => {
@@ -5558,5 +5575,198 @@ describe("run executor — autopilot and what stops a scheduled run", () => {
     expect(held.outcome).toBe("human_check");
     const plain = await challengedRun(ask, "ran", false);
     expect(plain.outcome).toBe("needs_owner");
+  });
+});
+
+describe("run executor — the weekly review", () => {
+  async function cmoBot(fixture: Awaited<ReturnType<typeof setup>>): Promise<Bot> {
+    const created = await createBot(
+      { repos: fixture.repos, now, locks: fixture.deps.locks },
+      { userId: "user-1", name: "CMO", templateId: "cmo", clientNonce: "cmo" },
+    );
+    return (await fixture.repos.bots.findById(created.id)) ?? created;
+  }
+
+  /** A slot schedule of the bot's, fired once; resolves when its run is done. */
+  async function fireSlot(
+    fixture: Awaited<ReturnType<typeof setup>>,
+    bot: Bot,
+    slot: string,
+    nonce: string,
+  ): Promise<void> {
+    if (!(await fixture.repos.schedules.findById(bot.id, slot))) {
+      await fixture.repos.schedules.create({
+        id: slot,
+        botId: bot.id,
+        instruction: `Slot ${slot}.`,
+        days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+        time: "03:00",
+        timeZone: "UTC",
+        enabled: true,
+        nextRunAt: null,
+        lastRunAt: null,
+        lastOutcome: null,
+        useComputer: false,
+        freshStart: true,
+        effort: "low",
+        slot,
+        createdAt: now(),
+        updatedAt: now(),
+      });
+    }
+    const { runId } = await enqueueUserMessage(fixture.deps, {
+      bot,
+      text: `Slot ${slot}.`,
+      clientNonce: `sched:${slot}:${nonce}`,
+      scheduleId: slot,
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+  }
+
+  it("offers plan_review to a due Measure run only, which records the plan the Social digest then reads", async () => {
+    const requests: AgentRunRequest[] = [];
+    const results: AgentToolResult[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      requests.push(request);
+      if (request.tools.some((tool) => tool.name === "plan_review")) {
+        yield* callTool(executeTool, results, "plan_review", {
+          learned: "Questions draw replies.",
+          experiment: null,
+          cadence: { x: 6, linkedin: 3 },
+          topics: ["setup in 5 minutes", "pricing clarity"],
+        });
+      }
+      yield { type: "done", text: "ok" };
+    });
+    const fixture = await setup(runtime, null, { jobs: createRecordingQueue() });
+    const bot = await cmoBot(fixture);
+    await fireSlot(fixture, bot, "measure", "1");
+    expect(requests[0]?.prompt).toContain("- Weekly review due (week of 22 Dec).");
+    expect(results.map(toolResultText)).toEqual([
+      "Recorded. Campaign › This week and Results are updated.",
+    ]);
+    const row = await fixture.repos.marketingAutopilot.find(bot.id);
+    expect(row?.plan).toEqual({
+      weekOf: "2025-12-29",
+      cadence: { x: 6, linkedin: 3 },
+      topics: ["setup in 5 minutes", "pricing clarity"],
+    });
+    expect(row?.review).toMatchObject({ weekOf: "2025-12-22", learned: "Questions draw replies." });
+    // Recorded for the week: the next Measure run reads no digest and is offered no review.
+    await fireSlot(fixture, bot, "measure", "2");
+    expect(requests[1]?.prompt).toBe(`${SCHEDULED_PROMPT_PREFIX}Slot measure.`);
+    expect(requests[1]?.tools.map((tool) => tool.name)).not.toContain("plan_review");
+    // A Friday: 6 X posts over the 3 Social days left is 2 today; LinkedIn's 3 is 1.
+    await fireSlot(fixture, bot, "social", "1");
+    expect(requests[2]?.tools.map((tool) => tool.name)).not.toContain("plan_review");
+    expect(requests[2]?.prompt).toBe(
+      [
+        `${SCHEDULED_PROMPT_PREFIX}Slot social.`,
+        "",
+        "Since your last run:",
+        "- X: due, up to 2 today.",
+        "- LinkedIn: due, up to 1 today.",
+        "- Plan: X 0 of 6 this week; today up to 2.",
+        "- Plan: LinkedIn 0 of 3 this week; today up to 1.",
+        "- Topics: setup in 5 minutes; pricing clarity.",
+      ].join("\n"),
+    );
+    // An attended reply is never offered it, due or not.
+    const attended = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: bot.id,
+      text: "Hello.",
+      clientNonce: "a1",
+    });
+    fixture.executor.start(attended.runId);
+    await fixture.executor.wait(attended.runId);
+    expect(requests[3]?.tools.map((tool) => tool.name)).not.toContain("plan_review");
+  });
+
+  it("tags a Social post's links to the site the owner gave in the chat, and no other site's", async () => {
+    const body =
+      "Tide tables you can read at a glance: https://example.com/tides and https://example.org/charts";
+    const results: AgentToolResult[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      if (request.prompt.startsWith(SCHEDULED_PROMPT_PREFIX)) {
+        yield* callTool(executeTool, results, "propose_post", {
+          channel: "x",
+          kind: "post",
+          title: "Launch note",
+          body,
+        });
+      }
+      yield { type: "done", text: "ok" };
+    });
+    const fixture = await setup(runtime, null, { jobs: createRecordingQueue() });
+    const bot = await cmoBot(fixture);
+    // The owner's site, as their answer to the introduction left it in the chat.
+    await fixture.repos.messages.append(bot.id, (seq) => ({
+      id: "owner-site",
+      botId: bot.id,
+      seq,
+      role: "user",
+      blocks: [{ kind: "site", id: SITE_BLOCK_ID, url: "https://www.example.com/" }],
+      runId: "earlier-run",
+      clientNonce: "owner-site",
+      createdAt: now(),
+    }));
+    await fireSlot(fixture, bot, "social", "1");
+    expect(results.map((result) => result.isError ?? false)).toEqual([false]);
+    const [proposed] = await fixture.repos.marketingItems.listByBot(bot.id, { channel: "x" }, 10);
+    expect(proposed?.body).toBe(
+      `Tide tables you can read at a glance: https://example.com/tides?utm_source=x&utm_medium=social&utm_campaign=${campaignTag(proposed?.id ?? "")} and https://example.org/charts`,
+    );
+  });
+
+  it("keeps the effort an owner chose for Measure through the new Measure instruction at its next run (X9)", async () => {
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (_executeTool, _signal, request) {
+      requests.push(request);
+      yield { type: "done", text: "ok" };
+    });
+    const fixture = await setup(runtime, null, { jobs: createRecordingQueue() });
+    const bot = await cmoBot(fixture);
+    // Measure as wave 2 wrote it (the digest era: it calls site_snapshot), on the owner's high effort.
+    const previous = [
+      "Slot Measure.",
+      "Read the Product brief's ## Summary for the site URL and call site_snapshot with it; the Site snapshot page updates on its own.",
+      "Call items_list for published items and note under ## Aggregate results on the Results page, with today's date, what shipped, what is still live and what was removed.",
+      "Do not propose new work and do not present cards. Claim saved only after a tool confirmed it.",
+    ].join(" ");
+    await fixture.repos.schedules.create({
+      id: "measure",
+      botId: bot.id,
+      instruction: previous,
+      days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+      time: "03:00",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: new Date(now().getTime() - 60_000),
+      lastRunAt: null,
+      lastOutcome: null,
+      useComputer: false,
+      freshStart: true,
+      effort: "high",
+      slot: "measure",
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    await fireDueSchedules({ ...fixture.deps, executor: fixture.executor });
+    const message = (await fixture.repos.messages.listByBot(bot.id)).find(
+      (candidate) => candidate.scheduleId === "measure",
+    );
+    await fixture.executor.wait(message?.runId ?? "");
+    const current = slotInstruction(findCmoSlot("measure")!, []);
+    expect(await fixture.repos.schedules.findById(bot.id, "measure")).toMatchObject({
+      instruction: current,
+      effort: "high",
+    });
+    expect(requests[0]?.prompt.startsWith(`${SCHEDULED_PROMPT_PREFIX}${current}`)).toBe(true);
+    expect(requests[0]).toMatchObject({
+      maxSteps: SCHEDULE_EFFORT_STEPS.high,
+      reasoning: "high",
+    });
   });
 });

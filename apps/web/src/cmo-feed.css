@@ -587,6 +587,117 @@
   color: var(--danger);
 }
 
+/* This week (WeekCard): the weekly review, under the Autopilot card and atop
+   Space › Results, so its rules stand on their own outside the Feed. Last
+   week by channel as quiet figures, then what was tried, learned and planned,
+   one hairline apart, as the Autopilot card's rows are. */
+.week-card {
+  display: grid;
+  gap: var(--space-4);
+  min-inline-size: 0;
+  margin-block-end: var(--space-5);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-card);
+  outline: 1px solid transparent;
+  outline-offset: -1px;
+  background: var(--canvas);
+  color: var(--ink);
+}
+.week-card :is(h3, p, ul, dl, dd) {
+  margin: 0;
+}
+.week-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+.week-card-head h3 {
+  font: 500 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+  letter-spacing: -0.015em;
+}
+.week-card-range {
+  color: var(--ink-muted);
+  word-spacing: 0.12em;
+}
+.week-card-channels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-8);
+  padding: 0;
+  list-style: none;
+}
+.week-card-channels li {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.week-card-channel {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.week-card-out {
+  font: 500 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+.week-card-facts {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+}
+/* The facts sit on their own line: the dot that joins them to "12 out" is for reading aloud. */
+.week-card-sep {
+  display: none;
+}
+.week-card-lines {
+  display: grid;
+  grid-template-columns: fit-content(8rem) minmax(0, 1fr);
+}
+.week-card-lines > div {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-4);
+  padding-block: var(--space-2);
+  border-block-start: 1px solid var(--line);
+}
+.week-card-lines > div:last-child {
+  border-block-end: 1px solid var(--line);
+}
+.week-card-lines dt {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.week-card-lines dd {
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.week-card-lines strong {
+  font-weight: 600;
+}
+.week-card-ask {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+  overflow-wrap: anywhere;
+}
+.week-card-ask > span {
+  font-weight: 600;
+}
+@container feed (width < 520px) {
+  .week-card {
+    padding: var(--space-4);
+  }
+  .week-card-channels {
+    column-gap: var(--space-6);
+  }
+}
+
 /* The consent sheet: a modal with a fixed head and foot around the channels. */
 .autopilot-sheet {
   inline-size: min(560px, 100% - 2 * var(--space-4));

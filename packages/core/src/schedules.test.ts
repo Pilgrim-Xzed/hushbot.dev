@@ -841,6 +841,10 @@ describe("fireDueSchedules", () => {
     expect(
       refreshedSlotFields({ slot: "social", instruction: "My own words.", effort: "low" }),
     ).toBeNull();
+    // Measure names no skills, so only its "Slot Measure." opening marks the template's words.
+    expect(
+      refreshedSlotFields({ slot: "measure", instruction: "Owner's words.", effort: "low" }),
+    ).toBeNull();
   });
 
   it("keeps the owner's effort on a digest-era slot through a wording change, and upgrades an older one's", async () => {

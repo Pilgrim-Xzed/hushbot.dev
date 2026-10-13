@@ -6,6 +6,8 @@ import type {
   MarketingItemStatus,
   MarketingResponse,
   StandingGrantRequest,
+  WeeklyPlan,
+  WeeklyReview,
   MarketingItem as WireMarketingItem,
   StandingGrant as WireStandingGrant,
 } from "@hush/contracts";
@@ -22,6 +24,7 @@ import {
   MARKETING_ITEM_TITLE_MAX_LENGTH,
   MARKETING_ITEMS_LIST_MAX,
   MARKETING_RUNS_CAP,
+  MarketingItemFixSchema,
   MarketingNeedCodeSchema,
   marketingItemUrl,
   parseDestinationId,
@@ -29,6 +32,8 @@ import {
   REDDIT_COMMUNITY,
   scopeForItem,
   splitXThread,
+  WeeklyPlanSchema,
+  WeeklyReviewSchema,
   X_THREAD_PARTS_MAX,
 } from "@hush/contracts";
 import type { AutopilotDeps } from "./autopilot-service.js";
@@ -286,7 +291,9 @@ function clip(value: string, max: number): string {
  * the snapshot) an adapter delivers it to. An api item without one is handed
  * off; one whose connection turns out not to be connected is downgraded by
  * the caller before it is stored. Given the card as the bot presented it, a
- * publish row keeps the hash of that original body as `proposedHash`.
+ * publish row keeps the hash of that original body as `proposedHash`. A fix
+ * row keeps its change as `fix` (kind, before, after, why), so it can be
+ * previewed as a search result; no other row has one.
  */
 export function marketingItemsFromResponse(input: {
   botId: string;
@@ -358,6 +365,7 @@ export function marketingItemsFromResponse(input: {
         body,
         bodyHash: marketingBodyHash(body),
         url: fix.url,
+        fix: { kind: fix.kind, before: fix.before, after: fix.after, why: fix.why },
       };
     });
   }
@@ -496,6 +504,13 @@ function wireRemoteParts(parts: readonly string[]): boolean {
   );
 }
 
+/** A fix row's change as the wire takes it; nothing for any other kind, or a change out of shape. */
+function wireFix(item: Pick<MarketingItem, "kind" | "fix">): { fix?: WireMarketingItem["fix"] } {
+  if (item.kind !== "fix" || item.fix === undefined) return {};
+  const fix = MarketingItemFixSchema.safeParse(item.fix);
+  return fix.success ? { fix: fix.data } : {};
+}
+
 /** Wire item: dates as ISO strings, unset optionals left out (the schema refuses null). */
 export function wireMarketingItem(item: MarketingItem): WireMarketingItem {
   return {
@@ -557,6 +572,8 @@ export function wireMarketingItem(item: MarketingItem): WireMarketingItem {
     ...(item.channel === "x" && item.remoteParts && wireRemoteParts(item.remoteParts)
       ? { remoteParts: [...item.remoteParts] }
       : {}),
+    // A fix's change only on a fix row, and only in its shape.
+    ...wireFix(item),
     version: item.version,
     createdAt: item.createdAt.toISOString(),
     updatedAt: item.updatedAt.toISOString(),
@@ -1253,6 +1270,10 @@ export interface MarketingFeedSnapshot {
   runsCap: number;
   editFreeRate: number | null;
   brand: MarketingFeedBrand;
+  /** The last weekly review; absent before the first, or when the stored one is invalid. */
+  review?: WeeklyReview;
+  /** The plan that review set; absent likewise. */
+  plan?: WeeklyPlan;
 }
 
 /** Midnight of the current UTC day: "today" for a count that no zone is stored for. */
@@ -1266,7 +1287,9 @@ const IN_FLIGHT: ReadonlySet<MarketingItemStatus> = new Set(MARKETING_IN_FLIGHT_
  * The Feed view's one read. `needsYou` holds what waits on the owner (a
  * proposal one tap sends, or a handoff they post, until its expiry),
  * `goingOut` the api items on their way, `brand` who the previews show as the
- * author. `waiting` stays as older clients read it: waiting items and the api
+ * author, `review` and `plan` the growth loop's latest, each read with its
+ * schema and left out when absent or invalid (one bad row never fails the
+ * Feed). `waiting` stays as older clients read it: waiting items and the api
  * items on their way. Proposals are read on their own, so however many the
  * bot makes they never push an item on its way out of either list.
  * Throws BotNotFoundError.
@@ -1277,7 +1300,7 @@ export async function marketingFeed(
 ): Promise<MarketingFeedSnapshot> {
   await requireBot(deps, input.userId, input.botId);
   const repos: Repos = deps.repos;
-  const [open, waitingOnOwner, shipped, runsToday, messages] = await Promise.all([
+  const [open, waitingOnOwner, shipped, runsToday, messages, autopilot] = await Promise.all([
     // The read older clients' `waiting` always came from, proposals left out.
     repos.marketingItems.listByBot(
       input.botId,
@@ -1296,9 +1319,13 @@ export async function marketingFeed(
     ),
     repos.runs.countByBotSince(input.botId, startOfUtcDay(deps.now())),
     repos.messages.listByBot(input.botId),
+    repos.marketingAutopilot.find(input.botId),
   ]);
   const now = deps.now();
   const goingOut = open.filter((item) => item.path === "api" && IN_FLIGHT.has(item.status));
+  // Read again here: the wire refuses an invalid value, so one must never reach it.
+  const review = WeeklyReviewSchema.safeParse(autopilot?.review);
+  const plan = WeeklyPlanSchema.safeParse(autopilot?.plan);
   return {
     waiting: open.filter(
       (item) => item.status === "waiting" || (item.path === "api" && IN_FLIGHT.has(item.status)),
@@ -1311,5 +1338,7 @@ export async function marketingFeed(
     runsCap: MARKETING_RUNS_CAP,
     editFreeRate: feedEditFreeRate(messages, [...goingOut, ...shipped]),
     brand: brandFromMessages(messages),
+    ...(review.success ? { review: review.data } : {}),
+    ...(plan.success ? { plan: plan.data } : {}),
   };
 }

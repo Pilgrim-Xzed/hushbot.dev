@@ -3,13 +3,20 @@ import type {
   MarketingItemChannel,
   MarketingItemKind,
   MarketingItemStatus,
+  PlanChannel,
+  ScheduleDay,
+  WeeklyPlan,
 } from "@hush/contracts";
 import {
+  campaignTag,
   DESTINATION_ID_MAX_LENGTH,
   destinationAcceptsChannel,
+  EXPERIMENT_CHANGE_MAX_LENGTH,
+  EXPERIMENT_MIN_POSTS,
   IsoDate,
   isOwnSiteChannel,
   isValidTimeZone,
+  LINKEDIN_POST_MAX_LENGTH,
   localDateKey,
   MARKETING_ITEM_BODY_MAX_LENGTH,
   MARKETING_ITEM_REMOTE_ID_MAX_LENGTH,
@@ -21,9 +28,18 @@ import {
   MarketingItemStatusSchema,
   marketingItemUrl,
   marketingNeedLabel,
+  PLAN_CHANNEL_NAMES,
+  PLAN_CHANNELS,
+  PLAN_TOPIC_MAX_LENGTH,
+  PLAN_TOPICS_MAX,
   parseMarketingItemUrl,
   REDDIT_COMMUNITY,
+  REVIEW_LEARNED_MAX_LENGTH,
+  REVIEW_OWNER_ASK_MAX_LENGTH,
   scopeForItem,
+  splitXThread,
+  stripUtm,
+  tagOwnLinks,
 } from "@hush/contracts";
 import * as z from "zod";
 import type { AgentToolDef, AgentToolResult } from "./agent.js";
@@ -35,6 +51,15 @@ import { isCmoSpace, isUnderMedia } from "./cmo-structure.js";
 import type { ConnectionDeps } from "./connections.js";
 import { findConnectedDestination, listConnections } from "./connections.js";
 import type { Bot, MarketingItem, Page, StandingGrant } from "./domain.js";
+import {
+  daysLeftInWeek,
+  planInForce,
+  planQuota,
+  planSlotDays,
+  recordReview,
+  reviewFacts,
+  reviewWindow,
+} from "./growth.js";
 import type { JobQueue } from "./jobs.js";
 import type { BotLocks } from "./locks.js";
 import {
@@ -164,6 +189,17 @@ export function bodySimilarity(a: string, b: string): number {
   for (const token of left) if (right.has(token)) shared += 1;
   return shared / (left.size + right.size - shared);
 }
+
+/**
+ * The most posts a week plan_review takes per channel, whatever the owner's
+ * limits (A§4.2); `planCeiling` holds each channel to the owner's own below.
+ */
+export const PLAN_REVIEW_WEEKLY_MAX: Readonly<Record<PlanChannel, number>> = {
+  x: 35,
+  linkedin: 7,
+  reddit: 14,
+  cms: 7,
+};
 
 const ITEM_TOOL_SCHEMAS = {
   items_list: z.object({
@@ -305,6 +341,40 @@ const ITEM_TOOL_SCHEMAS = {
       "When it should go live once approved: within the next 7 days",
     ),
   }),
+  plan_review: z.object({
+    learned: z
+      .string()
+      .trim()
+      .min(1)
+      .max(REVIEW_LEARNED_MAX_LENGTH)
+      .describe("What last week taught, in one line"),
+    experiment: z
+      .object({ change: z.string().trim().min(1).max(EXPERIMENT_CHANGE_MAX_LENGTH) })
+      .nullable()
+      .describe("This week's one change on X, or null for none"),
+    cadence: z
+      .object({
+        x: z.number().int().min(0).max(PLAN_REVIEW_WEEKLY_MAX.x).optional(),
+        linkedin: z.number().int().min(0).max(PLAN_REVIEW_WEEKLY_MAX.linkedin).optional(),
+        reddit: z.number().int().min(0).max(PLAN_REVIEW_WEEKLY_MAX.reddit).optional(),
+        cms: z.number().int().min(0).max(PLAN_REVIEW_WEEKLY_MAX.cms).optional(),
+      })
+      .describe(
+        "Posts this week per channel (cms is articles); a channel left out keeps its number",
+      ),
+    topics: z
+      .array(z.string().trim().min(1).max(PLAN_TOPIC_MAX_LENGTH))
+      .min(1)
+      .max(PLAN_TOPICS_MAX)
+      .describe("Up to five topics for the week"),
+    ownerAsk: z
+      .string()
+      .trim()
+      .min(1)
+      .max(REVIEW_OWNER_ASK_MAX_LENGTH)
+      .optional()
+      .describe("What only your owner can change, such as a new channel or a higher limit"),
+  }),
 } as const;
 
 export type ItemToolName = keyof typeof ITEM_TOOL_SCHEMAS;
@@ -321,12 +391,14 @@ export function isItemToolName(name: string): name is ItemToolName {
  * CMS, since it sends an article out without a card; propose_post and
  * propose_article only on a scheduled root run, which cannot show a card:
  * they put work in the owner's Feed, where it waits for their tap or, under
- * their autopilot, goes out after a wait they can stop.
+ * their autopilot, goes out after a wait they can stop; plan_review only on
+ * a scheduled root run of the Measure slot while the weekly review is due.
  */
 export function itemToolDefs(options: {
   update: boolean;
   drafts?: boolean;
   propose?: boolean;
+  planReview?: boolean;
 }): AgentToolDef[] {
   return [
     {
@@ -374,6 +446,16 @@ export function itemToolDefs(options: {
             description:
               "Propose a finished article page for your owner's Feed: they publish it to their CMS with one tap, or post it themselves; under their autopilot it goes live after a wait they can stop. Write and save the page first; if the page changes before it goes out, the proposal follows it. One a day.",
             inputSchema: ITEM_TOOL_SCHEMAS.propose_article,
+          },
+        ]
+      : []),
+    ...(options.planReview
+      ? [
+          {
+            name: "plan_review",
+            description:
+              "Record this week's review once, when the digest says it is due: what last week taught, this week's one X experiment or null, each channel's posts for the week (a channel left out keeps its number) and up to five topics. Code keeps the numbers and writes Results, Experiments and Campaign › This week. Only channels in your owner's plan, within their limits; a new channel or a higher limit goes in ownerAsk.",
+            inputSchema: ITEM_TOOL_SCHEMAS.plan_review,
           },
         ]
       : []),
@@ -453,12 +535,19 @@ export interface ProposeOptions {
   review?: (card: PublishCard) => Promise<ProposalReview>;
   /** The Competitors page's names, for the autopilot gate's sensitive screen. */
   competitors?: readonly string[];
+  /**
+   * The owner's own site's host, from their chat: links to it in an X or
+   * LinkedIn post are tagged for their analytics (A§4.1). Absent, nothing is.
+   */
+  siteHost?: string;
 }
 
 export interface ItemToolOptions extends ProposeOptions {
   update?: boolean;
   drafts?: boolean;
   propose?: boolean;
+  /** The weekly review is due in this Measure run: plan_review is offered. */
+  planReview?: boolean;
 }
 
 /**
@@ -572,6 +661,15 @@ export async function executeItemTool(
         const input = parsed.data as z.infer<typeof ITEM_TOOL_SCHEMAS.propose_article>;
         return proposalText(
           await proposeItem(deps, bot, { ...input, channel: "cms" }, options),
+          options.timeZone ?? "UTC",
+        );
+      }
+      case "plan_review": {
+        if (!options.planReview) return failure(`Unknown tool: ${name}`);
+        return planReview(
+          deps,
+          bot,
+          parsed.data as z.infer<typeof ITEM_TOOL_SCHEMAS.plan_review>,
           options.timeZone ?? "UTC",
         );
       }
@@ -784,19 +882,119 @@ const SENT_STATUSES: ReadonlySet<MarketingItemStatus> = new Set([
 
 /**
  * A recent item on the channel the body repeats: the newest one at or above
- * PROPOSE_DUPLICATE_SIMILARITY, or null. `skip` leaves out rows that are the
- * same work (an article's own earlier proposals).
+ * PROPOSE_DUPLICATE_SIMILARITY, or null, compared without `utm_*` tags (code
+ * adds them, so they never make copy new). `skip` leaves out rows that are
+ * the same work (an article's own earlier proposals).
  */
 function duplicateOf(
   recent: readonly MarketingItem[],
   body: string,
   skip: (item: MarketingItem) => boolean = () => false,
 ): MarketingItem | null {
+  const plain = stripUtm(body);
   return (
     recent.find(
-      (item) => !skip(item) && bodySimilarity(item.body, body) >= PROPOSE_DUPLICATE_SIMILARITY,
+      (item) =>
+        !skip(item) && bodySimilarity(stripUtm(item.body), plain) >= PROPOSE_DUPLICATE_SIMILARITY,
     ) ?? null
   );
+}
+
+/** Today's share of the week's plan on one channel. */
+export interface PlanAllowance {
+  /** The week's number. */
+  target: number;
+  /** The channel's proposals this local week so far, today's included. */
+  done: number;
+  /** How many today takes in all, never above the day's own limit. */
+  quota: number;
+}
+
+/**
+ * Today's share of the week's plan on a channel (A§4.3): what the week still
+ * needs after the proposals before today (stale copy left out), spread over
+ * the slot `days` left from today to Sunday, within `dailyMax`, the day's
+ * own limit. Null when the plan sets no number for the channel, or is no
+ * longer in force (`planInForce`): then the day's limits stand alone. The
+ * plan is the stored one, never a page's text.
+ */
+export function planAllowance(input: {
+  plan: WeeklyPlan | undefined;
+  channel: ProposeChannel;
+  items: readonly MarketingItem[];
+  days: readonly ScheduleDay[];
+  now: Date;
+  timeZone: string;
+  dailyMax: number;
+}): PlanAllowance | null {
+  const window = reviewWindow(input.now, input.timeZone);
+  const target = planInForce(input.plan, window)?.cadence[input.channel];
+  if (target === undefined) return null;
+  const { today, thisMonday } = window;
+  let before = 0;
+  let todays = 0;
+  for (const item of input.items) {
+    if (item.channel !== input.channel || !isProposal(item) || item.status === "stale") continue;
+    const day = localDateKey(item.createdAt, input.timeZone);
+    if (day < thisMonday || day > today) continue;
+    if (day < today) before += 1;
+    else todays += 1;
+  }
+  return {
+    target,
+    done: before + todays,
+    quota: planQuota({
+      target,
+      done: before,
+      daysLeft: daysLeftInWeek(input.days, today),
+      dailyMax: input.dailyMax,
+    }),
+  };
+}
+
+/** The allowance from the bot's stored plan and the channel's slot days; null without a plan or a read. */
+async function storedAllowance(
+  deps: Pick<ItemToolDeps, "repos">,
+  botId: string,
+  input: Omit<Parameters<typeof planAllowance>[0], "plan" | "days">,
+): Promise<PlanAllowance | null> {
+  try {
+    const [row, schedules] = await Promise.all([
+      deps.repos.marketingAutopilot.find(botId),
+      deps.repos.schedules.listByBot(botId),
+    ]);
+    if (!row?.plan) return null;
+    return planAllowance({
+      ...input,
+      plan: row.plan,
+      days: planSlotDays(schedules, input.channel),
+    });
+  } catch {
+    // Without the plan, the day's limits stand: they are the owner's anyway.
+    return null;
+  }
+}
+
+/**
+ * The post with its links to the owner's own site tagged for their
+ * analytics (A§4.1): X and LinkedIn only, `utm_source` the channel and
+ * `utm_campaign` the item's campaign tag. Left as written when there is no
+ * own link, or the tagged post would no longer fit the channel as written.
+ */
+function taggedPost(
+  channel: ProposeChannel,
+  body: string,
+  itemId: string,
+  host: string | undefined,
+): string {
+  if (!host || (channel !== "x" && channel !== "linkedin")) return body;
+  const tagged = tagOwnLinks(body, { host, source: channel, campaign: campaignTag(itemId) });
+  if (tagged === body || tagged.length > MARKETING_ITEM_BODY_MAX_LENGTH) return body;
+  const fits =
+    channel === "x"
+      ? splitXThread(tagged).length === splitXThread(body).length
+      : tagged.length <= LINKEDIN_POST_MAX_LENGTH;
+  return fits ? tagged : body;
 }
 
 const tooClose = (item: MarketingItem, timeZone: string) =>
@@ -992,14 +1190,17 @@ async function articleDraft(
  * sent row resolve to that row, and:
  * 3. the day's limit on `options.timeZone`'s day: PROPOSE_DAILY_LIMITS, or
  *    the mandate's cap when autopilot covers the destination and it is
- *    higher (`covers`);
+ *    higher (`covers`), lowered to today's share of the week's plan when the
+ *    stored plan sets a number for the channel (`planAllowance`);
  * 4. the waiting cap (PROPOSE_WAITING_MAX), unless covered;
- * 5. the 30-day duplicate guard;
+ * 5. the 30-day duplicate guard, `utm_*` tags aside;
  * 6. the time window;
  * 7. Reddit's one per community.
  * The run's review reads the whole copy (an article's page, not the
- * ledger's clip of it); then, for an X post or an article at a connected
- * destination:
+ * ledger's clip of it). An X or LinkedIn post's links to the owner's site
+ * (`options.siteHost`) are then tagged for their analytics, while it still
+ * fits; the row's id stays the copy's, so a replay finds it. Then, for an X
+ * post or an article at a connected destination:
  * 8. the autopilot gate (`routeProposal`, which takes `autopilot:{botId}`
  *    inside this lock and screens the whole copy too): "auto" creates the
  *    row "scheduled" under the mandate (`grantId`, `scheduledFor`) and
@@ -1070,9 +1271,18 @@ export async function proposeItem(
       gated && destinationId !== undefined
         ? await covers(deps, { botId: bot.id, channel, destinationId })
         : { covered: false, cap: 0 };
-    const limit = cover.covered
+    const dailyMax = cover.covered
       ? Math.max(PROPOSE_DAILY_LIMITS[channel], cover.cap)
       : PROPOSE_DAILY_LIMITS[channel];
+    // The week's plan only ever lowers the day's limit, never raises it.
+    const allowance = await storedAllowance(deps, bot.id, {
+      channel,
+      items: recent,
+      now,
+      timeZone,
+      dailyMax,
+    });
+    const limit = allowance ? Math.min(dailyMax, allowance.quota) : dailyMax;
     const today = proposedOnDay(recent, channel, now, timeZone);
     if (today.length >= limit) return refused(limitReached(channel, limit));
     // Under a mandate the queue bounds the channel, not what waits for the owner.
@@ -1112,6 +1322,9 @@ export async function proposeItem(
       ],
     });
     if (reviewed && !reviewed.ok) return refused(reviewed.error);
+    // What goes out: a post's own links tagged after every check (A§4.1); the id keeps the copy's.
+    const sent = page ? body : taggedPost(channel, body, id, options.siteHost);
+    const sentHash = sent === body ? bodyHash : marketingBodyHash(sent);
     const item: MarketingItem = {
       id,
       botId: bot.id,
@@ -1121,10 +1334,10 @@ export async function proposeItem(
       path,
       ...(destinationId !== undefined ? { destinationId } : {}),
       title,
-      body,
+      body: sent,
       ...draft.fields,
-      bodyHash,
-      proposedHash: bodyHash,
+      bodyHash: sentHash,
+      proposedHash: sentHash,
       ...(input.scheduledFor ? { scheduledFor: new Date(input.scheduledFor) } : {}),
       checks: [],
       metrics: [],
@@ -1137,7 +1350,7 @@ export async function proposeItem(
       ? await routeProposal(deps, {
           bot,
           // The sensitive screen reads all of it too: a live article is the whole page.
-          draft: { ...item, body: copy },
+          draft: { ...item, body: page ? copy : sent },
           criticPassed: reviewed?.ok === true && reviewed.sure,
           competitors: options.competitors ?? [],
           // Written before the gate lets go, so no pause, Turn off, re-gate or
@@ -1170,6 +1383,57 @@ export async function proposeItem(
     await deps.repos.marketingItems.create(held);
     return { ok: true, item: held, existing: false };
   });
+}
+
+const REVIEW_RECORDED = "This week's review is already recorded.";
+
+/**
+ * plan_review (A§4.2): the weekly review the Measure run records once a
+ * week. Refused, with fixed words, when this week's is recorded already, for
+ * a channel outside the owner's plan (their skill is off: the review never
+ * adds one, it asks), for a number above the channel's ceiling within the
+ * owner's limits (never above a mandate), and for an experiment without X
+ * at EXPERIMENT_MIN_POSTS or more this week. Otherwise code records it:
+ * the numbers are code's, the pages are written from the stored record.
+ */
+async function planReview(
+  deps: ItemToolDeps,
+  bot: Pick<Bot, "id">,
+  input: z.infer<typeof ITEM_TOOL_SCHEMAS.plan_review>,
+  timeZone: string,
+): Promise<AgentToolResult> {
+  const facts = await reviewFacts(deps, {
+    botId: bot.id,
+    timeZone,
+    daily: PROPOSE_DAILY_LIMITS,
+  });
+  if (!facts.due) return failure(REVIEW_RECORDED);
+  for (const channel of PLAN_CHANNELS) {
+    const count = input.cadence[channel];
+    if (count === undefined) continue;
+    const name = PLAN_CHANNEL_NAMES[channel];
+    const ceiling = facts.ceilings[channel];
+    if (ceiling === undefined) return failure(`${name} isn't in your owner's plan; leave it out.`);
+    if (count > ceiling) {
+      return failure(`${name} takes at most ${ceiling} a week within your owner's limits.`);
+    }
+  }
+  if (input.experiment) {
+    const x = input.cadence.x ?? facts.row.plan?.cadence.x;
+    const ceiling = facts.ceilings.x;
+    if (x === undefined || ceiling === undefined || Math.min(x, ceiling) < EXPERIMENT_MIN_POSTS) {
+      return failure(
+        `An experiment needs X with at least ${EXPERIMENT_MIN_POSTS} posts this week.`,
+      );
+    }
+  }
+  const recorded = await recordReview(deps, { botId: bot.id, facts, decision: input });
+  if (!recorded.recorded) return failure(REVIEW_RECORDED);
+  return text(
+    recorded.pages
+      ? "Recorded. Campaign › This week and Results are updated."
+      : "Recorded. Some Space pages could not be updated.",
+  );
 }
 
 /** A proposal's outcome as the propose tools say it to the model. */

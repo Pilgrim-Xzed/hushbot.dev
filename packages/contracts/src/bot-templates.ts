@@ -43,6 +43,21 @@ export const CMO_PAGE_TITLES = {
 /** The H2 every skill page carries; a run that finds it empty ends early. */
 export const CMO_CHANGED_HEADING = "## Changed since last run";
 export const CMO_PROPOSALS_HEADING = "## Proposals";
+/**
+ * The sections the weekly review rewrites at each review, on the pages it
+ * finds by role: the stored plan and review are the record, these are its
+ * renderings, so an edit to them lasts until the next review.
+ */
+export const CMO_REVIEW_HEADINGS = {
+  /** Results: one "### Week of" entry per week, newest first. */
+  results: "## Aggregate results",
+  /** Campaign: the plan for the week. */
+  thisWeek: "## This week",
+  /** Experiments: the current experiment. */
+  running: "## Running",
+  /** Experiments: finished experiments with their verdicts, newest first. */
+  done: "## Done",
+} as const;
 
 const skillPage = (purpose: string, ...extra: string[]): string =>
   [purpose, CMO_CHANGED_HEADING, "## Instructions", ...extra, CMO_PROPOSALS_HEADING].join("\n\n") +
@@ -91,6 +106,10 @@ Not started.
 
 Record the outcome, selected channels, rationale, next action and time/cost limits. External spend starts at zero.
 
+${CMO_REVIEW_HEADINGS.thisWeek}
+
+Set by the weekly review.
+
 ## Drafts and review
 
 No drafts yet. Keep the draft id, version, exact text and review decision together. Mark affected approvals stale when the goal, brief, channels or content changes.
@@ -102,19 +121,15 @@ Nothing authorized, scheduled or published. Record execution permission separate
   },
   {
     title: CMO_PAGE_TITLES.results,
-    body: `Supplied aggregate results and the next experiment; never event-level data.
+    body: `Aggregate results, week by week from the weekly review; never event-level data.
 
-## Aggregate results
+${CMO_REVIEW_HEADINGS.results}
 
-No results supplied. Record the period, source and aggregate totals only.
+Aggregate totals only, newest week first.
 
 ## Interpretation
 
 Separate observations from hypotheses and note missing evidence.
-
-## Next experiment
-
-Choose one change and a success measure after reviewing the results.
 `,
   },
   {
@@ -195,9 +210,9 @@ Choose one change and a success measure after reviewing the results.
     title: CMO_PAGE_TITLES.experiments,
     body: `One change at a time: the bet, how it is measured, and what happened.
 
-## Running
+${CMO_REVIEW_HEADINGS.running}
 
-## Done
+${CMO_REVIEW_HEADINGS.done}
 `,
   },
 ];
@@ -266,6 +281,39 @@ No drafts yet. Keep the draft id, version, exact text and review decision togeth
 Nothing authorized, scheduled or published. Record execution permission separately from draft review.
 `,
   `## Aggregate results
+
+No results supplied. Record the period, source and aggregate totals only.
+
+## Interpretation
+
+Separate observations from hypotheses and note missing evidence.
+
+## Next experiment
+
+Choose one change and a success measure after reviewing the results.
+`,
+  // Campaign and Results from 41174ec until the weekly review: no "This week", and a "Next experiment".
+  `The current campaign: its goal, the plan, drafts under review and what was handed off.
+
+## Checkpoint
+
+Not started.
+
+## Goal and plan
+
+Record the outcome, selected channels, rationale, next action and time/cost limits. External spend starts at zero.
+
+## Drafts and review
+
+No drafts yet. Keep the draft id, version, exact text and review decision together. Mark affected approvals stale when the goal, brief, channels or content changes.
+
+## Handoff
+
+Nothing authorized, scheduled or published. Record execution permission separately from draft review.
+`,
+  `Supplied aggregate results and the next experiment; never event-level data.
+
+## Aggregate results
 
 No results supplied. Record the period, source and aggregate totals only.
 

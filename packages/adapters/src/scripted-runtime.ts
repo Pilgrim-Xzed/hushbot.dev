@@ -93,9 +93,47 @@ const SCRIPTED_POSTS = [
 ];
 let scriptedPostTurn = 0;
 
+/**
+ * The weekly review a due Measure run records offline: one X experiment, at
+ * 7 posts a week (within every ceiling, with or without a mandate, and above
+ * the 4 an experiment needs), so the growth loop can be tried end to end.
+ */
+const SCRIPTED_REVIEW = {
+  learned: "Posts that opened with a question drew the most replies.",
+  experiment: { change: "Open each post with a question" },
+  cadence: { x: 7 },
+  topics: ["Planning the week"],
+};
+
 async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntimeEvent> {
   if (request.signal.aborted) return;
   const hasTool = (name: string) => request.tools.some((tool) => tool.name === name);
+  if (hasTool("present_marketing") && /\bplan my marketing\b/i.test(request.prompt)) {
+    // A plan card to confirm offline: confirming it turns on X and places the CMO's slots.
+    const result = yield* callTool(request, "present_marketing", {
+      intro: "Here is a plan to start with. Confirm it and I'll work on it every day.",
+      card: {
+        type: "plan",
+        objective: "Grow awareness with a steady voice on X.",
+        channels: [
+          {
+            id: "x",
+            label: "X",
+            rationale: "Where the audience already talks about planning.",
+            deliverable: "Two short posts a day.",
+          },
+        ],
+        metric: "Engaged rate per post, week over week.",
+        budget: "No paid spend.",
+      },
+    });
+    if (request.signal.aborted) return;
+    const text = result.isError ? "I couldn't present the plan." : "";
+    if (text) yield { type: "text", delta: text };
+    yield { type: "step.finished" };
+    yield { type: "done", text };
+    return;
+  }
   if (request.system === CRITIC_SYSTEM) {
     // The copy critic: offline, every draft passes.
     yield { type: "text", delta: "PASS" };
@@ -115,6 +153,18 @@ async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntim
     const text = result.isError
       ? "I couldn't propose a post this run."
       : "I proposed one post for X.";
+    yield { type: "text", delta: text };
+    yield { type: "step.finished" };
+    yield { type: "done", text };
+    return;
+  }
+  if (hasTool("plan_review") && /\bSlot Measure\./.test(request.prompt)) {
+    // A due Measure run: record the weekly review, as a model following the digest would.
+    const result = yield* callTool(request, "plan_review", SCRIPTED_REVIEW);
+    if (request.signal.aborted) return;
+    const text = result.isError
+      ? "I couldn't record the weekly review this run."
+      : "I recorded the weekly review.";
     yield { type: "text", delta: text };
     yield { type: "step.finished" };
     yield { type: "done", text };

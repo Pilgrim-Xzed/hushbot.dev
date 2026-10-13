@@ -2,7 +2,6 @@ import type {
   MarketingAnswer,
   MarketingBlock,
   MarketingCard as MarketingCardContent,
-  MarketingFix,
   MarketingPublishItem,
   Message,
   StandingGrantRequest,
@@ -15,6 +14,7 @@ import {
   MARKETING_NOTE_MAX_LENGTH,
 } from "@hush/contracts";
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
+import { FixValues } from "./FixResult";
 import { cmoBrand, withCmoBrand } from "./lib/cmo-brand";
 import {
   destinationName,
@@ -24,12 +24,23 @@ import {
   grantScopeFor,
   grantVerb,
 } from "./lib/connections";
+import type { FixPage } from "./lib/fix-pages";
+import {
+  bareHost,
+  FIX_KIND_NAMES,
+  FIX_PATH_NAMES,
+  fixPages,
+  fixRich,
+  fixSiteName,
+  fixVersions,
+  pageLabel,
+} from "./lib/fix-pages";
 import { channelName, formatCents, httpHref, pathName } from "./lib/item-urls";
 import { isComment, platformOf, postBrand, previewShowsTitle } from "./lib/post-preview";
 import type { QuestionState } from "./lib/question";
 import { formatNextRun } from "./lib/schedule-format";
 import type { SerpMode, SerpRichResult, SerpSide, SerpVersions } from "./lib/serp";
-import { brandOf, charCount, hostOf, richResultOf, siteIconSrc } from "./lib/serp";
+import { siteIconSrc } from "./lib/serp";
 import { effectiveTimeZone } from "./lib/time-zone";
 import type { MarketingTrayItem } from "./MarketingReview";
 import { ChannelGlyph, MarketingGlyph, TRAY_STATUS, useMarketingReview } from "./MarketingReview";
@@ -68,27 +79,8 @@ const KIND_NAMES = {
   reply: "Reply",
 } as const;
 
-const FIX_KIND_NAMES: Record<MarketingFix["kind"], string> = {
-  title: "Title",
-  meta: "Meta description",
-  h1: "H1",
-  canonical: "Canonical",
-  schema: "Schema",
-  alt: "Alt text",
-  link: "Link",
-  other: "Other",
-};
-
-const FIX_PATH_NAMES: Record<MarketingFix["path"], string> = {
-  cms: "CMS",
-  pr: "Pull request",
-  manual: "By hand",
-};
-
 /** A document's heading is short: the brief's product up to this length, else the card's name. */
 const HEADING_MAX_LENGTH = 60;
-/** A product name a results page could show as a site's name. */
-const SITE_NAME_MAX_LENGTH = 30;
 
 /**
  * Who a conversation's posts come from, as far as it says: its newest brief's
@@ -127,40 +119,6 @@ export function marketingIdentity(messages: readonly Message[] | undefined): Mar
     ...(siteUrl ? { siteUrl } : {}),
   };
 }
-
-/** One page a fixes card changes, with its fixes in card order. */
-type FixPage = { key: string; url: string; fixes: MarketingFix[] };
-
-/** A page across fixes: scheme, host, path and query; a trailing slash or a fragment aside. */
-function pageKey(url: string): string {
-  try {
-    const parsed = new URL(url);
-    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}${parsed.search}`;
-  } catch {
-    return url.trim();
-  }
-}
-
-/** A card's fixes by page, in the order the card first names each page. */
-function fixPages(fixes: readonly MarketingFix[]): FixPage[] {
-  const pages = new Map<string, FixPage>();
-  for (const fix of fixes) {
-    const key = pageKey(fix.url);
-    const page = pages.get(key);
-    if (page) page.fixes.push(fix);
-    else pages.set(key, { key, url: fix.url, fixes: [fix] });
-  }
-  return [...pages.values()];
-}
-
-/** A page's address as the owner reads it: no scheme, no trailing slash. */
-const pageLabel = (url: string) =>
-  url
-    .trim()
-    .replace(/^https?:\/\//i, "")
-    .replace(/\/$/, "");
-
-const bareHost = (url: string | undefined) => (url ? hostOf(url)?.replace(/^www\./, "") : null);
 
 /** Whether a channel's preview prints the title itself; a heading over it would say it twice. */
 const showsTitle = (channel: string, comment = false) =>
@@ -207,28 +165,6 @@ function PostBody(props: PostBodyProps) {
         />
       )}
     </Show>
-  );
-}
-
-/** A fix's before and after in full, to copy: title and meta as text with their lengths, the rest as code. */
-function FixValues(props: { fix: MarketingFix }) {
-  const text = () => props.fix.kind === "title" || props.fix.kind === "meta";
-  const length = (value: string) => (text() ? ` · ${charCount(value)} characters` : "");
-  return (
-    <dl class="marketing-diff" data-code={text() ? undefined : ""}>
-      <div>
-        <dt>Before{length(props.fix.before)}</dt>
-        <dd>
-          <del>{props.fix.before}</del>
-        </dd>
-      </div>
-      <div>
-        <dt>After{length(props.fix.after)}</dt>
-        <dd>
-          <ins>{props.fix.after}</ins>
-        </dd>
-      </div>
-    </dl>
   );
 }
 
@@ -503,39 +439,17 @@ export function MarketingCard(props: MarketingCardProps) {
     });
   });
   /** One field of a page's result: its first fix's old value now, its last chosen fix's after. */
-  const versionsOf = (page: FixPage, kind: "title" | "meta"): SerpVersions | undefined => {
-    const touching = page.fixes.filter((fix) => fix.kind === kind);
-    const first = touching[0];
-    if (!first) return undefined;
-    const applied = touching.findLast((fix) => chosen(fix.id));
-    return { now: first.before, after: applied?.after ?? first.before };
-  };
+  const versionsOf = (page: FixPage, kind: "title" | "meta"): SerpVersions | undefined =>
+    fixVersions(page.fixes, kind, (fix) => chosen(fix.id));
   /** An answered card shows what was applied; an open one the side the owner picked, After first. */
   const sideOf = (page: FixPage): SerpSide =>
     answered() ? "after" : (sides()[page.key] ?? "after");
   /** What a chosen schema fix adds under the page's result, on After only. */
-  const richOf = (page: FixPage): SerpRichResult | null => {
-    if (sideOf(page) !== "after") return null;
-    for (const fix of page.fixes) {
-      if (fix.kind !== "schema" || !chosen(fix.id)) continue;
-      const rich = richResultOf(fix.after);
-      if (rich) return rich;
-    }
-    return null;
-  };
+  const richOf = (page: FixPage): SerpRichResult | null =>
+    sideOf(page) === "after" ? fixRich(page.fixes, (fix) => chosen(fix.id)) : null;
   /** The title's brand, else the brief's product on its own site; the preview's host rule after that. */
-  const siteNameOf = (page: FixPage, title: SerpVersions | undefined) => {
-    const host = bareHost(page.url);
-    const fromTitle = brandOf(title?.after, hostOf(page.url));
-    if (fromTitle) return fromTitle;
-    const product = identity().product?.trim();
-    return product &&
-      Array.from(product).length <= SITE_NAME_MAX_LENGTH &&
-      host &&
-      host === bareHost(identity().siteUrl)
-      ? product
-      : undefined;
-  };
+  const siteNameOf = (page: FixPage, title: SerpVersions | undefined) =>
+    fixSiteName(page.url, title, identity());
 
   const document = () => (
     <div class="marketing-document" data-kind={card().type}>

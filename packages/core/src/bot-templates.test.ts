@@ -404,6 +404,23 @@ describe("botTemplateContext brief", () => {
     expect(context?.fresh).toBe(true);
     expect(isBriefUnset(context?.brief)).toBe(true);
   });
+
+  it("is fresh for a Space whose Campaign and Results the kit before the weekly review wrote", async () => {
+    const deps = await setup();
+    const bot = await createBot(deps, input);
+    const pages = await deps.repos.pages.listBySpace(deps.teamId, bot.templateSpaceId!);
+    for (const [index, role] of [
+      [3, "campaign"],
+      [4, "results"],
+    ] as const) {
+      const target = pages.find((page) => page.id === cmoPageId(bot.templateSpaceId!, role))!;
+      await deps.repos.pages.update(
+        { ...target, body: CMO_PRIOR_KIT_BODIES[index]!, revision: 2 },
+        1,
+      );
+    }
+    expect((await botTemplateContext(deps, bot))?.fresh).toBe(true);
+  });
 });
 
 describe("competitorNames", () => {

@@ -5,6 +5,15 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
+## 0.6.0
+
+- Every Monday your CMO reviews the week: what went out, what it measured, and whether last week's experiment worked. It then sets this week's plan within your limits.
+- This week's plan shows at the top of the Feed and of Results.
+- A Calendar shows what goes out when, what needs you and when your CMO runs next.
+- Results chart clicks, impressions and visits week by week, and show only numbers that were actually measured.
+- Site fixes show as Google results, before and after.
+- Links to your own site are tagged so visits can be traced back to each post.
+
 ## 0.5.0
 
 - Meet the CMO, a bot that runs your marketing. Hand it your website and it drafts your product brief, showing each step beside the chat.

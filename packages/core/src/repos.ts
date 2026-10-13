@@ -16,6 +16,7 @@ import type {
   LocalComputerGrant,
   MarketingAutopilot,
   MarketingItem,
+  MarketingMeasure,
   Message,
   OwnerRule,
   Page,
@@ -176,6 +177,10 @@ export interface MarketingItemFilter {
   destinationId?: string;
 }
 
+/**
+ * Every read returns an item's stored `fix` only when it parses with
+ * MarketingItemFixSchema; one that fails reads absent, and the item still reads.
+ */
 export interface MarketingItemRepo {
   /** Throws when the id is taken; callers make ids deterministic and check first. */
   create(item: MarketingItem): Promise<void>;
@@ -403,16 +408,35 @@ export interface StandingGrantRepo {
 }
 
 export interface MarketingAutopilotRepo {
-  /** The bot's settings row, or null before its first save. */
+  /**
+   * The bot's row, or null before its first save. Its `plan` and `review` are
+   * read with WeeklyPlanSchema and WeeklyReviewSchema: one that fails reads
+   * absent, and the rest of the row still reads.
+   */
   find(botId: string): Promise<MarketingAutopilot | null>;
   /**
    * Compare-and-set. `expectedVersion` null creates the row and fails when one
    * exists; a number stores it only while the stored row still has that
-   * version. The stored row gets version `(expectedVersion ?? 0) + 1` (1 on
-   * create, whatever `row.version` says) and keeps its first `createdAt`;
-   * returns what was stored. Throws MarketingAutopilotConflictError otherwise.
+   * version. Every field is written as given: an absent `plan` or `review`
+   * clears it, so a caller spreads the row it read. The stored row gets
+   * version `(expectedVersion ?? 0) + 1` (1 on create, whatever `row.version`
+   * says) and keeps its first `createdAt`; returns what was stored, read as
+   * `find` reads it. Throws MarketingAutopilotConflictError otherwise.
    */
   save(row: MarketingAutopilot, expectedVersion: number | null): Promise<MarketingAutopilot>;
+}
+
+/** A bot's daily site figures (`MarketingMeasure`), keyed by bot and day. */
+export interface MarketingMeasureRepo {
+  /** Stores the bot's counts for `measure.day`, replacing any stored for that day. */
+  upsert(measure: MarketingMeasure): Promise<void>;
+  /** The bot's rows, newest day first, at most `limit`. */
+  list(botId: string, limit: number): Promise<MarketingMeasure[]>;
+  /**
+   * Deletes the bot's rows for days before `before` ("YYYY-MM-DD"; that day
+   * itself stays) and returns how many went. analytics.pull keeps 120 days.
+   */
+  prune(botId: string, before: string): Promise<number>;
 }
 
 export interface Repos {
@@ -438,6 +462,7 @@ export interface Repos {
   secrets: SecretRepo;
   standingGrants: StandingGrantRepo;
   marketingAutopilot: MarketingAutopilotRepo;
+  marketingMeasures: MarketingMeasureRepo;
 }
 
 /** The connections hub's slice of the repositories, for a store that builds it apart. */

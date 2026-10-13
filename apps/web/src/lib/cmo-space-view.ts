@@ -25,6 +25,8 @@ import {
   shippedOf,
   xCostLabel,
 } from "./feed";
+import type { FixPage } from "./fix-pages";
+import { fixOf, fixPageKey, fixUrlOf, pageLabel } from "./fix-pages";
 import { channelName } from "./item-urls";
 import type { PostPlatform } from "./post-preview";
 import { platformOf, previewPlatform } from "./post-preview";
@@ -39,10 +41,15 @@ import { byRecent, childPages, descendantIds } from "./space-tree";
  * every status word through `receiptBadge`.
  */
 
-/** The marketing views of a CMO Space; the Calendar and Results join in a later slice. */
-export const CMO_VIEWS = ["pages", "library"] as const;
+/** The marketing views of a CMO Space, in the order its switch offers them. */
+export const CMO_VIEWS = ["pages", "library", "calendar", "results"] as const;
 export type CmoView = (typeof CMO_VIEWS)[number];
-export const CMO_VIEW_NAMES: Record<CmoView, string> = { pages: "Pages", library: "Library" };
+export const CMO_VIEW_NAMES: Record<CmoView, string> = {
+  pages: "Pages",
+  library: "Library",
+  calendar: "Calendar",
+  results: "Results",
+};
 
 export function isCmoView(value: unknown): value is CmoView {
   return CMO_VIEWS.some((view) => view === value);
@@ -94,7 +101,7 @@ export const CONTENT_CHANNEL_NAMES: Record<ContentChannel, string> = {
 export const GROUP_PAGE = 12;
 
 type EntryBase = {
-  /** `item:{id}`, `draft:{id}` or `article:{pageId}`: stable across reads. */
+  /** `item:{id}`, `draft:{id}`, `article:{pageId}` or `fixes:{pageKey}`: stable across reads. */
   key: string;
   group: ContentGroup;
   channel: ContentChannel;
@@ -103,11 +110,29 @@ type EntryBase = {
   at: string;
 };
 
-/** One thing the Library shows: a ledger row, a post block on a page, or an article page. */
+/**
+ * One thing the Library shows: a ledger row, a post block on a page, an
+ * article page, or a page of the owner's site with the fixes that change it
+ * (in the group of its most pressing fix; `lead` is the row that put it
+ * there, its fixes run oldest first).
+ */
 export type ContentEntry =
   | (EntryBase & { kind: "item"; item: MarketingItem })
   | (EntryBase & { kind: "draft"; draft: PageDraft })
-  | (EntryBase & { kind: "article"; article: ArticleDraft });
+  | (EntryBase & { kind: "article"; article: ArticleDraft })
+  | (EntryBase & { kind: "fixes"; page: FixPage<MarketingItem>; lead: MarketingItem });
+
+/**
+ * The key of the entry a ledger row shows under: a site fix whose page and
+ * change read joins its page's `fixes:{pageKey}`; every other row is its own
+ * `item:{id}`. The Calendar opens rows by it too.
+ */
+export function itemEntryKey(
+  item: Pick<MarketingItem, "id" | "kind" | "body" | "fix" | "url">,
+): string {
+  const url = fixOf(item) ? fixUrlOf(item) : null;
+  return url ? `fixes:${fixPageKey(url)}` : `item:${item.id}`;
+}
 
 export type StatusFilter = "all" | ContentGroup;
 export type ChannelFilter = "all" | ContentChannel;
@@ -150,6 +175,7 @@ export function draftChannel(label: string): ContentChannel {
  * plain; an article page is an article; a draft goes by its label.
  */
 export function entryPlatform(entry: ContentEntry): PostPlatform | null {
+  if (entry.kind === "fixes") return null;
   if (entry.kind === "article") return entry.article.kind === "article" ? "article" : null;
   if (entry.kind === "draft") return platformOf(entry.draft.channel);
   const { item } = entry;
@@ -238,13 +264,48 @@ export function contentEntries(
       space.archived.map((item) => itemEntry(item, "archived", undefined)).sort(byAt(-1)),
     );
   }
-  // A row the server listed twice shows once, in the first group that has it.
+  // A row the server listed twice shows once, in the first group that has it; a
+  // site fix joins its page, which stands where its first fix (in group order) would.
   const seen = new Set<string>();
-  return groups.flat().filter((entry) => {
-    if (seen.has(entry.key)) return false;
+  const pages = new Map<string, Extract<ContentEntry, { kind: "fixes" }>>();
+  const shown: ContentEntry[] = [];
+  for (const entry of groups.flat()) {
+    if (seen.has(entry.key)) continue;
     seen.add(entry.key);
-    return true;
-  });
+    if (entry.kind !== "item") {
+      shown.push(entry);
+      continue;
+    }
+    const key = itemEntryKey(entry.item);
+    const url = key.startsWith("fixes:") ? fixUrlOf(entry.item) : null;
+    if (!url) {
+      shown.push(entry);
+      continue;
+    }
+    const page = pages.get(key);
+    if (page) {
+      page.page.fixes.push(entry.item);
+      continue;
+    }
+    const added: Extract<ContentEntry, { kind: "fixes" }> = {
+      key,
+      kind: "fixes",
+      group: entry.group,
+      channel: "fixes",
+      title: pageLabel(url),
+      at: entry.at,
+      page: { key: fixPageKey(url), url, fixes: [entry.item] },
+      lead: entry.item,
+    };
+    pages.set(key, added);
+    shown.push(added);
+  }
+  for (const page of pages.values()) {
+    page.page.fixes.sort(
+      (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
+    );
+  }
+  return shown;
 }
 
 export function filterEntries(
@@ -291,7 +352,7 @@ type WordOptions = { now: Date; timeZone: string };
 export function statusWord(entry: ContentEntry, options: WordOptions): string {
   if (entry.kind === "draft") return "Draft";
   if (entry.kind === "article") return entry.article.kind === "video" ? "Video plan" : "Draft";
-  return receiptBadge(entry.item, options) ?? "";
+  return receiptBadge(entry.kind === "fixes" ? entry.lead : entry.item, options) ?? "";
 }
 
 /**
@@ -330,6 +391,11 @@ export function metaLine(
   entry: ContentEntry,
   options: WordOptions & { destinations: readonly Destination[] },
 ): string {
+  if (entry.kind === "fixes") {
+    const count = entry.page.fixes.length;
+    const lead = metaLine({ ...entry, kind: "item", item: entry.lead }, options);
+    return count > 1 ? `${count} fixes · ${lead}` : lead;
+  }
   if (entry.kind === "draft") {
     return `On ${entry.draft.pageTitle}${entry.draft.approved ? " · approved" : ""}`;
   }

@@ -1,6 +1,7 @@
 import * as z from "zod";
 import { Id, IsoDate } from "./domain.js";
 import { MarketingNeedCodeSchema } from "./marketing-needs.js";
+import { WeeklyPlanSchema, WeeklyReviewSchema } from "./marketing-plan.js";
 import { X_THREAD_PARTS_MAX } from "./x-thread.js";
 
 /**
@@ -134,6 +135,28 @@ export const MarketingItemMetricsSchema = z.object({
 });
 export type MarketingItemMetrics = z.infer<typeof MarketingItemMetricsSchema>;
 
+/** What a site fix changes on a page; `marketing.ts` re-exports this same list for the fixes card. */
+export const MARKETING_FIX_KINDS = [
+  "title",
+  "meta",
+  "h1",
+  "canonical",
+  "schema",
+  "alt",
+  "link",
+  "other",
+] as const;
+export const MARKETING_FIX_VALUE_MAX_LENGTH = 1000;
+export const MARKETING_FIX_WHY_MAX_LENGTH = 300;
+/** A fix row's change as the card showed it, so it can be previewed as a search result. */
+export const MarketingItemFixSchema = z.object({
+  kind: z.enum(MARKETING_FIX_KINDS),
+  before: text(MARKETING_FIX_VALUE_MAX_LENGTH),
+  after: text(MARKETING_FIX_VALUE_MAX_LENGTH),
+  why: text(MARKETING_FIX_WHY_MAX_LENGTH).optional(),
+});
+export type MarketingItemFix = z.infer<typeof MarketingItemFixSchema>;
+
 /** Wire item — never carries userId. Absent optional fields mean "not yet", never null. */
 export const MarketingItemSchema = z
   .object({
@@ -197,6 +220,8 @@ export const MarketingItemSchema = z
       .array(text(MARKETING_ITEM_REMOTE_ID_MAX_LENGTH))
       .max(X_THREAD_PARTS_MAX - 1)
       .optional(),
+    /** A site fix's change. Storage bounds only: the server sends it only on kind "fix". */
+    fix: MarketingItemFixSchema.optional(),
     version: MarketingItemVersionSchema,
     createdAt: IsoDate,
     updatedAt: IsoDate,
@@ -343,6 +368,10 @@ export const MarketingFeedSchema = z.object({
   /** api items authorized, scheduled or delivering: on their way out. */
   goingOut: z.array(MarketingItemSchema).max(MARKETING_ITEMS_LIST_MAX).optional(),
   brand: MarketingFeedBrandSchema.optional(),
+  /** The last weekly review; absent before the first one, or when the stored row is invalid. */
+  review: WeeklyReviewSchema.optional(),
+  /** The plan that review set for this week; absent likewise. */
+  plan: WeeklyPlanSchema.optional(),
 });
 export type MarketingFeed = z.infer<typeof MarketingFeedSchema>;
 

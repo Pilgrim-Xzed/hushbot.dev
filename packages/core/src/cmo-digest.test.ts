@@ -1,8 +1,22 @@
-import { CMO_DIGEST_HEADING, CMO_NOTHING_DUE, CMO_PAGE_TITLES, findCmoSlot } from "@hush/contracts";
+import type { WeeklyPlan } from "@hush/contracts";
+import {
+  CMO_DIGEST_HEADING,
+  CMO_NOTHING_DUE,
+  CMO_PAGE_TITLES,
+  CMO_REVIEW_DUE,
+  findCmoSlot,
+} from "@hush/contracts";
 import { describe, expect, it } from "vitest";
 import type { DigestAutopilot } from "./cmo-digest.js";
-import { CMO_DIGEST_MAX_LENGTH, CMO_DIGEST_SITE_LINES_MAX, slotDigest } from "./cmo-digest.js";
+import {
+  CMO_DIGEST_MAX_LENGTH,
+  CMO_DIGEST_SITE_LINES_MAX,
+  reviewDigest,
+  slotDigest,
+} from "./cmo-digest.js";
 import type { Bot, MarketingItem } from "./domain.js";
+import type { ReviewFacts } from "./growth.js";
+import { reviewWindow } from "./growth.js";
 import { snapshotCheckedLine } from "./jobs/site-snapshot.js";
 import { createBotLocks } from "./locks.js";
 import { marketingBodyHash } from "./marketing-items.js";
@@ -336,5 +350,231 @@ describe("slotDigest", () => {
     expect(digest).toContain("- Articles: autopilot full, 1 queued; propose nothing.");
     expect(digest).toContain("- Articles: 1 waits for your owner (First post).");
     expect(digest).not.toContain("Fictional");
+  });
+});
+
+describe("slotDigest under the week's plan", () => {
+  // NOW is a Sunday: this week began on Monday 5 October.
+  const plan: WeeklyPlan = {
+    weekOf: "2026-10-05",
+    cadence: { x: 2, linkedin: 0 },
+    topics: ["tide tables", "harbour apps"],
+    experiment: {
+      channel: "x",
+      change: "Open each post with a question",
+      startsOn: "2026-10-05",
+      endsOn: "2026-10-11",
+    },
+  };
+  const social = (
+    t: Awaited<ReturnType<typeof setup>>,
+    over: Partial<Parameters<typeof slotDigest>[1]> = {},
+  ) =>
+    slotDigest(
+      { repos: t.repos },
+      {
+        bot: t.bot,
+        slot: findCmoSlot("social")!,
+        enabledSkills: ["x", "linkedin"],
+        since: SINCE,
+        now: NOW,
+        timeZone: "UTC",
+        plan,
+        ...over,
+      },
+    );
+
+  it("lowers each channel's day to its share of the week and says the plan's count, topics and experiment", async () => {
+    const t = await setup();
+    // One X proposal on Wednesday: one left for the week, and Sunday is its last Social day.
+    await t.item({ createdAt: new Date("2026-10-07T09:00:00.000Z") });
+    expect(await social(t)).toBe(
+      [
+        `${CMO_DIGEST_HEADING}:`,
+        "- X: due, up to 1 today.",
+        "- LinkedIn: not due, 0 proposed today.",
+        "- Plan: X 1 of 2 this week; today up to 1.",
+        "- Plan: LinkedIn 0 of 0 this week; today up to 0.",
+        "- Topics: tide tables; harbour apps.",
+        "- Experiment on X this week: Open each post with a question.",
+      ].join("\n"),
+    );
+    await t.item({});
+    expect(await social(t)).toBe(`${CMO_DIGEST_HEADING}:\n${CMO_NOTHING_DUE}`);
+    // Without a plan, the day's own limits stand.
+    const unplanned = [
+      `${CMO_DIGEST_HEADING}:`,
+      "- X: due, up to 2 today.",
+      "- LinkedIn: due, up to 1 today.",
+    ].join("\n");
+    expect(await social(t, { plan: undefined })).toBe(unplanned);
+    // So they do once the reviews stop: a plan from before last week sets nothing.
+    expect(await social(t, { plan: { ...plan, weekOf: "2026-09-21" } })).toBe(unplanned);
+  });
+
+  it("keeps the plan within the autopilot's limits, and says no experiment once it ends", async () => {
+    const t = await setup();
+    const x: DigestAutopilot = { channel: "x", cap: 5, sentToday: 0, queued: 0, paused: false };
+    const digest = await social(t, {
+      enabledSkills: ["x"],
+      autopilot: [x],
+      plan: {
+        ...plan,
+        cadence: { x: 21 },
+        experiment: { ...plan.experiment!, endsOn: "2026-10-10" },
+      },
+    });
+    expect(digest).toBe(
+      [
+        `${CMO_DIGEST_HEADING}:`,
+        "- X: autopilot, 0 of 5 today, 0 queued; propose up to 5.",
+        "- Plan: X 0 of 21 this week; today up to 5.",
+        "- Topics: tide tables; harbour apps.",
+      ].join("\n"),
+    );
+    // A plan of 2 lowers the autopilot's 5 to 2 today.
+    expect(await social(t, { enabledSkills: ["x"], autopilot: [x], days: ["sun"] })).toContain(
+      "- X: autopilot, 0 of 5 today, 0 queued; propose up to 2.",
+    );
+  });
+});
+
+describe("reviewDigest", () => {
+  const MONDAY = new Date("2026-10-12T07:00:00.000Z");
+  const SECRET = "Fictional body that must never reach the digest.";
+  let seq = 0;
+  const proposal = (over: Partial<MarketingItem> = {}): MarketingItem => {
+    seq += 1;
+    return {
+      id: `p-${seq}`,
+      botId: "bot",
+      kind: "post",
+      channel: "x",
+      status: "published",
+      path: "api",
+      title: "Fictional title never shown",
+      body: SECRET,
+      bodyHash: marketingBodyHash(SECRET),
+      proposedHash: marketingBodyHash(SECRET),
+      checks: [],
+      metrics: [],
+      version: 1,
+      createdAt: new Date("2026-10-06T09:00:00.000Z"),
+      updatedAt: new Date("2026-10-06T09:00:00.000Z"),
+      ...over,
+    };
+  };
+
+  const facts = (over: Partial<ReviewFacts> = {}): ReviewFacts => ({
+    timeZone: "UTC",
+    window: reviewWindow(MONDAY, "UTC"),
+    row: {
+      botId: "bot",
+      pausedAt: null,
+      quietFrom: 21 * 60,
+      quietTo: 8 * 60,
+      discloseAi: false,
+      plan: {
+        weekOf: "2026-10-05",
+        cadence: { x: 14, linkedin: 3, cms: 2 },
+        topics: ["setup in 5 minutes"],
+      },
+      version: 3,
+      createdAt: MONDAY,
+      updatedAt: MONDAY,
+    },
+    due: true,
+    channels: ["x", "linkedin", "reddit", "cms"],
+    ceilings: { x: 14, linkedin: 7, reddit: 14, cms: 3 },
+    autopilot: { x: 2 },
+    numbers: [
+      {
+        channel: "x",
+        out: 12,
+        removed: 0,
+        measured: 9,
+        impressions: 4210,
+        engagedRate: 0.029,
+        visits: 31,
+      },
+      { channel: "linkedin", out: 3, removed: 0 },
+      { channel: "reddit", out: 2, removed: 0 },
+      { channel: "cms", out: 1, removed: 0, visits: 85 },
+    ],
+    tried: {
+      channel: "x",
+      change: "Open each post with a question",
+      startsOn: "2026-10-05",
+      endsOn: "2026-10-11",
+      verdict: "better",
+      rate: 0.036,
+      baseline: 0.026,
+      posts: 12,
+    },
+    items: [
+      // 15 proposals last week: 2 the owner edited, 1 they stopped; one this week, one stopped before.
+      ...Array.from({ length: 13 }, () => proposal()),
+      proposal({ bodyHash: marketingBodyHash("Edited by the owner.") }),
+      proposal({
+        bodyHash: marketingBodyHash("Edited again."),
+        stoppedAt: new Date("2026-10-09T10:00:00.000Z"),
+        status: "proposed",
+        needs: "stopped",
+      }),
+      proposal({ createdAt: MONDAY }),
+      proposal({ blockId: "card-1", proposedHash: undefined }),
+      proposal({
+        createdAt: new Date("2026-10-01T09:00:00.000Z"),
+        stoppedAt: new Date("2026-10-02T09:00:00.000Z"),
+      }),
+    ],
+    ...over,
+  });
+
+  it("sets out last week in counts, the verdict and the plan within the owner's limits", () => {
+    expect(reviewDigest(facts())).toBe(
+      [
+        `${CMO_DIGEST_HEADING}:`,
+        `- ${CMO_REVIEW_DUE} (week of 5 Oct).`,
+        "- X: 12 out · 0 removed · 9 measured · 4,210 views · 2.9% engaged · 31 visits so far.",
+        "- LinkedIn: 3 out · LinkedIn shares no numbers.",
+        "- Reddit: 2 posted by your owner.",
+        "- Articles: 1 out · 85 visits so far.",
+        "- Experiment on X (Open each post with a question): 3.6% vs 2.6% before, 12 posts: better.",
+        "- Plan now: X 14 a week · LinkedIn 3 · Articles 2. Most: X 14 (your owner's autopilot), LinkedIn 7, Reddit 14, Articles 3.",
+        "- Your owner edited 2 of 15 and stopped 1.",
+      ].join("\n"),
+    );
+  });
+
+  it("reads before any plan and with too few posts, within its length, never a title or body", () => {
+    const first = reviewDigest(
+      facts({
+        row: { ...facts().row, plan: undefined },
+        tried: { ...facts().tried!, verdict: "too_few", posts: 2, rate: undefined },
+        items: [],
+        numbers: [{ channel: "x", out: 0, removed: 0, measured: 0 }],
+      }),
+    );
+    expect(first).toBe(
+      [
+        `${CMO_DIGEST_HEADING}:`,
+        `- ${CMO_REVIEW_DUE} (week of 5 Oct).`,
+        "- X: 0 out · 0 removed · 0 measured.",
+        "- Experiment on X (Open each post with a question): 2 posts: too few posts.",
+        "- Plan now: none yet. Most: X 14 (your owner's autopilot), LinkedIn 7, Reddit 14, Articles 3.",
+      ].join("\n"),
+    );
+    const long = reviewDigest(
+      facts({
+        tried: { ...facts().tried!, change: "A".repeat(160) },
+        row: {
+          ...facts().row,
+          plan: { ...facts().row.plan!, topics: Array.from({ length: 5 }, () => "T".repeat(80)) },
+        },
+      }),
+    );
+    expect(long.length).toBeLessThanOrEqual(CMO_DIGEST_MAX_LENGTH);
+    expect(long).not.toContain("Fictional");
   });
 });

@@ -1216,7 +1216,7 @@ describe("appContract", () => {
       "resume",
       "turnOff",
     ]);
-    expect(Object.keys(appContract.marketingSpace)).toEqual(["get"]);
+    expect(Object.keys(appContract.marketingSpace)).toEqual(["get", "results"]);
     expect(Object.keys(appContract.connections)).toEqual([
       "list",
       "begin",
@@ -1338,6 +1338,8 @@ describe("appContract", () => {
       appContract.skills.list,
       appContract.skills.update,
       appContract.skills.remove,
+      appContract.marketingSpace.get,
+      appContract.marketingSpace.results,
     ]) {
       expect(errorMap(open)).toEqual({});
     }

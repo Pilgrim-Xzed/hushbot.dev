@@ -1,5 +1,6 @@
+import { MarketingCardSchema } from "@hush/contracts";
 import type { AgentRunRequest, AgentRuntimeEvent } from "@hush/core";
-import { CRITIC_SYSTEM } from "@hush/core";
+import { CRITIC_SYSTEM, itemToolDefs } from "@hush/core";
 import { describe, expect, it } from "vitest";
 import * as z from "zod";
 import { createScriptedRuntime } from "./scripted-runtime.js";
@@ -50,8 +51,65 @@ describe("the default scripted run", () => {
     expect(first.calls).toEqual([
       { name: "propose_post", input: expect.objectContaining({ channel: "x", kind: "post" }) },
     ]);
-    const bodyOf = (calls: { input: unknown }[]) => (calls[0]?.input as { body: string }).body;
+    const bodyOf = (calls: { input: unknown }[]) =>
+      (calls[0]?.input as { body: string } | undefined)?.body;
     expect(bodyOf(second.calls)).not.toBe(bodyOf(first.calls));
+  });
+
+  it("records the weekly review in a due Measure run: one X experiment within the limits", async () => {
+    // The tool as a due Measure run offers it, so its own schema checks the input.
+    const tools = itemToolDefs({ update: false, planReview: true }).filter(
+      (tool) => tool.name === "plan_review",
+    );
+    const due = request({
+      prompt: "Slot Measure. Read the Product brief.\n\nSince your last run:\n- Weekly review due.",
+      tools,
+    });
+    expect(await drain(createScriptedRuntime().run(due.request))).toBe(
+      "I recorded the weekly review.",
+    );
+    expect(due.calls.map((call) => call.name)).toEqual(["plan_review"]);
+    const [planReview] = tools;
+    expect(planReview?.inputSchema.safeParse(due.calls[0]?.input).success).toBe(true);
+    expect(due.calls[0]?.input).toMatchObject({
+      experiment: { change: expect.any(String) },
+      cadence: { x: 7 },
+    });
+    // A refusal is said plainly; without plan_review (no review due) Measure runs as usual.
+    const refused = request({
+      prompt: "Slot Measure. Read it.",
+      tools,
+      executeTool: async () => ({
+        parts: [{ type: "text", text: "This week's review is already recorded." }],
+        isError: true,
+      }),
+    });
+    expect(await drain(createScriptedRuntime().run(refused.request))).toBe(
+      "I couldn't record the weekly review this run.",
+    );
+    const notDue = request({ prompt: "Slot Measure. Read it." });
+    expect(await drain(createScriptedRuntime().run(notDue.request))).toContain("Hello.");
+    expect(notDue.calls).toEqual([]);
+  });
+
+  it("presents a plan card for X when asked to plan the marketing", async () => {
+    const tools = [{ name: "present_marketing", description: "", inputSchema: z.object({}) }];
+    const { request: chat, calls } = request({ prompt: "Plan my marketing, please.", tools });
+    await drain(createScriptedRuntime().run(chat));
+    expect(calls).toEqual([
+      {
+        name: "present_marketing",
+        input: expect.objectContaining({
+          card: expect.objectContaining({
+            type: "plan",
+            channels: [expect.objectContaining({ id: "x" })],
+          }),
+        }),
+      },
+    ]);
+    // The card the owner confirms must be a valid plan card.
+    const card = (calls[0]?.input as { card: unknown }).card;
+    expect(MarketingCardSchema.safeParse(card).success).toBe(true);
   });
 
   it("leaves other slots and chats to the usual run", async () => {

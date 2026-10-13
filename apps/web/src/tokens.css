@@ -272,6 +272,12 @@
   --brand-paper: var(--paper);
   --brand-ink: var(--ink);
   --brand-muted: var(--ink-muted);
+  /* Charts (Space › Results): one hue, the accent, so they follow the theme and accent. */
+  --chart-bar: var(--primary);
+  --chart-bar-muted: color-mix(in srgb, var(--primary) 35%, transparent);
+  --chart-grid: var(--line);
+  --chart-label: var(--ink-muted);
+  --chart-line: var(--primary);
 }
 
 /* Hush stays the default; choosing a face changes every typography role together.

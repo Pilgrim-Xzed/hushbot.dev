@@ -1,4 +1,4 @@
-import type { PageSummary, Space } from "@hush/contracts";
+import type { MarketingItem, PageSummary, Space } from "@hush/contracts";
 import { describe, expect, it } from "vitest";
 import {
   AUTOPILOT,
@@ -19,6 +19,7 @@ import {
 } from "../test-cmo-space";
 import type { ContentEntry } from "./cmo-space-view";
 import {
+  CMO_VIEW_NAMES,
   CMO_VIEWS,
   channelsPresent,
   cmoPageGroups,
@@ -30,6 +31,7 @@ import {
   groupCounts,
   isCmoView,
   itemChannel,
+  itemEntryKey,
   metaLine,
   needChip,
   shortDate,
@@ -46,10 +48,17 @@ const byKey = (entries: readonly ContentEntry[], key: string) => {
 };
 
 describe("views", () => {
-  it("offers Pages and the Library, and knows only those words", () => {
-    expect(CMO_VIEWS).toEqual(["pages", "library"]);
-    expect(isCmoView("library")).toBe(true);
-    expect(isCmoView("calendar")).toBe(false);
+  it("offers Pages, the Library, the Calendar and Results, and knows only those words", () => {
+    expect(CMO_VIEWS).toEqual(["pages", "library", "calendar", "results"]);
+    expect(CMO_VIEWS.map((view) => CMO_VIEW_NAMES[view])).toEqual([
+      "Pages",
+      "Library",
+      "Calendar",
+      "Results",
+    ]);
+    expect(isCmoView("calendar")).toBe(true);
+    expect(isCmoView("results")).toBe(true);
+    expect(isCmoView("board")).toBe(false);
     expect(isCmoView(null)).toBe(false);
   });
 });
@@ -120,6 +129,67 @@ describe("contentEntries", () => {
       "drafts",
       "shipped",
       "archived",
+    ]);
+  });
+
+  it("lists a site page once with its fixes, where its most pressing fix stands", () => {
+    const fix = (id: string, url: string, overrides: Partial<MarketingItem> = {}) =>
+      ledgerItem({
+        id,
+        kind: "fix",
+        channel: "site",
+        status: "waiting",
+        path: "handoff",
+        destinationId: undefined,
+        url,
+        body: `title on ${url}: Before ${id} → After ${id}`,
+        ...overrides,
+      });
+    const waiting = fix("fix-a", "https://example.com/pricing", { createdAt: at(-20) });
+    const older = fix("fix-b", "https://example.com/pricing/", { createdAt: at(-90) });
+    const done = fix("fix-c", "https://example.com/pricing#plans", {
+      status: "published",
+      publishedAt: at(-30),
+      createdAt: at(-400),
+    });
+    const elsewhere = fix("fix-d", "https://example.com/guide", {
+      status: "published",
+      publishedAt: at(-10),
+    });
+    const skipped = fix("fix-e", "https://example.com/about", {
+      status: "skipped",
+      updatedAt: at(-5000),
+    });
+    // A fix whose change can't be read stays a row of its own.
+    const unread = fix("fix-f", "https://example.com/pricing", { body: "Something to fix." });
+    const entries = contentEntries(
+      feedOf({ needsYou: [waiting, older, unread], goingOut: [], shipped: [done, elsewhere] }),
+      spaceOf({ drafts: [], articles: [], archived: [skipped] }),
+      NOW,
+    );
+    expect(entries.map((entry) => [entry.key, entry.group, entry.title])).toEqual([
+      ["fixes:https://example.com/pricing", "needs", "example.com/pricing"],
+      ["item:fix-f", "needs", unread.title],
+      ["fixes:https://example.com/guide", "shipped", "example.com/guide"],
+      ["fixes:https://example.com/about", "archived", "example.com/about"],
+    ]);
+    const pricing = byKey(entries, "fixes:https://example.com/pricing");
+    if (pricing.kind !== "fixes") throw new Error("Not a page of fixes");
+    // Oldest first; the done one stays with its page; the entry stands where its newest waiting one does.
+    expect(pricing.page.fixes.map((item) => item.id)).toEqual(["fix-c", "fix-b", "fix-a"]);
+    expect([pricing.lead.id, pricing.at, pricing.channel]).toEqual(["fix-a", at(-20), "fixes"]);
+    expect(statusWord(pricing, UTC)).toBe("You post it");
+    expect(metaLine(pricing, { ...UTC, destinations: DESTINATIONS })).toBe("3 fixes · You post it");
+    expect(entryPlatform(pricing)).toBeNull();
+    expect(needChip(pricing)).toBeNull();
+    const guide = byKey(entries, "fixes:https://example.com/guide");
+    expect(statusWord(guide, UTC)).toBe("Published");
+    expect(metaLine(guide, { ...UTC, destinations: DESTINATIONS })).toBe(clockLabel(at(-10), UTC));
+    // The Calendar opens a fix row by the same key.
+    expect([itemEntryKey(done), itemEntryKey(unread), itemEntryKey(PROPOSED)]).toEqual([
+      "fixes:https://example.com/pricing",
+      "item:fix-f",
+      "item:proposed-x",
     ]);
   });
 

@@ -3,6 +3,7 @@ import { CmoPreview } from "./CmoPreview";
 import { ExpandGlyph } from "./expand-glyph";
 import { FeedPost } from "./FeedPost";
 import { FeedReceipt } from "./FeedReceipt";
+import { FixResult } from "./FixResult";
 import type { CmoSpaceData } from "./lib/cmo-space-data";
 import type { ContentEntry } from "./lib/cmo-space-view";
 import {
@@ -17,7 +18,7 @@ import { BackGlyph, LoadingState } from "./SpacesParts";
 import { textButton } from "./ui";
 
 export type CmoItemPaneProps = {
-  /** The entry's key (`item:{id}`, `draft:{id}`, `article:{pageId}`). */
+  /** The entry's key (`item:{id}`, `draft:{id}`, `article:{pageId}`, `fixes:{pageKey}`). */
   itemKey: string;
   data: CmoSpaceData;
   botId: string;
@@ -33,10 +34,14 @@ export type CmoItemPaneProps = {
   onOpenPage: (pageId: string) => void;
 };
 
-/** How the pane draws an entry: as the Feed draws the row, its preview and receipt, or a page's preview. */
-type PaneKind = "post" | "receipt" | "archived" | "page";
+/**
+ * How the pane draws an entry: as the Feed draws the row, its preview and
+ * receipt, a page's preview, or a site page's fixes as its search result.
+ */
+type PaneKind = "post" | "receipt" | "archived" | "page" | "fixes";
 
 function paneKind(entry: ContentEntry): PaneKind {
+  if (entry.kind === "fixes") return "fixes";
   if (entry.kind !== "item") return "page";
   if (entry.group === "archived") return "archived";
   return feedRowKind(entry.item) === "post" ? "post" : "receipt";
@@ -47,7 +52,9 @@ function paneKind(entry: ContentEntry): PaneKind {
  * (`FeedPost` or `FeedReceipt`, chosen by `feedRowKind`) with the Feed's
  * shared actions, so a post here reads and acts exactly as it does there; a
  * receipt follows the full preview. A draft or an article page shows its
- * preview and opens its page. A row gone from the ledger says so.
+ * preview and opens its page. A page of the owner's site shows as a results
+ * page lists it, Now and After, then each of its fixes as the Feed's row or
+ * receipt. A row gone from the ledger says so.
  */
 export function CmoItemPane(props: CmoItemPaneProps) {
   const timeZone = () => effectiveTimeZone();
@@ -62,6 +69,10 @@ export function CmoItemPane(props: CmoItemPaneProps) {
   const item = () => {
     const shown = entry();
     return shown?.kind === "item" ? shown.item : null;
+  };
+  const fixes = () => {
+    const shown = entry();
+    return shown?.kind === "fixes" ? shown.page : null;
   };
   const pageId = () => {
     const shown = entry();
@@ -78,6 +89,7 @@ export function CmoItemPane(props: CmoItemPaneProps) {
     const shown = entry();
     if (!shown) return null;
     const options = { now: now(), timeZone: timeZone() };
+    if (shown.kind === "fixes") return null;
     if (shown.kind !== "item")
       return metaLine(shown, { ...options, destinations: props.data.destinations() });
     return shown.group === "going" || shown.group === "shipped"
@@ -222,6 +234,19 @@ export function CmoItemPane(props: CmoItemPaneProps) {
                     </Match>
                     <Match when={kind() === "archived"}>
                       <Preview entry={shown()} />
+                    </Match>
+                    <Match when={kind() === "fixes" ? fixes() : null}>
+                      {(page) => (
+                        <FixResult
+                          page={page()}
+                          botId={props.botId}
+                          brand={props.data.feed()?.brand}
+                          destinations={props.data.destinations()}
+                          now={now()}
+                          timeZone={timeZone()}
+                          actions={props.data.actions}
+                        />
+                      )}
                     </Match>
                     <Match when={kind() === "page" ? pageId() : null}>
                       {(id) => (

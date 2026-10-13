@@ -106,6 +106,7 @@ import {
   MarketingItemTransitionError,
   MarketingItemUrlError,
   marketingFeed,
+  marketingResults,
   marketingSpace,
   markMarketingItemPosted,
   markMarketingItemsStale,
@@ -1255,6 +1256,9 @@ export function createRouter({
         const feed = await serviceCall(() =>
           marketingFeed(chat, { ...input, userId: context.user.id }),
         );
+        // `review` and `plan`, the weekly review and the plan it set, ride along as core
+        // read them: absent before the first review, and absent when the stored row no
+        // longer parses, so the Feed always reads. Their text is never logged.
         return {
           ...feed,
           waiting: feed.waiting.map(wireMarketingItem),
@@ -1293,6 +1297,16 @@ export function createRouter({
         );
         return { ...space, archived: space.archived.map(wireMarketingItem) };
       }),
+      // Weeks follow the CMO's slot zone; the reader's zone is the fallback only, and never logged.
+      results: authed.marketingSpace.results.handler(({ context, input }) =>
+        serviceCall(() =>
+          marketingResults(chat, {
+            userId: context.user.id,
+            botId: input.botId,
+            ...(input.timeZone !== undefined ? { timeZone: input.timeZone } : {}),
+          }),
+        ),
+      ),
     },
     spaces: {
       list: authed.spaces.list.handler(async ({ context }) => {
