@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import type { DeliveryFailure, ItemNeed } from "@hush/contracts";
+import type { DeliveryFailure, ItemNeed, MarketingItemFix } from "@hush/contracts";
 import { X_LINK_POST_MILLICENTS, X_POST_MILLICENTS, xThreadMillicents } from "@hush/contracts";
 import type { MarketingItem, MarketingItemRepo } from "@hush/core";
 import { createMemoryRepos, MarketingItemConflictError, nextMarketingScanAt } from "@hush/core";
@@ -93,6 +93,27 @@ const stopped = (): MarketingItem =>
     proposedHash: "e".repeat(64),
   });
 
+/** A site fix's change as its card showed it. */
+const titleFix: MarketingItemFix = {
+  kind: "title",
+  before: "Example Co",
+  after: "Example Co: invoices in one minute",
+  why: "The title names no benefit.",
+};
+
+/** A site fix handed to the owner, with its change. */
+const fixed = (over: Partial<MarketingItem> = {}): MarketingItem =>
+  item({
+    id: "item-fix",
+    kind: "fix",
+    channel: "site",
+    status: "proposed",
+    url: "https://example.com/pricing",
+    blockId: "block-fixes",
+    fix: titleFix,
+    ...over,
+  });
+
 /** A Reddit comment: the only channel that names a community and the thread it answers. */
 const reddit = (over: Partial<MarketingItem> = {}): MarketingItem =>
   item({
@@ -161,6 +182,7 @@ const COLUMNS = [
   "takenDownAt",
   "chargedMillicents",
   "remoteParts",
+  "fix",
   "version",
   "nextCheckAt",
   "createdAt",
@@ -177,7 +199,7 @@ const TIMESTAMPS = new Set([
   "createdAt",
   "updatedAt",
 ]);
-const JSON_COLUMNS = new Set(["checks", "metrics", "remoteParts"]);
+const JSON_COLUMNS = new Set(["checks", "metrics", "remoteParts", "fix"]);
 
 type Row = Record<string, unknown>;
 type Where = Record<string, unknown>;
@@ -359,11 +381,13 @@ for (const [name, make] of [
       await repo.create(reddit());
       await repo.create(takenDown());
       await repo.create(stopped());
+      await repo.create(fixed());
       expect(await repo.findById("item-a")).toEqual(item());
       expect(await repo.findById("item-full")).toEqual(full());
       expect(await repo.findById("item-reddit")).toEqual(reddit());
       expect(await repo.findById("item-thread")).toEqual(takenDown());
       expect(await repo.findById("item-stopped")).toEqual(stopped());
+      expect(await repo.findById("item-fix")).toEqual(fixed());
       expect(Object.keys((await repo.findById("item-a")) ?? {}).sort()).toEqual(
         Object.keys(item()).sort(),
       );
@@ -392,6 +416,50 @@ for (const [name, make] of [
       // An empty list is a list, not an absent one.
       await repo.create(item({ id: "item-head-only", remoteParts: [] }));
       expect((await repo.findById("item-head-only"))?.remoteParts).toEqual([]);
+    });
+
+    it("keeps a fix's change, reads an invalid one as absent and the item as stored", async () => {
+      const repo = await make();
+      await repo.create(fixed());
+      await repo.create(fixed({ id: "item-fix-plain", fix: undefined }));
+      expect(await repo.findById("item-fix-plain")).not.toHaveProperty("fix");
+      // A copy: changing what a read returned never reaches the store.
+      const read = (await repo.findById("item-fix")) as MarketingItem;
+      if (read.fix) read.fix.after = "Changed";
+      const listed = await repo.listByBot("bot-a");
+      expect(listed.map((each) => [each.id, each.fix])).toEqual([
+        ["item-fix-plain", undefined],
+        ["item-fix", titleFix],
+      ]);
+      for (const each of listed) if (each.fix) each.fix.before = "Changed";
+      expect((await repo.findById("item-fix"))?.fix).toEqual(titleFix);
+      // An update stores the new change; without a reason, it has none.
+      const meta = { kind: "meta", before: "None", after: "Invoices for Example Co." } as const;
+      const updated = await repo.update({ ...fixed(), fix: meta, updatedAt: at(HOUR) });
+      expect(updated.fix).toEqual(meta);
+      expect(await repo.findById("item-fix")).toEqual(updated);
+      // One that fails MarketingItemFixSchema reads as absent; the item still reads.
+      for (const [index, bad] of [
+        { ...titleFix, kind: "bogus" },
+        { ...titleFix, after: "" },
+        { ...titleFix, why: "x".repeat(301) },
+        { kind: "title", after: "Only after" },
+      ].entries()) {
+        const version = updated.version + index;
+        const broken = await repo.update({
+          ...updated,
+          version,
+          fix: bad as unknown as MarketingItemFix,
+        });
+        expect(broken).not.toHaveProperty("fix");
+        expect(broken).toEqual({ ...updated, fix: undefined, version: version + 1 });
+        expect(await repo.findById("item-fix")).toEqual(broken);
+      }
+      // Cleared by a write without one, it is gone from the row.
+      const current = (await repo.findById("item-fix")) as MarketingItem;
+      const cleared = await repo.update({ ...current, fix: undefined, status: "skipped" });
+      expect(cleared).not.toHaveProperty("fix");
+      expect(await repo.findById("item-fix")).toEqual(cleared);
     });
 
     it("lists a bot's items at one destination", async () => {
@@ -959,6 +1027,44 @@ describe("marketing item migration", () => {
       { id: "item-a", none: true },
       { id: "item-five", none: false },
     ]);
+  });
+
+  it("stores no fix as SQL NULL, and reads stored JSON only when it parses", async () => {
+    const db = await migrated();
+    const repo = await databaseRepo(db);
+    await repo.create(fixed());
+    await repo.create(item());
+    expect(
+      (
+        await db.query(`SELECT "id", "fix" IS NULL AS "none" FROM "MarketingItem"
+        WHERE "id" IN ('item-a', 'item-fix') ORDER BY "id"`)
+      ).rows,
+    ).toEqual([
+      { id: "item-a", none: true },
+      { id: "item-fix", none: false },
+    ]);
+    // Whatever else the column holds (written by hand, or by a newer version) reads as absent,
+    // and the rest of the item still reads, in every list.
+    for (const bad of [
+      "null",
+      `"Example Co"`,
+      "[]",
+      "{}",
+      JSON.stringify({ ...titleFix, kind: "faq" }),
+      JSON.stringify({ ...titleFix, before: "x".repeat(1001) }),
+    ]) {
+      await db.query(`UPDATE "MarketingItem" SET "fix" = $1::jsonb WHERE "id" = 'item-fix'`, [bad]);
+      expect(await repo.findById("item-fix")).toEqual({ ...fixed(), fix: undefined });
+      expect(await repo.findById("item-fix")).not.toHaveProperty("fix");
+      const listed = await repo.listByBot("bot-a", { status: ["proposed"] });
+      expect(listed.map((each) => each.id)).toEqual(["item-fix"]);
+      expect(listed[0]).not.toHaveProperty("fix");
+    }
+    // A key the schema does not know is dropped, and text is read trimmed, as the wire reads it.
+    await db.query(`UPDATE "MarketingItem" SET "fix" = $1::jsonb WHERE "id" = 'item-fix'`, [
+      JSON.stringify({ ...titleFix, after: `  ${titleFix.after} `, later: true }),
+    ]);
+    expect((await repo.findById("item-fix"))?.fix).toEqual(titleFix);
   });
 
   it("refuses a URL on any channel but the owner's own site", async () => {

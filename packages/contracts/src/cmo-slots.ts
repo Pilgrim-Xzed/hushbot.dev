@@ -162,12 +162,16 @@ const list = (values: readonly string[]) => values.join(", ");
 export const CMO_DIGEST_HEADING = "Since your last run";
 /** The digest's whole text when no channel is due and the site did not change. */
 export const CMO_NOTHING_DUE = "Nothing is due.";
+/** How the digest line that has a Measure run call plan_review starts: "Weekly review due (week of 5 Oct)." */
+export const CMO_REVIEW_DUE = "Weekly review due";
 
 /**
  * The schedule instruction for a slot with these enabled skills. A skill slot
  * reads the digest code appends to the run's message, and proposes into the
  * owner's Feed with the propose tools; it never presents cards or writes posts
- * on pages. At most 4000 characters, the schedule instruction cap.
+ * on pages. Measure refreshes the site snapshot and, when the digest says the
+ * weekly review is due, records it with plan_review; code writes the pages.
+ * At most 4000 characters, the schedule instruction cap.
  */
 export function slotInstruction(slot: CmoSlot, enabledSkills: readonly SkillId[]): string {
   const skills = slot.skills.filter((skill) => enabledSkills.includes(skill));
@@ -175,8 +179,8 @@ export function slotInstruction(slot: CmoSlot, enabledSkills: readonly SkillId[]
     return [
       `Slot ${slot.name}.`,
       `Read the ${CMO_PAGE_TITLES.brief}'s ## Summary for the site URL and call site_snapshot with it; the ${CMO_PAGE_TITLES.site} page updates on its own.`,
-      `Call items_list for published items and note under ## Aggregate results on the ${CMO_PAGE_TITLES.results} page, with today's date, what shipped, what is still live and what was removed.`,
-      "Do not propose new work and do not present cards. Claim saved only after a tool confirmed it.",
+      `If the digest at the end of this message says "${CMO_REVIEW_DUE}", read the ${CMO_PAGE_TITLES.campaign} page, then call plan_review once: what last week taught, this week's X experiment or none, each channel's posts for the week and up to five topics.`,
+      "Otherwise end the run. Do not propose posts and do not present cards. Claim saved only after a tool confirmed it.",
     ].join(" ");
   }
   if (skills.length === 0)

@@ -1,4 +1,4 @@
-import type { MarketingBlock, MarketingResponse } from "@hush/contracts";
+import type { MarketingBlock, MarketingResponse, WeeklyPlan, WeeklyReview } from "@hush/contracts";
 import {
   CMO_PAGE_TITLES,
   destinationId,
@@ -8,12 +8,14 @@ import {
   MarketingFeedBrandSchema,
   MarketingFeedSchema,
   MarketingItemSchema,
+  QUIET_FROM_DEFAULT,
+  QUIET_TO_DEFAULT,
   StandingGrantSchema,
   validateMarketingAnswer,
 } from "@hush/contracts";
 import { describe, expect, it } from "vitest";
 import { BotNotFoundError } from "./chat.js";
-import type { Bot, MarketingItem, StandingGrant } from "./domain.js";
+import type { Bot, MarketingAutopilot, MarketingItem, StandingGrant } from "./domain.js";
 import { DeliveryError, TakeDownError } from "./errors.js";
 import { createBotEvents } from "./events.js";
 import { createFakeHub, createRecordingQueue, seedConnection } from "./jobs/test-support.js";
@@ -2203,5 +2205,201 @@ describe("autopilot items in the ledger", () => {
     const feed = await marketingFeed(t.deps, { userId: "owner", botId: "bot" });
     expect(feed.goingOut.map((row) => row.id)).toEqual(["out"]);
     expect(feed.needsYou.map((row) => wireMarketingItem(row).needs)).toEqual(["sensitive"]);
+  });
+});
+
+describe("growth loop in the ledger", () => {
+  const plan: WeeklyPlan = {
+    weekOf: "2026-10-12",
+    cadence: { x: 14, linkedin: 3, cms: 2 },
+    topics: ["Setup in five minutes", "Pricing clarity"],
+    experiment: {
+      channel: "x",
+      change: "Post at 8:30 AM instead of noon",
+      startsOn: "2026-10-12",
+      endsOn: "2026-10-18",
+    },
+  };
+  const review: WeeklyReview = {
+    weekOf: "2026-10-05",
+    channels: [
+      {
+        channel: "x",
+        out: 12,
+        removed: 0,
+        measured: 9,
+        impressions: 4210,
+        engagedRate: 0.029,
+        visits: 31,
+      },
+      { channel: "linkedin", out: 3, removed: 0 },
+    ],
+    tried: {
+      channel: "x",
+      change: "Open each post with a question",
+      startsOn: "2026-09-28",
+      endsOn: "2026-10-04",
+      baseline: 0.026,
+      verdict: "better",
+      rate: 0.036,
+      posts: 12,
+    },
+    learned: "Questions draw replies; links in the first post don't.",
+  };
+  const row = (over: Partial<MarketingAutopilot> = {}): MarketingAutopilot => ({
+    botId: "bot",
+    pausedAt: null,
+    quietFrom: QUIET_FROM_DEFAULT,
+    quietTo: QUIET_TO_DEFAULT,
+    discloseAi: false,
+    version: 0,
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...over,
+  });
+  const wire = (feed: Awaited<ReturnType<typeof marketingFeed>>) => ({
+    ...feed,
+    waiting: feed.waiting.map(wireMarketingItem),
+    needsYou: feed.needsYou.map(wireMarketingItem),
+    goingOut: feed.goingOut.map(wireMarketingItem),
+    shipped: feed.shipped.map(wireMarketingItem),
+  });
+
+  it("keeps each applied fix's change on its row, as the card showed it", () => {
+    const apply = validateMarketingAnswer(fixesBlock, {
+      blockId: "fixes-card",
+      version: 1,
+      action: "apply",
+      selectedIds: ["f1", "f2"],
+    })!;
+    const items = marketingItemsFromResponse({
+      botId: "bot",
+      blockId: "fixes-card",
+      response: apply,
+      now: NOW,
+    });
+    expect(items.map((entry) => entry.fix)).toEqual([
+      {
+        kind: "title",
+        before: "Pricing",
+        after: "Pricing – Fictional Planner",
+        why: "Names the product",
+      },
+      { kind: "h1", before: "Welcome", after: "Plan the week", why: "Says what it does" },
+    ]);
+    for (const entry of items) {
+      const wired = wireMarketingItem(entry);
+      expect(wired.fix).toEqual(entry.fix);
+      expect(MarketingItemSchema.safeParse(wired).success).toBe(true);
+    }
+    // Publish rows never carry one.
+    const rows = marketingItemsFromResponse({
+      botId: "bot",
+      blockId: "publish-card",
+      response: authorize,
+      now: NOW,
+    });
+    expect(rows.some((entry) => "fix" in entry)).toBe(false);
+  });
+
+  it("puts a fix on the wire only on a fix row and only in its shape", () => {
+    const change = { kind: "meta" as const, before: "Old", after: "New", why: "Clearer" };
+    const fixRow = item({ kind: "fix", channel: "site", url: "https://example.com/", fix: change });
+    expect(wireMarketingItem(fixRow).fix).toEqual(change);
+    // Any other kind drops it, so a stray value never reaches an older reader.
+    const post = wireMarketingItem(item({ fix: change }));
+    expect(post).not.toHaveProperty("fix");
+    expect(MarketingItemSchema.safeParse(post).success).toBe(true);
+    // Out of shape (a kind no reader knows, a blank value): dropped, and the row still reads.
+    for (const odd of [
+      { ...change, kind: "favicon" },
+      { ...change, after: " " },
+      { ...change, before: "b".repeat(1001) },
+    ]) {
+      const wired = wireMarketingItem({ ...fixRow, fix: odd as typeof change });
+      expect(wired).not.toHaveProperty("fix");
+      expect(MarketingItemSchema.safeParse(wired).success).toBe(true);
+    }
+    // Without a fix at all, a fix row is as before.
+    const { fix: _fix, ...bare } = fixRow;
+    expect(wireMarketingItem(bare)).not.toHaveProperty("fix");
+  });
+
+  it("stores a fix row's change and reads it back from the ledger", async () => {
+    const { repos } = await setup();
+    const apply = validateMarketingAnswer(fixesBlock, {
+      blockId: "fixes-card",
+      version: 1,
+      action: "apply",
+      selectedIds: ["f1"],
+    })!;
+    const [created] = marketingItemsFromResponse({
+      botId: "bot",
+      blockId: "fixes-card",
+      response: apply,
+      now: NOW,
+    });
+    await repos.marketingItems.create(created!);
+    const stored = await repos.marketingItems.findById(created!.id);
+    expect(stored?.fix).toEqual(created!.fix);
+    expect(wireMarketingItem(stored!).fix).toEqual(created!.fix);
+  });
+
+  it("carries the last review and its plan in the Feed, absent before the first", async () => {
+    const { repos, deps } = await setup();
+    const before = await marketingFeed(deps, { userId: "owner", botId: "bot" });
+    expect(before).not.toHaveProperty("review");
+    expect(before).not.toHaveProperty("plan");
+    expect(MarketingFeedSchema.safeParse(wire(before)).success).toBe(true);
+    await repos.marketingAutopilot.save(row({ plan, review }), null);
+    const feed = await marketingFeed(deps, { userId: "owner", botId: "bot" });
+    expect(feed.review).toEqual(review);
+    expect(feed.plan).toEqual(plan);
+    const parsed = MarketingFeedSchema.safeParse(wire(feed));
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.review).toEqual(review);
+    expect(parsed.data?.plan).toEqual(plan);
+  });
+
+  it("leaves out a stored plan or review that fails its schema, and the Feed still reads", async () => {
+    const { repos, deps } = await setup();
+    await repos.marketingItems.create(item({ id: "w1" }));
+    const badReview = { ...review, weekOf: "5 Oct" } as unknown as WeeklyReview;
+    const badPlan = { ...plan, topics: [] } as unknown as WeeklyPlan;
+    // As a store that hands back its JSON unchecked would.
+    const unchecked = {
+      ...deps,
+      repos: {
+        ...repos,
+        marketingAutopilot: {
+          ...repos.marketingAutopilot,
+          find: async () => row({ version: 1, plan: badPlan, review: badReview }),
+        },
+      },
+    };
+    const feed = await marketingFeed(unchecked, { userId: "owner", botId: "bot" });
+    expect(feed).not.toHaveProperty("review");
+    expect(feed).not.toHaveProperty("plan");
+    expect(feed.needsYou.map((entry) => entry.id)).toEqual(["w1"]);
+    expect(MarketingFeedSchema.safeParse(wire(feed)).success).toBe(true);
+    // One bad half never hides the good one.
+    const half = {
+      ...unchecked,
+      repos: {
+        ...unchecked.repos,
+        marketingAutopilot: {
+          ...repos.marketingAutopilot,
+          find: async () => row({ version: 1, plan, review: badReview }),
+        },
+      },
+    };
+    const mixed = await marketingFeed(half, { userId: "owner", botId: "bot" });
+    expect(mixed.plan).toEqual(plan);
+    expect(mixed).not.toHaveProperty("review");
+    // The memory store reads the same way: an invalid review is absent there too.
+    await repos.marketingAutopilot.save(row({ plan, review: badReview }), null);
+    const stored = await marketingFeed(deps, { userId: "owner", botId: "bot" });
+    expect(stored.plan).toEqual(plan);
+    expect(stored).not.toHaveProperty("review");
   });
 });

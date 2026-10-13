@@ -325,3 +325,33 @@ that reads these columns deploys. It runs once in a transaction that gives up af
 seconds of lock contention; a repeated run fails without modifying stored rows. Offline
 PGlite tests cover preservation, every constraint, the settings row's defaults and cascade,
 both scripts building the same shape, and retry.
+
+### Growth loop
+
+The `marketing_growth` migration adds what the CMO's weekly review and its Results read.
+`MarketingAutopilot` gains two nullable JSONB columns, `plan` (the cadence, topics and X
+experiment the latest review set for its week) and `review` (that review's counts, verdict and
+one-line lesson). Code writes both at the review and they are the source of truth; the pages
+only render them. A save writes every field as given, so a settings change carries the plan and
+review it read. `MarketingItem` gains a nullable JSONB `fix`: a site fix's change as its card
+showed it (`kind`, `before`, `after` and an optional `why`), which is the owner's own page text
+and the model's reason. Each is read with its contracts schema; a value that fails it (written
+by hand, or by a newer version) reads as absent and the rest of the row still reads. None of
+them is ever logged.
+
+`MarketingMeasure` holds one row per bot and day: the bot's own site figures as analytics.pull
+read them from the owner's Search Console (`clicks`, `impressions`) and GA4 (`sessions`), keyed
+by `botId` and `day` ("YYYY-MM-DD"). They are aggregate counts only, never a page, query, URL,
+property or visitor. A figure no property of its kind read (sessions with Search Console
+alone, clicks and impressions with GA4 alone) is NULL, never 0. Check constraints keep the day
+a day key and every count a whole number from 0. The rows go with their bot, and each pull deletes the bot's days older than 120 days.
+Existing rows carry none of the new values; there is no backfill and no new index beyond the
+table's primary key.
+
+For a database without migration history, apply the reviewed one-time
+[`prisma/upgrades/marketing-growth.sql`](prisma/upgrades/marketing-growth.sql) with writers
+stopped after testing a restorable backup, then regenerate the client, before the API that
+reads these columns deploys. It runs once in a transaction that gives up after ten seconds of
+lock contention; a repeated run fails without modifying stored rows. Offline PGlite tests cover
+preservation, the constraints, the cascade, both scripts building the same shape, malformed
+JSON reading as absent, and retry.

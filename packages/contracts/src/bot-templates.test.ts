@@ -10,6 +10,7 @@ import {
   CMO_PAGE_TITLES,
   CMO_PRIOR_KIT_BODIES,
   CMO_PROPOSALS_HEADING,
+  CMO_REVIEW_HEADINGS,
   findBotTemplate,
 } from "./bot-templates.js";
 import {
@@ -106,7 +107,7 @@ describe("first-party bot templates", () => {
 
   it("keeps the first kit's bodies, which no longer match today's, as written by the template", () => {
     const template = findBotTemplate("cmo")!;
-    expect(CMO_PRIOR_KIT_BODIES).toHaveLength(3);
+    expect(CMO_PRIOR_KIT_BODIES).toHaveLength(5);
     for (const body of CMO_PRIOR_KIT_BODIES) {
       expect(template.pages.map((page) => page.body)).not.toContain(body);
       expect(body.endsWith("\n")).toBe(true);
@@ -114,6 +115,44 @@ describe("first-party bot templates", () => {
     expect(CMO_PRIOR_KIT_BODIES[0]).toContain("## Supported claims and sources");
     expect(CMO_PRIOR_KIT_BODIES[1]).toContain("## Drafts and review");
     expect(CMO_PRIOR_KIT_BODIES[2]).toContain("## Next experiment");
+  });
+
+  it("gives the weekly review its sections and keeps the bodies it replaced as prior kit bodies", () => {
+    const template = findBotTemplate("cmo")!;
+    const body = (role: "campaign" | "results" | "experiments") =>
+      template.pages[CMO_PAGE_ROLES.indexOf(role)]!.body;
+    expect(CMO_REVIEW_HEADINGS).toEqual({
+      results: "## Aggregate results",
+      thisWeek: "## This week",
+      running: "## Running",
+      done: "## Done",
+    });
+    // Campaign gains "This week" between the plan and the drafts; Results no longer asks for a next experiment.
+    expect(body("campaign")).toContain(
+      "## Goal and plan\n\nRecord the outcome, selected channels, rationale, next action and time/cost limits. External spend starts at zero.\n\n## This week\n\nSet by the weekly review.\n\n## Drafts and review\n",
+    );
+    expect(body("results")).toContain(`${CMO_REVIEW_HEADINGS.results}\n`);
+    expect(body("results")).not.toContain("## Next experiment");
+    expect(body("results")).not.toContain("No results supplied");
+    expect(body("experiments")).toContain(
+      `${CMO_REVIEW_HEADINGS.running}\n\n${CMO_REVIEW_HEADINGS.done}\n`,
+    );
+    for (const heading of Object.values(CMO_REVIEW_HEADINGS)) {
+      expect(template.pages.filter((page) => page.body.includes(`${heading}\n`))).toHaveLength(1);
+    }
+    // The replaced Campaign and Results bodies, exactly as the kit wrote them, so those pages still read as untouched.
+    const [campaign, results] = CMO_PRIOR_KIT_BODIES.slice(3);
+    expect(campaign).toMatch(/^The current campaign: its goal, the plan, drafts under review/);
+    expect(campaign).not.toContain("## This week");
+    expect(
+      campaign!.replace(
+        "\n\n## Drafts and review",
+        "\n\n## This week\n\nSet by the weekly review.\n\n## Drafts and review",
+      ),
+    ).toBe(body("campaign"));
+    expect(results).toMatch(/^Supplied aggregate results and the next experiment/);
+    expect(results).toContain("## Aggregate results\n\nNo results supplied.");
+    expect(results).toContain("## Next experiment\n");
   });
 
   it("accepts only known template identity and bounded opaque creation retry keys", () => {

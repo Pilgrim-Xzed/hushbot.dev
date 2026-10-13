@@ -1,9 +1,10 @@
-import type { MarketingFeedBrand, PostFence } from "@hush/contracts";
+import type { MarketingFeedBrand, MarketingItem, PostFence } from "@hush/contracts";
 import { Match, Show, Switch } from "solid-js";
+import { FixPageSerp } from "./FixResult";
 import { cmoBrand } from "./lib/cmo-brand";
 import type { ContentEntry } from "./lib/cmo-space-view";
 import { entryPlatform, shortDate } from "./lib/cmo-space-view";
-import { isComment, platformOf, postBrand } from "./lib/post-preview";
+import { isComment, platformOf, postBrand, previewPlatform } from "./lib/post-preview";
 import { siteIconSrc } from "./lib/serp";
 import { ChannelGlyph } from "./MarketingReview";
 import { PlatformMark, PostPreview } from "./PostPreview";
@@ -20,6 +21,7 @@ export type CmoPreviewProps = {
 /** What an entry says, whichever kind it is. */
 function textOf(entry: ContentEntry): { title: string; body: string } {
   if (entry.kind === "item") return { title: entry.item.title, body: entry.item.body };
+  if (entry.kind === "fixes") return { title: entry.title, body: entry.lead.body };
   if (entry.kind === "draft") return { title: entry.draft.title, body: entry.draft.body };
   return { title: entry.article.title, body: entry.article.opening };
 }
@@ -27,11 +29,26 @@ function textOf(entry: ContentEntry): { title: string; body: string } {
 /**
  * A Library entry as it will show where it goes: a post as its network lays
  * it out (`PostPreview`, unchanged), an article page as its search result
- * and opening, and a plain card (title, then text) for what has no network of
- * its own: fixes, pull requests, video plans, outreach. A shipped post shows
- * the day it went out where a new one says "now".
+ * and opening, a page's fixes as the page's search result after them
+ * (`SerpPreview`, unchanged), and a plain card (title, then text) for what
+ * has no network of its own: pull requests, video plans, outreach, a fix
+ * whose change can't be read. A shipped post shows the day it went out where
+ * a new one says "now".
  */
 export function CmoPreview(props: CmoPreviewProps) {
+  return (
+    <Show
+      when={props.entry.kind === "fixes" ? props.entry : null}
+      fallback={<EntryPreview {...props} />}
+    >
+      {(fixes) => (
+        <FixPageSerp page={fixes().page} botId={props.botId} brand={props.brand} side="after" />
+      )}
+    </Show>
+  );
+}
+
+function EntryPreview(props: CmoPreviewProps) {
   const platform = () => entryPlatform(props.entry);
   const text = () => textOf(props.entry);
   const item = () => (props.entry.kind === "item" ? props.entry.item : null);
@@ -109,10 +126,32 @@ export function EntryMark(props: { entry: ContentEntry }) {
       <Match when={props.entry.kind === "item" ? props.entry.item : undefined}>
         {(item) => <ChannelGlyph channel={item().channel} />}
       </Match>
+      <Match when={props.entry.kind === "fixes"}>
+        <ChannelGlyph channel="site" />
+      </Match>
       <Match when={props.entry.channel === "video"}>
         <ChannelGlyph channel="video" />
       </Match>
     </Switch>
+  );
+}
+
+/**
+ * A ledger row's mark, as the Library's card for it shows it: its network's
+ * letter tile where its preview is that network's post, else its channel's
+ * glyph.
+ */
+export function ItemMark(props: { item: MarketingItem }) {
+  const platform = () => {
+    const { kind, channel } = props.item;
+    return kind === "fix" || kind === "pr" || kind === "video" || kind === "outreach"
+      ? null
+      : previewPlatform(channel);
+  };
+  return (
+    <Show when={platform()} fallback={<ChannelGlyph channel={props.item.channel} />}>
+      {(shown) => <PlatformMark platform={shown()} />}
+    </Show>
   );
 }
 

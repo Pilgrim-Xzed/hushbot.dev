@@ -1,8 +1,10 @@
-import { destinationId } from "@hush/contracts";
-import { describe, expect, it } from "vitest";
+import type { CmoRole, WeeklyPlan } from "@hush/contracts";
+import { campaignTag, destinationId } from "@hush/contracts";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentToolResult } from "./agent.js";
+import { findCmoPage } from "./cmo-space.js";
 import { cmoPageId, cmoSectionId } from "./cmo-structure.js";
-import type { MarketingItem } from "./domain.js";
+import type { MarketingItem, Page } from "./domain.js";
 import type { ItemToolOptions, ProposeOptions, SiteSnapshotQueue } from "./item-tools.js";
 import {
   bodySimilarity,
@@ -1084,6 +1086,433 @@ describe("article pages in a product Space", () => {
     expect(proposed.isError).not.toBe(true);
     expect((await f.repos.pages.findById(article.teamId, article.id))?.parentId).toBe(
       cmoPageId(f.spaceId, "media"),
+    );
+  });
+});
+
+describe("plan_review", () => {
+  // Monday 12 October 2026: last week is 5 to 11 October.
+  const MONDAY = new Date("2026-10-12T07:00:00.000Z");
+  const DAY = 86_400_000;
+
+  async function review() {
+    const repos = createMemoryRepos();
+    await seedEntitlement(repos, "owner");
+    const clock = { now: MONDAY };
+    const deps = {
+      repos,
+      now: () => clock.now,
+      jobs: createRecordingQueue(),
+      locks: createBotLocks(),
+    };
+    const cmo = await createBot(deps, {
+      userId: "owner",
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "example-cmo",
+    });
+    const call = (input: unknown, planReview = true) =>
+      executeItemTool(deps, cmo, "plan_review", input, { planReview, timeZone: "UTC" });
+    const page = async (role: CmoRole) => (await findCmoPage(deps, cmo.id, role)) as Page;
+    const skillOff = async (skillId: "x" | "linkedin") => {
+      const skill = (await repos.skills.find(cmo.id, skillId))!;
+      await repos.skills.update({ ...skill, enabled: false });
+    };
+    return { repos, clock, cmo, call, page, skillOff };
+  }
+
+  const input = (over: Record<string, unknown> = {}) => ({
+    learned: "Questions draw replies.",
+    experiment: null,
+    cadence: { x: 14 },
+    topics: ["setup in 5 minutes"],
+    ...over,
+  });
+
+  it("is offered only where the run says the review is due, after the other tools", async () => {
+    expect(
+      itemToolDefs({ update: false, propose: true, planReview: true }).map((def) => def.name),
+    ).toEqual(["items_list", "site_snapshot", "propose_post", "propose_article", "plan_review"]);
+    expect(itemToolDefs({ update: false, propose: true }).map((def) => def.name)).not.toContain(
+      "plan_review",
+    );
+    expect(isItemToolName("plan_review")).toBe(true);
+    const t = await review();
+    expect(textOf(await t.call(input(), false))).toBe("Unknown tool: plan_review");
+    const invalid = await t.call(input({ topics: [] }));
+    expect(invalid.isError).toBe(true);
+    expect(textOf(invalid)).toMatch(/^Invalid plan_review input: /);
+    expect((await t.call(input({ cadence: { x: 36 } }))).isError).toBe(true);
+    expect(await t.repos.marketingAutopilot.find(t.cmo.id)).toBeNull();
+  });
+
+  it("refuses a channel outside the owner's plan, a number past their limits, and an experiment without X", async () => {
+    const t = await review();
+    expect(textOf(await t.call(input({ cadence: { x: 22 } })))).toBe(
+      "X takes at most 21 a week within your owner's limits.",
+    );
+    expect(textOf(await t.call(input({ cadence: { cms: 4 } })))).toBe(
+      "Articles takes at most 3 a week within your owner's limits.",
+    );
+    expect(
+      textOf(await t.call(input({ cadence: { x: 3 }, experiment: { change: "Ask a question" } }))),
+    ).toBe("An experiment needs X with at least 4 posts this week.");
+    // Under the owner's autopilot, X takes no more than its mandate sends.
+    await t.repos.standingGrants.create({
+      id: "mandate-x",
+      botId: t.cmo.id,
+      scope: "x_posts",
+      destinationId: destinationId("conn-1", "account"),
+      cap: 2,
+      holdMinutes: 120,
+      minGapMinutes: 180,
+      feeCapMillicents: 500_000,
+      consentVersion: 1,
+      expiresAt: new Date(MONDAY.getTime() + 30 * DAY),
+      createdAt: MONDAY,
+      revokedAt: null,
+    });
+    expect(textOf(await t.call(input({ cadence: { x: 15 } })))).toBe(
+      "X takes at most 14 a week within your owner's limits.",
+    );
+    // The review never adds a channel: that is the owner's to do.
+    await t.skillOff("linkedin");
+    expect(textOf(await t.call(input({ cadence: { linkedin: 3 } })))).toBe(
+      "LinkedIn isn't in your owner's plan; leave it out.",
+    );
+    await t.skillOff("x");
+    expect(
+      textOf(await t.call(input({ cadence: {}, experiment: { change: "Ask a question" } }))),
+    ).toBe("An experiment needs X with at least 4 posts this week.");
+    expect(await t.repos.marketingAutopilot.find(t.cmo.id)).toBeNull();
+  });
+
+  it("records the row, Results, Experiments and Campaign › This week, once a week", async () => {
+    const t = await review();
+    const consoles = (["log", "info", "warn", "error", "debug"] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+    const recorded = await t.call(
+      input({
+        experiment: { change: "Open each post with a question" },
+        ownerAsk: "Turn on autopilot for articles.",
+      }),
+    );
+    expect(textOf(recorded)).toBe("Recorded. Campaign › This week and Results are updated.");
+    const row = await t.repos.marketingAutopilot.find(t.cmo.id);
+    expect(row?.plan).toEqual({
+      weekOf: "2026-10-12",
+      cadence: { x: 14 },
+      topics: ["setup in 5 minutes"],
+      experiment: {
+        channel: "x",
+        change: "Open each post with a question",
+        startsOn: "2026-10-12",
+        endsOn: "2026-10-18",
+      },
+    });
+    expect(row?.review).toMatchObject({
+      weekOf: "2026-10-05",
+      learned: "Questions draw replies.",
+      ownerAsk: "Turn on autopilot for articles.",
+    });
+    expect((await t.page("results")).body).toContain(
+      "### Week of 5 Oct\n- X: 0 out\n- LinkedIn: 0 out\n- Reddit: 0 posted by your owner\n- Articles: 0 out\n- Learned: Questions draw replies.",
+    );
+    expect((await t.page("experiments")).body).toContain(
+      "## Running\n\n- Open each post with a question (X), 12–18 Oct\n",
+    );
+    expect((await t.page("campaign")).body).toContain(
+      "## This week\n\nWeek of 12 Oct · set by the weekly review\n- X: 14 posts (you tap Post)\n- Topics: setup in 5 minutes\n- Experiment: Open each post with a question (X), until 18 Oct\n\n## Drafts and review",
+    );
+    expect(textOf(await t.call(input({ learned: "Again." })))).toBe(
+      "This week's review is already recorded.",
+    );
+    // Nothing of the review is ever logged.
+    for (const spy of consoles) {
+      expect(spy).not.toHaveBeenCalled();
+      spy.mockRestore();
+    }
+    // The next week: a channel left out keeps its number, and the same change runs on from its start.
+    t.clock.now = new Date(MONDAY.getTime() + 7 * DAY);
+    await t.call(
+      input({ cadence: { linkedin: 2 }, experiment: { change: "Open each post with a question" } }),
+    );
+    expect((await t.repos.marketingAutopilot.find(t.cmo.id))?.plan).toMatchObject({
+      weekOf: "2026-10-19",
+      cadence: { x: 14, linkedin: 2 },
+      experiment: { startsOn: "2026-10-12", endsOn: "2026-10-25" },
+    });
+  });
+});
+
+describe("plan_review when the Space won't take the pages", () => {
+  it("keeps the stored record and says plainly that some pages were not updated", async () => {
+    const MONDAY = new Date("2026-10-12T07:00:00.000Z");
+    const repos = createMemoryRepos();
+    await seedEntitlement(repos, "owner");
+    const deps = {
+      repos,
+      now: () => MONDAY,
+      jobs: createRecordingQueue(),
+      locks: createBotLocks(),
+    };
+    const cmo = await createBot(deps, {
+      userId: "owner",
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "example-cmo",
+    });
+    // Every page write loses, as if someone always wrote first.
+    const refusing = {
+      ...deps,
+      repos: { ...repos, pages: { ...repos.pages, update: async () => false } },
+    };
+    const result = await executeItemTool(
+      refusing,
+      cmo,
+      "plan_review",
+      {
+        learned: "Questions draw replies.",
+        experiment: null,
+        cadence: { x: 7 },
+        topics: ["tides"],
+      },
+      { planReview: true, timeZone: "UTC" },
+    );
+    expect(textOf(result)).toBe("Recorded. Some Space pages could not be updated.");
+    expect((await repos.marketingAutopilot.find(cmo.id))?.plan).toMatchObject({
+      weekOf: "2026-10-12",
+      cadence: { x: 7 },
+    });
+    expect((await findCmoPage(deps, cmo.id, "campaign"))?.body).not.toContain("Week of 12 Oct");
+  });
+});
+
+describe("propose_post: the owner's own links and the week's plan", () => {
+  const cmo = { id: "bot", userId: "owner", templateSpaceId: "space" };
+
+  async function setupPosts() {
+    const repos = createMemoryRepos();
+    await seedEntitlement(repos, "owner");
+    await repos.bots.create({
+      id: "bot",
+      userId: "owner",
+      name: "CMO",
+      description: "",
+      character: "hush",
+      templateId: "cmo",
+      templateSpaceId: "space",
+      templateSetup: "ready",
+      createdAt: NOW,
+    });
+    await seedConnection(repos, createMemoryVault(), NOW, { botId: "bot", userId: "owner" });
+    const clock = { now: NOW };
+    const deps = {
+      repos,
+      now: () => clock.now,
+      jobs: createRecordingQueue(),
+      locks: createBotLocks(),
+    };
+    const call = (input: Record<string, unknown>, extra: Partial<ItemToolOptions> = {}) =>
+      executeItemTool(
+        deps,
+        cmo,
+        "propose_post",
+        { kind: "post", title: "Launch note", ...input },
+        { propose: true, timeZone: "UTC", siteHost: "example.com", ...extra },
+      );
+    const plan = (over: Partial<WeeklyPlan>) =>
+      repos.marketingAutopilot.save(
+        {
+          botId: "bot",
+          pausedAt: null,
+          quietFrom: 21 * 60,
+          quietTo: 8 * 60,
+          discloseAi: false,
+          // NOW is a Sunday: this week began on Monday 5 October.
+          plan: { weekOf: "2026-10-05", cadence: {}, topics: ["tide tables"], ...over },
+          version: 0,
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        null,
+      );
+    return { repos, clock, call, plan };
+  }
+
+  const idOf = (channel: string, body: string, day = "2026-10-11") =>
+    marketingItemId("bot", `propose:${channel}:${day}`, marketingBodyHash(body));
+
+  it("tags links to the owner's own site on X and LinkedIn only, replacing old tags", async () => {
+    const t = await setupPosts();
+    const body =
+      "Read the guide: https://example.com/guide. Also https://www.Example.com/a?ref=1&utm_source=old#top and https://example.org/elsewhere";
+    const id = idOf("x", body);
+    const tag = campaignTag(id);
+    expect(textOf(await t.call({ channel: "x", body }))).toBe(
+      `Proposed ${id}; it waits for your owner in the Feed.`,
+    );
+    const sent = `Read the guide: https://example.com/guide?utm_source=x&utm_medium=social&utm_campaign=${tag}. Also https://www.Example.com/a?ref=1&utm_source=x&utm_medium=social&utm_campaign=${tag}#top and https://example.org/elsewhere`;
+    expect(await t.repos.marketingItems.findById(id)).toMatchObject({
+      body: sent,
+      bodyHash: marketingBodyHash(sent),
+      proposedHash: marketingBodyHash(sent),
+    });
+    // The same copy again the same day is the same proposal, tagged or not.
+    expect(textOf(await t.call({ channel: "x", body }))).toBe(`Already proposed: ${id}.`);
+    const note = "A founder note: https://example.com/notes";
+    await t.call({ channel: "linkedin", body: note });
+    expect((await t.repos.marketingItems.findById(idOf("linkedin", note)))?.body).toBe(
+      `${note}?utm_source=linkedin&utm_medium=social&utm_campaign=${campaignTag(idOf("linkedin", note))}`,
+    );
+    // A LinkedIn post the tags would push past its 3,000 characters goes as written.
+    const long = `${"Tide notes for sailors. ".repeat(123)}https://example.com/x`;
+    expect(long.length).toBeLessThanOrEqual(3000);
+    t.clock.now = new Date(NOW.getTime() + 86_400_000);
+    await t.call({ channel: "linkedin", body: long });
+    expect(
+      (await t.repos.marketingItems.findById(idOf("linkedin", long, "2026-10-12")))?.body,
+    ).toBe(long);
+    // Reddit posts go as written: the owner posts them.
+    const reddit = "We wrote up how we read tides: https://example.com/tides";
+    await t.call({
+      channel: "reddit",
+      kind: "post",
+      title: "How we read tides",
+      body: reddit,
+      community: "r/sailing",
+      rule: "Self-promotion is fine on weekends.",
+    });
+    expect(
+      (await t.repos.marketingItems.findById(idOf("reddit", reddit, "2026-10-12")))?.body,
+    ).toBe(reddit);
+    // Without the owner's site, nothing is tagged.
+    const plain = "Tide tables at https://example.com/plain for everyone.";
+    await t.call({ channel: "x", body: plain }, { siteHost: undefined });
+    expect((await t.repos.marketingItems.findById(idOf("x", plain, "2026-10-12")))?.body).toBe(
+      plain,
+    );
+  });
+
+  it("compares copy without its tags when it guards against repeats", async () => {
+    const t = await setupPosts();
+    const body = "Read https://example.com/guide today.";
+    await t.call({ channel: "x", body });
+    expect((await t.repos.marketingItems.findById(idOf("x", body)))?.body).toContain(
+      "utm_campaign=",
+    );
+    t.clock.now = new Date(NOW.getTime() + 86_400_000);
+    expect(textOf(await t.call({ channel: "x", body }))).toBe(
+      "Too close to a post from 2026-10-11; say something new.",
+    );
+  });
+
+  it("proposes no more than today's share of the week's plan, read from the row and never above the day's limit", async () => {
+    const t = await setupPosts();
+    // Three X posts this week; one proposed on Wednesday, and a stale one that never went out.
+    await t.plan({ cadence: { x: 3, linkedin: 0 } });
+    const earlier = (body: string, over: Partial<MarketingItem>) =>
+      t.repos.marketingItems.create(
+        item({
+          id: `earlier-${over.status ?? "proposed"}`,
+          status: "proposed",
+          path: "api",
+          body,
+          bodyHash: marketingBodyHash(body),
+          proposedHash: marketingBodyHash(body),
+          createdAt: new Date("2026-10-07T09:00:00.000Z"),
+          updatedAt: new Date("2026-10-07T09:00:00.000Z"),
+          ...over,
+        }),
+      );
+    await earlier("Wednesday's harbour note about moorings.", {});
+    await earlier("Thursday's draft about anchors, gone stale.", {
+      status: "stale",
+      createdAt: new Date("2026-10-08T09:00:00.000Z"),
+    });
+    // Sunday is Social's last day this week: the 2 still planned go today.
+    expect(
+      (await t.call({ channel: "x", body: "Tide tables you can read at a glance." })).isError,
+    ).toBeUndefined();
+    expect(
+      (await t.call({ channel: "x", body: "Spring tides and your moorings, explained." })).isError,
+    ).toBeUndefined();
+    expect(
+      textOf(await t.call({ channel: "x", body: "Neap tides are quieter than you think." })),
+    ).toBe("Today's limit for X is reached (2). Propose nothing more on X today.");
+    // A channel the plan sets to none this week takes nothing.
+    expect(textOf(await t.call({ channel: "linkedin", body: "A founder note on tides." }))).toBe(
+      "Today's limit for LinkedIn is reached (0). Propose nothing more on LinkedIn today.",
+    );
+  });
+
+  it("counts only this week's proposals against the plan, and lets a plan the reviews left behind throttle nothing", async () => {
+    const t = await setupPosts();
+    await t.plan({ cadence: { x: 2 } });
+    // Saturday of last week: not this week's.
+    await t.repos.marketingItems.create(
+      item({
+        id: "last-week",
+        status: "proposed",
+        path: "api",
+        body: "Last week's note about moorings.",
+        bodyHash: marketingBodyHash("Last week's note about moorings."),
+        proposedHash: marketingBodyHash("Last week's note about moorings."),
+        createdAt: new Date("2026-10-03T09:00:00.000Z"),
+        updatedAt: new Date("2026-10-03T09:00:00.000Z"),
+      }),
+    );
+    expect(
+      (await t.call({ channel: "x", body: "Tide tables at a glance." })).isError,
+    ).toBeUndefined();
+    expect(
+      (await t.call({ channel: "x", body: "Spring tides, explained." })).isError,
+    ).toBeUndefined();
+    expect(textOf(await t.call({ channel: "x", body: "Neap tides are quieter." }))).toBe(
+      "Today's limit for X is reached (2). Propose nothing more on X today.",
+    );
+    // Last week's plan holds until this week's review records; one from before that holds nothing.
+    const lastWeek = await setupPosts();
+    await lastWeek.plan({ weekOf: "2026-09-28", cadence: { x: 0 } });
+    expect(textOf(await lastWeek.call({ channel: "x", body: "Tides on a quiet week." }))).toBe(
+      "Today's limit for X is reached (0). Propose nothing more on X today.",
+    );
+    const stale = await setupPosts();
+    await stale.plan({ weekOf: "2026-09-21", cadence: { x: 0 } });
+    expect(
+      (await stale.call({ channel: "x", body: "Tides on a quiet week." })).isError,
+    ).toBeUndefined();
+  });
+
+  it("tags after every check: the run's review reads the copy as written, and a post the tags would overfill goes as written", async () => {
+    const t = await setupPosts();
+    const cards: PublishCard[] = [];
+    const review = async (card: PublishCard) => {
+      cards.push(card);
+      return { ok: true as const, sure: true };
+    };
+    const body = "Read the guide: https://example.com/guide";
+    await t.call({ channel: "x", body }, { review });
+    expect(cards.map((card) => card.items[0]?.body)).toEqual([body]);
+    expect((await t.repos.marketingItems.findById(idOf("x", body)))?.body).toContain(
+      "utm_campaign=",
+    );
+    // One long link to the owner's site: tagged, it would pass the ledger's 4,000 characters.
+    const long = `Read https://example.com/${"a".repeat(3950)}`;
+    expect(long.length).toBeLessThanOrEqual(4000);
+    await t.call({ channel: "x", body: long });
+    expect((await t.repos.marketingItems.findById(idOf("x", long)))?.body).toBe(long);
+  });
+
+  it("never lets the plan raise the day's limit", async () => {
+    const t = await setupPosts();
+    await t.plan({ cadence: { x: 21 } });
+    for (const body of ["One tide.", "Two tides, low.", "Three tides, high and dry."]) {
+      expect((await t.call({ channel: "x", body })).isError).toBeUndefined();
+    }
+    expect(textOf(await t.call({ channel: "x", body: "Four tides is too many today." }))).toBe(
+      "Today's limit for X is reached (3). Propose nothing more on X today.",
     );
   });
 });

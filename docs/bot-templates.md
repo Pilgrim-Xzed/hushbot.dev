@@ -23,9 +23,10 @@ holding fourteen fixed pages in this order:
 Every page body opens with a one-line purpose and keeps stable H2 headings that skills,
 slots and jobs rely on (`CMO_CHANGED_HEADING`, `CMO_PROPOSALS_HEADING`): the Product brief's
 `## Summary`, Voice's `## Learned from your edits` and `## Never say`, Site snapshot's
-`## Changed since last run` and `## Pages`, Experiments' `## Running` and `## Done`, and on
-each skill page `## Changed since last run`, `## Instructions` and `## Proposals`. No
-schedules exist until the owner confirms a plan.
+`## Changed since last run` and `## Pages`, Campaign's `## This week`, Results'
+`## Aggregate results`, Experiments' `## Running` and `## Done` (the four the weekly review
+rewrites, `CMO_REVIEW_HEADINGS`), and on each skill page `## Changed since last run`,
+`## Instructions` and `## Proposals`. No schedules exist until the owner confirms a plan.
 
 Code finds sections and fixed pages by **role**, never by title: a fixed page's id is
 `sha256(["hush-template-page", spaceId, slot])` with its slot in `CMO_ROLES`
@@ -128,7 +129,7 @@ template slots from `CMO_SLOTS` as schedules:
 
 | Slot | Time | Days | Effort | Computer | Skills |
 | --- | --- | --- | --- | --- | --- |
-| Measure | 07:00 | every day | low | no | none: refreshes the Site snapshot and notes on Results what shipped and what is still live |
+| Measure | 07:00 | every day | low | no | none: refreshes the Site snapshot and, once a week, records the [weekly review](#the-weekly-review) |
 | Search | 07:30 | every day | medium | no | `seo`, `geo` |
 | Communities | 08:00 | every day | medium | yes | `reddit`, `hacker_news` |
 | Social | 08:30 | every day | medium | no | `x`, `linkedin` |
@@ -162,9 +163,13 @@ owner's Monday for a weekly look); what happened to the ledger since then
 edited. When no skill is due and the site did not change, it reads only `Nothing is due.`
 and the run ends. Otherwise each due skill follows its routine and proposes into the
 owner's Feed with the propose tools (below); it never presents a card and never writes
-posts as page text. A slot schedule an older template version wrote (the earlier
-instruction, or Social at `low`) is brought up to date when it fires or the owner runs it,
-keeping the skills its instruction named; an owner's own instruction is never replaced.
+posts as page text. Measure's digest is the weekly review's, appended only when the review
+is due (below); Measure never proposes, and its instruction no longer has it write on
+Results. A slot schedule an
+older template version wrote (the earlier instruction, or Social at `low`) is brought up to
+date when it fires or the owner runs it, keeping the skills its instruction named and an
+effort the owner chose once the digest arrived; an owner's own instruction is never
+replaced.
 Each run records its steps (tool calls and model turns) and tokens on the Run; the Feed
 shows the bot's runs today against a cap of 40, which Phase 1 reports and does not enforce.
 
@@ -292,7 +297,10 @@ browser, never on a social site), and `api` as `authorized` at the owner's conne
 destination, delivered by `publish.deliver` ([connections](connections.md)); a destination
 that is gone makes it a handoff. Applying a fixes card creates one `fix` item per selected
 fix on channel `site`, `waiting` by handoff, with the body
-`<kind> on <url>: <before> → <after>` and the page's URL.
+`<kind> on <url>: <before> → <after>`, the page's URL and the change itself as `fix`
+(`kind`, `before`, `after` and `why`), so the Space can show it as the search result before
+and after. The wire carries `fix` on fix rows only, and a stored one that no longer reads
+is left out.
 
 ### Proposals
 
@@ -343,7 +351,8 @@ playbooks say:
   is not proposed again: `Already sent: item <id> is <status>.`
 - **Duplicate guard.** A body too close to one of the bot's own items on the same channel
   from the last 30 days (its newest 100 there) is refused: a Jaccard overlap of 0.6 or more
-  between the two bodies' sets of lowercased words answers
+  between the two bodies' sets of lowercased words, with every link's `utm_*` parameters
+  stripped first (`stripUtm`), answers
   `Too close to a post from <date>; say something new.` For an article, only `stale` rows,
   copy that never went out, are left out of the comparison; the page's own skipped or
   expired proposals count.
@@ -438,6 +447,119 @@ provider) to `published`, `failed` or `skipped` with its remote id, and is offer
 attended root runs and on scheduled runs with a computer, the cases where the bot works
 from its own browser, which the playbooks forbid on social sites.
 
+## The weekly review
+
+The growth loop runs on the schedules, within the owner's limits. Measure reads the results
+every day; once a week it reviews the week before and sets the week ahead: each channel's
+posts, up to five topics and one X experiment. Code counts and judges, the bot decides
+inside the limits, and code records the decision.
+
+**When it is due.** On a Measure slot run on or after the owner's local Monday, in the CMO
+slots' zone (`cmoTimeZone`), while the stored plan is not this week's; a missed Monday
+catches up later that week. Only then does code append the review digest to the run's
+message and offer `plan_review`, and only to a scheduled run of the root CMO's `measure`
+slot. Measure's instruction (`slotInstruction`, effort `low`):
+
+> Slot Measure. Read the Product brief's ## Summary for the site URL and call site_snapshot
+> with it; the Site snapshot page updates on its own. If the digest at the end of this
+> message says "Weekly review due", read the Campaign page, then call plan_review once: what
+> last week taught, this week's X experiment or none, each channel's posts for the week and
+> up to five topics. Otherwise end the run. Do not propose posts and do not present cards.
+> Claim saved only after a tool confirmed it.
+
+**What code counts.** The reviewed week is the previous local Monday to Sunday, by
+`publishedAt`. For each channel: what went out (published plus removed) and what was
+removed; on X, how many have an X sample, the views and the engaged rate (Σ engagements ÷
+Σ impressions) from each item's latest X sample; and "visits so far", which adds, over the
+items published that week, each item's latest Google sample once (samples are cumulative,
+so several are never summed). LinkedIn shares no numbers, and Reddit counts what the owner
+posted. A number nobody measured is left out, never written as 0. The digest holds counts,
+the experiment and the plan, never an item's title or body, within its 1,600 characters,
+for example:
+
+```
+Since your last run:
+- Weekly review due (week of 5 Oct).
+- X: 12 out · 0 removed · 9 measured · 4,210 views · 2.9% engaged · 31 visits so far.
+- LinkedIn: 3 out · LinkedIn shares no numbers.
+- Reddit: 2 posted by your owner.
+- Articles: 1 out · 85 visits so far.
+- Experiment on X (Open each post with a question): 3.6% vs 2.6% before, 12 posts: better.
+- Plan now: X 14 a week · LinkedIn 3 · Articles 2. Most: X 14 (your owner's autopilot), LinkedIn 7, Reddit 14, Articles 3.
+- Your owner edited 2 of 15 and stopped 1.
+```
+
+**The verdict is code's.** An experiment is one change on X for one week. `experimentVerdict`
+compares X's engaged rate from `startsOn` to `endsOn` with its rate over the 14 days before
+`startsOn`: `too few posts` when either side has fewer than 4 posts with samples
+(`EXPERIMENT_MIN_POSTS`) or no views; otherwise a change of 15% or more
+(`EXPERIMENT_THRESHOLD`) either way is `better` or `worse`, and anything less is
+`no clear change`.
+
+**`plan_review`** takes what last week taught (`learned`, at most 200 characters), this
+week's X experiment (`{ change }`, at most 160) or null, `cadence` (posts this week on `x`,
+`linkedin`, `reddit` and `cms`; a channel left out keeps its number), one to five `topics`
+(80 characters each) and, optionally, `ownerAsk` (160): what only the owner can change.
+Each channel stays under its ceiling (`planCeiling`): X seven days of its daily proposal
+limit (21), or of the mandate's daily cap under the owner's autopilot (14 at the default cap
+of 2), so a plan never spends more than the owner allowed; LinkedIn 7, Reddit 14; and
+articles the Content slot's days times the daily article limit (the `cms_publish` mandate's
+cap under autopilot). It refuses in fixed words:
+
+- `This week's review is already recorded.`
+- `{Name} isn't in your owner's plan; leave it out.`
+- `{Name} takes at most {n} a week within your owner's limits.`
+- `An experiment needs X with at least 4 posts this week.`
+
+**What code records.** On success code, never the model:
+
+1. stores the plan on the bot's `MarketingAutopilot` row by compare-and-set (`weekOf`, the
+   merged cadence, the topics and the experiment with its days; the same change again keeps
+   its first day), and the review beside it (`weekOf`, each channel's numbers, the
+   experiment it judged with its verdict, `learned` and `ownerAsk`);
+2. rewrites four sections on pages it finds by role, re-reading each page first and writing
+   as the bot:
+   - Results › `## Aggregate results`: a `### Week of 5 Oct` entry goes first (each
+     channel's numbers, what was tried and its verdict, what was learned); twelve are kept,
+     and the text above the first entry stays as it was;
+   - Experiments › `## Running`: this week's experiment and its days, or `None this week.`;
+   - Experiments › `## Done`: the experiment just judged, with its verdict, newest first;
+     twelve are kept, and the text above the first entry stays;
+   - Campaign › `## This week`: the week's posts per channel (under autopilot, or a tap per
+     post), the topics and the experiment, added when the page has no such section;
+3. answers the model that it recorded the review and which pages changed.
+
+The rows are the record and the sections are their renderings: an edit to one lasts until
+the next review, and the allowances, the digest, the Feed and Results read the rows, never
+the pages. A stored plan or review that fails its schema (`WeeklyPlanSchema`,
+`WeeklyReviewSchema`) reads as absent: the Feed still reads, and the review is due again.
+Their text is never logged. A Space made before the weekly review keeps its Results page's
+`## Next experiment` as written, and nothing writes there again; new Spaces have no such
+section.
+
+**The plan drives the week.** While this week's plan sets a channel's posts, its daily
+allowance is `planQuota = clamp(ceil((target − done) ÷ daysLeft), 0, dailyMax)`: `done`
+counts the channel's proposals this local week before today (outdated ones aside),
+`daysLeft` its slot days from today to Sunday, and `dailyMax` its daily limit.
+`propose_post` and `propose_article` take the lower of the limit and the allowance, and the
+propose digests add lines such as `Plan: X 5 of 14 this week; today up to 2.`, the topics,
+and `Experiment on X this week: {change}.` Without a plan the daily limits stand. The
+review never turns a channel on, raises a limit or passes a mandate's cap: it says so in
+`ownerAsk`, which the owner reads as `Your CMO suggests: …`.
+
+**Tagged links.** `propose_post` tags links to the owner's own site (its host, with or
+without `www.`) in X and LinkedIn posts, after the duplicate check, with
+`utm_source={channel}&utm_medium=social&utm_campaign={campaignTag(id)}`, where
+`campaignTag` is the item id's first 16 characters (`tagOwnLinks`,
+`packages/contracts/src/utm.ts`). It replaces any `utm_*` already there, keeps other
+parameters and the fragment, skips links that carry credentials, changes nothing when run
+twice, and leaves the body untagged when the tags would push it past the channel's limit.
+Reddit is never tagged. `analytics.pull` reads each item's Search Console and GA4 figures
+by that tag, and keeps the day's 7-day site totals as one `MarketingMeasure` row (clicks,
+impressions, sessions; aggregate counts only, kept 120 days). A figure no connected property
+of its kind reads (visits with Search Console alone, clicks and impressions with GA4 alone) is
+stored as null and shown as "No reading", never as 0.
+
 ## Feed
 
 `feed.get` returns, for one bot:
@@ -456,7 +578,10 @@ from its own browser, which the playbooks forbid on social sites.
   (a Feed approval counts as edited when its body differs from `proposedHash`), or null
   before any;
 - `brand`: the product named on the newest brief card and the newest site the owner handed
-  the bot, read from the chat for the previews and stored nowhere.
+  the bot, read from the chat for the previews and stored nowhere;
+- `review` and `plan`: the latest weekly review and the plan it set, each read with its
+  schema and left out before the first review or when the stored one no longer reads, so
+  one bad row never fails the Feed.
 
 The new fields are optional on the wire, so an older API still parses; the web then falls
 back to `waiting`. `items.list` returns up to 100 newest first, narrowed by status.
@@ -476,10 +601,24 @@ page and 100 in all), article and video pages under Media that no item names (10
 skipped, expired and outdated items (50), and the enabled slots' runs over the next 14 days
 (120), with `runsBlocked: "needs_plan"` while a slot waits for a plan. A task session reads
 its parent's Space; another owner's bot, or one that is not a ready CMO, is `NOT_FOUND`.
-Neither read is gated by the plan.
+
+`marketingSpace.results` is Space › Results' one read: twelve Monday-start weeks of what
+went out (published or since removed, by `publishedAt`, in total and by channel, the current
+week last), how many of those are live and how many removed, the edit-free rate, the five
+items with the most visits by their latest Google sample (then clicks; an item Google never
+measured, or that brought nothing, is not listed; a figure nobody read is null), and up to 90 days of the owner's own
+`MarketingMeasure` totals, oldest first, absent before any. Its weeks follow the CMO slots'
+zone, as the weekly review does, so the review, This week and the bars agree; the reader's
+`timeZone` counts only while the CMO has no slots. A task session reads its parent's;
+another owner's bot, or one that is not a CMO, is `NOT_FOUND`. None of these reads is gated
+by the plan, and none logs.
 
 The **Feed** tab beside a CMO's chat opens on a strip (Needs you · Shipped · Runs today ·
-Edit-free) and a **Notify me** switch, then three sections:
+Edit-free) and a **Notify me** switch. From the first weekly review a **This week** card
+sits under the Autopilot card: the reviewed week's numbers per channel, what was tried and
+its verdict, what was learned, this week's experiment and plan, and `Your CMO suggests: …`
+when the review asked something of the owner, with **Open Results**. It is hidden while the
+stored review does not read, and the same card heads Space › Results. Then three sections:
 
 - **Needs you** groups items by channel and shows each as its network's post: an X thread
   split the way X counts it, with a meter per post; a LinkedIn post with its fold; a Reddit
@@ -615,10 +754,13 @@ columns above and a count of deliveries that broke before reaching the provider,
 grant of each earlier grant draft, and makes approved or delivering api items due for the
 ledger scan, and `marketing_autopilot`, which adds the autopilot mandates' columns and
 checks, the items' `needs`, `stoppedAt`, `takenDownAt`, `chargedMillicents` and
-`remoteParts`, and the per-bot `MarketingAutopilot` settings. For databases without
-migration history, use the reviewed one-time
+`remoteParts`, and the per-bot `MarketingAutopilot` settings, and `marketing_growth`, which
+adds the weekly review's `plan` and `review` to those settings, a fix item's `fix`, and the
+`MarketingMeasure` table (one row of aggregate counts per bot and day, deleted with the
+bot). For databases without migration history, use the reviewed one-time
 `packages/db/prisma/upgrades/bot-templates.sql`, `marketing-items.sql`,
-`marketing-item-approvals.sql` and `marketing-autopilot.sql` following
+`marketing-item-approvals.sql`, `marketing-autopilot.sql` and `marketing-growth.sql`
+following
 [the database upgrade guide](../packages/db/README.md). Do not run both paths on the same
 schema. Native review blocks use the existing message JSON storage; items are rows of their
 own.
@@ -633,5 +775,8 @@ article arrives as HTML, live, while a grant draft stays a draft; a restart's sc
 what the queue forgot, once; Reddit stays the owner's), and autopilot end to end: an Allow
 for X, the first post held for the owner's tap, the rest scheduled within the hold, gap,
 daily cap and quiet hours of the slots' zone, Stop, Edit and Post now, a post sent at its
-time and charged, Take down, a removal X reports pausing the channel, Resume and Turn off.
-No account details, provider credentials, telemetry, or personal-data columns are added.
+time and charged, Take down, a removal X reports pausing the channel, Resume and Turn off;
+and the weekly review: Monday's Measure run records it once, the Feed and Results show it,
+its sections land on the pages found by role, and Results counts its weeks in the slots'
+zone whatever zone the reader sends. No account details, provider credentials, telemetry,
+or personal-data columns are added.

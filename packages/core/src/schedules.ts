@@ -405,8 +405,11 @@ export function refreshedSlotFields(
   const slot = schedule.slot ? findCmoSlot(schedule.slot) : null;
   if (!slot) return null;
   let skills: SkillId[];
-  if (slot.skills.length === 0) skills = [];
-  else {
+  if (slot.skills.length === 0) {
+    // Every template version opened Measure's words with "Slot Measure."; an owner's own words stay.
+    if (!schedule.instruction.startsWith(`Slot ${slot.name}.`)) return null;
+    skills = [];
+  } else {
     const named = SLOT_SKILLS.exec(schedule.instruction)?.[1]?.split(", ");
     if (named) skills = slot.skills.filter((skill) => named.includes(skill));
     else if (schedule.instruction === slotInstruction(slot, [])) skills = [];

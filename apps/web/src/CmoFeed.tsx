@@ -36,6 +36,7 @@ import { rpc } from "./lib/rpc";
 import { effectiveTimeZone } from "./lib/time-zone";
 import { ChannelGlyph } from "./MarketingReview";
 import { ToggleSwitch } from "./ScheduleView";
+import { WeekCard } from "./WeekCard";
 
 type CmoFeedProps = {
   /** The root CMO; a task session shows its parent's feed. */
@@ -55,7 +56,8 @@ type CmoFeedProps = {
 };
 
 /**
- * The CMO's work ledger: the autopilot it runs under, what needs the owner
+ * The CMO's work ledger: the autopilot it runs under, this week's review
+ * and plan (This week, once the first weekly review ran), what needs the owner
  * (proposals one tap sends, copy to post by hand), what is going out (an
  * autopilot post as it will look, with Stop), what shipped (receipts,
  * liveness, Take down), the standing grants in force, and today's runs.
@@ -215,6 +217,7 @@ export function CmoFeed(props: CmoFeedProps) {
                 />
               )}
             </Show>
+            <WeekCard feed={feed()} now={now()} onOpenResults={props.onOpenPage} />
             <section class="cmo-feed-section" aria-labelledby={`${headingId}-needs`}>
               <h3 id={`${headingId}-needs`}>Needs you</h3>
               <Show

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type * as z from "zod";
+import { MARKETING_FIX_KINDS as CARD_FIX_KINDS } from "./marketing.js";
 import type { MarketingItem } from "./marketing-items.js";
 import {
   ApproveMarketingItemInput,
@@ -12,6 +13,9 @@ import {
   isSocialChannel,
   ListMarketingItemsInput,
   MARKETING_FEED_SHIPPED_MAX,
+  MARKETING_FIX_KINDS,
+  MARKETING_FIX_VALUE_MAX_LENGTH,
+  MARKETING_FIX_WHY_MAX_LENGTH,
   MARKETING_ITEM_BODY_MAX_LENGTH,
   MARKETING_ITEM_CHANNELS,
   MARKETING_ITEM_KINDS,
@@ -22,6 +26,7 @@ import {
   MARKETING_RUNS_CAP,
   MarketingFeedBrandSchema,
   MarketingFeedSchema,
+  MarketingItemFixSchema,
   MarketingItemSchema,
   MarkMarketingItemPostedInput,
   marketingItemUrl,
@@ -36,6 +41,7 @@ import {
   takeDownErrors,
 } from "./marketing-items.js";
 import { ITEM_NEEDS } from "./marketing-needs.js";
+import type { WeeklyPlan, WeeklyReview } from "./marketing-plan.js";
 import { appContract } from "./rpc.js";
 
 function inputOf(procedure: unknown) {
@@ -695,5 +701,152 @@ describe("autopilot on the ledger", () => {
     expect([failed.status, failed.message]).toEqual([502, "Couldn’t take it down."]);
     expect(failed.data.parse({ reason: "auth", body: "secret" })).toEqual({ reason: "auth" });
     expect(failed.data.safeParse({ reason: "rate_limit" }).success).toBe(false);
+  });
+});
+
+describe("site fixes on the ledger", () => {
+  const fixItem: MarketingItem = {
+    ...item,
+    kind: "fix",
+    channel: "site",
+    status: "waiting",
+    path: "handoff",
+    title: "Pricing page title",
+    body: "Change the title of https://example.com/pricing.",
+    url: "https://example.com/pricing",
+    fix: {
+      kind: "title",
+      before: "Pricing",
+      after: "Pricing · Example Co",
+      why: "Names the product in search results.",
+    },
+  };
+
+  it("moves the fix kinds here and re-exports the same list for the fixes card", () => {
+    expect(MARKETING_FIX_KINDS).toEqual([
+      "title",
+      "meta",
+      "h1",
+      "canonical",
+      "schema",
+      "alt",
+      "link",
+      "other",
+    ]);
+    expect(CARD_FIX_KINDS).toBe(MARKETING_FIX_KINDS);
+    expect([MARKETING_FIX_VALUE_MAX_LENGTH, MARKETING_FIX_WHY_MAX_LENGTH]).toEqual([1000, 300]);
+  });
+
+  it("carries a fix row's change, with or without its reason, and old rows without one", () => {
+    expect(MarketingItemSchema.parse(fixItem)).toEqual(fixItem);
+    const { why: _why, ...bare } = fixItem.fix!;
+    expect(MarketingItemSchema.parse({ ...fixItem, fix: bare }).fix).toEqual(bare);
+    expect(MarketingItemSchema.parse(item)).not.toHaveProperty("fix");
+    expect(MarketingItemFixSchema.parse({ kind: "meta", before: " Old ", after: " New " })).toEqual(
+      { kind: "meta", before: "Old", after: "New" },
+    );
+    for (const kind of MARKETING_FIX_KINDS) {
+      expect(MarketingItemFixSchema.safeParse({ ...bare, kind }).success).toBe(true);
+    }
+  });
+
+  it("carries storage bounds only: a fix on another kind still parses (the server drops it)", () => {
+    expect(MarketingItemSchema.safeParse({ ...item, fix: fixItem.fix }).success).toBe(true);
+    for (const bad of [
+      { kind: "slug" },
+      { before: "" },
+      { after: "  " },
+      { before: "x".repeat(MARKETING_FIX_VALUE_MAX_LENGTH + 1) },
+      { after: "x".repeat(MARKETING_FIX_VALUE_MAX_LENGTH + 1) },
+      { why: "x".repeat(MARKETING_FIX_WHY_MAX_LENGTH + 1) },
+      { why: "" },
+    ]) {
+      expect(
+        MarketingItemSchema.safeParse({ ...fixItem, fix: { ...fixItem.fix, ...bad } }).success,
+        JSON.stringify(bad).slice(0, 60),
+      ).toBe(false);
+    }
+    expect(MarketingItemSchema.safeParse({ ...fixItem, fix: "title" }).success).toBe(false);
+  });
+});
+
+describe("the weekly review on the Feed", () => {
+  const old = {
+    waiting: [],
+    shipped: [],
+    runsToday: 0,
+    runsCap: MARKETING_RUNS_CAP,
+    editFreeRate: null,
+  };
+  const review: WeeklyReview = {
+    weekOf: "2026-10-05",
+    channels: [
+      {
+        channel: "x",
+        out: 12,
+        removed: 0,
+        measured: 9,
+        impressions: 4210,
+        engagedRate: 0.029,
+        visits: 31,
+      },
+      { channel: "linkedin", out: 3, removed: 0 },
+      { channel: "cms", out: 1, removed: 0, visits: 85 },
+    ],
+    tried: {
+      channel: "x",
+      change: "Open each post with a question",
+      startsOn: "2026-10-05",
+      endsOn: "2026-10-11",
+      baseline: 0.026,
+      verdict: "better",
+      rate: 0.036,
+      posts: 12,
+    },
+    learned: "Questions draw replies; links in the first post don't.",
+    ownerAsk: "Turn on autopilot for articles.",
+    pageId: "page-results",
+  };
+  const plan: WeeklyPlan = {
+    weekOf: "2026-10-12",
+    cadence: { x: 14, linkedin: 3, cms: 2 },
+    topics: ["setup in 5 minutes", "pricing clarity"],
+    experiment: {
+      channel: "x",
+      change: "Post at 8:30 AM instead of noon",
+      startsOn: "2026-10-12",
+      endsOn: "2026-10-18",
+      baseline: 0.029,
+    },
+  };
+
+  it("adds the last review and this week's plan, both optional, beside the old Feed", () => {
+    expect(MarketingFeedSchema.parse(old)).toEqual(old);
+    const feed = { ...old, review, plan };
+    expect(MarketingFeedSchema.parse(feed)).toEqual(feed);
+    expect(MarketingFeedSchema.parse({ ...old, review })).not.toHaveProperty("plan");
+    expect(MarketingFeedSchema.parse({ ...old, plan })).not.toHaveProperty("review");
+    expect(outputOf(appContract.feed.get).parse(feed)).toEqual(feed);
+    // A channel a newer review plans for is dropped, never a failure.
+    expect(
+      MarketingFeedSchema.parse({ ...feed, plan: { ...plan, cadence: { x: 14, later: 3 } } }).plan
+        ?.cadence,
+    ).toEqual({ x: 14 });
+  });
+
+  it("refuses a malformed review or plan, which the server therefore leaves out", () => {
+    for (const bad of [
+      { review: { ...review, weekOf: "5 Oct" } },
+      { review: { ...review, learned: "" } },
+      { review: null },
+      { plan: { ...plan, topics: [] } },
+      { plan: { ...plan, cadence: { x: -1 } } },
+      { plan: { ...plan, experiment: { ...plan.experiment, channel: "linkedin" } } },
+    ]) {
+      expect(
+        MarketingFeedSchema.safeParse({ ...old, review, plan, ...bad }).success,
+        JSON.stringify(bad).slice(0, 60),
+      ).toBe(false);
+    }
   });
 });

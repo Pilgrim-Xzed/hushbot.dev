@@ -119,8 +119,11 @@ model Bot {
   marketingItems     MarketingItem[]
   connections        Connection[]
   standingGrants     StandingGrant[]
-  /// Autopilot settings: absent until the first Allow or change.
+  /// Autopilot settings and the growth loop's plan and review: absent until the first Allow,
+  /// change or weekly review.
   marketingAutopilot MarketingAutopilot?
+  /// Daily aggregate site figures, kept 120 days.
+  marketingMeasures  MarketingMeasure[]
 
   @@index([userId])
   @@index([parentBotId])
@@ -440,6 +443,9 @@ model MarketingItem {
   chargedMillicents Int?
   /// X only: the ids of a thread's replies after the head (`remoteId`), in order, at most five.
   remoteParts       Json?
+  /// Fix rows: the change as its card showed it, { kind, before, after, why? }: the owner's own
+  /// page text and the model's reason. Read with MarketingItemFixSchema; an invalid one reads absent.
+  fix               Json?
   /// Starts at 1 and bumps on every write; updates are checked against it.
   version           Int
   /// When the ledger scan next picks it up: a published item's next liveness check (while it has
@@ -549,8 +555,10 @@ model StandingGrant {
   @@index([botId, destinationId])
 }
 
-// A bot's autopilot settings, one row per bot, created at its first Allow or
-// change; absent, the defaults stand. Holds no content: times and switches only.
+// A bot's autopilot settings and its growth loop's latest plan and review, one
+// row per bot, created at its first Allow, change or weekly review; absent, the
+// defaults stand. The plan and review are code-written JSON (counts, topics and
+// the review's own sentences) that the pages render: never logged.
 model MarketingAutopilot {
   botId      String    @id
   /// Set while the owner paused the whole bot: nothing goes out on its own.
@@ -561,11 +569,35 @@ model MarketingAutopilot {
   quietTo    Int       @default(480)
   /// Live articles end with the "Drafted with AI." line.
   discloseAi Boolean   @default(false)
+  /// The plan the latest weekly review set for its week: { weekOf, cadence, topics, experiment? }.
+  /// Read with WeeklyPlanSchema; an invalid one reads absent.
+  plan       Json?
+  /// The latest weekly review: { weekOf, channels, tried?, learned, ownerAsk?, pageId? }.
+  /// Read with WeeklyReviewSchema; an invalid one reads absent.
+  review     Json?
   /// Starts at 1 and bumps on every save; saves are checked against it.
   version    Int
   createdAt  DateTime
   updatedAt  DateTime
   bot        Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+}
+
+// One day of a bot's own site figures as analytics.pull read them from the
+// owner's Search Console (clicks, impressions) and GA4 (sessions): aggregate
+// counts only, never a page, query, URL, property or visitor. Kept 120 days.
+model MarketingMeasure {
+  botId       String
+  /// The day of the pull that read the counts, "YYYY-MM-DD"; a later pull that day replaces them.
+  day         String
+  /// Search Console clicks over the owner's search properties: a whole count, never negative; null when no search property was read.
+  clicks      Int?
+  /// Search Console impressions over the owner's search properties: a whole count, never negative; null when no search property was read.
+  impressions Int?
+  /// GA4 sessions over the owner's traffic properties: a whole count, never negative; null when no traffic property was read.
+  sessions    Int?
+  bot         Bot    @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@id([botId, day])
 }
 
 enum BotCharacter {

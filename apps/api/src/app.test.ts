@@ -30,6 +30,7 @@ import {
   PAGE_DEPTH_MAX,
   PAGE_SEARCH_RESULTS_MAX,
   PAGES_PER_SPACE_MAX,
+  RESULTS_WEEKS,
   RULES_PER_ACCOUNT_MAX,
   SCHEDULE_DAYS,
   SCHEDULES_PER_BOT_MAX,
@@ -2217,6 +2218,10 @@ describe("rpc", () => {
       const itemTitle = "Fictional beacon note";
       const itemBody = "A fictional post about the Gull Rock beacon.";
       const itemUrl = "https://x.com/fictional_handle/status/4242424242";
+      const reviewLearned = "Fictional beacon threads drew replies.";
+      const reviewChange = "Open with a fictional beacon question";
+      const reviewTopic = "Fictional beacon upkeep";
+      const reviewOwnerAsk = "Turn on the fictional beacon blog.";
       await client.auth.me();
       const { bot } = await client.bots.create({ name: botName, description });
       await client.bots.list();
@@ -2294,6 +2299,38 @@ describe("rpc", () => {
       await expect(client.marketingSpace.get({ botId: bot.id })).rejects.toMatchObject({
         code: "NOT_FOUND",
       });
+      // The weekly review's words ride the Feed, and Results refuses, as quietly.
+      const settings = await repos.marketingAutopilot.find(bot.id);
+      if (!settings) throw new Error("expected the bot's autopilot settings");
+      await repos.marketingAutopilot.save(
+        {
+          ...settings,
+          plan: {
+            weekOf: "2026-03-02",
+            cadence: { x: 7 },
+            topics: [reviewTopic],
+            experiment: {
+              channel: "x",
+              change: reviewChange,
+              startsOn: "2026-03-02",
+              endsOn: "2026-03-08",
+            },
+          },
+          review: {
+            weekOf: "2026-02-23",
+            channels: [{ channel: "x", out: 2, removed: 0 }],
+            learned: reviewLearned,
+            ownerAsk: reviewOwnerAsk,
+          },
+        },
+        settings.version,
+      );
+      const feed = await client.feed.get({ botId: bot.id });
+      expect(feed.review?.learned).toBe(reviewLearned);
+      expect(feed.plan?.experiment?.change).toBe(reviewChange);
+      await expect(
+        client.marketingSpace.results({ botId: bot.id, timeZone }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
       const { space } = await client.spaces.create({ name: spaceName });
       await client.spaces.list({});
       const target = { spaceId: space.id };
@@ -2340,6 +2377,9 @@ describe("rpc", () => {
         expect(line).not.toContain(itemTitle);
         expect(line).not.toContain(itemBody);
         expect(line).not.toContain(itemUrl);
+        for (const words of [reviewLearned, reviewChange, reviewTopic, reviewOwnerAsk]) {
+          expect(line).not.toContain(words);
+        }
         for (const value of egressValues) expect(line).not.toContain(value);
       }
     } finally {
@@ -4709,6 +4749,68 @@ describe("a CMO's product Space", () => {
       ),
     );
     expect(codes).toEqual(["NOT_FOUND", "NOT_FOUND", "UNAUTHORIZED"]);
+  });
+
+  it("reads Results for the owner's CMO alone, and refuses a zone it doesn't know without repeating it", async () => {
+    const f = await product();
+    const at = new Date();
+    await f.repos.marketingItems.create({
+      id: "item-out",
+      botId: f.bot.id,
+      kind: "post",
+      channel: "x",
+      status: "published",
+      path: "api",
+      title: "Example launch",
+      body: "A fictional launch post.",
+      bodyHash: createHash("sha256").update("A fictional launch post.").digest("hex"),
+      remoteId: "1",
+      publishedAt: at,
+      checks: [],
+      metrics: [],
+      version: 2,
+      createdAt: at,
+      updatedAt: at,
+    });
+    const results = await f.client.marketingSpace.results({ botId: f.bot.id, timeZone: "UTC" });
+    expect(results.weeks).toHaveLength(RESULTS_WEEKS);
+    expect(results.weeks.at(-1)).toMatchObject({ out: 1, byChannel: { x: 1 } });
+    expect(results).toMatchObject({ live: 1, removed: 0, editFreeRate: null, top: [] });
+    // A task session of the CMO reads its parent's.
+    const { bot: session } = await f.client.bots.createSession({ botId: f.bot.id });
+    expect(await f.client.marketingSpace.results({ botId: session.id, timeZone: "UTC" })).toEqual(
+      results,
+    );
+
+    // Another owner, a bot that is not a CMO, an unknown bot and no session read nothing.
+    const stranger = connect(f.app).client;
+    await signIn(stranger);
+    const { bot: plain } = await f.client.bots.create({ name: "Scout" });
+    const refusals = [
+      stranger.marketingSpace.results({ botId: f.bot.id }),
+      f.client.marketingSpace.results({ botId: plain.id }),
+      f.client.marketingSpace.results({ botId: "00000000-0000-4000-8000-000000000000" }),
+      connect(f.app).client.marketingSpace.results({ botId: f.bot.id }),
+    ];
+    const codes = await Promise.all(
+      refusals.map((call) =>
+        call.then(
+          () => null,
+          (error: { code: string }) => error.code,
+        ),
+      ),
+    );
+    expect(codes).toEqual(["NOT_FOUND", "NOT_FOUND", "NOT_FOUND", "UNAUTHORIZED"]);
+
+    const zone = "Mars/Olympus_Mons";
+    const refused = await f.client.marketingSpace.results({ botId: f.bot.id, timeZone: zone }).then(
+      () => null,
+      (error: { code: string; message: string; data?: unknown }) => error,
+    );
+    expect(refused?.code).toBe("BAD_REQUEST");
+    expect(JSON.stringify({ message: refused?.message, data: refused?.data })).not.toContain(
+      "Olympus",
+    );
   });
 });
 

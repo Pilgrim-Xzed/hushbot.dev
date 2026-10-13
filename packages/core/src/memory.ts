@@ -1,12 +1,16 @@
 import type { BotEvent } from "@hush/contracts";
 import {
+  DayKeySchema,
   DEFAULT_TASK_SESSION_NAME,
   ITEM_NEEDS,
   isAutopilotScope,
   MARKETING_ITEMS_LIST_MAX,
+  MarketingItemFixSchema,
   PAUSE_REASONS,
   scopeForItem,
   TRANSIENT_EVENT_TYPES,
+  WeeklyPlanSchema,
+  WeeklyReviewSchema,
   X_THREAD_PARTS_MAX,
   xThreadMillicents,
 } from "@hush/contracts";
@@ -20,6 +24,7 @@ import type {
   LocalComputerGrant,
   MarketingAutopilot,
   MarketingItem,
+  MarketingMeasure,
   Message,
   OwnerRule,
   Page,
@@ -70,6 +75,7 @@ export function createMemoryRepos(): Repos {
   const secrets = new Map<string, SecretRecord>();
   const standingGrants = new Map<string, StandingGrant>();
   const autopilots = new Map<string, MarketingAutopilot>();
+  const measures = new Map<string, MarketingMeasure>();
   const messageSeqs = new Map<string, number>();
   const eventSeqs = new Map<string, number>();
 
@@ -98,6 +104,7 @@ export function createMemoryRepos(): Repos {
     a.id.localeCompare(b.id);
 
   const skillKey = (botId: string, skillId: string): string => `${botId}/${skillId}`;
+  const measureKey = (botId: string, day: string): string => `${botId}/${day}`;
 
   const nextSeq = (seqs: Map<string, number>, botId: string): number => {
     const seq = (seqs.get(botId) ?? 0) + 1;
@@ -978,7 +985,7 @@ export function createMemoryRepos(): Repos {
     marketingAutopilot: {
       async find(botId) {
         const row = autopilots.get(botId);
-        return row ? { ...row } : null;
+        return row ? readAutopilot(row) : null;
       },
       async save(row, expectedVersion) {
         // Check and set in one synchronous step, like the database's conditional update.
@@ -986,13 +993,38 @@ export function createMemoryRepos(): Repos {
         const stale =
           expectedVersion === null ? current !== undefined : current?.version !== expectedVersion;
         if (stale) throw new MarketingAutopilotConflictError();
-        const next: MarketingAutopilot = {
+        // Stored as given, like a JSONB column: the plan and review are checked only when read.
+        const next: MarketingAutopilot = structuredClone({
           ...row,
           version: (expectedVersion ?? 0) + 1,
           createdAt: current?.createdAt ?? row.createdAt,
-        };
+        });
         autopilots.set(row.botId, next);
-        return { ...next };
+        return readAutopilot(next);
+      },
+    },
+    marketingMeasures: {
+      async upsert(measure) {
+        checkMeasureColumns(measure);
+        measures.set(measureKey(measure.botId, measure.day), { ...measure });
+      },
+      async list(botId, limit) {
+        return [...measures.values()]
+          .filter((measure) => measure.botId === botId)
+          .sort((a, b) => b.day.localeCompare(a.day))
+          .slice(0, limit)
+          .map((measure) => ({ ...measure }));
+      },
+      async prune(botId, before) {
+        let pruned = 0;
+        for (const [key, measure] of measures) {
+          // Day keys order as text the way their days do.
+          if (measure.botId === botId && measure.day < before) {
+            measures.delete(key);
+            pruned += 1;
+          }
+        }
+        return pruned;
       },
     },
   };
@@ -1060,6 +1092,44 @@ function checkGrantColumns(grant: StandingGrant): void {
   if (!fits) throw new MemoryCheckViolationError("StandingGrant_autopilot_check");
 }
 
+/** The largest value a PostgreSQL INTEGER column holds. */
+const PG_INTEGER_MAX = 2_147_483_647;
+
+/**
+ * The database's CHECKs on a day's figures (`MarketingMeasure_day_check`,
+ * `MarketingMeasure_counts_check`): a "YYYY-MM-DD" day, and whole counts
+ * never negative that fit its INTEGER columns.
+ */
+function checkMeasureColumns(measure: MarketingMeasure): void {
+  if (!DayKeySchema.safeParse(measure.day).success)
+    throw new MemoryCheckViolationError("MarketingMeasure_day_check");
+  const counts = [measure.clicks, measure.impressions, measure.sessions];
+  // NULL passes a Postgres CHECK: a figure nobody read is stored as null.
+  if (
+    !counts.every(
+      (count) =>
+        count === null || (Number.isInteger(count) && count >= 0 && count <= PG_INTEGER_MAX),
+    )
+  )
+    throw new MemoryCheckViolationError("MarketingMeasure_counts_check");
+}
+
+/**
+ * A stored autopilot row as every read returns it: a copy whose plan and
+ * review are there only when they parse with their schemas. An invalid one
+ * reads absent, as the database repository reads its JSON columns.
+ */
+function readAutopilot(row: MarketingAutopilot): MarketingAutopilot {
+  const { plan, review, ...settings } = row;
+  const storedPlan = WeeklyPlanSchema.safeParse(plan);
+  const storedReview = WeeklyReviewSchema.safeParse(review);
+  return {
+    ...settings,
+    ...(storedPlan.success ? { plan: storedPlan.data } : {}),
+    ...(storedReview.success ? { review: storedReview.data } : {}),
+  };
+}
+
 /**
  * The first-post rule's test for one item (`MarketingItemRepo.hasOwnerPublished`):
  * an X post or CMS article the owner sent, by an approval in the Feed or on a
@@ -1115,11 +1185,15 @@ function copySecret(secret: SecretRecord): SecretRecord {
   };
 }
 
+/** A copy of the item; its fix only when it parses, as the database repository reads its JSON. */
 function copyItem(item: MarketingItem): MarketingItem {
+  const { fix, ...rest } = item;
+  const storedFix = fix === undefined ? null : MarketingItemFixSchema.safeParse(fix);
   return {
-    ...item,
+    ...rest,
     checks: item.checks.map((check) => ({ ...check })),
     metrics: item.metrics.map((entry) => ({ ...entry, values: { ...entry.values } })),
     ...(item.remoteParts ? { remoteParts: [...item.remoteParts] } : {}),
+    ...(storedFix?.success ? { fix: storedFix.data } : {}),
   };
 }

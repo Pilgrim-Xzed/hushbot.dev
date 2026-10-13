@@ -10,6 +10,7 @@ import type {
   Inference,
   ItemNeed,
   MarketingItemChannel,
+  MarketingItemFix,
   MarketingItemKind,
   MarketingItemPath,
   MarketingItemStatus,
@@ -26,6 +27,8 @@ import type {
   ScheduleOutcome,
   SkillId,
   StandingGrantScope,
+  WeeklyPlan,
+  WeeklyReview,
   MarketingItemCheck as WireMarketingItemCheck,
 } from "@hush/contracts";
 
@@ -242,6 +245,12 @@ export interface MarketingItem {
   chargedMillicents?: number;
   /** X only: the ids of a thread's replies after the head (`remoteId`), in order, at most 5. */
   remoteParts?: string[];
+  /**
+   * A site fix's change as its card showed it (stored JSON, read with
+   * MarketingItemFixSchema: an invalid value reads absent). Set on fix rows;
+   * the wire drops it from every other kind.
+   */
+  fix?: MarketingItemFix;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -421,10 +430,13 @@ export interface StandingGrant {
 }
 
 /**
- * A bot's autopilot settings: one row per bot, created at its first Allow or
- * change. Absent, the defaults stand (quiet 21:00 to 08:00 in the slots'
- * zone, no AI line, not paused). `version` is a compare-and-set counter the
- * repository sets on every save.
+ * A bot's autopilot settings and its growth loop's latest plan and review:
+ * one row per bot, created at its first Allow, change or weekly review.
+ * Absent, the defaults stand (quiet 21:00 to 08:00 in the slots' zone, no AI
+ * line, not paused, no plan). `version` is a compare-and-set counter the
+ * repository sets on every save. The plan and review are code-written stored
+ * JSON, the source of truth the pages render: a store reads each with its
+ * schema, and an invalid one reads absent. Their text is never logged.
  */
 export interface MarketingAutopilot {
   botId: string;
@@ -435,7 +447,32 @@ export interface MarketingAutopilot {
   quietTo: number;
   /** Live articles end with AI_DISCLOSURE_LINE. */
   discloseAi: boolean;
+  /** What the latest weekly review set for its week (WeeklyPlanSchema). */
+  plan?: WeeklyPlan;
+  /** The latest weekly review (WeeklyReviewSchema). */
+  review?: WeeklyReview;
   version: number;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/**
+ * A bot's own site figures as `analytics.pull` read them on one day, from the
+ * owner's Search Console (clicks, impressions) and GA4 (sessions): the totals
+ * of the 7 days up to that day, aggregate counts only, never a page, query,
+ * URL or property name. One row per bot and day; Results charts the newest
+ * 90, and rows older than 120 days are pruned.
+ */
+export interface MarketingMeasure {
+  botId: string;
+  /** The UTC day of the read, "YYYY-MM-DD" (DayKeySchema); the counts are the 7 days up to it. */
+  day: string;
+  /**
+   * Whole numbers, never negative. Null when no connected property reads the
+   * figure (clicks and impressions without Search Console, sessions without
+   * GA4): a number nobody measured is never stored as 0 (R20).
+   */
+  clicks: number | null;
+  impressions: number | null;
+  sessions: number | null;
 }

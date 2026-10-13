@@ -19,12 +19,15 @@ import {
   findBotTemplate,
   MARKETING_ITEM_KINDS,
   MARKETING_ITEMS_LIST_MAX,
+  MarketingItemFixSchema,
   RUN_ACTIVE_STATUSES,
   SCHEDULE_DAYS,
   SCHEDULE_OPTION_DEFAULTS,
   ScheduleEffortSchema,
   scopeForItem,
   TRANSIENT_EVENT_TYPES,
+  WeeklyPlanSchema,
+  WeeklyReviewSchema,
   xThreadMillicents,
 } from "@hush/contracts";
 import type {
@@ -38,6 +41,7 @@ import type {
   MarketingItem,
   MarketingItemCheck,
   MarketingItemFilter,
+  MarketingMeasure,
   Message,
   OwnerRule,
   Page,
@@ -427,10 +431,26 @@ interface MarketingItemRow {
   chargedMillicents: number | null;
   /** A JSON array of strings, or null (Prisma's DbNull on a write). */
   remoteParts: unknown;
+  /** Stored JSON read with MarketingItemFixSchema, or null (Prisma's DbNull on a write). */
+  fix: unknown;
   version: number;
   nextCheckAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/**
+ * A JSON column's value as `{ [key]: parsed }` when it parses with `schema`, else `{}`: a
+ * malformed value, JSON's null or SQL NULL reads as absent and the rest of the row still reads.
+ */
+function parsedJson<K extends string, T>(
+  key: K,
+  schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
+  value: unknown,
+): { [P in K]?: T } {
+  if (value === null || value === undefined) return {};
+  const parsed = schema.safeParse(value);
+  return parsed.success ? ({ [key]: parsed.data } as { [P in K]?: T }) : {};
 }
 
 /** Samples live in JSON columns, so their times travel as ISO strings. */
@@ -483,6 +503,7 @@ function toMarketingItem(row: MarketingItemRow): MarketingItem {
     ...(row.takenDownAt !== null ? { takenDownAt: row.takenDownAt } : {}),
     ...(row.chargedMillicents !== null ? { chargedMillicents: row.chargedMillicents } : {}),
     ...(Array.isArray(row.remoteParts) ? { remoteParts: [...(row.remoteParts as string[])] } : {}),
+    ...parsedJson("fix", MarketingItemFixSchema, row.fix),
     version: row.version,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -529,6 +550,8 @@ function marketingItemFields(item: MarketingItem, version: number) {
     chargedMillicents: item.chargedMillicents ?? null,
     // A nullable JSON column stores SQL NULL only through DbNull; plain null is JSON's null.
     remoteParts: item.remoteParts ? [...item.remoteParts] : Prisma.DbNull,
+    // Written as given; a read keeps it only when it parses.
+    fix: item.fix ?? Prisma.DbNull,
     version,
     // When the scan next picks the item up (a liveness check or a lost delivery), kept on the
     // row so the due query is one index scan rather than a JSON length check.
@@ -569,6 +592,9 @@ interface MarketingAutopilotRow {
   quietFrom: number;
   quietTo: number;
   discloseAi: boolean;
+  /** Stored JSON read with WeeklyPlanSchema and WeeklyReviewSchema, or null. */
+  plan: unknown;
+  review: unknown;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -581,9 +607,29 @@ function toMarketingAutopilot(row: MarketingAutopilotRow): MarketingAutopilot {
     quietFrom: row.quietFrom,
     quietTo: row.quietTo,
     discloseAi: row.discloseAi,
+    ...parsedJson("plan", WeeklyPlanSchema, row.plan),
+    ...parsedJson("review", WeeklyReviewSchema, row.review),
     version: row.version,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+  };
+}
+
+interface MarketingMeasureRow {
+  botId: string;
+  day: string;
+  clicks: number | null;
+  impressions: number | null;
+  sessions: number | null;
+}
+
+function toMarketingMeasure(row: MarketingMeasureRow): MarketingMeasure {
+  return {
+    botId: row.botId,
+    day: row.day,
+    clicks: row.clicks,
+    impressions: row.impressions,
+    sessions: row.sessions,
   };
 }
 
@@ -1538,6 +1584,10 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
           quietFrom: row.quietFrom,
           quietTo: row.quietTo,
           discloseAi: row.discloseAi,
+          // Every field as given: an absent plan or review clears it (SQL NULL, never JSON's
+          // null), and a read keeps each only when it parses.
+          plan: row.plan ?? Prisma.DbNull,
+          review: row.review ?? Prisma.DbNull,
           version: (expectedVersion ?? 0) + 1,
           updatedAt: row.updatedAt,
         };
@@ -1561,6 +1611,43 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
           }
           throw error;
         }
+      },
+    },
+    marketingMeasures: {
+      async upsert(measure) {
+        const counts = {
+          clicks: measure.clicks,
+          impressions: measure.impressions,
+          sessions: measure.sessions,
+        };
+        const where = { botId_day: { botId: measure.botId, day: measure.day } };
+        try {
+          await prisma.marketingMeasure.upsert({
+            where,
+            create: { botId: measure.botId, day: measure.day, ...counts },
+            update: counts,
+          });
+        } catch (error) {
+          // Another pull inserted the day between this upsert's read and its insert; the later
+          // read's counts stand, as they would had the two run one after the other.
+          if (!isUniqueViolation(error)) throw error;
+          await prisma.marketingMeasure.update({ where, data: counts });
+        }
+      },
+      async list(botId, limit) {
+        const rows = await prisma.marketingMeasure.findMany({
+          where: { botId },
+          orderBy: { day: "desc" },
+          take: limit,
+        });
+        return rows.map(toMarketingMeasure);
+      },
+      async prune(botId, before) {
+        // Day keys order as text the way their days do; `before` itself stays.
+        const { count } = await prisma.marketingMeasure.deleteMany({
+          where: { botId, day: { lt: before } },
+        });
+        return count;
       },
     },
     rules: {

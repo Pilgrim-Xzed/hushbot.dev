@@ -87,7 +87,7 @@ type SpacesViewProps = {
   onCount?: (count: number) => void;
   /**
    * Root CMOs whose Space is ready: selecting one's Space offers its marketing
-   * views (Library) beside its pages.
+   * views (Library, Calendar, Results) beside its pages.
    */
   cmoBots?: readonly Bot[] | undefined;
   /** Whether a model is connected; the Calendar says when none is and hides runs. */
@@ -1461,7 +1461,11 @@ export function SpacesView(props: SpacesViewProps) {
                 }}
               />
             </label>
-            <div class="spaces-tools">
+            {/* Grid and list lay out pages and the Library; the Calendar and Results have one layout. */}
+            <div
+              class="spaces-tools"
+              hidden={home()?.view === "calendar" || home()?.view === "results"}
+            >
               <button
                 type="button"
                 class="spaces-tool"
@@ -1535,6 +1539,12 @@ export function SpacesView(props: SpacesViewProps) {
                   layout={layout()}
                   selected={openedItem()}
                   onOpen={openItem}
+                  modelConnected={props.modelConnected}
+                  onView={chooseView}
+                  onOpenPage={(pageId) => {
+                    const spaceId = shown().bot.templateSpaceId;
+                    if (spaceId) void openPage(spaceId, pageId);
+                  }}
                 />
               )}
             </Match>

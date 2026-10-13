@@ -54,7 +54,7 @@ import {
   TakeDownMarketingItemInput,
   takeDownErrors,
 } from "./marketing-items.js";
-import { MarketingSpaceSchema } from "./marketing-space.js";
+import { CmoResultsInput, CmoResultsSchema, MarketingSpaceSchema } from "./marketing-space.js";
 import { CreateRuleInput, RuleSchema } from "./rules.js";
 import { CreateScheduleInput, ScheduleSchema, UpdateScheduleInput } from "./schedules.js";
 import { AddSkillInput, AddSkillResultSchema, BotSkillSchema, SkillIdSchema } from "./skills.js";
@@ -442,6 +442,11 @@ export const appContract = {
    */
   marketingSpace: {
     get: oc.input(botTarget).output(MarketingSpaceSchema),
+    /**
+     * Space › Results: twelve weeks of what went out, what is live, what
+     * worked and the owner's own search and visit totals. Never gated.
+     */
+    results: oc.input(CmoResultsInput).output(CmoResultsSchema),
   },
   /**
    * The owner's verified sign-ins to their own accounts and properties, and

@@ -1,8 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { appContract, MarketingBlock, ModelOption } from "@hush/contracts";
-import { CMO_SLOTS, MARKETING_RUNS_CAP, SCHEDULE_DAYS } from "@hush/contracts";
+import type {
+  appContract,
+  MarketingBlock,
+  ModelOption,
+  WeeklyPlan,
+  WeeklyReview,
+} from "@hush/contracts";
+import {
+  CMO_REVIEW_DUE,
+  CMO_REVIEW_HEADINGS,
+  CMO_SLOTS,
+  MARKETING_RUNS_CAP,
+  RESULTS_WEEKS,
+  SCHEDULE_DAYS,
+} from "@hush/contracts";
 import type { AgentRuntime, MarketingItem, Repos, Run, SiteSnapshotQueue } from "@hush/core";
-import { createMemoryRepos, SCHEDULED_PROMPT_PREFIX } from "@hush/core";
+import { cmoPageId, createMemoryRepos, SCHEDULED_PROMPT_PREFIX } from "@hush/core";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { ContractRouterClient } from "@orpc/contract";
@@ -139,6 +152,50 @@ const plan: MarketingBlock = {
     metric: "Owner-supplied aggregate trial starts",
     budget: "No external spend",
   },
+};
+
+/** What a weekly review stores on the bot's autopilot row: the plan it set for this week. */
+const weeklyPlan: WeeklyPlan = {
+  weekOf: "2026-03-02",
+  cadence: { x: 14, linkedin: 3, cms: 2 },
+  topics: ["Setup in five minutes", "Pricing clarity"],
+  experiment: {
+    channel: "x",
+    change: "Post at 8:30 AM instead of noon",
+    startsOn: "2026-03-02",
+    endsOn: "2026-03-08",
+    baseline: 0.036,
+  },
+};
+
+/** ...and the review of last week it came from. Numbers nobody measured are absent. */
+const weeklyReview: WeeklyReview = {
+  weekOf: "2026-02-23",
+  channels: [
+    {
+      channel: "x",
+      out: 12,
+      removed: 0,
+      measured: 9,
+      impressions: 4210,
+      engagedRate: 0.029,
+      visits: 31,
+    },
+    { channel: "linkedin", out: 3, removed: 0 },
+    { channel: "cms", out: 1, removed: 0, visits: 85 },
+  ],
+  tried: {
+    channel: "x",
+    change: "Open each post with a question",
+    startsOn: "2026-02-23",
+    endsOn: "2026-03-01",
+    baseline: 0.026,
+    verdict: "better",
+    rate: 0.036,
+    posts: 12,
+  },
+  learned: "Questions draw replies; links in the first post don't.",
+  ownerAsk: "Turn on autopilot for articles on the example.com blog.",
 };
 
 /** A CMO bot whose chat ends on the bot's plan card, ready for the owner's answer. */
@@ -519,10 +576,71 @@ describe("feed", () => {
       takenDownAt: at(1).toISOString(),
     });
   });
+
+  it("carries the weekly review and the plan it set, and leaves out either once it no longer reads", async () => {
+    const f = harness();
+    await signIn(f.client);
+    const { bot } = await f.client.bots.create({
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "cmo",
+    });
+    const keys = (feed: object) => Object.keys(feed).sort();
+    const older = [
+      "brand",
+      "editFreeRate",
+      "goingOut",
+      "needsYou",
+      "runsCap",
+      "runsToday",
+      "shipped",
+      "waiting",
+    ];
+    // Before the first review the Feed reads exactly as it did.
+    expect(keys(await f.client.feed.get({ botId: bot.id }))).toEqual(older);
+
+    const at = new Date(f.clock.ms);
+    const saved = await f.repos.marketingAutopilot.save(
+      {
+        botId: bot.id,
+        pausedAt: null,
+        quietFrom: 21 * 60,
+        quietTo: 8 * 60,
+        discloseAi: false,
+        plan: weeklyPlan,
+        review: weeklyReview,
+        version: 0,
+        createdAt: at,
+        updatedAt: at,
+      },
+      null,
+    );
+    const feed = await f.client.feed.get({ botId: bot.id });
+    expect(feed.review).toEqual(weeklyReview);
+    expect(feed.plan).toEqual(weeklyPlan);
+    expect(keys(feed)).toEqual([...older, "plan", "review"].sort());
+
+    // A stored review that no longer parses reads as absent; the plan and the Feed still read.
+    const broken = { ...weeklyReview, learned: "", weekOf: "the week of 23 Feb" };
+    const kept = await f.repos.marketingAutopilot.save(
+      { ...saved, review: broken as unknown as WeeklyReview },
+      saved.version,
+    );
+    const without = await f.client.feed.get({ botId: bot.id });
+    expect(without).not.toHaveProperty("review");
+    expect(without.plan).toEqual(weeklyPlan);
+    expect(keys(without)).toEqual([...older, "plan"].sort());
+    // And so does a broken plan.
+    await f.repos.marketingAutopilot.save(
+      { ...kept, plan: { ...weeklyPlan, topics: [] } as WeeklyPlan },
+      kept.version,
+    );
+    expect(keys(await f.client.feed.get({ botId: bot.id }))).toEqual(older);
+  });
 });
 
 describe("reads that are never gated", () => {
-  it("keeps autopilot and the CMO Space's Library open, and Pause working, when the plan lapses", async () => {
+  it("keeps autopilot, the CMO Space's Library and Results open, and Pause working, when the plan lapses", async () => {
     const f = harness();
     await signIn(f.client);
     const { bot } = await f.client.bots.create({
@@ -553,6 +671,276 @@ describe("reads that are never gated", () => {
       archived: [],
       runs: [],
     });
+    const results = await f.client.marketingSpace.results({ botId: bot.id });
+    expect(results.weeks).toHaveLength(RESULTS_WEEKS);
+    expect(results).toMatchObject({ live: 0, removed: 0, editFreeRate: null, top: [] });
+  });
+});
+
+/** The Measure slot as a confirmed plan leaves it, placed in `timeZone`. */
+async function placeMeasureSlot(repos: Repos, botId: string, timeZone: string, at: Date) {
+  await repos.schedules.create({
+    id: `slot-measure-${botId}`,
+    botId,
+    instruction: "Slot Measure.",
+    days: [...SCHEDULE_DAYS],
+    time: "07:05",
+    timeZone,
+    enabled: true,
+    nextRunAt: null,
+    lastRunAt: null,
+    lastOutcome: null,
+    useComputer: false,
+    freshStart: true,
+    effort: "low",
+    slot: "measure",
+    createdAt: at,
+    updatedAt: at,
+  });
+}
+
+describe("marketingSpace.results", () => {
+  /** Wednesday 4 March 2026, 10:00 in New York (EST until 8 March). */
+  const WEDNESDAY = Date.parse("2026-03-04T15:00:00.000Z");
+
+  async function cmo() {
+    const f = harness();
+    f.clock.ms = WEDNESDAY;
+    await signIn(f.client);
+    const { bot } = await f.client.bots.create({
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "cmo",
+    });
+    /** Something that went out at `at` through the owner's account: published unless said otherwise. */
+    const out = (at: Date, overrides: Partial<MarketingItem> = {}) =>
+      seedItem(f.repos, bot.id, at, {
+        path: "api",
+        destinationId: "connection-1:account",
+        status: "published",
+        remoteId: String(at.getTime()),
+        publishedAt: at,
+        ...overrides,
+      });
+    return { f, bot, out };
+  }
+
+  it("counts twelve weeks in the CMO's slot zone, the reader's only while it has none (X8)", async () => {
+    const { f, bot, out } = await cmo();
+    // Sunday 23:30 in New York, already Monday in UTC.
+    await out(new Date("2026-03-02T04:30:00.000Z"));
+    await out(new Date("2026-02-25T17:00:00.000Z"), { channel: "linkedin", status: "removed" });
+    // A Sunday before the twelve weeks, and a proposal that never went out: neither counts.
+    await out(new Date("2025-12-14T12:00:00.000Z"));
+    await seedItem(f.repos, bot.id, new Date(f.clock.ms), { path: "api", status: "proposed" });
+
+    const utc = await f.client.marketingSpace.results({ botId: bot.id, timeZone: "UTC" });
+    expect(utc.weeks).toHaveLength(RESULTS_WEEKS);
+    expect(utc.weeks.map((week) => week.start).slice(0, 2)).toEqual(["2025-12-15", "2025-12-22"]);
+    expect(utc.weeks.at(-1)).toEqual({ start: "2026-03-02", out: 1, byChannel: { x: 1 } });
+    expect(utc.weeks.at(-2)).toEqual({ start: "2026-02-23", out: 1, byChannel: { linkedin: 1 } });
+    expect(utc.weeks.slice(0, -2).every((week) => week.out === 0)).toBe(true);
+    expect(utc).toMatchObject({ live: 1, removed: 1, editFreeRate: null });
+    // Before any slot, the reader's own zone is the one that counts.
+    const york = await f.client.marketingSpace.results({
+      botId: bot.id,
+      timeZone: "America/New_York",
+    });
+    expect(york.weeks.at(-1)).toMatchObject({ start: "2026-03-02", out: 0 });
+    expect(york.weeks.at(-2)).toEqual({
+      start: "2026-02-23",
+      out: 2,
+      byChannel: { x: 1, linkedin: 1 },
+    });
+
+    // Once the slots sit in New York they decide, whatever zone the reader sends, so
+    // Results agrees with the weekly review.
+    await placeMeasureSlot(f.repos, bot.id, "America/New_York", new Date(f.clock.ms));
+    for (const zone of [{ timeZone: "UTC" }, { timeZone: "Asia/Tokyo" }, {}]) {
+      const { weeks } = await f.client.marketingSpace.results({ botId: bot.id, ...zone });
+      expect(weeks.at(-1)).toMatchObject({ start: "2026-03-02", out: 0 });
+      expect(weeks.at(-2)).toEqual({
+        start: "2026-02-23",
+        out: 2,
+        byChannel: { x: 1, linkedin: 1 },
+      });
+    }
+  });
+
+  it("names what worked by each item's latest Google sample, never a sum, and charts the owner's own totals oldest first (R20)", async () => {
+    const { f, bot, out } = await cmo();
+    const google = (at: string, clicks: number, sessions: number) => ({
+      at: new Date(at),
+      source: "google",
+      values: { days: 7, clicks, impressions: clicks * 10, sessions },
+    });
+    const thread = await out(new Date("2026-01-20T15:00:00.000Z"), {
+      title: "Example launch thread",
+      metrics: [
+        google("2026-01-27T15:00:00.000Z", 5, 10),
+        google("2026-02-19T15:00:00.000Z", 12, 40),
+      ],
+    });
+    const guide = await out(new Date("2026-02-02T15:00:00.000Z"), {
+      kind: "article",
+      channel: "cms",
+      title: "Example guide",
+      url: "https://example.com/blog/example-guide",
+      metrics: [google("2026-02-09T15:00:00.000Z", 50, 20)],
+    });
+    // Read on X, never by Google: no visits to show.
+    await out(new Date("2026-02-10T15:00:00.000Z"), {
+      metrics: [
+        {
+          at: new Date("2026-02-11T15:00:00.000Z"),
+          source: "x",
+          values: { impressions: 900, engagements: 30 },
+        },
+      ],
+    });
+
+    const before = await f.client.marketingSpace.results({ botId: bot.id });
+    expect(before.top).toEqual([
+      { itemId: thread.id, title: "Example launch thread", channel: "x", clicks: 12, sessions: 40 },
+      { itemId: guide.id, title: "Example guide", channel: "cms", clicks: 50, sessions: 20 },
+    ]);
+    // Nothing pulled from the owner's analytics yet: no series to chart.
+    expect(before.series ?? []).toEqual([]);
+
+    for (const [day, clicks] of [
+      ["2026-03-03", 4],
+      ["2026-03-01", 2],
+      ["2026-03-02", 3],
+    ] as const) {
+      await f.repos.marketingMeasures.upsert({
+        botId: bot.id,
+        day,
+        clicks,
+        impressions: clicks * 100,
+        sessions: clicks * 5,
+      });
+    }
+    expect((await f.client.marketingSpace.results({ botId: bot.id })).series).toEqual([
+      { day: "2026-03-01", clicks: 2, impressions: 200, sessions: 10 },
+      { day: "2026-03-02", clicks: 3, impressions: 300, sessions: 15 },
+      { day: "2026-03-03", clicks: 4, impressions: 400, sessions: 20 },
+    ]);
+  });
+});
+
+describe("the weekly review", () => {
+  /** The reviewed week's digest line, as code appends it to a due Measure run's message. */
+  const REVIEW_LINE = `${CMO_REVIEW_DUE} (week of`;
+
+  it("is recorded by Monday's Measure run, once, and agrees with the Feed, Results and the Space's pages (X8)", async () => {
+    const offered: string[][] = [];
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run({ prompt, tools, executeTool }) {
+        prompts.push(prompt);
+        offered.push(tools.map((tool) => tool.name));
+        if (!tools.some((tool) => tool.name === "plan_review")) {
+          yield { type: "done", text: "Sample reply." };
+          return;
+        }
+        const result = await executeTool("plan_review", {
+          learned: "Questions draw replies.",
+          experiment: null,
+          cadence: { x: 7 },
+          topics: ["Setup in five minutes", "Pricing clarity"],
+        });
+        answers.push(result.parts.map((part) => (part.type === "text" ? part.text : "")).join(""));
+        yield { type: "done", text: result.isError ? "Refused." : "Recorded." };
+      },
+    };
+    const f = harness({ runtime });
+    // Monday 2 March 2026, 10:00 in New York.
+    f.clock.ms = Date.parse("2026-03-02T15:00:00.000Z");
+    await signIn(f.client);
+    const bot = await cmoBotWithPlan(f);
+    await f.client.chat.send({
+      botId: bot.id,
+      text: "Confirm",
+      clientNonce: "confirm",
+      marketingAnswer: {
+        blockId: plan.id,
+        version: 1,
+        action: "confirm",
+        selectedIds: ["x", "reddit"],
+        timeZone: "America/New_York",
+      },
+      marketingCards: true,
+    });
+    expect((await f.settle(bot.id)).status).toBe("done");
+    // Last week on X: one post out on Sunday at 23:30 in New York, already Monday in UTC.
+    const sunday = new Date("2026-03-02T04:30:00.000Z");
+    await seedItem(f.repos, bot.id, sunday, {
+      path: "api",
+      destinationId: "connection-1:account",
+      status: "published",
+      remoteId: "1",
+      publishedAt: sunday,
+    });
+    const measure = (await f.client.schedules.list({ botId: bot.id })).schedules.find(
+      (schedule) => schedule.slot === "measure",
+    );
+    if (!measure) throw new Error("expected the Measure slot");
+    const target = { botId: bot.id, scheduleId: measure.id };
+
+    const first = offered.length;
+    await f.client.schedules.runNow(target);
+    expect((await f.settle(bot.id)).status).toBe("done");
+    expect(offered[first]).toContain("plan_review");
+    expect(prompts[first]).toContain(REVIEW_LINE);
+    expect(answers).toHaveLength(1);
+    expect(answers[0]).toMatch(/^Recorded\./);
+
+    // The Feed carries the review of last week and the plan it set for this one.
+    const feed = await f.client.feed.get({ botId: bot.id });
+    expect(feed.review).toMatchObject({ weekOf: "2026-02-23", learned: "Questions draw replies." });
+    expect(feed.review?.channels).toContainEqual(
+      expect.objectContaining({ channel: "x", out: 1, removed: 0 }),
+    );
+    expect(feed.review).not.toHaveProperty("tried");
+    expect(feed.plan).toMatchObject({
+      weekOf: "2026-03-02",
+      cadence: { x: 7 },
+      topics: ["Setup in five minutes", "Pricing clarity"],
+    });
+    expect(feed.plan).not.toHaveProperty("experiment");
+
+    // Code wrote its renderings onto the pages it owns, found by role.
+    const spaceId = bot.templateSpaceId;
+    if (!spaceId) throw new Error("expected the template Space");
+    const section = async (role: "results" | "campaign" | "experiments", heading: string) => {
+      const { page } = await f.client.pages.get({ spaceId, pageId: cmoPageId(spaceId, role) });
+      const start = page.body.indexOf(heading);
+      expect(start).toBeGreaterThanOrEqual(0);
+      return page.body.slice(start + heading.length).split("\n## ")[0] ?? "";
+    };
+    const aggregate = await section("results", CMO_REVIEW_HEADINGS.results);
+    expect(aggregate).toMatch(/^### Week of /m);
+    expect(aggregate).toContain("Questions draw replies.");
+    expect(await section("campaign", CMO_REVIEW_HEADINGS.thisWeek)).toContain("X: 7");
+    expect(await section("experiments", CMO_REVIEW_HEADINGS.running)).toContain("None this week.");
+
+    // Results counts last week as the review did, whatever zone the reader sends.
+    const { weeks } = await f.client.marketingSpace.results({ botId: bot.id, timeZone: "UTC" });
+    expect(weeks.at(-1)).toMatchObject({ start: "2026-03-02", out: 0 });
+    expect(weeks.at(-2)).toMatchObject({ start: "2026-02-23", out: 1 });
+
+    // Once a week: the next Measure run is offered no review, and nothing changes.
+    f.clock.ms += 60 * 60_000;
+    const second = offered.length;
+    await f.client.schedules.runNow(target);
+    expect((await f.settle(bot.id)).status).toBe("done");
+    expect(offered[second]).not.toContain("plan_review");
+    expect(prompts[second]).not.toContain(REVIEW_LINE);
+    const again = await f.client.feed.get({ botId: bot.id });
+    expect(again.review).toEqual(feed.review);
+    expect(again.plan).toEqual(feed.plan);
   });
 });
 

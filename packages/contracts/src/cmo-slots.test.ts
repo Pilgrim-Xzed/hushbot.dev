@@ -4,6 +4,7 @@ import type { CmoSlot } from "./cmo-slots.js";
 import {
   CMO_DIGEST_HEADING,
   CMO_NOTHING_DUE,
+  CMO_REVIEW_DUE,
   CMO_SKILL_PAGES,
   CMO_SLOT_IDS,
   CMO_SLOT_OFFSET_MINUTES,
@@ -157,8 +158,6 @@ describe("CMO slots", () => {
     );
     const measure = slotInstruction(slot("measure"), []);
     expect(measure).toContain("site_snapshot");
-    expect(measure).toContain("items_list");
-    expect(measure).toContain("Results");
     expect(measure).toContain("do not present cards");
     expect(measure).not.toContain("propose_post");
     for (const entry of CMO_SLOTS) {
@@ -166,6 +165,28 @@ describe("CMO slots", () => {
       expect(text.length).toBeLessThanOrEqual(4000);
       expect(text.length).toBeLessThanOrEqual(SCHEDULE_INSTRUCTION_MAX_LENGTH);
     }
+  });
+
+  it("has Measure refresh the snapshot and record the weekly review only when the digest says it is due", () => {
+    expect(CMO_REVIEW_DUE).toBe("Weekly review due");
+    const measure = slotInstruction(slot("measure"), []);
+    expect(measure).toBe(
+      [
+        "Slot Measure.",
+        "Read the Product brief's ## Summary for the site URL and call site_snapshot with it; the Site snapshot page updates on its own.",
+        "If the digest at the end of this message says \"Weekly review due\", read the Campaign page, then call plan_review once: what last week taught, this week's X experiment or none, each channel's posts for the week and up to five topics.",
+        "Otherwise end the run. Do not propose posts and do not present cards. Claim saved only after a tool confirmed it.",
+      ].join(" "),
+    );
+    expect(measure).toContain("If the digest at the end of this message says");
+    expect(measure).toContain(`"${CMO_REVIEW_DUE}"`);
+    // Code writes Results, Experiments and Campaign › This week from the review; the model never does.
+    expect(measure).not.toContain("items_list");
+    expect(measure).not.toContain("Aggregate results");
+    expect(measure).not.toContain("Next experiment");
+    // Measure's effort stays low, and its digest-era word stays, so an owner's effort survives the rewording.
+    expect(slot("measure").effort).toBe("low");
+    expect(slotInstruction(slot("measure"), ["x"])).toBe(measure);
   });
 
   it("gives every channel skill a page in the CMO Space", () => {

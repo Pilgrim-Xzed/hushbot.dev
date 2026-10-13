@@ -28,7 +28,7 @@ new account or credential field.
 | Area | Observed Okara workflow | Hush implementation and remaining work |
 | --- | --- | --- |
 | Product context | Site-derived product profile, strategy, competitors, voice, design guide, context files, website refresh | Dedicated versioned Product brief, Campaign, Results pages; URL research; native brief review. Refresh can be requested in chat. No autonomous site-change monitor. |
-| Campaigns | Channel agents read shared context; action feed groups work by agent | Shared campaign plan and one cross-channel draft review. Persistent Start work menu. The Feed and the CMO Space's Library show what needs the owner, what is going out and what shipped, each as the real post, beside drafts kept on pages, unpublished articles, the archive and the runs ahead. No campaign calendar yet. |
+| Campaigns | Channel agents read shared context; action feed groups work by agent | Shared campaign plan and one cross-channel draft review. Persistent Start work menu. The Feed and the CMO Space's Library show what needs the owner, what is going out and what shipped, each as the real post, beside drafts kept on pages, unpublished articles, the archive and the runs ahead. The Space's Calendar lays out a week of what shipped, what goes out and the slot runs ahead. Campaign › This week holds the plan the weekly review set. |
 | Demand and communities | Reddit opportunities, reply drafts, source threads, search region and keyword preferences; Hacker News is documented | The Communities slot proposes Reddit replies into the Feed with the subreddit and its quoted rule, at most two a day and one per subreddit; copy that names the product must say the owner works on it, and the owner posts every one. Hacker News is coach-only: readiness, timing and likely questions, never generated text. The playbooks forbid posting, voting or commenting from the bot's browser, and no item can go there by its browser; on a run nobody reviews, its computer refuses clicks, typing and keys on those sites (the hands-off gate). No native crawler. |
 | Social | X and LinkedIn drafts, brand voice, per-item publication and scheduling | The Social slot proposes X posts and threads (three a day) and LinkedIn posts (one a day) into the Feed, each shown as the real post; one tap posts through the owner's connected account with a provider receipt, and edits teach the Voice page. Without a connection the owner posts it. Under the owner's autopilot (one Allow per channel for 30 days; by default 2 a day, at least 3 h apart, never 9 PM to 8 AM, up to $5 in X fees a month), X posts go out on their own after the first, each waiting 2 h in Going out where the owner can stop, edit or post it now, and Take down deletes one. LinkedIn stays one tap per post. |
 | Articles | Topic suggestions, long-form writing, hero image options, CMS publishing | Full articles live as versioned Space pages; the Content slot proposes one a day bound to its page, which the proposal follows until the owner taps Publish. It reaches the connected CMS as HTML, live, or as a draft under a standing grant. Under autopilot, one a day goes live on a CMS that can unpublish (WordPress, WordPress.com, Ghost, Webflow), each waiting 4 h in Going out, optionally ending with "Drafted with AI."; Take down puts it back to draft. No hero images yet. |
@@ -37,10 +37,10 @@ new account or credential field.
 | Competitors | Competitor list, analysis document and Pulse/intelligence entry point | Comparison workflow and research kept with the product brief. No recurring competitor-change service. |
 | Creators | Influencer agent and campaign/outreach entry points | Creative/creator briefs, scripts and review criteria. No creator marketplace, contact collection, outreach sending, contracts or payout system. |
 | Media | UGC scripts, render progress, completed video previews; article hero image options | Creative brief and shot-list preparation. No native media provider/render queue. Never present scripts as generated media. |
-| Reporting | GA, Search Console, X metrics, traffic/revenue bar, date ranges, SEO/GEO panels | Native aggregate results review with source, period, baselines and next experiment. Search Console and GA4 aggregates through the owner's Google connection; impressions and engagements of autopilot X posts through the X connection. No revenue view or date ranges yet. |
+| Reporting | GA, Search Console, X metrics, traffic/revenue bar, date ranges, SEO/GEO panels | A weekly review of last week's numbers per channel, written on Results and shown in the Feed as This week; Space › Results charts twelve weeks of what went out, what worked by visits, and 90 days of search and visits. Search Console and GA4 aggregates through the owner's Google connection, per item by the campaign tag on its links; impressions and engagements of autopilot X posts through the X connection. Only numbers that were measured are shown; LinkedIn shares none. No revenue view or date ranges yet. |
 | App access | CMS, social, code repository, analytics and messaging connections | Allowlisted browser catalog and durable exact-app request/continue/skip. This is browser access, not OAuth or verified connection inventory. |
 | Extension | Installed SKILL.md sets and HTTPS MCP servers | First-party skill catalog and optional provider interfaces. No equivalent arbitrary third-party MCP installation UI. |
-| Ongoing work | Daily agent generation, activity log, credit use and paid feature gates | Existing bot runs, schedules, event history and plan limits. The CMO's daily slots start when the owner confirms a plan, and autopilot is the owner's opt-in per channel. No manufactured daily output quotas. |
+| Ongoing work | Daily agent generation, activity log, credit use and paid feature gates | Existing bot runs, schedules, event history and plan limits. The CMO's daily slots start when the owner confirms a plan, and autopilot is the owner's opt-in per channel. The weekly review spreads each channel's posts for the week over its slot days, never past the daily limits or the owner's caps. |
 | Organization | Multiple products, team settings, open chats/history, rearranged/archived agents | Per-CMO Space and existing bot/task navigation. Browser sign-ins are shared across the owner's bots; product Spaces do not isolate external accounts. |
 
 ## Connections
@@ -75,6 +75,31 @@ authorize posting, scheduling, spending or granting additional permissions; the 
 does, on a publish card or in the Feed, one item at a time, or a standing grant for drafts,
 or the owner's autopilot mandate for X posts and live articles.
 
+## The growth loop
+
+Every day Measure reads the results; every Monday, in the CMO slots' zone, it reviews the
+week before and sets the week ahead, with no tap (a missed Monday catches up that week;
+[details](bot-templates.md#the-weekly-review)). The plan steers the next week's proposals and
+code judges the week's experiment, so each week's work follows what the last one measured.
+
+| The loop decides on its own | Within |
+| --- | --- |
+| Each channel's posts for the week | Only channels in the owner's plan, each under its ceiling: seven days of its daily limit (on X under autopilot, of the mandate's daily cap, never more), LinkedIn 7, Reddit 14, articles the Content slot's days |
+| Up to five topics for the week | The week's drafts follow them and pass the same review, limits and autopilot gate as any |
+| One X experiment, or none | X only, one change for one week, with at least 4 posts that week |
+| What last week taught | One line, recorded with the numbers code counted |
+
+| Code decides, never the bot | How |
+| --- | --- |
+| Last week's numbers | Counted from the ledger and the owner's own Search Console, GA4 and autopilot X reads; a number nobody measured is left out |
+| The experiment's verdict | Its engaged rate against the 14 days before: `better` or `worse` at 15% either way, otherwise `no clear change`, or `too few posts` under 4 posts a side |
+| Each day's allowance | The week's posts left, spread over the slot days left, never over the daily limit |
+| What the pages say | The stored plan and review, rendered on Results, Experiments and Campaign › This week; an edit there lasts until the next review |
+
+The loop never turns a channel on, raises a limit, passes an autopilot cap or spends
+anything. What it would change there it suggests as `Your CMO suggests: …` in This week,
+and only the owner acts on it, in the Autopilot card or a new plan.
+
 ## What still needs the owner
 
 Autopilot runs the marketing without a tap after one Allow per channel. Everything below
@@ -93,7 +118,7 @@ still needs the owner, because a platform rule, money or safety requires it:
 | Reddit and Hacker News | The owner posts |
 | Replies, comments, messages, likes, follows, reposts, email | Never done; refused on the bot's computer on runs nobody reviews |
 | Site fixes and pull requests | They stay handoffs: nothing delivers them yet |
-| A new channel or a higher limit | The bot suggests it; only the owner turns it on |
+| A new channel or a higher limit | The weekly review suggests it in This week; only the owner turns it on |
 
 Before autopilot is offered on a real account, the operator settles two things:
 
@@ -115,7 +140,8 @@ Before autopilot is offered on a real account, the operator settles two things:
 - **Decide:** One necessary question or review checkpoint at a time.
 - **Review:** Compact chat artifact → document side panel → exact edited snapshot.
 - **Connect:** Exact app and reason in chat → computer handoff → explicit continuation.
-- **Learn:** Supplied aggregate evidence → uncertainty → one bounded next experiment.
+- **Learn:** Measured aggregates → weekly review → one X experiment, judged by code
+  the next week.
 - **Discover:** Persistent Start work menu fills the composer and preserves existing drafts.
 
 The interface uses Hush typography, semantic tokens, native controls, responsive panels,
@@ -131,8 +157,8 @@ Full native parity requires separately implemented, optional adapters and durabl
    authorization, idempotency, cancellation, and provider-confirmed success/failure receipts.
 3. CMS mappings and full-document revision review; source-linked opportunity records and
    calendar entries derived from actual jobs.
-4. Aggregate report imports and SEO measurements with provenance; no event-level records
-   or product telemetry.
+4. Further aggregate reports (revenue, date ranges) and SEO measurements with provenance;
+   no event-level records or product telemetry.
 5. Optional media job adapters with visible cost, output receipts and retry semantics.
 
 Publishing goes through the ledger and its gates: the owner's tap, a draft grant, or an

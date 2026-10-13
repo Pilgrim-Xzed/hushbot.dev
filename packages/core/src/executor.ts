@@ -41,7 +41,7 @@ import { historyText, messageText, wireMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { CHAT_IMAGE_MAX_BYTES } from "./chat-images.js";
 import type { DigestAutopilot } from "./cmo-digest.js";
-import { slotDigest } from "./cmo-digest.js";
+import { reviewDigest, slotDigest } from "./cmo-digest.js";
 import { cmoTimeZone } from "./cmo-slots.js";
 import type { BotComputer, ComputerAction, ComputerProvider } from "./computer.js";
 import { botComputerFor, isComputerGone, localComputerFor } from "./computer.js";
@@ -80,6 +80,7 @@ import type { Bot, Message, OwnerRule, Run } from "./domain.js";
 import type { DraftLintBrand } from "./draft-lint.js";
 import { requireEntitlement } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
+import { reviewFacts } from "./growth.js";
 import type { AutopilotOn } from "./instructions.js";
 import { agentInstructions, autopilotSummary } from "./instructions.js";
 import type { SiteSnapshotQueue } from "./item-tools.js";
@@ -88,6 +89,7 @@ import {
   executeItemTool,
   isItemToolName,
   itemToolDefs,
+  PROPOSE_DAILY_LIMITS,
 } from "./item-tools.js";
 import type { LiveRuns } from "./live-runs.js";
 import { isLocalGrantActive } from "./local-grant.js";
@@ -409,6 +411,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     let propose = false;
     // The owner's zone the propose tools count their days in; UTC when none is known.
     let proposeZone: string | undefined;
+    // A Measure slot run while the weekly review is due records it with plan_review.
+    let planReview = false;
     // Connected destinations an attended run may name on a publish card, with their channels.
     let destinations: { id: string; name: string; channels: MarketingItemChannel[] }[] = [];
     const spaceRun: SpaceToolRun = {
@@ -730,9 +734,12 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
             update: receipts,
             drafts: drafts.length > 0,
             propose,
+            planReview,
             ...(proposeZone ? { timeZone: proposeZone } : {}),
             review: (card) => reviewCopy(card, "propose"),
             competitors: template?.competitors ?? [],
+            // Links to the owner's own site get their analytics tags (A§4.1).
+            ...(lintBrand.host ? { siteHost: lintBrand.host } : {}),
           },
         );
         return signal.aborted ? stopped() : result;
@@ -1279,24 +1286,44 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       const autopilot = autopilotSummary(autopilotOn);
       // What is due since the slot last ran, built by code; a failed read leaves it out.
       const slot = propose && slotSchedule?.slot ? findCmoSlot(slotSchedule.slot) : null;
+      // Measure on or after the owner's Monday, before this week's review is
+      // recorded (A§4.2): it reads last week in code's numbers and records the
+      // review with plan_review. A failed read leaves both out.
+      const review =
+        slot?.id === "measure" && slotSchedule
+          ? await reviewFacts(deps, {
+              botId,
+              timeZone: proposeZone ?? slotSchedule.timeZone,
+              daily: PROPOSE_DAILY_LIMITS,
+            }).catch(() => null)
+          : null;
+      planReview = review?.due === true;
       const digest =
-        slot && slotSchedule && slot.skills.length > 0
-          ? await (async () =>
-              slotDigest(deps, {
-                bot,
-                slot,
-                enabledSkills: skills.map((skill) => skill.id),
-                // The occurrence before this one, even when this one fired late.
-                since: previousOccurrence(
-                  slotSchedule,
-                  new Date(deps.now().getTime() - MISSED_GRACE_MS),
-                ),
-                now: deps.now(),
-                // The day the propose tools count in, so the digest and the tools agree.
-                timeZone: proposeZone ?? slotSchedule.timeZone,
-                ...(digestAutopilot.length > 0 ? { autopilot: digestAutopilot } : {}),
-              }))().catch(() => "")
-          : "";
+        review && planReview
+          ? reviewDigest(review)
+          : slot && slotSchedule && slot.skills.length > 0
+            ? await (async () =>
+                slotDigest(deps, {
+                  bot,
+                  slot,
+                  enabledSkills: skills.map((skill) => skill.id),
+                  // The occurrence before this one, even when this one fired late.
+                  since: previousOccurrence(
+                    slotSchedule,
+                    new Date(deps.now().getTime() - MISSED_GRACE_MS),
+                  ),
+                  now: deps.now(),
+                  // The day the propose tools count in, so the digest and the tools agree.
+                  timeZone: proposeZone ?? slotSchedule.timeZone,
+                  ...(digestAutopilot.length > 0 ? { autopilot: digestAutopilot } : {}),
+                  // The week's plan, as the propose tools read it: the stored one, never a page.
+                  ...(await deps.repos.marketingAutopilot.find(botId).then(
+                    (row) => (row?.plan ? { plan: row.plan } : {}),
+                    () => ({}),
+                  )),
+                  days: slotSchedule.days,
+                }))().catch(() => "")
+            : "";
       if (promptMessage) {
         const app = await storedAppAnswer(deps, botId, promptMessage);
         // A durable explicit Continue returns this screen exactly when its queued
@@ -1402,7 +1429,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         tools: [
           ...spaceToolDefs(),
           ...skillToolDefs(skills),
-          ...(ledger ? itemToolDefs({ update: receipts, drafts: drafts.length > 0, propose }) : []),
+          ...(ledger
+            ? itemToolDefs({ update: receipts, drafts: drafts.length > 0, propose, planReview })
+            : []),
           ...(deps.mailProvider ? mailToolDefs() : []),
           ...(delegation ? delegateToolDefs(bot) : []),
           ...questionToolDefs({ enabled: asking }),

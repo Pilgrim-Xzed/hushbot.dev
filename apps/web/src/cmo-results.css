@@ -1,0 +1,616 @@
+/* Space › Results (CmoResults): the weekly review on top (WeekCard, styled in
+   cmo-feed.css), the summary strip, weekly bars and daily lines with their
+   tables, what brought visits, and the review's pages. Colors only from the chart aliases
+   and semantic tokens in tokens.css; type from the role fonts and the
+   --type-* scale; one hue (the accent), the current week solid and the rest
+   muted, never color alone: every bar is named in words and in a table. */
+.cmo-results {
+  container: results / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-8);
+  min-inline-size: 0;
+}
+.cmo-results :is(h2, h3, p, dl, dd, ol, figure) {
+  margin: 0;
+}
+.cmo-results > .week-card {
+  margin-block-end: 0;
+}
+.cmo-results-empty,
+.cmo-results-note {
+  color: var(--ink-muted);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+.cmo-results-note {
+  text-wrap: pretty;
+}
+
+/* The strip: the Feed's summary strip (.cmo-feed-strip in cmo-feed.css), copied. */
+.cmo-results-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+}
+.cmo-results-strip > div {
+  display: grid;
+  gap: 2px;
+}
+.cmo-results-strip dt {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.cmo-results-strip dd {
+  font: 500 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Sections: a heading as the Library's groups have (.spaces-collection-heading h2). */
+.cmo-results-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+.cmo-results-section > h2 {
+  color: var(--ink-muted);
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+
+/* A chart or a table sits on a card as the Library's cards do: a hairline, a small radius. */
+.cmo-figure,
+.cmo-panel,
+.cmo-results-page {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+}
+.cmo-results-out {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+.cmo-figure-head {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.cmo-figure-head h3 {
+  color: var(--ink-muted);
+  font: 500 var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.cmo-figure-figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-2);
+  min-inline-size: 0;
+}
+.cmo-figure-value {
+  font: 500 var(--type-title-size) / var(--type-title-leading) var(--font-display);
+  letter-spacing: -0.02em;
+}
+.cmo-figure-sub,
+.cmo-figure-delta {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* The change since a week before: its sign says it; the status color only seconds it,
+   and no change stays muted. */
+.cmo-figure-delta[data-trend="down"] {
+  color: var(--danger);
+}
+.cmo-figure-delta[data-trend="up"] {
+  color: var(--success);
+}
+
+/* A weekly bar chart: the axis title, round ticks and hairlines on the left,
+   twelve columns of bars on one baseline, each week under its bar. */
+.cmo-chart {
+  --chart-height: 140px;
+  container: chart / inline-size;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto var(--chart-height) auto auto;
+  column-gap: var(--space-2);
+  min-inline-size: 0;
+  color: var(--chart-label);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.cmo-chart-y-title {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  padding-block-end: var(--space-3);
+}
+/* Ticks spread evenly from 0 to the top, each centred on its hairline. */
+.cmo-chart-y {
+  grid-column: 1;
+  grid-row: 2;
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: space-between;
+  margin-block: calc(var(--type-caption-leading) / -2);
+  text-align: end;
+}
+.cmo-chart-y > span {
+  white-space: nowrap;
+}
+.cmo-chart-grid {
+  position: relative;
+  grid-column: 2;
+  grid-row: 2;
+}
+.cmo-chart-grid > span {
+  position: absolute;
+  inset-inline: 0;
+  block-size: 1px;
+  background: var(--chart-grid);
+  translate: 0 50%;
+}
+.cmo-chart-grid > span:first-child {
+  background: var(--line-strong);
+}
+.cmo-bars {
+  position: relative;
+  grid-column: 2;
+  grid-row: 2 / 4;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-template-rows: var(--chart-height) auto;
+  padding: 0;
+  list-style: none;
+}
+.cmo-bars > li {
+  position: relative;
+  display: grid;
+  grid-row: 1 / 3;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: subgrid;
+  justify-items: center;
+  min-inline-size: 0;
+}
+.cmo-bar {
+  position: relative;
+  align-self: end;
+  inline-size: min(24px, 64%);
+  block-size: var(--bar);
+  border-start-start-radius: 4px;
+  border-start-end-radius: 4px;
+  background: var(--chart-bar-muted);
+}
+.cmo-bars > li:not([data-zero]) .cmo-bar {
+  min-block-size: 2px;
+}
+.cmo-bars > li[data-current] .cmo-bar {
+  background: var(--chart-bar);
+}
+.cmo-bar-value {
+  position: absolute;
+  inset-block-end: calc(100% + 2px);
+  inset-inline-start: 50%;
+  translate: -50% 0;
+  color: var(--ink);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.cmo-bar-x {
+  grid-row: 2;
+  padding-block-start: var(--space-2);
+  white-space: nowrap;
+}
+.cmo-bars > li[data-current] .cmo-bar-x {
+  color: var(--ink);
+  font-weight: 500;
+}
+.cmo-chart-x-title {
+  grid-column: 2;
+  grid-row: 4;
+  justify-self: end;
+  padding-block-start: var(--space-1);
+}
+/* A narrow chart labels every other week, and a very narrow one every third; the current week always. */
+@container chart (width < 600px) {
+  .cmo-bars > li:nth-last-child(even) .cmo-bar-x {
+    visibility: hidden;
+  }
+}
+@container chart (width < 360px) {
+  .cmo-bars > li .cmo-bar-x {
+    visibility: hidden;
+  }
+  .cmo-bars > li:nth-last-child(3n + 1) .cmo-bar-x {
+    visibility: visible;
+  }
+}
+
+/* Hover: the column is the target; its bar steps up and a small card names it. */
+.cmo-bar-tip {
+  position: absolute;
+  z-index: 1;
+  inset-block-end: calc(100% + var(--space-2));
+  inset-inline-start: 50%;
+  display: none;
+  gap: 2px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  color: var(--ink-muted);
+  translate: -50% 0;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.cmo-bar-tip strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+.cmo-bars > li:nth-child(-n + 2) .cmo-bar-tip {
+  inset-inline-start: 0;
+  translate: none;
+}
+.cmo-bars > li:nth-last-child(-n + 2) .cmo-bar-tip {
+  inset-inline: auto 0;
+  translate: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .cmo-bars > li:hover .cmo-bar-tip {
+    display: grid;
+  }
+  .cmo-bars > li:not([data-current]):hover .cmo-bar {
+    background: color-mix(in srgb, var(--chart-bar) 60%, transparent);
+  }
+}
+
+/* Tables: a chart's twin under Table, and the channels beside Out per week. */
+.cmo-figure-table summary {
+  inline-size: fit-content;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  cursor: pointer;
+}
+.cmo-figure-table summary:hover {
+  color: var(--ink);
+}
+.cmo-figure-table summary:focus-visible,
+.cmo-top-open:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+.cmo-figure-table[open] summary {
+  margin-block-end: var(--space-2);
+}
+.cmo-results-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.cmo-results-table caption {
+  padding-block-end: var(--space-2);
+  color: var(--ink);
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+  text-align: start;
+}
+.cmo-results-table :is(th, td) {
+  padding: var(--space-2) 0 var(--space-2) var(--space-3);
+  border-block-end: 1px solid var(--line);
+  font-weight: 400;
+  text-align: end;
+}
+.cmo-results-table :is(th[scope="row"], thead th:first-child) {
+  padding-inline-start: 0;
+  text-align: start;
+}
+.cmo-results-table thead th {
+  color: var(--ink-muted);
+}
+.cmo-results-table tr[data-current] :is(th, td) {
+  font-weight: 500;
+}
+.cmo-results-table tbody tr:last-child :is(th, td) {
+  border-block-end: 0;
+}
+
+/* Search and visits: three small charts, each on its own scale. */
+.cmo-results-series {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+/* A line over the days: the plot holds the line and its dots; the days sit under it. */
+.cmo-line-chart {
+  grid-template-rows: auto var(--chart-height) auto;
+}
+.cmo-line-plot {
+  position: relative;
+  grid-column: 2;
+  grid-row: 2;
+  min-inline-size: 0;
+  border-radius: var(--radius-sm);
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+.cmo-line-plot:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 4px;
+}
+.cmo-line-svg {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+}
+.cmo-line-plot:dir(rtl) .cmo-line-svg {
+  scale: -1 1;
+}
+.cmo-line {
+  fill: none;
+  stroke: var(--chart-line);
+  stroke-width: 2px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* The newest reading, a reading alone between two gaps, and the one a pointer or key is on:
+   a dot with a ring of the card's surface where it crosses the line. */
+.cmo-line-dot {
+  position: absolute;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--chart-line);
+  box-shadow: 0 0 0 2px var(--surface);
+  translate: -50% 50%;
+  pointer-events: none;
+}
+.cmo-line-dot[data-lone] {
+  inline-size: 4px;
+  block-size: 4px;
+  box-shadow: none;
+}
+.cmo-line-cross {
+  position: absolute;
+  inset-block: 0;
+  inline-size: 1px;
+  background: var(--line-strong);
+  translate: -50% 0;
+  pointer-events: none;
+}
+.cmo-line-plot:dir(rtl) .cmo-line-dot {
+  translate: 50% 50%;
+}
+.cmo-line-plot:dir(rtl) .cmo-line-cross {
+  translate: 50% 0;
+}
+.cmo-line-tip {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 0;
+  display: grid;
+  gap: 2px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  color: var(--ink-muted);
+  translate: -50% calc(-100% - var(--space-2));
+  white-space: nowrap;
+  pointer-events: none;
+}
+.cmo-line-tip strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+.cmo-line-tip[data-edge="start"] {
+  translate: 0 calc(-100% - var(--space-2));
+}
+.cmo-line-tip[data-edge="end"] {
+  translate: -100% calc(-100% - var(--space-2));
+}
+.cmo-line-plot:dir(rtl) .cmo-line-tip {
+  translate: 50% calc(-100% - var(--space-2));
+}
+.cmo-line-plot:dir(rtl) .cmo-line-tip[data-edge="start"] {
+  translate: 0 calc(-100% - var(--space-2));
+}
+.cmo-line-plot:dir(rtl) .cmo-line-tip[data-edge="end"] {
+  translate: 100% calc(-100% - var(--space-2));
+}
+.cmo-line-x {
+  position: relative;
+  grid-column: 2;
+  grid-row: 3;
+  block-size: calc(var(--type-caption-leading) + var(--space-2));
+}
+.cmo-line-x > span {
+  position: absolute;
+  inset-block-start: var(--space-2);
+  translate: -50% 0;
+  white-space: nowrap;
+}
+.cmo-line-x > span[data-edge="start"] {
+  translate: none;
+}
+.cmo-line-x > span[data-edge="end"] {
+  translate: -100% 0;
+}
+.cmo-line-x:dir(rtl) > span {
+  translate: 50% 0;
+}
+.cmo-line-x:dir(rtl) > span[data-edge="start"] {
+  translate: none;
+}
+.cmo-line-x:dir(rtl) > span[data-edge="end"] {
+  translate: 100% 0;
+}
+
+/* What worked: one line each, a thin meter of its visits under it. */
+/* One grid for every row, so the meters and the figures line up down the list. */
+.cmo-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(4rem, 10rem) auto;
+  padding: 0;
+  list-style: none;
+}
+.cmo-top > li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  gap: var(--space-2) var(--space-5);
+  min-inline-size: 0;
+  padding-block: var(--space-3);
+  border-block-end: 1px solid var(--line);
+}
+.cmo-top > li:first-child {
+  padding-block-start: 0;
+}
+.cmo-top-title {
+  min-inline-size: 0;
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+  overflow-wrap: anywhere;
+}
+.cmo-top-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  text-align: start;
+  cursor: pointer;
+}
+.cmo-top-open:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.cmo-top-meta {
+  color: var(--ink-muted);
+  text-align: end;
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.cmo-top-meter {
+  position: relative;
+  block-size: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--chart-grid);
+}
+.cmo-top-meter::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: var(--share);
+  border-radius: inherit;
+  background: var(--chart-bar);
+}
+
+/* The review's pages, as Spaces previews them. */
+.cmo-results-pages {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+.cmo-results-page > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.cmo-results-page h3 {
+  font: 500 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+  letter-spacing: -0.015em;
+}
+.cmo-results-page .markdown {
+  min-inline-size: 0;
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+/* A wide view: the channels beside the chart, the three small charts and the pages side by side. */
+@container results (width >= 760px) {
+  .cmo-results-out {
+    grid-template-columns: minmax(0, 2fr) minmax(14rem, 1fr);
+    align-items: start;
+  }
+  .cmo-results-series {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .cmo-results-pages {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container results (width < 640px) {
+  .cmo-top {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .cmo-top-title {
+    grid-column: 1 / -1;
+  }
+}
+@container results (width < 520px) {
+  .cmo-results > .week-card,
+  .cmo-figure,
+  .cmo-panel,
+  .cmo-results-page {
+    padding: var(--space-4);
+  }
+  .cmo-chart {
+    --chart-height: 120px;
+  }
+}
+
+/* Forced colors drop backgrounds: bars, lines, hairlines and meters keep system colors. */
+@media (forced-colors: active) {
+  .cmo-bar,
+  .cmo-chart-grid > span,
+  .cmo-line-plot,
+  .cmo-top-meter,
+  .cmo-top-meter::before {
+    forced-color-adjust: none;
+  }
+  .cmo-line {
+    stroke: CanvasText;
+  }
+  .cmo-line-dot {
+    background: CanvasText;
+    box-shadow: 0 0 0 2px Canvas;
+  }
+  .cmo-line-cross {
+    background: GrayText;
+  }
+  .cmo-line-tip {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+  .cmo-line-tip strong {
+    color: CanvasText;
+  }
+  .cmo-bar,
+  .cmo-chart-grid > span {
+    background: GrayText;
+  }
+  .cmo-bars > li[data-current] .cmo-bar,
+  .cmo-top-meter::before {
+    background: CanvasText;
+  }
+  .cmo-top-meter {
+    background: Canvas;
+    outline: 1px solid GrayText;
+  }
+}
