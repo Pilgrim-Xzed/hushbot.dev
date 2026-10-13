@@ -73,6 +73,9 @@ spec:
               value: /app/web
             - name: HUSH_WEB_ORIGINS
               value: https://__APP_HOSTNAME__
+            # Where account providers send the owner back after Connect.
+            - name: HUSH_PUBLIC_URL
+              value: https://__APP_HOSTNAME__
             # The desktop app's update feed reads the release store (the
             # bucket terraform/releases.tf makes) server-side; desktop clients
             # only ever talk to this API. The download address redirects there.
