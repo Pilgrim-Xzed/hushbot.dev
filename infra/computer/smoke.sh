@@ -167,7 +167,7 @@ report "chromium policy installed" $?
 req /v1/shell '{"command":"setsid chromium >/dev/null 2>&1 &"}' >/dev/null 2>&1
 ok=1
 for _ in $(seq 1 60); do
-  out=$(req /v1/shell '{"command":"xdotool search --class chromium"}' 2>/dev/null)
+  out=$(req /v1/shell '{"command":"/opt/hush/libexec/xdotool search --class chromium"}' 2>/dev/null)
   if echo "$out" | grep -q '"exitCode":0'; then
     ok=0
     break
@@ -197,7 +197,7 @@ report "browser joins the cookie bridge" "$ok"
 req /v1/shell '{"screen":"smoke-a","command":"setsid chromium >/dev/null 2>&1 &"}' >/dev/null 2>&1
 ok=1
 for _ in $(seq 1 60); do
-  out=$(req /v1/shell '{"screen":"smoke-a","command":"xdotool search --class chromium && test -d .config/chromium-screens/smoke-a"}' 2>/dev/null)
+  out=$(req /v1/shell '{"screen":"smoke-a","command":"/opt/hush/libexec/xdotool search --class chromium && test -d .config/chromium-screens/smoke-a"}' 2>/dev/null)
   if echo "$out" | grep -q '"exitCode":0'; then
     ok=0
     break
@@ -205,7 +205,7 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 report "chromium starts on a named screen" "$ok"
-out=$(req /v1/shell '{"screen":"smoke-b","command":"xdotool search --class chromium"}' 2>/dev/null)
+out=$(req /v1/shell '{"screen":"smoke-b","command":"/opt/hush/libexec/xdotool search --class chromium"}' 2>/dev/null)
 echo "$out" | grep -q '"exitCode":1'; report "screens keep their own windows" $?
 
 # Cookie bridge: a cookie a page sets on the default screen reaches a browser

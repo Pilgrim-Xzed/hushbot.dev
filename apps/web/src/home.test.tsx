@@ -1,5 +1,6 @@
 import type {
   AddSkillResult,
+  AutopilotView,
   BootProgress,
   Bot,
   BotEvent,
@@ -30,6 +31,8 @@ import { setLocalComputerAllowed } from "./lib/local-computer";
 import { SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_STEP } from "./lib/sidebar-width";
 import type { ChatGetOutput } from "./lib/workspace-store";
 import { Home } from "./screens/Home";
+import { AUTOPILOT_OFF, ROW_X_OFF } from "./test-autopilot";
+import { MARKETING_DRAFTS } from "./test-marketing";
 import { flush, renderWithProps } from "./test-solid";
 import { createTestStream, delivered } from "./test-stream";
 import { ENTITLED_ME, HOME_PROPS } from "./test-support";
@@ -38,6 +41,7 @@ const bots = vi.hoisted(() => ({
   list: vi.fn(),
   create: vi.fn(),
   rename: vi.fn(),
+  retryTemplateSetup: vi.fn(),
   workspaceAssistant: vi.fn(),
 }));
 const chat = vi.hoisted(() => ({
@@ -88,8 +92,48 @@ const skills = vi.hoisted(() => ({
   update: vi.fn(),
   remove: vi.fn(),
 }));
+const feed = vi.hoisted(() => ({ get: vi.fn() }));
+const items = vi.hoisted(() => ({
+  list: vi.fn(async () => ({ items: [] })),
+  markPosted: vi.fn(),
+  dismiss: vi.fn(),
+  retry: vi.fn(),
+}));
+const grants = vi.hoisted(() => ({
+  list: vi.fn(async () => ({ grants: [] })),
+  revoke: vi.fn(),
+}));
+const connections = vi.hoisted(() => ({
+  list: vi.fn(async () => ({ connections: [], destinations: [] })),
+  begin: vi.fn(),
+  connectToken: vi.fn(),
+  check: vi.fn(),
+  revoke: vi.fn(),
+  destinations: vi.fn(),
+}));
+const marketingSpace = vi.hoisted(() => ({ get: vi.fn() }));
+const autopilot = vi.hoisted(() => ({
+  get: vi.fn(async (): Promise<AutopilotView> => Promise.reject(new Error("older API"))),
+}));
 vi.mock("./lib/rpc", () => ({
-  rpc: { bots, chat, events, computer, system, schedules, spaces, pages, skills, teams },
+  rpc: {
+    marketingSpace,
+    autopilot,
+    bots,
+    chat,
+    events,
+    computer,
+    system,
+    schedules,
+    spaces,
+    pages,
+    skills,
+    teams,
+    feed,
+    items,
+    grants,
+    connections,
+  },
 }));
 
 const TEAM: TeamSummary = { ...ENTITLED_ME.team!, role: "owner", memberCount: 1 };
@@ -319,6 +363,69 @@ test("an unnamed new bot takes its look's name", async () => {
   });
 });
 
+test("creating a CMO preserves template identity and opens its own campaign workspace", async () => {
+  const cmo: Bot = {
+    ...SAVED_BOT,
+    name: "CMO",
+    templateId: "cmo",
+    templateSetup: "ready",
+    templateSpaceId: "test-marketing-space",
+  };
+  bots.create.mockResolvedValue({ bot: cmo });
+  spaces.list.mockResolvedValue({
+    spaces: [
+      {
+        id: cmo.templateSpaceId,
+        name: "CMO · Marketing",
+        pageCount: 0,
+        createdAt: cmo.createdAt,
+        updatedAt: cmo.createdAt,
+      },
+    ],
+  });
+  pages.all.mockResolvedValue({ pages: [] });
+  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  fireEvent.click(screen.getByRole("radio", { name: "Run my marketing" }));
+  await createNewBot();
+  expect(bots.create).toHaveBeenCalledExactlyOnceWith({
+    name: "CMO",
+    character: "hush",
+    templateId: "cmo",
+    clientNonce: expect.any(String),
+    introduce: true,
+  });
+  expect(chat.send).not.toHaveBeenCalled();
+  // The marketing space lives in Chat options, not in a header above the chat.
+  expect(screen.queryByLabelText("CMO workspace")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Chat options" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open marketing space" }));
+  await settle();
+  expect(screen.queryByRole("complementary", { name: "Chat options" })).toBeNull();
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Space" }).value).toBe(
+    cmo.templateSpaceId,
+  );
+});
+
+test("a CMO with incomplete setup retries the saved bot instead of creating a second one", async () => {
+  const cmo: Bot = { ...SAVED_BOT, name: "CMO", templateId: "cmo", templateSetup: "pending" };
+  bots.create.mockResolvedValue({ bot: cmo });
+  bots.retryTemplateSetup.mockResolvedValue({
+    bot: { ...cmo, templateSetup: "ready", templateSpaceId: "test-marketing-space" },
+  });
+  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  fireEvent.click(screen.getByRole("radio", { name: "Run my marketing" }));
+  await createNewBot();
+  expect(screen.queryByLabelText("CMO workspace")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Chat options" }));
+  const options = within(screen.getByRole("complementary", { name: "Chat options" }));
+  expect(options.getByText("Setup incomplete")).toBeTruthy();
+  fireEvent.click(options.getByRole("button", { name: "Retry" }));
+  await settle();
+  expect(bots.retryTemplateSetup).toHaveBeenCalledExactlyOnceWith({ botId: cmo.id });
+  expect(bots.create).toHaveBeenCalledOnce();
+  expect(options.getByRole("button", { name: "Open marketing space" })).toBeTruthy();
+});
+
 test("a bot created here types its introduction first, and a pick answers its question", async () => {
   vi.useFakeTimers();
   system.status.mockResolvedValue({
@@ -341,11 +448,13 @@ test("a bot created here types its introduction first, and a pick answers its qu
   expect(log.getByRole("status").textContent).toBe("Typing");
   expect(log.queryByText(/^Hi, I'm/)).toBeNull();
   expect(log.queryByRole("radiogroup")).toBeNull();
-  // The owner can answer in their own words from the start; the composer stays itself.
+  // The transcript takes focus, so the question is one Tab away; the composer stays itself.
+  expect(document.activeElement).toBe(
+    screen.getByRole("log", { name: `Conversation with ${SAVED_BOT.name}` }),
+  );
   const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${SAVED_BOT.name}`,
   });
-  expect(document.activeElement).toBe(input);
   expect(input.placeholder).toBe(`Message ${SAVED_BOT.name}…`);
   expect(screen.queryByRole("region", { name: "Conversation starters" })).toBeNull();
 
@@ -366,6 +475,10 @@ test("a bot created here types its introduction first, and a pick answers its qu
     clientNonce: expect.any(String),
     answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [2] },
     questions: true,
+    marketingCards: true,
+    appRequests: true,
+    effort: "medium",
+    autoApprove: false,
   });
 });
 
@@ -668,7 +781,7 @@ test("a failed chat snapshot permits drafting but blocks sending until Try again
   expect(await screen.findByText("Couldn’t load this chat.")).toBeTruthy();
   // The stage reports the failure; the header only names the bot.
   const heading = chatIdentity();
-  expect(heading.textContent).toBe(EXISTING_BOT.name);
+  expect(heading.textContent).toBe("Archi…");
   const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
@@ -687,7 +800,7 @@ test("a failed chat snapshot permits drafting but blocks sending until Try again
   await waitFor(() => expect(send.disabled).toBe(false));
   expect(input.value).toBe("Draft while reconnecting");
   expect(screen.queryByText("Couldn’t load this chat.")).toBeNull();
-  expect(heading.textContent).toBe(EXISTING_BOT.name);
+  expect(heading.textContent).toBe("Archi…");
   expect(chat.get).toHaveBeenCalledTimes(2);
 });
 
@@ -762,6 +875,10 @@ test("a draft typed during an in-flight send survives and a failed send restores
     text: "First message",
     clientNonce: expect.any(String),
     questions: true,
+    marketingCards: true,
+    appRequests: true,
+    effort: "medium",
+    autoApprove: false,
   });
 
   // A failed send restores the sent text when nothing newer was typed. The
@@ -1108,7 +1225,14 @@ test("the control baseline loads after the chat snapshot so no transition is los
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
-  await waitFor(() => expect(chat.get).toHaveBeenCalledWith({ botId: EXISTING_BOT.id }));
+  await waitFor(() =>
+    expect(chat.get).toHaveBeenCalledWith({
+      botId: EXISTING_BOT.id,
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+    }),
+  );
   // The status snapshot must not predate the cursor it will replay from.
   expect(computer.status).not.toHaveBeenCalled();
 
@@ -1596,7 +1720,14 @@ test("a delayed computer start cannot overwrite the next bot's computer status",
       name: SAVED_BOT.name,
     }),
   );
-  await waitFor(() => expect(chat.get).toHaveBeenLastCalledWith({ botId: SAVED_BOT.id }));
+  await waitFor(() =>
+    expect(chat.get).toHaveBeenLastCalledWith({
+      botId: SAVED_BOT.id,
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+    }),
+  );
   // A manually opened panel remains open and reports the next computer honestly.
   await findComputerToggle("Not connected");
   expect(screen.getByRole("complementary", { name: "Computer" })).toBeTruthy();
@@ -1621,7 +1752,7 @@ test("Chat options opens from a separate control, restores focus on Escape and d
   expect(identity.tagName).not.toBe("BUTTON");
   expect(identity.hasAttribute("aria-expanded")).toBe(false);
   expect(within(identity).queryByRole("button", { name: "Chat options" })).toBeNull();
-  expect(within(identity).getByText(EXISTING_BOT.name)).toBeTruthy();
+  expect(within(identity).getByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
   const trigger = screen.getByRole("button", { name: "Chat options" });
   trigger.focus();
   fireEvent.click(trigger);
@@ -1814,7 +1945,14 @@ test("switching bots keeps an old snapshot out of the open chat and shows Connec
       : Promise.resolve({ messages: [message], cursor: 0, run: null, live: null }),
   );
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
-  await waitFor(() => expect(chat.get).toHaveBeenCalledWith({ botId: EXISTING_BOT.id }));
+  await waitFor(() =>
+    expect(chat.get).toHaveBeenCalledWith({
+      botId: EXISTING_BOT.id,
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+    }),
+  );
 
   fireEvent.click(
     within(screen.getByRole("navigation", { name: "Bots" })).getByRole("button", {
@@ -2282,7 +2420,14 @@ test("switching to a still-loading bot never borrows the previous bot's preview"
   expect(await navigation.findByText("You: Archive only message.")).toBeTruthy();
 
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
-  await waitFor(() => expect(chat.get).toHaveBeenCalledWith({ botId: SAVED_BOT.id }));
+  await waitFor(() =>
+    expect(chat.get).toHaveBeenCalledWith({
+      botId: SAVED_BOT.id,
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+    }),
+  );
 
   const savedItem = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
   expect(savedItem.getByText("Say hello")).toBeTruthy();
@@ -2363,6 +2508,10 @@ test("picking an option answers the open question with its label, keeping the dr
     clientNonce: expect.any(String),
     answering: { blockId: ASKED.id, selected: [1] },
     questions: true,
+    marketingCards: true,
+    appRequests: true,
+    effort: "medium",
+    autoApprove: false,
   });
   expect(input.value).toBe("A thought for later.");
 
@@ -2427,6 +2576,10 @@ test("while a question is open, words sent from the composer answer it in the ow
     clientNonce: expect.any(String),
     answering: { blockId: ASKED.id, selected: [] },
     questions: true,
+    marketingCards: true,
+    appRequests: true,
+    effort: "medium",
+    autoApprove: false,
   });
 });
 
@@ -2464,8 +2617,160 @@ test("an answer or request typed in the card is the owner's message, and the dra
     clientNonce: expect.any(String),
     answering: { blockId: ASKED.id, selected: [] },
     questions: true,
+    marketingCards: true,
+    appRequests: true,
+    effort: "medium",
+    autoApprove: false,
   });
   expect(input.value).toBe("A thought for later.");
+});
+
+test("a marketing approval sends its structured selection without replacing the composer draft", async () => {
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  chat.get.mockResolvedValue({
+    messages: [{ ...structuredClone(ASKING), blocks: [structuredClone(MARKETING_DRAFTS)] }],
+    cursor: 2,
+    run: null,
+    live: null,
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: `Message ${EXISTING_BOT.name}`,
+  });
+  await waitFor(() => expect(input.disabled).toBe(false));
+  fireEvent.input(input, { target: { value: "A thought for later." } });
+  // The drafts wait on the owner in the bar on the composer.
+  fireEvent.click(
+    within(await screen.findByRole("region", { name: "Waiting for you" })).getByRole("button", {
+      name: /^Draft review v3, Waiting for you, Review$/,
+    }),
+  );
+  const approve = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "Approve Launch post",
+  });
+  await waitFor(() => expect(approve.matches(":disabled")).toBe(false));
+  fireEvent.click(approve);
+  fireEvent.click(screen.getByRole("button", { name: "Approve 1 draft" }));
+  await settle();
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
+    botId: EXISTING_BOT.id,
+    text: "Respond to this marketing review.",
+    clientNonce: expect.any(String),
+    marketingAnswer: {
+      blockId: MARKETING_DRAFTS.id,
+      version: MARKETING_DRAFTS.version,
+      action: "approve",
+      selectedIds: ["post"],
+    },
+    questions: true,
+    marketingCards: true,
+    appRequests: true,
+    effort: "medium",
+    autoApprove: false,
+  });
+  expect(input.value).toBe("A thought for later.");
+});
+
+test("retrying a marketing response does not answer a newer question", async () => {
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  chat.get.mockResolvedValue({
+    messages: [{ ...structuredClone(ASKING), blocks: [structuredClone(MARKETING_DRAFTS)] }],
+    cursor: 2,
+    run: null,
+    live: null,
+  });
+  chat.send.mockRejectedValueOnce(new Error("Response lost"));
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Draft review v3:/ }));
+  const approve = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "Approve Launch post",
+  });
+  await waitFor(() => expect(approve.matches(":disabled")).toBe(false));
+  fireEvent.click(approve);
+  fireEvent.click(screen.getByRole("button", { name: "Approve 1 draft" }));
+  await screen.findByRole("button", { name: "Retry response" });
+  const firstAttempt = structuredClone(chat.send.mock.calls[0]?.[0]);
+
+  // A later reply can arrive even when the first request's response was lost.
+  await emit({
+    type: "message.created",
+    seq: 3,
+    message: { ...structuredClone(ASKING), id: "test-newer-question", seq: 3 },
+  });
+  const question = await screen.findByRole("radiogroup", { name: ASKED.question });
+  fireEvent.click(screen.getByRole("button", { name: "Retry response" }));
+  await settle();
+
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  expect(chat.send.mock.calls[1]?.[0]).toEqual(firstAttempt);
+  expect(chat.send.mock.calls[1]?.[0].answering).toBeUndefined();
+  expect(
+    within(question)
+      .getAllByRole("radio")
+      .every((item) => item.getAttribute("aria-checked") !== "true"),
+  ).toBe(true);
+});
+
+test("retrying an app decision keeps its nonce and does not answer a newer question", async () => {
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  chat.get.mockResolvedValue({
+    messages: [
+      {
+        ...structuredClone(ASKING),
+        blocks: [
+          {
+            kind: "app",
+            id: "request-linkedin",
+            appId: "linkedin",
+            reason: "Read campaign results.",
+          },
+        ],
+      },
+    ],
+    cursor: 2,
+    run: null,
+    live: null,
+  });
+  chat.send.mockRejectedValueOnce(new Error("Response lost"));
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const proceed = await screen.findByRole<HTMLButtonElement>("button", {
+    name: "Already signed in",
+  });
+  await waitFor(() => expect(proceed.disabled).toBe(false));
+  fireEvent.click(proceed);
+  await screen.findByRole("button", { name: "Retry response" });
+  const firstAttempt = structuredClone(chat.send.mock.calls[0]?.[0]);
+  await emit({
+    type: "message.created",
+    seq: 3,
+    message: { ...structuredClone(ASKING), id: "newer-question", seq: 3 },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Retry response" }));
+  await settle();
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  expect(chat.send.mock.calls[1]?.[0]).toEqual(firstAttempt);
+  expect(chat.send.mock.calls[1]?.[0]).toMatchObject({
+    appAnswer: { blockId: "request-linkedin", action: "continue" },
+    answering: undefined,
+  });
 });
 
 test("a reply that only asks previews in the sidebar as its question", async () => {
@@ -3730,7 +4035,12 @@ test("workspace search filters local results and switching bots preserves the cu
   expect(screen.queryByRole("option")).toBeNull();
   expect(screen.getByText("No matches. Try a bot or a workspace tool.")).toBeTruthy();
   expect(input.value).toBe(draft);
-  expect(chat.get).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id });
+  expect(chat.get).toHaveBeenCalledExactlyOnceWith({
+    botId: EXISTING_BOT.id,
+    questions: true,
+    marketingCards: true,
+    appRequests: true,
+  });
 
   fireEvent.input(search, { target: { value: SAVED_BOT.name } });
   fireEvent.keyDown(search, { key: "Enter" });
@@ -3950,7 +4260,12 @@ test("a bot frame adds a bot to the sidebar and renames it without another list 
   expect(navigation.queryByRole("button", { name: SAVED_BOT.name })).toBeNull();
   // Another bot's frame leaves the open chat alone.
   expect(screen.getByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
-  expect(chat.get).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id });
+  expect(chat.get).toHaveBeenCalledExactlyOnceWith({
+    botId: EXISTING_BOT.id,
+    questions: true,
+    marketingCards: true,
+    appRequests: true,
+  });
 });
 
 test("a dropped stream resubscribes from the applied cursors and re-reads the open chat", async () => {
@@ -3974,7 +4289,12 @@ test("a dropped stream resubscribes from the applied cursors and re-reads the op
   // Connected again: the open chat is re-read in case the gap lost anything.
   await delivered(emit.stream.push({ kind: "connected" }));
   await waitFor(() => expect(chat.get).toHaveBeenCalledTimes(2));
-  expect(chat.get).toHaveBeenLastCalledWith({ botId: EXISTING_BOT.id });
+  expect(chat.get).toHaveBeenLastCalledWith({
+    botId: EXISTING_BOT.id,
+    questions: true,
+    marketingCards: true,
+    appRequests: true,
+  });
 });
 
 test("Overview preserves its trigger focus and returns held computer control", async () => {
@@ -4364,7 +4684,12 @@ test("a fast local grant is read after the delayed chat snapshot so its tab is a
   );
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await flushAsyncWork();
-  expect(chat.get).toHaveBeenCalledWith({ botId: EXISTING_BOT.id });
+  expect(chat.get).toHaveBeenCalledWith({
+    botId: EXISTING_BOT.id,
+    questions: true,
+    marketingCards: true,
+    appRequests: true,
+  });
   expect(computer.status).not.toHaveBeenCalledWith({ botId: EXISTING_BOT.id, surface: "local" });
   finishSnapshot?.({ messages: [], cursor: 0, run: null, live: null });
   await settle();
@@ -4578,6 +4903,113 @@ test("release notes turned off stay quiet but are still marked seen, and the web
   expect(screen.queryByRole("button", { name: "Restart to update" })).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(whatsNew).toHaveBeenCalledOnce();
+});
+
+const PICKABLE_MODELS: SystemStatus["models"] = [
+  { id: "test/default-model", name: "Default Model", contextWindow: 200_000 },
+  { id: "test/other-model", name: "Other Model", contextWindow: 100_000 },
+];
+
+const MEASURED_REPLY: Message = {
+  id: "test-measured-reply",
+  seq: 1,
+  role: "bot",
+  blocks: [{ kind: "text", id: "test-reply-text", text: "Sample reply." }],
+  contextTokens: 24_000,
+  createdAt: "2026-01-01T00:00:00.000Z",
+};
+
+/** Picks one choice from a menu in the row under the composer. */
+function choose(control: string, choice: string) {
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${control}:`) }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: choice }));
+}
+
+test("the row under the composer sets each send's approval, model and effort, remembered per bot", async () => {
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/default-model",
+    models: PICKABLE_MODELS,
+    computers: NO_COMPUTERS,
+  });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  chat.get.mockResolvedValue({ messages: [MEASURED_REPLY], cursor: 1, run: null, live: null });
+  const { unmount } = render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: `Message ${EXISTING_BOT.name}`,
+  });
+  await waitFor(() => expect(input.disabled).toBe(false));
+  await screen.findByRole("button", { name: "Approval: Ask first" });
+  expect(screen.getByRole("button", { name: "Model: Default Model" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Effort: Medium" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "12% of context used" })).toBeTruthy();
+
+  choose("Approval", "Auto approve");
+  choose("Model", "Other Model");
+  choose("Effort", "High");
+  // The same conversation fills the smaller window more.
+  expect(screen.getByRole("img", { name: "24% of context used" })).toBeTruthy();
+
+  fireEvent.input(input, { target: { value: "Plan the launch" } });
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await waitFor(() =>
+    expect(chat.send).toHaveBeenCalledExactlyOnceWith({
+      botId: EXISTING_BOT.id,
+      text: "Plan the launch",
+      clientNonce: expect.any(String),
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+      model: "test/other-model",
+      effort: "high",
+      autoApprove: true,
+    }),
+  );
+  unmount();
+
+  // The next visit on this device opens with the same choices.
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  expect(await screen.findByRole("button", { name: "Approval: Auto approve" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Model: Other Model" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Effort: High" })).toBeTruthy();
+});
+
+test("a remembered model the server stopped offering leaves the model to the server", async () => {
+  localStorage.setItem(
+    `hush-composer:${EXISTING_BOT.id}`,
+    JSON.stringify({ model: "test/retired-model", effort: "low", autoApprove: false }),
+  );
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/default-model",
+    models: PICKABLE_MODELS,
+    computers: NO_COMPUTERS,
+  });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: `Message ${EXISTING_BOT.name}`,
+  });
+  expect(await screen.findByRole("button", { name: "Model: Default Model" })).toBeTruthy();
+  fireEvent.input(input, { target: { value: "Plan the launch" } });
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await waitFor(() => expect(chat.send).toHaveBeenCalledOnce());
+  expect(chat.send.mock.calls[0]?.[0]).toMatchObject({ effort: "low", autoApprove: false });
+  expect(chat.send.mock.calls[0]?.[0]).not.toHaveProperty("model");
+});
+
+test("the reply choices stay out of the row while the plan or a missing model stops sending", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  await settle();
+  expect(document.getElementById("composer-status")?.textContent).toBe("No model connected");
+  expect(screen.queryByRole("button", { name: /^Approval:/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Effort:/ })).toBeNull();
 });
 
 const EGRESS_ON = { on: true, since: "2026-10-09T00:00:00.000Z", scope: "workspace" as const };
@@ -5016,4 +5448,579 @@ test("initialization never carries a pending creation into a later account mount
   await createNewBot();
   expect(bots.create).toHaveBeenCalledOnce();
   expect(bots.create).toHaveBeenCalledWith(expect.objectContaining({ name: SAVED_BOT.name }));
+});
+
+test("a CMO's sidebar offers Feed, which opens its ledger on the stage", async () => {
+  const cmo: Bot = { ...EXISTING_BOT, templateId: "cmo" };
+  bots.list.mockResolvedValue({ bots: [cmo, SAVED_BOT] });
+  feed.get.mockResolvedValue({
+    waiting: [],
+    shipped: [],
+    runsToday: 0,
+    runsCap: 40,
+    editFreeRate: null,
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  await views.findByRole("button", { name: "Schedule 0" });
+  expect(views.getAllByRole("button").map((view) => view.textContent)).toEqual([
+    "Schedule 0",
+    "Feed",
+    "Spaces",
+    "Mailbox",
+  ]);
+
+  fireEvent.click(views.getByRole("button", { name: "Feed" }));
+  const stage = screen.getByRole("main");
+  expect(within(stage).getByRole("heading", { name: "Feed" })).toBeTruthy();
+  expect(await within(stage).findByLabelText("Feed summary")).toBeTruthy();
+  expect(feed.get).toHaveBeenCalledExactlyOnceWith({ botId: cmo.id });
+  expect(views.getByRole("button", { name: "Feed" }).getAttribute("aria-current")).toBe("page");
+  expect(screen.queryByRole("textbox", { name: `Message ${cmo.name}` })).toBeNull();
+
+  // An ordinary bot has no feed: the tab goes, and so does the view.
+  fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
+  expect(views.queryByRole("button", { name: "Feed" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Feed" })).toBeNull();
+  expect(screen.getByRole("textbox", { name: `Message ${SAVED_BOT.name}` })).toBeTruthy();
+});
+
+test("the Feed's Autopilot card opens Connections, and the computer where a run stopped", async () => {
+  const cmo: Bot = { ...EXISTING_BOT, templateId: "cmo" };
+  bots.list.mockResolvedValue({ bots: [cmo] });
+  feed.get.mockResolvedValue({
+    waiting: [],
+    shipped: [],
+    runsToday: 0,
+    runsCap: 40,
+    editFreeRate: null,
+  });
+  autopilot.get.mockResolvedValue({
+    ...structuredClone(AUTOPILOT_OFF),
+    rows: [{ ...ROW_X_OFF, destinations: [] }],
+    blocked: [{ slot: "content", outcome: "human_check", at: new Date().toISOString() }],
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  fireEvent.click(await views.findByRole("button", { name: "Feed" }));
+  const card = within(await screen.findByRole("region", { name: /^Autopilot/ }));
+  expect(card.getByText("Connect X first")).toBeTruthy();
+
+  fireEvent.click(card.getByRole("button", { name: "Open computer" }));
+  expect(await screen.findByRole("complementary", { name: "Computer" })).toBeTruthy();
+
+  fireEvent.click(card.getByRole("button", { name: "Connect" }));
+  expect(await screen.findByRole("heading", { name: "Settings" })).toBeTruthy();
+});
+
+const CMO: Bot = {
+  ...SAVED_BOT,
+  name: "CMO",
+  templateId: "cmo",
+  templateSetup: "ready",
+  templateSpaceId: "test-marketing-space",
+};
+/** The CMO's stored introduction: its hello, then the site question with its field. */
+const CMO_INTRO: Message = {
+  id: "test-cmo-intro",
+  seq: 1,
+  role: "bot",
+  blocks: introductionBlocks(CMO),
+  createdAt: CMO.createdAt,
+};
+const SITE_URL = "https://acme.example/";
+
+/** Creates a CMO here and lets its introduction arrive; answers the transcript. */
+async function meetNewCmo(modelConnected = true) {
+  vi.useFakeTimers();
+  system.status.mockResolvedValue({
+    modelConnected,
+    model: modelConnected ? "test/model" : null,
+    computers: NO_COMPUTERS,
+  });
+  bots.create.mockResolvedValue({ bot: CMO });
+  chat.get.mockResolvedValue({
+    messages: [structuredClone(CMO_INTRO)],
+    cursor: 1,
+    run: null,
+    live: null,
+  });
+  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  await flushAsyncWork();
+  fireEvent.click(screen.getByRole("radio", { name: "Run my marketing" }));
+  await createNewBot();
+  await flushAsyncWork();
+  const log = screen.getByRole("log", { name: "Conversation with CMO" });
+  await vi.advanceTimersByTimeAsync(INTRO_TYPING_MS);
+  return log;
+}
+
+const siteField = (log: HTMLElement) =>
+  within(log).getByRole<HTMLInputElement>("textbox", { name: "Your product's website?" });
+const cmoComposer = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message CMO" });
+
+test("a CMO created here asks for the site: the transcript takes focus, and the address goes out as a site message under one nonce", async () => {
+  const log = await meetNewCmo();
+  expect(bots.create).toHaveBeenCalledExactlyOnceWith({
+    name: "CMO",
+    character: "hush",
+    templateId: "cmo",
+    clientNonce: expect.any(String),
+    introduce: true,
+  });
+  expect(document.activeElement).toBe(log);
+  expect(cmoComposer().placeholder).toBe("Describe your product…");
+
+  const field = siteField(log);
+  fireEvent.input(field, { target: { value: "acme.example/?utm_source=x" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
+    botId: CMO.id,
+    text: SITE_URL,
+    site: SITE_URL,
+    clientNonce: `cmo-site:${CMO_INTRO.id}`,
+    answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [] },
+    questions: true,
+    marketingCards: true,
+    appRequests: true,
+    effort: "medium",
+    autoApprove: false,
+  });
+  expect(field.value).toBe(SITE_URL);
+  // The card is answered; the conversation goes on from the composer.
+  expect(document.activeElement).toBe(cmoComposer());
+});
+
+test("a lost site send says so in the card, replays under the same nonce, and settles once the message arrives", async () => {
+  const emit = streamEvents();
+  chat.send.mockRejectedValueOnce(new Error("Lost response"));
+  const log = await meetNewCmo();
+  const field = siteField(log);
+  fireEvent.input(field, { target: { value: SITE_URL } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await flushAsyncWork();
+  expect(within(log).getByRole("alert").textContent).toBe("Couldn’t send. Try again.");
+  expect(field.value).toBe(SITE_URL);
+
+  fireEvent.keyDown(field, { key: "Enter" });
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  expect(chat.send.mock.calls[1]?.[0]).toEqual(chat.send.mock.calls[0]?.[0]);
+  expect(chat.send.mock.calls[0]?.[0].clientNonce).toBe(`cmo-site:${CMO_INTRO.id}`);
+
+  // The server had taken the first send after all: its answer and the message settle the card.
+  const [hello, question] = CMO_INTRO.blocks as [Message["blocks"][number], QuestionBlock];
+  await emit(
+    {
+      type: "message.updated",
+      seq: 2,
+      message: structuredClone({
+        ...CMO_INTRO,
+        blocks: [hello, { ...question, answer: { selected: [] } }],
+      }),
+    },
+    CMO.id,
+  );
+  await emit(
+    {
+      type: "message.created",
+      seq: 3,
+      message: {
+        id: "test-site",
+        seq: 2,
+        role: "user",
+        blocks: [{ kind: "site", id: "site", url: SITE_URL }],
+        runId: "test-run",
+        createdAt: "2026-01-02T00:01:00.000Z",
+      },
+    },
+    CMO.id,
+  );
+  expect(within(log).queryByRole("alert")).toBeNull();
+  expect(within(log).queryByRole("textbox")).toBeNull();
+  expect(log.querySelector(".question-own-words")?.textContent).toBe(SITE_URL);
+  expect(within(log).getByRole("article", { name: "Your message" })).toBeTruthy();
+});
+
+test("“I'll describe it instead” is the owner's answer, sent as a pick", async () => {
+  const log = await meetNewCmo();
+  fireEvent.click(within(log).getByRole("radio", { name: "I'll describe it instead" }));
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
+    botId: CMO.id,
+    text: "I'll describe it instead",
+    clientNonce: expect.any(String),
+    answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [0] },
+    questions: true,
+    marketingCards: true,
+    appRequests: true,
+    effort: "medium",
+    autoApprove: false,
+  });
+  expect(chat.send.mock.calls[0]?.[0].clientNonce).not.toMatch(/^cmo-site:/);
+});
+
+test("while the site question waits, an address typed into the composer goes out as the site and other words as the owner's own", async () => {
+  await meetNewCmo();
+  const composer = cmoComposer();
+  expect(composer.placeholder).toBe("Describe your product…");
+
+  fireEvent.input(composer, { target: { value: "  Acme.example " } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      text: SITE_URL,
+      site: SITE_URL,
+      answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [] },
+    }),
+  );
+  expect(chat.send.mock.calls[0]?.[0].clientNonce).not.toMatch(/^cmo-site:/);
+  expect(composer.value).toBe("");
+
+  fireEvent.input(composer, { target: { value: "A tool for sales teams." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      text: "A tool for sales teams.",
+      answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [] },
+    }),
+  );
+  expect(chat.send.mock.calls[1]?.[0]).not.toHaveProperty("site");
+});
+
+/** A stored message the stream brings in, as the server would deliver it. */
+function cmoMessage(
+  id: string,
+  seq: number,
+  role: Message["role"],
+  text: string,
+  runId = "test-run",
+): Message {
+  return {
+    id,
+    seq,
+    role,
+    blocks: [{ kind: "text", text }],
+    runId,
+    createdAt: `2026-01-02T00:0${seq}:00.000Z`,
+  };
+}
+
+test("after “I'll describe it instead”, the composer invites the description until the owner gives it", async () => {
+  const emit = streamEvents();
+  const log = await meetNewCmo();
+  fireEvent.click(within(log).getByRole("radio", { name: "I'll describe it instead" }));
+  await flushAsyncWork();
+  const [hello, question] = CMO_INTRO.blocks as [Message["blocks"][number], QuestionBlock];
+  await emit(
+    {
+      type: "message.updated",
+      seq: 2,
+      message: structuredClone({
+        ...CMO_INTRO,
+        blocks: [hello, { ...question, answer: { selected: [0] } }],
+      }),
+    },
+    CMO.id,
+  );
+  await emit(
+    {
+      type: "message.created",
+      seq: 3,
+      message: cmoMessage("test-skip", 2, "user", "I'll describe it instead"),
+    },
+    CMO.id,
+  );
+  expect(cmoComposer().placeholder).toBe("Describe your product…");
+  // The bot asks what the product is: the invitation stands while it waits.
+  await emit(
+    {
+      type: "message.created",
+      seq: 4,
+      message: cmoMessage("test-ask-product", 3, "bot", "What is it, and who is it for?"),
+    },
+    CMO.id,
+  );
+  expect(cmoComposer().placeholder).toBe("Describe your product…");
+
+  fireEvent.input(cmoComposer(), { target: { value: "A CRM for sales teams." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ text: "A CRM for sales teams." }),
+  );
+  expect(chat.send.mock.calls.at(-1)?.[0]).not.toHaveProperty("site");
+  await emit(
+    {
+      type: "message.created",
+      seq: 5,
+      message: cmoMessage("test-description", 4, "user", "A CRM for sales teams.", "test-run-2"),
+    },
+    CMO.id,
+  );
+  expect(cmoComposer().placeholder).toBe("Message CMO…");
+});
+
+test("words that start with an address are the owner's own, never a site the parser made of them", async () => {
+  await meetNewCmo();
+  fireEvent.input(cmoComposer(), { target: { value: "acme.example/ a CRM for sales teams" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      text: "acme.example/ a CRM for sales teams",
+      answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [] },
+    }),
+  );
+  expect(chat.send.mock.calls[0]?.[0]).not.toHaveProperty("site");
+});
+
+test("an address the server will not read says so in the card, and the field keeps it", async () => {
+  chat.send.mockRejectedValueOnce(
+    new ORPCError("BAD_REQUEST", { message: "Use a public website address." }),
+  );
+  const log = await meetNewCmo();
+  const field = siteField(log);
+  fireEvent.input(field, { target: { value: "shop.example.com" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenCalledOnce();
+  expect(within(log).getByRole("alert").textContent).toBe("Use a public website address.");
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+  expect(field.value).toBe("https://shop.example.com/");
+});
+
+test("a name the bot never fetches is refused in the card, never sent", async () => {
+  const log = await meetNewCmo();
+  const field = siteField(log);
+  fireEvent.input(field, { target: { value: "shop.onion" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await flushAsyncWork();
+  expect(chat.send).not.toHaveBeenCalled();
+  expect(within(log).getByRole("alert").textContent).toBe("Use a public website address.");
+  expect(field.value).toBe("shop.onion");
+});
+
+test("a site send that lands after the owner moved on leaves their focus where they put it", async () => {
+  let accept!: (value: { runId: string }) => void;
+  chat.send.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        accept = resolve;
+      }),
+  );
+  const log = await meetNewCmo();
+  const field = siteField(log);
+  fireEvent.input(field, { target: { value: SITE_URL } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await flushAsyncWork();
+  const elsewhere = screen.getByRole("button", { name: "Search workspace" });
+  elsewhere.focus();
+  accept({ runId: "test-run" });
+  await flushAsyncWork();
+  expect(document.activeElement).toBe(elsewhere);
+});
+
+test("without a model, the site question waits: nothing in it answers, and nothing is sent", async () => {
+  const log = await meetNewCmo(false);
+  const field = siteField(log);
+  const skip = within(log).getByRole("radio", { name: "I'll describe it instead" });
+  expect(field.disabled).toBe(true);
+  expect(skip.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(skip);
+  fireEvent.keyDown(skip, { key: "1" });
+  await flushAsyncWork();
+  expect(chat.send).not.toHaveBeenCalled();
+  expect(within(log).queryByRole("alert")).toBeNull();
+});
+
+test("without a model, an address typed into the composer is not handed over either", async () => {
+  await meetNewCmo(false);
+  const composer = cmoComposer();
+  fireEvent.input(composer, { target: { value: "acme.example" } });
+  fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
+  const sendButton = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  expect(sendButton.disabled).toBe(true);
+  fireEvent.click(sendButton);
+  await flushAsyncWork();
+  expect(chat.send).not.toHaveBeenCalled();
+  expect(composer.value).toBe("acme.example");
+});
+
+/** The owner's website as the chat stores it, with the research run it started. */
+const SITE_MESSAGE: Message = {
+  id: "test-site",
+  seq: 2,
+  role: "user",
+  blocks: [{ kind: "site", id: "site", url: SITE_URL }],
+  runId: "test-research",
+  createdAt: "2026-01-02T00:01:00.000Z",
+};
+/** The reply of a research run that stopped short: its card alone. */
+const STOPPED_RESEARCH: Message = {
+  id: "test-research-reply",
+  seq: 3,
+  role: "bot",
+  blocks: [
+    { kind: "workflow", id: "research", title: "acme.example", status: "failed", phases: [] },
+  ],
+  runId: "test-research",
+  createdAt: "2026-01-02T00:02:00.000Z",
+};
+
+/** A CMO whose research stopped short, as its chat loads. */
+function stoppedResearchChat(rest: Message[] = [], run: ChatGetOutput["run"] = null) {
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  bots.list.mockResolvedValue({ bots: [CMO] });
+  const messages = [structuredClone(CMO_INTRO), SITE_MESSAGE, STOPPED_RESEARCH, ...rest];
+  chat.get.mockResolvedValue({
+    messages: structuredClone(messages),
+    cursor: messages.length,
+    run: run ?? { id: "test-research", status: "failed", createdAt: SITE_MESSAGE.createdAt },
+    live: null,
+  });
+}
+
+test("Try again on a research run that stopped short hands the site over once more, under a fresh nonce", async () => {
+  stoppedResearchChat();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const retry = await screen.findByRole<HTMLButtonElement>("button", { name: "Try again" });
+  fireEvent.click(retry);
+  await settle();
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
+    botId: CMO.id,
+    text: SITE_URL,
+    site: SITE_URL,
+    clientNonce: expect.any(String),
+    questions: true,
+    marketingCards: true,
+    appRequests: true,
+    effort: "medium",
+    autoApprove: false,
+  });
+  expect(chat.send.mock.calls[0]?.[0].clientNonce).not.toMatch(/^cmo-site:/);
+});
+
+test("Try again belongs to the latest research card: once the bot has asked since, the old card offers none", async () => {
+  const asking: Message = { ...ASKING, seq: 4, createdAt: "2026-01-02T00:03:00.000Z" };
+  stoppedResearchChat([asking], { id: ASKING.runId!, status: "done", createdAt: asking.createdAt });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const log = within(await screen.findByRole("log"));
+  // The newer question is open, and takes the next words as its answer.
+  await waitFor(() =>
+    expect(log.getByRole("radio", { name: "Deep dive" }).getAttribute("aria-disabled")).toBeNull(),
+  );
+  expect(log.getByRole("button", { name: /^Stopped before the brief, workflow/ })).toBeTruthy();
+  expect(log.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(chat.send).not.toHaveBeenCalled();
+});
+
+test("Try again waits while a run is under way, and is back once it ends", async () => {
+  const emit = streamEvents();
+  stoppedResearchChat([], {
+    id: "test-later-run",
+    status: "running",
+    createdAt: "2026-01-02T00:03:00.000Z",
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("log");
+  await settle();
+  expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+  await emit({ type: "run.completed", seq: 4, runId: "test-later-run" }, CMO.id);
+  expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+  expect(chat.send).not.toHaveBeenCalled();
+});
+
+test("without a model, a research card that stopped short offers no Try again, and nothing is sent", async () => {
+  stoppedResearchChat();
+  system.status.mockResolvedValue({
+    modelConnected: false,
+    model: null,
+    computers: NO_COMPUTERS,
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  expect(
+    await screen.findByRole("button", { name: /^Stopped before the brief, workflow/ }),
+  ).toBeTruthy();
+  await settle();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(chat.send).not.toHaveBeenCalled();
+});
+
+test("Try again without a plan opens the plans and sends nothing", async () => {
+  const onPlans = vi.fn();
+  stoppedResearchChat();
+  render(() => <Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  await settle();
+  expect(onPlans).toHaveBeenCalledOnce();
+  expect(chat.send).not.toHaveBeenCalled();
+});
+
+test("Spaces offers a ready CMO's Library, which reads again when its Space changes or its run ends", async () => {
+  bots.list.mockResolvedValue({ bots: [CMO] });
+  const emit = streamEvents();
+  const cmoSpace: Space = {
+    ...SAMPLE_SPACE,
+    id: CMO.templateSpaceId ?? "",
+    name: "CMO · Marketing",
+  };
+  spaces.list.mockResolvedValue({ spaces: [cmoSpace, OTHER_SPACE] });
+  pages.all.mockResolvedValue({ pages: [] });
+  feed.get.mockResolvedValue({
+    waiting: [],
+    shipped: [],
+    runsToday: 0,
+    runsCap: 40,
+    editFreeRate: null,
+    needsYou: [],
+    goingOut: [],
+  });
+  marketingSpace.get.mockResolvedValue({
+    spaceId: cmoSpace.id,
+    drafts: [],
+    articles: [],
+    archived: [],
+    runs: [],
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  fireEvent.click(
+    within(await screen.findByRole("navigation", { name: "Bot views" })).getByRole("button", {
+      name: "Spaces",
+    }),
+  );
+  const folder = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Space" });
+  await settle();
+  fireEvent.change(folder, { target: { value: cmoSpace.id } });
+  await settle();
+  const views = within(screen.getByRole("group", { name: "Marketing views" }));
+  // The Pages view reads no ledger.
+  expect(marketingSpace.get).not.toHaveBeenCalled();
+  fireEvent.click(views.getByRole("button", { name: "Library" }));
+  await settle();
+  expect(marketingSpace.get).toHaveBeenCalledExactlyOnceWith({ botId: CMO.id });
+  expect(await screen.findByText("Drafts and posts show up here.")).toBeTruthy();
+
+  await emit({ type: "space.changed", seq: 1, spaceId: cmoSpace.id }, CMO.id);
+  await settle();
+  expect(marketingSpace.get).toHaveBeenCalledTimes(2);
+  // Another Space's change leaves this one be.
+  await emit({ type: "space.changed", seq: 2, spaceId: OTHER_SPACE.id }, CMO.id);
+  await settle();
+  expect(marketingSpace.get).toHaveBeenCalledTimes(2);
+  const ledgerReads = feed.get.mock.calls.length;
+  await emit({ type: "run.completed", seq: 3, runId: "test-run" }, CMO.id);
+  await settle();
+  expect(marketingSpace.get).toHaveBeenCalledTimes(3);
+  expect(feed.get.mock.calls.length).toBeGreaterThan(ledgerReads);
 });

@@ -168,15 +168,16 @@ Run everything from the repository root.
    infra/gcp/scripts/secrets.sh set E2B_API_KEY
    ```
 
-   Repeat for `E2B_CONTROL_SECRET` (`openssl rand -hex 32`), `AI_GATEWAY_API_KEY`,
-   `NEAR_AI_API_KEY` and `HUSH_ACCESS_CODE`. Plans activate without payment (`HUSH_BILLING=local`),
-   so keep sign-up behind the access code: anyone with the hostname could otherwise create an
-   account and spend the E2B and model keys. Share the code with pilot users out of band. A new
-   code takes effect on the next deploy or pod restart and locks out only people who have not
-   signed up yet. A provider you do not use still needs a version: `secrets.sh unset NAME`
-   stores an empty line, which the API treats as unset. `secrets.sh list` shows what is missing.
-   The pod cannot start while any listed secret has no version. The three `HUSH_EGRESS_*` secrets
-   come from `egress-provision.sh` ([Egress](#egress)); to deploy without egress, `unset` all three.
+   Repeat for `E2B_CONTROL_SECRET` (`openssl rand -hex 32`), `AI_GATEWAY_API_KEY` and
+   `HUSH_ACCESS_CODE`; `NEAR_AI_API_KEY` is no longer read, so `unset` it. Plans activate without
+   payment (`HUSH_BILLING=local`), so keep sign-up behind the access code: anyone with the hostname
+   could otherwise create an account and spend the E2B and model keys. Share the code with pilot
+   users out of band. A new code takes effect on the next deploy or pod restart and locks out only
+   people who have not signed up yet. A provider you do not use still needs a version:
+   `secrets.sh unset NAME` stores an empty line, which the API treats as unset. `secrets.sh list`
+   shows what is missing. The pod cannot start while any listed secret has no version. The three
+   `HUSH_EGRESS_*` secrets come from `egress-provision.sh` ([Egress](#egress)); to deploy without
+   egress, `unset` all three.
 
 6. **Database baseline.** `packages/db/prisma/migrations/20261008000000_init` is the committed
    baseline, generated from the schema without a database:

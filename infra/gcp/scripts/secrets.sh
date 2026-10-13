@@ -4,7 +4,7 @@
 # history and process lists. Usage:
 #   secrets.sh list                 # which secrets have a version yet
 #   secrets.sh set E2B_API_KEY      # prompts (or reads a pipe) for the value
-#   secrets.sh unset NEAR_AI_API_KEY  # stores an empty line: provider off
+#   secrets.sh unset AI_GATEWAY_API_KEY  # stores an empty line: provider off
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need gcloud python3
 load_config

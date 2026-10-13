@@ -86,21 +86,21 @@ export function normalizeQuestion(input: unknown): NormalizedQuestion {
       error: `Invalid ${ASK_TOOL} input: ${parsed.error.issues[0]?.message ?? "bad shape"}`,
     };
   }
-  const question = clip(parsed.data.question, QUESTION_TEXT_MAX_LENGTH);
+  const question = clipText(parsed.data.question, QUESTION_TEXT_MAX_LENGTH);
   if (question.length === 0) return { ok: false, error: `Invalid ${ASK_TOOL} input: no question` };
 
   const options: QuestionDraft["options"] = [];
   const positions = new Map<string, number>();
   let recommended: number | undefined;
   for (const [index, option] of parsed.data.options.entries()) {
-    const label = clip(option.label, QUESTION_LABEL_MAX_LENGTH);
+    const label = clipText(option.label, QUESTION_LABEL_MAX_LENGTH);
     if (label.length === 0) continue;
     const key = label.toLowerCase();
     let position = positions.get(key);
     if (position === undefined && options.length < QUESTION_OPTIONS_MAX) {
       position = options.length;
       positions.set(key, position);
-      const description = clip(option.description ?? "", QUESTION_DESCRIPTION_MAX_LENGTH);
+      const description = clipText(option.description ?? "", QUESTION_DESCRIPTION_MAX_LENGTH);
       options.push(description ? { label, description } : { label });
     }
     if (index === parsed.data.recommended) recommended = position;
@@ -118,7 +118,7 @@ export function normalizeQuestion(input: unknown): NormalizedQuestion {
 }
 
 /** Trimmed, and cut to `max` with an ellipsis; never splits a surrogate pair. */
-function clip(text: string, max: number): string {
+export function clipText(text: string, max: number): string {
   const trimmed = text.trim();
   if (trimmed.length <= max) return trimmed;
   let end = max - 1;

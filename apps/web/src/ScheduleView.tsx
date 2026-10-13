@@ -1,5 +1,6 @@
-import type { Bot, Schedule, ScheduleDay, ScheduleEffort } from "@hush/contracts";
+import type { Bot, ModelOption, Schedule, ScheduleDay, ScheduleEffort } from "@hush/contracts";
 import {
+  findCmoSlot,
   SCHEDULE_DAYS,
   SCHEDULE_EFFORTS,
   SCHEDULE_INSTRUCTION_MAX_LENGTH,
@@ -43,6 +44,8 @@ type ScheduleViewProps = {
   bot: Bot;
   /** Every bot needs an active subscription to enable or create tasks. */
   locked: boolean;
+  /** The models the owner may pick for a task, default first; empty hides the choice. */
+  models?: readonly ModelOption[];
   onPlans: () => void;
   onCount: (count: number) => void;
 };
@@ -58,6 +61,11 @@ const EFFORT_OPTIONS = SCHEDULE_EFFORTS.map((effort) => [effort, EFFORT_NAMES[ef
 
 const GATE_COPY = "Subscribe to run schedules.";
 const LIMIT_COPY = `A bot can have ${SCHEDULES_PER_BOT_MAX} tasks.`;
+/** The model choice's first row: the server's default. */
+const DEFAULT_MODEL = "";
+
+/** What a Run now press came to: a run started, or the bot was busy. */
+type RunNowOutcome = "started" | "busy";
 
 /** The bot's recurring tasks. Instructions are user content: shown here, never logged. */
 export function ScheduleView(props: ScheduleViewProps) {
@@ -73,6 +81,7 @@ export function ScheduleView(props: ScheduleViewProps) {
   const [refused, setRefused] = createSignal(false);
   const [pending, setPending] = createSignal<ReadonlySet<string>>(new Set());
   const [rowFailed, setRowFailed] = createSignal<string | null>(null);
+  const [ran, setRan] = createSignal<Readonly<Record<string, RunNowOutcome>>>({});
   let opener: Element | null = null;
   let wasEditing = false;
 
@@ -146,6 +155,34 @@ export function ScheduleView(props: ScheduleViewProps) {
       });
       replace(saved);
       if (saved.enabled) setRefused(false);
+    } catch (error) {
+      if (subscriptionRefusal(error)) setRefused(true);
+      else setRowFailed(schedule.id);
+    } finally {
+      setPending((current) => {
+        const next = new Set(current);
+        next.delete(schedule.id);
+        return next;
+      });
+    }
+  };
+
+  // Fires the task now; a busy bot says so on the row instead of queueing.
+  const runNow = async (schedule: Schedule) => {
+    if (props.locked) return;
+    setRowFailed(null);
+    setRan((current) => {
+      const { [schedule.id]: _, ...rest } = current;
+      return rest;
+    });
+    setPending((current) => new Set(current).add(schedule.id));
+    try {
+      const { runId } = await rpc.schedules.runNow({
+        botId: props.bot.id,
+        scheduleId: schedule.id,
+      });
+      setRan((current) => ({ ...current, [schedule.id]: runId ? "started" : "busy" }));
+      setRefused(false);
     } catch (error) {
       if (subscriptionRefusal(error)) setRefused(true);
       else setRowFailed(schedule.id);
@@ -261,10 +298,12 @@ export function ScheduleView(props: ScheduleViewProps) {
                               now={now()}
                               busy={pending().has(id)}
                               failed={rowFailed() === id}
+                              ran={ran()[id] ?? null}
                               // Turning a task off never needs a plan; turning one on does.
                               canEnable={!props.locked}
                               onOpen={() => open(schedule())}
                               onToggle={() => void toggle(schedule())}
+                              onRunNow={() => void runNow(schedule())}
                             />
                           )}
                         </Show>
@@ -291,6 +330,7 @@ export function ScheduleView(props: ScheduleViewProps) {
                 schedule={editingSchedule()}
                 locked={props.locked}
                 gated={gated()}
+                models={props.models ?? []}
                 onSaved={(saved, created) => {
                   if (created) setSchedules((current) => [...(current ?? []), saved]);
                   else replace(saved);
@@ -324,9 +364,12 @@ type ScheduleRowProps = {
   now: Date;
   busy: boolean;
   failed: boolean;
+  /** What the last Run now press came to, until the row changes again. */
+  ran: RunNowOutcome | null;
   canEnable: boolean;
   onOpen: () => void;
   onToggle: () => void;
+  onRunNow: () => void;
 };
 
 function ScheduleRow(props: ScheduleRowProps) {
@@ -334,14 +377,21 @@ function ScheduleRow(props: ScheduleRowProps) {
   const repeat = createMemo(() => recurrenceLabel(props.schedule));
   const next = createMemo(() => nextRunLabel(props.schedule, { now: props.now }));
   const outcome = createMemo(() => outcomeLabel(props.schedule.lastOutcome));
+  // A template-owned slot: the CMO's own daily task, named after its slot.
+  const slot = () => (props.schedule.slot ? findCmoSlot(props.schedule.slot) : null);
   return (
     <tr class="schedule-row" data-off={props.schedule.enabled ? undefined : ""}>
       <td class="schedule-cell-task">
         {/* The button stretches over the whole row; the switch sits above it. */}
+        <Show when={props.schedule.slot}>
+          <span id={`${id}-slot`} class="schedule-slot-badge">
+            CMO{slot() ? ` · ${slot()?.name}` : ""}
+          </span>
+        </Show>
         <button
           type="button"
           class="schedule-row-open"
-          aria-describedby={`${id}-repeat ${id}-next`}
+          aria-describedby={`${props.schedule.slot ? `${id}-slot ` : ""}${id}-repeat ${id}-next`}
           onClick={() => props.onOpen()}
         >
           <span class="schedule-row-text">{props.schedule.instruction}</span>
@@ -364,8 +414,25 @@ function ScheduleRow(props: ScheduleRowProps) {
         <Show when={outcome()}>
           <span class="schedule-row-outcome">{outcome()}</span>
         </Show>
+        <Show when={props.ran}>
+          {(ran) => (
+            <span class="schedule-row-ran" role="status">
+              {ran() === "started" ? "Started" : "Busy"}
+            </span>
+          )}
+        </Show>
       </td>
       <td class="schedule-cell-switch">
+        <button
+          type="button"
+          class="icon-btn schedule-run-now"
+          aria-label="Run now"
+          title="Run now"
+          disabled={props.busy || !props.canEnable}
+          onClick={() => props.onRunNow()}
+        >
+          <PlayGlyph />
+        </button>
         <ToggleSwitch
           label="Run this task"
           checked={props.schedule.enabled}
@@ -384,6 +451,7 @@ type TaskDialogProps = {
   locked: boolean;
   /** The plan gate, or a plan refusal already seen here. */
   gated: boolean;
+  models: readonly ModelOption[];
   onSaved: (schedule: Schedule, created: boolean) => void;
   onDeleted: (scheduleId: string) => void;
   onRefused: () => void;
@@ -414,11 +482,20 @@ function TaskDialog(props: TaskDialogProps) {
   const [useComputer, setUseComputer] = createSignal(options.useComputer);
   const [freshStart, setFreshStart] = createSignal(options.freshStart);
   const [effort, setEffort] = createSignal<ScheduleEffort>(options.effort);
+  // The task's own model, or the server's default; a model the server no longer lists reads as default.
+  const listedModel = (id: string | undefined) =>
+    id && props.models.some((model) => model.id === id) ? id : DEFAULT_MODEL;
+  const [model, setModel] = createSignal(listedModel(schedule?.model));
+  const modelOptions = createMemo(() => [
+    [DEFAULT_MODEL, "Default"] as const,
+    ...props.models.map((option) => [option.id, option.name] as const),
+  ]);
   // Closed for a new task; open when an edited task strays from the defaults.
   const [advanced, setAdvanced] = createSignal(
     options.useComputer !== SCHEDULE_OPTION_DEFAULTS.useComputer ||
       options.freshStart !== SCHEDULE_OPTION_DEFAULTS.freshStart ||
-      options.effort !== SCHEDULE_OPTION_DEFAULTS.effort,
+      options.effort !== SCHEDULE_OPTION_DEFAULTS.effort ||
+      model() !== DEFAULT_MODEL,
   );
   const [busy, setBusy] = createSignal(false);
   const [failure, setFailure] = createSignal<"limit" | "failed" | null>(null);
@@ -505,16 +582,23 @@ function TaskDialog(props: TaskDialogProps) {
       freshStart: freshStart(),
       effort: effort(),
     };
+    // The model travels only when chosen (or, on an edit, cleared): the default stays the server's.
+    const picked = model();
     try {
       if (schedule) {
         const { schedule: saved } = await rpc.schedules.update({
           botId: props.bot.id,
           scheduleId: schedule.id,
           ...fields,
+          ...(picked !== listedModel(schedule.model) ? { model: picked || null } : {}),
         });
         props.onSaved(saved, false);
       } else {
-        const { schedule: saved } = await rpc.schedules.create({ botId: props.bot.id, ...fields });
+        const { schedule: saved } = await rpc.schedules.create({
+          botId: props.bot.id,
+          ...fields,
+          ...(picked ? { model: picked } : {}),
+        });
         props.onSaved(saved, true);
       }
     } catch (error) {
@@ -685,6 +769,18 @@ function TaskDialog(props: TaskDialogProps) {
                 onChange={setEffort}
               />
             </div>
+            <Show when={props.models.length > 0}>
+              <div class="schedule-option">
+                <label for={`${id}-model`}>Model</label>
+                <SelectValue
+                  id={`${id}-model`}
+                  value={model()}
+                  options={modelOptions()}
+                  disabled={busy()}
+                  onChange={setModel}
+                />
+              </div>
+            </Show>
           </div>
         </div>
         <Show when={(props.gated && needsPlan) || failure()}>
@@ -708,7 +804,8 @@ function TaskDialog(props: TaskDialogProps) {
           when={confirming()}
           fallback={
             <div class="schedule-dialog-foot">
-              <Show when={schedule}>
+              {/* A template's own slot stays; the switch turns it off. */}
+              <Show when={schedule && !schedule.slot}>
                 <button
                   ref={deleteOpen}
                   type="button"
@@ -840,6 +937,14 @@ function ClockGlyph() {
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="12" cy="12" r="8.5" />
       <path d="M12 7.5V12l3 2" />
+    </svg>
+  );
+}
+
+function PlayGlyph() {
+  return (
+    <svg class="schedule-run-glyph" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="m8 5 11 7-11 7V5Z" />
     </svg>
   );
 }

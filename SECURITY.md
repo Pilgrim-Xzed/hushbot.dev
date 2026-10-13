@@ -15,6 +15,11 @@ Please include steps to reproduce, the impact, and whether the issue is already 
   httpOnly cookie, and expire within 30 days of last use (renewed at most once a day).
 - Neither account numbers nor session tokens are ever written to logs. Logs carry opaque ids
   only — never request bodies, credentials, or user content.
+- Third-party tokens the owner connects (OAuth tokens, API keys, application passwords) are
+  the one credential kept as ciphertext rather than a hash: an adapter seals them with
+  AES-256-GCM under `HUSH_VAULT_KEY` into the `Secret` table, core sees only opaque
+  references, every provider error is fixed text, and Revoke deletes the record (with a
+  best-effort revoke at the provider). See [docs/connections.md](docs/connections.md).
 - There is no password reset or account recovery: the product holds no identity to verify
   against. A lost account number is a lost account.
 

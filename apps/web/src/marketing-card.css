@@ -1,0 +1,679 @@
+/* A document reads as one line in the conversation; the review pane holds it. */
+.marketing-row {
+  display: inline-flex;
+  align-items: center;
+  align-self: start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  max-inline-size: min(100%, 520px);
+  min-block-size: 34px;
+  padding: var(--space-1) var(--space-3) var(--space-1) 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--canvas);
+  color: var(--ink);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+  text-align: start;
+}
+.marketing-row:hover,
+.marketing-row[aria-expanded="true"] {
+  border-color: var(--line-strong);
+}
+.marketing-row:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.marketing-row > svg {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+  color: var(--ink-muted);
+}
+.marketing-row-title {
+  flex: none;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.marketing-row-version {
+  flex: none;
+  color: var(--ink-muted);
+}
+.marketing-row-summary {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--ink-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.marketing-row .marketing-row-arrow {
+  inline-size: 14px;
+  block-size: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.marketing-document :is(h3, h4, p, dl, dd) {
+  margin: 0;
+}
+.marketing-document {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  font: var(--type-body-size) / var(--type-body-leading) var(--font-sans);
+}
+/* A document opens as a Spaces page does (spaces.css .spaces-doc, .spaces-title,
+   .spaces-status): its title, a muted status line, then the body under a
+   hairline (marketing-review.css). The title is a heading, so it takes the
+   display face at the title scale; the status line stays the controls' face. */
+.marketing-document-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.marketing-document-title {
+  /* Spaces' title is an input: its padding inside a 1px border sets its rhythm. */
+  padding-block: var(--space-1);
+  color: var(--ink);
+  font: 600 var(--type-title-size) / var(--type-title-leading) var(--font-display);
+  letter-spacing: -0.015em;
+}
+.marketing-document-meta {
+  min-block-size: var(--type-caption-leading);
+  color: var(--muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+/* A document's switches (Now / After, Desktop / Mobile, Preview / Edit) are
+   controls: the controls' face at caption size, whatever prose is around them. */
+.marketing-document .spaces-mode {
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+/* A fixes document's one Desktop / Mobile choice rides on its status line. */
+.marketing-document-head:has(> .serp-mode-switch) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.marketing-document-head > .marketing-document-title {
+  grid-column: 1 / -1;
+}
+/* What the heading leaves out (an objective, a period) opens the body as prose. */
+.marketing-document .marketing-document-lead {
+  margin-block-end: var(--space-6);
+  color: var(--ink);
+  font: var(--type-body-size) / var(--type-body-leading) var(--font-sans);
+}
+.marketing-card-content {
+  display: grid;
+  gap: var(--space-6);
+}
+/* Section headings as a Spaces page sets them (spaces.css .markdown h3). A
+   post preview's own headings keep their network's look: :where adds no weight. */
+.marketing-document h4:where(:not(.post-preview *)) {
+  font: 600 var(--type-body-size) / var(--type-body-leading) var(--font-display);
+  letter-spacing: -0.02em;
+}
+.marketing-draft > h4 {
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-leading);
+  letter-spacing: -0.015em;
+}
+.marketing-lead,
+.marketing-draft-body,
+.marketing-next p {
+  white-space: pre-wrap;
+}
+.marketing-facts {
+  display: grid;
+  gap: var(--space-4);
+  padding-block: var(--space-4);
+  border-block: 1px solid var(--line);
+}
+.marketing-facts > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.marketing-document :is(small, dt, legend),
+.marketing-result-source,
+.marketing-channel-name,
+.marketing-select {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.marketing-evidence {
+  padding-block: var(--space-3);
+  border-block: 1px solid var(--line);
+}
+/* Right under the facts, one hairline serves both. */
+.marketing-facts + .marketing-evidence {
+  margin-block-start: calc(var(--space-6) * -1);
+  border-block-start: 0;
+}
+.marketing-evidence summary {
+  cursor: pointer;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.marketing-evidence :where(summary) span {
+  margin-inline-start: var(--space-2);
+}
+.marketing-evidence > div {
+  margin-block-start: var(--space-3);
+}
+.marketing-evidence > small {
+  display: block;
+  margin-block-start: var(--space-3);
+}
+/* Lists as a Spaces page sets them (spaces.css .markdown ul): right under their heading. */
+.marketing-detail ul {
+  padding-inline-start: var(--space-5);
+  margin-block: 0;
+  list-style: disc;
+}
+.marketing-detail li::marker {
+  color: var(--muted);
+}
+.marketing-detail li + li {
+  margin-block-start: var(--space-1);
+}
+.marketing-channels {
+  display: grid;
+  gap: var(--space-2);
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.marketing-channels legend {
+  padding: 0 0 var(--space-3);
+}
+.marketing-channel {
+  display: flex;
+  align-items: start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+}
+.marketing-channel:has(input:checked) {
+  background: var(--canvas);
+}
+.marketing-channel > span {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+.marketing-channel strong {
+  font-weight: 600;
+}
+.marketing-document input[type="checkbox"] {
+  flex: none;
+  margin: 2px 0 0;
+  inline-size: 16px;
+  block-size: 16px;
+  accent-color: var(--primary);
+}
+.marketing-draft-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  border-block-end: 1px solid var(--line);
+}
+.marketing-draft-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-block-end: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.marketing-draft-tabs button[aria-pressed="true"] {
+  border-block-end-color: var(--ink);
+  color: var(--ink);
+}
+.marketing-draft {
+  display: grid;
+  gap: var(--space-4);
+}
+.marketing-draft-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.marketing-select {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: start;
+}
+.marketing-document-mode {
+  justify-self: start;
+  margin: 0;
+  min-inline-size: 0;
+}
+.marketing-document textarea {
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  resize: vertical;
+}
+.marketing-document .marketing-draft-editor {
+  min-block-size: 240px;
+  padding: var(--space-2);
+  border-color: transparent;
+  border-radius: var(--radius-control);
+}
+.marketing-draft-editor:hover {
+  border-color: var(--line);
+}
+.marketing-document textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.marketing-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100px, 100%), 1fr));
+  gap: var(--space-4);
+  padding-block: var(--space-4);
+  border-block: 1px solid var(--line);
+}
+/* The source heads the figures; the body's hairline is already over it. */
+.marketing-result-source + .marketing-metrics {
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+.marketing-metrics dd {
+  margin-block: var(--space-2);
+  font: 500 var(--type-title-size) / var(--type-title-leading) var(--font-display);
+}
+.marketing-next {
+  display: grid;
+  gap: var(--space-3);
+}
+.marketing-document .marketing-owner-note {
+  margin-block-start: var(--space-6);
+  padding-block-start: var(--space-4);
+  color: var(--ink-muted);
+  border-block-start: 1px solid var(--line);
+}
+.marketing-review-actions {
+  display: grid;
+  gap: var(--space-3);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+.marketing-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.marketing-document .text-btn {
+  margin: 0;
+}
+.marketing-feedback {
+  display: grid;
+  gap: var(--space-2);
+  font-size: var(--type-caption-size);
+}
+.marketing-review-actions [role="alert"] {
+  font-size: var(--type-caption-size);
+  color: var(--ink-muted);
+}
+.marketing-document button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+/* A plan reads as its steps, one line each, chosen in place. */
+.marketing-plan {
+  display: grid;
+  align-self: start;
+  gap: var(--space-2);
+  inline-size: min(100%, 560px);
+  min-inline-size: 0;
+  padding: var(--space-1) var(--space-3) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--canvas);
+  color: var(--ink);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+.marketing-plan:has(.marketing-plan-head[aria-expanded="true"]) {
+  border-color: var(--line-strong);
+}
+.marketing-plan-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  min-block-size: 32px;
+  margin-inline: calc(var(--space-1) * -1);
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.marketing-plan-head:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 0;
+}
+.marketing-plan-head > svg {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+  color: var(--ink-muted);
+}
+.marketing-plan-status {
+  min-inline-size: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.marketing-plan p {
+  margin: 0;
+}
+.marketing-plan-objective {
+  overflow-wrap: anywhere;
+}
+.marketing-plan-steps {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.marketing-plan-steps label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+.marketing-plan-steps label:hover:not(:has(input:disabled)) {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+.marketing-plan-steps label:has(input:disabled) {
+  cursor: default;
+}
+.marketing-plan-steps input {
+  flex: none;
+  inline-size: 15px;
+  block-size: 15px;
+  margin: 3px 0 0;
+  accent-color: var(--primary);
+}
+.marketing-plan-steps label > span {
+  display: grid;
+  min-inline-size: 0;
+}
+.marketing-plan-steps strong {
+  font-weight: 500;
+}
+.marketing-plan-steps label > span > span {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink-muted);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+/* Channels left out of a confirmed or earlier plan step back. */
+.marketing-plan-steps label:has(input:not(:checked):disabled) > span {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.marketing-plan-meta {
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+  overflow-wrap: anywhere;
+}
+.marketing-plan-meta > span:not([aria-hidden]) {
+  color: var(--ink);
+}
+
+/* A channel's mark: a letter tile or a line glyph, never a brand logo. Its
+   letters and glyph scale with the tile. */
+.channel-glyph {
+  --glyph-size: 20px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--glyph-size);
+  block-size: var(--glyph-size);
+  border-radius: calc(var(--glyph-size) * 0.3);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+  font: 600 calc(var(--glyph-size) * 0.5) / 1 var(--font);
+  letter-spacing: -0.02em;
+}
+.channel-glyph svg {
+  inline-size: 1.3em;
+  block-size: 1.3em;
+}
+/* A soft, borderless badge: a path, a status, a kind. */
+.marketing-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  white-space: nowrap;
+}
+
+/* Publish: every item in full, each its own section, chosen in place. */
+.marketing-items,
+.marketing-fixes {
+  display: grid;
+  gap: var(--space-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.marketing-item,
+.marketing-fix {
+  display: grid;
+  gap: var(--space-3);
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--line);
+}
+/* The body's hairline already opens the first one. */
+.marketing-card-content > .marketing-items:first-child > li:first-child > .marketing-item,
+.marketing-card-content > .marketing-fixes:first-child > .marketing-fix:first-child {
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+.marketing-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+.marketing-item-head .marketing-select {
+  margin-inline-start: auto;
+}
+.marketing-item > h4 {
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-leading);
+  letter-spacing: -0.015em;
+}
+.marketing-item-rule,
+.marketing-item-meta {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  overflow-wrap: anywhere;
+}
+.marketing-item-rule-label {
+  color: var(--ink);
+  font-weight: 500;
+}
+.marketing-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+}
+.marketing-item:not([data-chosen]) > :is(h4, .marketing-draft-body, .post-preview) {
+  opacity: 0.6;
+}
+
+/* Fixes, page by page: the page as a results page lists it (serp-preview.css),
+   its lengths, then its fixes as rows, each with its reason and its text. */
+.marketing-fix-pages {
+  gap: var(--space-12);
+}
+.marketing-fix-page {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+.marketing-document .marketing-fix-page-title {
+  min-inline-size: 0;
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  letter-spacing: normal;
+}
+.marketing-fix-url {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  overflow-wrap: anywhere;
+}
+a.marketing-fix-url {
+  text-decoration: none;
+}
+a.marketing-fix-url::after {
+  content: " ↗" / "";
+}
+a.marketing-fix-url:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+a.marketing-fix-url:focus-visible {
+  border-radius: var(--radius-control);
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.marketing-fix-page > .marketing-fixes {
+  gap: 0;
+  margin-block-start: var(--space-2);
+}
+.marketing-fix-page .marketing-fix {
+  gap: var(--space-2);
+  padding-block: var(--space-4) var(--space-3);
+}
+.marketing-fix-kind {
+  color: var(--ink);
+  font-weight: 500;
+}
+/* Under the kind's name, clear of the checkbox (16px) and the head's gap beside it. */
+.marketing-fix:has(> .marketing-item-head > input) > :not(.marketing-item-head) {
+  margin-inline-start: var(--space-6);
+}
+.marketing-document .marketing-fix-why {
+  color: var(--ink-muted);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+}
+/* "Show text": the title or description in full, to copy. */
+/* The box hangs a step into the margin, so the chevron's ink starts under the reason's first letter. */
+.marketing-fix-text > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  inline-size: fit-content;
+  margin-inline-start: calc(var(--space-1) * -1);
+  padding-inline-end: var(--space-1);
+  border-radius: var(--radius-control);
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  list-style: none;
+  cursor: pointer;
+}
+.marketing-fix-text > summary::-webkit-details-marker {
+  display: none;
+}
+.marketing-fix-text > summary:hover {
+  color: var(--ink);
+}
+.marketing-fix-text > summary:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.marketing-fix-text > summary svg {
+  flex: none;
+  inline-size: 1em;
+  block-size: 1em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: rotate var(--motion-fast) var(--ease-out);
+}
+.marketing-fix-text[open] > summary svg {
+  rotate: 90deg;
+}
+/* Before and after on the canvas, under a hairline: prose in the document's
+   face, code (schema, canonical, alt…) in mono. */
+.marketing-diff {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--canvas);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+  overflow-wrap: anywhere;
+}
+.marketing-diff[data-code] {
+  font-family: var(--font-mono);
+}
+.marketing-fix-text > .marketing-diff {
+  margin-block-start: var(--space-2);
+}
+.marketing-diff > div {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+.marketing-document .marketing-diff dd {
+  white-space: pre-wrap;
+}
+.marketing-diff :is(del, ins) {
+  text-decoration: none;
+}
+.marketing-diff del {
+  color: var(--ink-muted);
+}
+.marketing-diff ins {
+  color: var(--ink);
+}
+.marketing-fix:not([data-chosen]) :is(.marketing-fix-kind, .marketing-fix-why, .marketing-diff) {
+  opacity: 0.6;
+}
+/* Slim on the status line: it shares a row with the version. */
+.marketing-document-head > .serp-mode-switch button {
+  min-block-size: 22px;
+  padding-block: 0;
+}

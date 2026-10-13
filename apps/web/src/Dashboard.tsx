@@ -2,6 +2,7 @@ import type { Bot, ChatPreview } from "@hush/contracts";
 import { BOT_CHARACTERS } from "@hush/contracts";
 import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
 import { botArt } from "./lib/bot-identity";
+import { isRunActive } from "./lib/chat-state";
 import { awaitsAnswer, introducing, messageSummary } from "./lib/question";
 
 type DashboardProps = {
@@ -62,8 +63,14 @@ function recentActivity(bot: Bot, preview: ChatPreview | undefined): string {
 }
 
 function previewText(bot: Bot, preview: ChatPreview | undefined): string {
+  // Prose of the reply still being written is held back; an earlier reply stays readable.
+  const replyActive =
+    preview?.message?.runId !== undefined &&
+    preview.message.runId === preview.run?.id &&
+    isRunActive({ run: preview.run, live: null });
   const message =
-    preview?.control.request?.reason || (preview?.message && messageSummary(preview.message));
+    preview?.control.request?.reason ||
+    (preview?.message && messageSummary(preview.message, replyActive));
   const fallback = preview?.run
     ? "Open the conversation to see the latest run."
     : preview

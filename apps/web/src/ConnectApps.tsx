@@ -224,26 +224,49 @@ export function ConnectApps(props: ConnectAppsProps) {
   );
 }
 
-const APP_LOGOS = {
+const APP_LOGOS: Partial<Record<ComputerAppId, string>> = {
   gmail: "/assets/apps/gmail.svg",
   "google-calendar": "/assets/apps/google-calendar.svg",
   "google-drive": "/assets/apps/google-drive.svg",
   slack: "/assets/apps/slack.svg",
   notion: "/assets/apps/notion.svg",
   github: "/assets/apps/github-light.svg",
-} satisfies Record<ComputerAppId, string>;
+  linkedin: "/assets/apps/linkedin.png",
+};
+const APP_MONOGRAMS: Partial<Record<ComputerAppId, string>> = { x: "X" };
 
 export function AppGlyph(props: { appId: ComputerAppId }) {
   return (
     <span class="app-logo" aria-hidden="true">
-      <img
-        class={props.appId === "github" ? "app-logo-light" : undefined}
-        src={APP_LOGOS[props.appId]}
-        width="24"
-        height="24"
-        alt=""
-        draggable={false}
-      />
+      <Show
+        when={APP_LOGOS[props.appId]}
+        fallback={
+          <span class="app-logo-fallback">
+            <Show
+              when={APP_MONOGRAMS[props.appId]}
+              fallback={
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="3" />
+                  <path d="M3 9h18M7 6.5h1m3 0h1M7 13h10M7 16h6" />
+                </svg>
+              }
+            >
+              {(monogram) => <span class="app-logo-monogram">{monogram()}</span>}
+            </Show>
+          </span>
+        }
+      >
+        {(logo) => (
+          <img
+            class={props.appId === "github" ? "app-logo-light" : undefined}
+            src={logo()}
+            width="24"
+            height="24"
+            alt=""
+            draggable={false}
+          />
+        )}
+      </Show>
       <Show when={props.appId === "github"}>
         <img
           class="app-logo-dark"

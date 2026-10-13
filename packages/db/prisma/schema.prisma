@@ -21,6 +21,7 @@ model User {
   mailBinding       AgentMailBinding?
   rules             OwnerRule[]
   workspaceEgress   WorkspaceEgressGrant?
+  connections       Connection[]
 }
 
 model Session {
@@ -89,28 +90,37 @@ model Subscription {
 }
 
 model Bot {
-  id             String              @id
-  userId         String
-  name           String
-  description    String              @default("")
-  character      BotCharacter        @default(hush)
+  id                 String                @id
+  userId             String
+  name               String
+  description        String                @default("")
+  character          BotCharacter          @default(hush)
+  /// First-party preset and its reserved product space. No credentials or external URLs.
+  templateId         String?
+  templateSpaceId    String?
+  templateSetup      String?
   /// Task sessions retain the parent bot's identity, with separate runs and history.
-  parentBotId    String?
-  task           String?
-  nextMessageSeq Int                 @default(0)
-  nextEventSeq   Int                 @default(0)
-  createdAt      DateTime
-  user           User                @relation(fields: [userId], references: [id], onDelete: Cascade)
-  parentBot      Bot?                @relation("BotTaskSessions", fields: [parentBotId], references: [id], onDelete: Cascade)
-  taskSessions   Bot[]               @relation("BotTaskSessions")
-  assignedCards  AgentCardAssignment[]
-  messages       Message[]
-  runs           Run[]
-  events         Event[]
-  localGrant     LocalComputerGrant?
-  egressGrant    EgressGrant?
-  schedules      Schedule[]
-  skills         BotSkill[]
+  parentBotId        String?
+  task               String?
+  nextMessageSeq     Int                   @default(0)
+  nextEventSeq       Int                   @default(0)
+  createdAt          DateTime
+  user               User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parentBot          Bot?                  @relation("BotTaskSessions", fields: [parentBotId], references: [id], onDelete: Cascade)
+  taskSessions       Bot[]                 @relation("BotTaskSessions")
+  assignedCards      AgentCardAssignment[]
+  messages           Message[]
+  runs               Run[]
+  events             Event[]
+  localGrant         LocalComputerGrant?
+  egressGrant        EgressGrant?
+  schedules          Schedule[]
+  skills             BotSkill[]
+  marketingItems     MarketingItem[]
+  connections        Connection[]
+  standingGrants     StandingGrant[]
+  /// Autopilot settings: absent until the first Allow or change.
+  marketingAutopilot MarketingAutopilot?
 
   @@index([userId])
   @@index([parentBotId])
@@ -169,19 +179,21 @@ model AgentCardAssignment {
 }
 
 model Message {
-  id          String     @id
-  botId       String
-  seq         Int
-  role        String
-  blocks      Json
-  runId       String?
-  clientNonce String?
+  id            String     @id
+  botId         String
+  seq           Int
+  role          String
+  blocks        Json
+  runId         String?
+  clientNonce   String?
   /// Set only on the user message a schedule fired. A plain column, not a foreign key.
-  scheduleId  String?
+  scheduleId    String?
   /// Set on bot messages when written: whether the model ran confidentially.
-  inference   Inference?
-  createdAt   DateTime
-  bot         Bot        @relation(fields: [botId], references: [id], onDelete: Cascade)
+  inference     Inference?
+  /// Set on bot messages: tokens in the model's context after its latest call. A count only.
+  contextTokens Int?
+  createdAt     DateTime
+  bot           Bot        @relation(fields: [botId], references: [id], onDelete: Cascade)
 
   @@unique([botId, seq])
   @@unique([botId, clientNonce])
@@ -193,6 +205,9 @@ model Run {
   botId      String
   status     String
   error      String?
+  /// Metering, set when the run settles: tool calls plus model turns, and tokens used. Counts only.
+  steps      Int?
+  tokens     Int?
   createdAt  DateTime
   finishedAt DateTime?
   bot        Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
@@ -274,6 +289,10 @@ model Schedule {
   freshStart  Boolean   @default(false)
   /// low | medium | high: each run's step budget.
   effort      String    @default("medium")
+  /// Set when a bot template owns this schedule (a CMO slot); never set by the owner.
+  slot        String?
+  /// The owner's model for these runs; null means the server's default.
+  model       String?
   createdAt   DateTime
   updatedAt   DateTime
   bot         Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
@@ -353,6 +372,200 @@ model OwnerRule {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+// The CMO bot's work ledger: one row per thing it proposed, the owner
+// authorized, and a receipt or liveness check later confirmed. Title, body and
+// rule are user content: never logged. The one URL is the owner's own site;
+// no handle, address or third-party link is stored.
+model MarketingItem {
+  id                String    @id
+  botId             String
+  /// post | article | comment | fix | pr | video | outreach | reply
+  kind              String
+  /// x | linkedin | reddit | hacker_news | site | cms | repo | video | mail
+  channel           String
+  /// proposed | waiting | authorized | scheduled | delivering | published | draft | failed | stale | expired | skipped | removed
+  status            String
+  /// api | browser | handoff
+  path              String
+  /// The connected destination an "api" item delivers to: "<connectionId>:<targetId>".
+  destinationId     String?
+  title             String
+  body              String
+  /// The Space page the body came from and its revision then. A plain column, not a foreign key.
+  pageId            String?
+  revision          Int?
+  /// sha256 of body, lowercase hex.
+  bodyHash          String
+  /// sha256 of the body the bot proposed, lowercase hex; differs from bodyHash once the owner edited it.
+  proposedHash      String?
+  /// The card block the owner answered to create it.
+  blockId           String?
+  /// When the owner tapped Post or Publish in the Feed.
+  approvedAt        DateTime?
+  /// The standing grant it went out under; null for an item the owner approved. A plain column, not a foreign key.
+  grantId           String?
+  /// The community rule the card showed.
+  rule              String?
+  /// Reddit only: the public community it goes to, "r/<name>".
+  community         String?
+  /// Reddit only: the thread or comment it answers, "<post>" or "<post>/<comment>". An id, never its text.
+  inReplyTo         String?
+  scheduledFor      DateTime?
+  /// The destination's own id, in the shape the channel's URL builder expects.
+  remoteId          String?
+  /// Only for channel site or cms: a page on the owner's own site.
+  url               String?
+  publishedAt       DateTime?
+  verifiedAt        DateTime?
+  /// Liveness checks [{ at, state }] and metric samples [{ at, source, values }], at most ten each.
+  checks            Json      @default("[]")
+  metrics           Json      @default("[]")
+  estimateCents     Int?
+  chargedCents      Int?
+  /// Why the last delivery failed: auth | rate_limit | provider | network. A retry clears it.
+  failure           String?
+  /// Deliveries in a row that broke before the provider was called (a failed read), 1..3; the
+  /// third fails the item. Null until one breaks; any status change clears it.
+  deliveryAttempts  Int?
+  /// Why a proposed item waits for the owner rather than going out on its own; set only while
+  /// proposed: first_post | sensitive | check | budget | paused | missed | stopped.
+  needs             String?
+  /// When the owner stopped it in Going out; counted toward the "stops" breaker.
+  stoppedAt         DateTime?
+  /// When the owner's Take down removed it, so the removal breaker never trips on it.
+  takenDownAt       DateTime?
+  /// What sending it (and any paid reads of it) cost, in millicents: autopilot X fees.
+  chargedMillicents Int?
+  /// X only: the ids of a thread's replies after the head (`remoteId`), in order, at most five.
+  remoteParts       Json?
+  /// Starts at 1 and bumps on every write; updates are checked against it.
+  version           Int
+  /// When the ledger scan next picks it up: a published item's next liveness check (while it has
+  /// fewer than three), an approved api item's delivery, should the queue have lost it, or a
+  /// delivering one's retry once it is presumed dead (an hour after its last write).
+  nextCheckAt       DateTime?
+  createdAt         DateTime
+  updatedAt         DateTime
+  bot               Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@index([botId, status])
+  @@index([botId, createdAt])
+  @@index([nextCheckAt])
+  @@index([grantId, createdAt])
+}
+
+// The owner's verified sign-in to one of their own accounts or properties,
+// for one bot. The row holds ids and status only: the provider's tokens live
+// as ciphertext in Secret, named here by opaque vault ids. No handle, email,
+// account label or token column; a label is fetched on an explicit Check and
+// never stored. `destinations` are the provider's own names for the owner's
+// collections, blogs, repos, sites or properties, not people.
+model Connection {
+  id                   String    @id
+  botId                String
+  /// The owner, so account deletion can revoke every connection; never on the wire.
+  userId               String
+  /// google | x | linkedin | github | wordpress | wordpress_com | webflow | ghost | shopify | notion | framer | wix | sanity | fake
+  provider             String
+  /// oauth | token | app_install
+  kind                 String
+  /// pending | connected | expired | revoked
+  status               String
+  /// The scopes the provider granted, at most twenty.
+  scopes               Json      @default("[]")
+  /// The vault record holding the token blob; null while pending and after a revoke.
+  secretId             String?   @unique
+  /// [{ id, connectionId, provider, kind, name, fields? }] as the wire Destination.
+  destinations         Json      @default("[]")
+  /// The vault record holding the PKCE verifier while pending; null once the callback ran.
+  pkceVerifierSecretId String?   @unique
+  /// sha256 of the signed state `begin` issued, lowercase hex: single-use, null once consumed.
+  stateHash            String?   @unique
+  /// When the provider's grant ends on its own (LinkedIn: 60 days); null when it refreshes.
+  expiresAt            DateTime?
+  /// The last explicit Check or daily verify that found it live.
+  lastVerifiedAt       DateTime?
+  revokedAt            DateTime?
+  /// Starts at 1 and bumps on every write; updates are checked against it.
+  version              Int
+  createdAt            DateTime
+  updatedAt            DateTime
+  bot                  Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([botId])
+  @@index([userId])
+}
+
+// A third-party credential the owner connected, as the vault adapter stores
+// it: AES-256-GCM ciphertext under the key `keyId` names, with a random
+// 96-bit nonce per record and the row id as associated data. Nothing here
+// decrypts without the server's vault key, and core never reads this table.
+model Secret {
+  id         String   @id
+  /// Which vault key encrypted this record; rotation re-encrypts under a new one.
+  keyId      String
+  ciphertext Bytes
+  nonce      Bytes
+  createdAt  DateTime
+}
+
+// The owner's standing consent for a bot to act at one connected destination
+// without a card, bounded by a daily cap and an expiry of at most thirty days:
+// a card grant publishes drafts or opens pull requests; an autopilot mandate
+// lets X posts or live articles go out on their own after a hold the owner can
+// stop. Never covers replies, comments, outreach, LinkedIn, Reddit or Hacker
+// News. The autopilot columns are set on mandates only.
+model StandingGrant {
+  id               String    @id
+  botId            String
+  /// cms_drafts | repo_prs (card grants) | x_posts | cms_publish (autopilot mandates)
+  scope            String
+  /// "<connectionId>:<targetId>" of a destination the bot's connection lists.
+  destinationId    String
+  /// Items per day, 1..50.
+  cap              Int
+  expiresAt        DateTime
+  createdAt        DateTime
+  revokedAt        DateTime?
+  /// Mandates only: how long each item waits in Going out, in minutes (0..10080).
+  holdMinutes      Int?
+  /// Mandates only: the least time between two sends at the destination, in minutes (0..10080).
+  minGapMinutes    Int?
+  /// x_posts only (and always there): X fees allowed per rolling 30 days, in millicents.
+  feeCapMillicents Int?
+  /// Mandates only: when a breaker paused it; null while it runs.
+  pausedAt         DateTime?
+  /// Mandates only: removed | reconnect | rate_limit | refused | failures | spend, or stops when
+  /// three Stops ended it.
+  pauseReason      String?
+  /// Mandates only: the version of the consent text the owner allowed, 1 or more.
+  consentVersion   Int?
+  bot              Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@index([botId, createdAt])
+  @@index([botId, destinationId])
+}
+
+// A bot's autopilot settings, one row per bot, created at its first Allow or
+// change; absent, the defaults stand. Holds no content: times and switches only.
+model MarketingAutopilot {
+  botId      String    @id
+  /// Set while the owner paused the whole bot: nothing goes out on its own.
+  pausedAt   DateTime?
+  /// Quiet hours as minutes of the slots' local day, 0..1439 (default 9:00 PM to 8:00 AM);
+  /// equal means none.
+  quietFrom  Int       @default(1260)
+  quietTo    Int       @default(480)
+  /// Live articles end with the "Drafted with AI." line.
+  discloseAi Boolean   @default(false)
+  /// Starts at 1 and bumps on every save; saves are checked against it.
+  version    Int
+  createdAt  DateTime
+  updatedAt  DateTime
+  bot        Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
 }
 
 enum BotCharacter {

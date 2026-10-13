@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type {
+  AppAnswer,
   LiveRun,
+  MarketingAnswer,
   MessageBlock,
   QuestionBlock,
   Bot as WireBot,
@@ -8,18 +10,44 @@ import type {
   Run as WireRun,
 } from "@hush/contracts";
 import {
+  appRequestSummary,
+  appRequestText,
   BOT_TASK_MAX_LENGTH,
   DEFAULT_TASK_SESSION_NAME,
   introductionBlocks,
+  marketingSummary,
+  marketingText,
+  normalizeProductUrl,
   questionText,
 } from "@hush/contracts";
+import {
+  AppAnswerError,
+  appAnswerBlockId,
+  appAnswered,
+  recordAppAnswer,
+  replayAppAnswer,
+  storedAppAnswer,
+} from "./app-answer.js";
 import type { Bot, Message, Run } from "./domain.js";
-import { requireEntitlement } from "./entitlements.js";
+import { requireEntitlement, SubscriptionRequiredError } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
 import type { LiveRuns } from "./live-runs.js";
 import type { BotLocks } from "./locks.js";
+import {
+  MarketingAnswerError,
+  marketingAnswerBlockId,
+  marketingAnswered,
+  recordMarketingAnswer,
+  replayMarketingAnswer,
+  storedMarketingAnswer,
+} from "./marketing-answer.js";
 import type { Repos } from "./repos.js";
+import { productResearchPrompt, settleWorkflow } from "./research.js";
+import { parseAllowedUrl } from "./url-policy.js";
 import { isWorkspaceAssistant } from "./workspace-assistant-identity.js";
+
+export { AppAnswerError } from "./app-answer.js";
+export { MarketingAnswerError } from "./marketing-answer.js";
 
 export interface ChatDeps {
   repos: Repos;
@@ -45,6 +73,20 @@ export class RunActiveError extends Error {
   }
 }
 
+/**
+ * Thrown when a site message carries no public website address a root CMO
+ * bot may read. The message never names the address.
+ */
+export class SiteUrlError extends Error {
+  constructor() {
+    super("Use a public website address.");
+    this.name = "SiteUrlError";
+  }
+}
+
+/** The one block a site message holds. */
+export const SITE_BLOCK_ID = "site";
+
 /** A copy: a wire message never aliases the blocks a run is still writing. */
 export function wireMessage(message: Message): WireMessage {
   return {
@@ -55,6 +97,7 @@ export function wireMessage(message: Message): WireMessage {
     ...(message.runId ? { runId: message.runId } : {}),
     ...(message.scheduleId ? { scheduleId: message.scheduleId } : {}),
     ...(message.inference ? { inference: message.inference } : {}),
+    ...(message.contextTokens !== undefined ? { contextTokens: message.contextTokens } : {}),
     createdAt: message.createdAt.toISOString(),
   };
 }
@@ -64,6 +107,8 @@ export function wireRun(run: Run): WireRun {
     id: run.id,
     status: run.status,
     ...(run.error ? { error: run.error } : {}),
+    ...(run.steps !== undefined ? { steps: run.steps } : {}),
+    ...(run.tokens !== undefined ? { tokens: run.tokens } : {}),
     createdAt: run.createdAt.toISOString(),
   };
 }
@@ -75,6 +120,9 @@ export function wireBot(bot: Bot): WireBot {
     name: bot.name,
     description: bot.description,
     character: bot.character,
+    ...(bot.templateId ? { templateId: bot.templateId } : {}),
+    ...(bot.templateSpaceId ? { templateSpaceId: bot.templateSpaceId } : {}),
+    ...(bot.templateSetup ? { templateSetup: bot.templateSetup } : {}),
     computerType: "cloud",
     ...(bot.parentBotId ? { parentBotId: bot.parentBotId } : {}),
     ...(bot.task !== undefined ? { task: bot.task } : {}),
@@ -83,11 +131,25 @@ export function wireBot(bot: Bot): WireBot {
   };
 }
 
-/** A message's prose: its text blocks in order, as the model and a parent task read it. */
+/**
+ * A message's prose: its text blocks in order, as the model and a parent
+ * task read it. A site block reads as the research instruction the server
+ * builds from it; a workflow block is the server's own record and says
+ * nothing.
+ */
 export function messageText(message: Pick<Message, "blocks">): string {
   return message.blocks
-    .filter((block): block is Extract<MessageBlock, { kind: "text" }> => block.kind === "text")
-    .map((block) => block.text)
+    .flatMap((block) =>
+      block.kind === "text"
+        ? [block.text]
+        : block.kind === "site"
+          ? [productResearchPrompt(block.url)]
+          : block.kind === "marketing"
+            ? [marketingSummary(block)]
+            : block.kind === "app"
+              ? [appRequestSummary(block)]
+              : [],
+    )
     .join("\n\n")
     .trim();
 }
@@ -99,7 +161,17 @@ export function messageText(message: Pick<Message, "blocks">): string {
 export function historyText(message: Pick<Message, "blocks">): string {
   return message.blocks
     .flatMap((block) =>
-      block.kind === "text" ? [block.text] : block.kind === "question" ? [questionText(block)] : [],
+      block.kind === "text"
+        ? [block.text]
+        : block.kind === "site"
+          ? [productResearchPrompt(block.url)]
+          : block.kind === "question"
+            ? [questionText(block)]
+            : block.kind === "marketing"
+              ? [marketingText(block)]
+              : block.kind === "app"
+                ? [appRequestText(block)]
+                : [],
     )
     .join("\n\n")
     .trim();
@@ -136,6 +208,8 @@ export interface ChatSnapshot {
   run: Run | null;
   /** The reply in flight, so a chat opened mid-run shows it at once. */
   live: LiveRun | null;
+  /** Internal only: a durable owner decision whose interrupted run can now continue. */
+  recoveredRunId?: string;
 }
 
 export async function getChat(
@@ -143,6 +217,7 @@ export async function getChat(
   input: { userId: string; botId: string },
 ): Promise<ChatSnapshot> {
   await requireBot(deps, input.userId, input.botId);
+  const recoveredRunId = await recoverInteractiveSend(deps, input.userId, input.botId);
   // Cursor first: anything appended after this point replays from it, and
   // clients upsert messages by id. The running reply is not in the event log
   // at all; it is handed out whole here and healed live.
@@ -150,7 +225,51 @@ export async function getChat(
   const messages = await deps.repos.messages.listByBot(input.botId);
   const active = await deps.repos.runs.findActiveByBot(input.botId);
   const run = active ?? (await deps.repos.runs.findLatestByBot(input.botId));
-  return { messages, cursor, run, live: deps.liveRuns.get(input.botId) };
+  return {
+    messages,
+    cursor,
+    run,
+    live: deps.liveRuns.get(input.botId),
+    ...(recoveredRunId ? { recoveredRunId } : {}),
+  };
+}
+
+/** Repair only the latest owner decision; never resume old work after a later message. */
+async function recoverInteractiveSend(
+  deps: ChatDeps,
+  userId: string,
+  botId: string,
+): Promise<string | null> {
+  return deps.locks.withLock(botId, async () => {
+    const latest = await deps.repos.messages.findLatestByBot(botId);
+    if (latest?.role !== "user" || !latest.runId) return null;
+    const marketing = await storedMarketingAnswer(deps, botId, latest);
+    const app = await storedAppAnswer(deps, botId, latest);
+    if (!marketing && !app) return null;
+    if (marketing && app) throw new AppAnswerError();
+    if (marketing && !marketing.block.response) await recordMarketingAnswer(deps, botId, marketing);
+    if (app && !app.block.response) await recordAppAnswer(deps, botId, app);
+    let run = await deps.repos.runs.findById(latest.runId);
+    if (!run) {
+      if (await deps.repos.runs.findActiveByBot(botId)) return null;
+      try {
+        await requireEntitlement(deps, userId, { kind: "send" });
+      } catch (error) {
+        // Reading remains available after a plan expires. The recorded owner
+        // decision is real; starting more work still needs an active plan.
+        if (error instanceof SubscriptionRequiredError) return null;
+        throw error;
+      }
+      run = { id: latest.runId, botId, status: "queued", createdAt: latest.createdAt };
+      await deps.repos.runs.create(run);
+      await deps.events.append(botId, (seq) => ({
+        type: "message.created",
+        seq,
+        message: wireMessage(latest),
+      }));
+    }
+    return run.status === "queued" ? run.id : null;
+  });
 }
 
 /** Bounded chat data for the current user's bots, without reading their histories. */
@@ -183,7 +302,11 @@ export async function sendMessage(
     botId: string;
     text: string;
     clientNonce: string;
+    /** The website the owner hands their bot; stored as a site block instead of the text. */
+    site?: string;
     answering?: QuestionAnswer;
+    marketingAnswer?: MarketingAnswer;
+    appAnswer?: AppAnswer;
   },
 ): Promise<{ runId: string; replayed: boolean; bot?: Bot }> {
   // Ownership first, so someone else's bot stays indistinguishable from a missing one.
@@ -192,7 +315,10 @@ export async function sendMessage(
     bot,
     text: input.text,
     clientNonce: input.clientNonce,
+    ...(input.site !== undefined ? { site: input.site } : {}),
     ...(input.answering ? { answering: input.answering } : {}),
+    ...(input.marketingAnswer ? { marketingAnswer: input.marketingAnswer } : {}),
+    ...(input.appAnswer ? { appAnswer: input.appAnswer } : {}),
   });
   const updated = bot.parentBotId ? await deps.repos.bots.findById(bot.id) : null;
   return { ...result, ...(updated ? { bot: updated } : {}) };
@@ -292,12 +418,26 @@ function picksFit(block: QuestionBlock, selected: readonly number[]): boolean {
 }
 
 /**
+ * The canonical address a site message stores: a public website address
+ * (`normalizeProductUrl`) the bot may fetch (`parseAllowedUrl`), handed by
+ * the owner to a root CMO bot. Anything else is refused without naming it.
+ */
+function acceptedSiteUrl(bot: Bot, site: string, scheduled: boolean): string {
+  const url = normalizeProductUrl(site);
+  if (!url || !parseAllowedUrl(url) || scheduled || bot.templateId !== "cmo" || bot.parentBotId) {
+    throw new SiteUrlError();
+  }
+  return url;
+}
+
+/**
  * The one path a user-role message takes into a bot's chat, whether its owner
  * sent it (`sendMessage`) or a schedule fired it (`scheduleId` set). Callers
  * resolve the bot first; ownership is theirs to check. Throws
- * SubscriptionRequiredError or RunActiveError. The caller starts the executor.
- * `answering` marks the open question the message answers; it never makes the
- * send fail.
+ * SubscriptionRequiredError, RunActiveError or SiteUrlError. The caller
+ * starts the executor. `answering` marks the open question the message
+ * answers; it never makes the send fail. `site` makes the message a site
+ * block (the address, never the text) and the run a research run.
  */
 export async function enqueueUserMessage(
   deps: ChatDeps,
@@ -306,7 +446,10 @@ export async function enqueueUserMessage(
     text: string;
     clientNonce: string;
     scheduleId?: string;
+    site?: string;
     answering?: QuestionAnswer;
+    marketingAnswer?: MarketingAnswer;
+    appAnswer?: AppAnswer;
   },
 ): Promise<{ runId: string; replayed: boolean }> {
   const { bot } = input;
@@ -315,25 +458,58 @@ export async function enqueueUserMessage(
   // against concurrent sends and the executor's claim.
   return deps.locks.withLock(bot.id, async () => {
     await requireEntitlement(deps, bot.userId, { kind: "send" });
+    if (
+      input.appAnswer &&
+      (input.answering ||
+        input.marketingAnswer ||
+        input.scheduleId ||
+        input.site !== undefined ||
+        bot.parentBotId)
+    )
+      throw new AppAnswerError();
+    if (input.marketingAnswer && (input.answering || input.scheduleId || input.site !== undefined))
+      throw new MarketingAnswerError();
+    // Checked before anything is read or written: a refused address leaves no trace.
+    const site =
+      input.site === undefined
+        ? null
+        : acceptedSiteUrl(bot, input.site, input.scheduleId !== undefined);
     const existing = await deps.repos.messages.findByClientNonce(bot.id, input.clientNonce);
     if (existing?.runId) {
+      const marketing = await replayMarketingAnswer(deps, bot.id, existing, input.marketingAnswer);
+      const app = await replayAppAnswer(deps, bot.id, existing, input.appAnswer);
       await initializeSessionFromMessage(deps, bot, existing);
       // Heal a send that crashed between message and run creation: recreate
       // the run the stored message already points at, and let it start. Never
       // beside another active run: the claim would refuse the newcomer and
       // leave it queued, blocking every later send.
       const run = await deps.repos.runs.findById(existing.runId);
+      if ((marketing || app) && !run) {
+        const latest = await deps.repos.messages.findLatestByBot(bot.id);
+        if (latest?.id !== existing.id) {
+          if (app) throw new AppAnswerError();
+          throw new MarketingAnswerError();
+        }
+      }
+      if (!run && (await deps.repos.runs.findActiveByBot(bot.id))) throw new RunActiveError();
+      if (marketing) await recordMarketingAnswer(deps, bot.id, marketing);
+      if (app) await recordAppAnswer(deps, bot.id, app);
       if (!run) {
-        if (await deps.repos.runs.findActiveByBot(bot.id)) throw new RunActiveError();
         await deps.repos.runs.create({
           id: existing.runId,
           botId: bot.id,
           status: "queued",
           createdAt: deps.now(),
         });
-        return { runId: existing.runId, replayed: false };
       }
-      return { runId: existing.runId, replayed: true };
+      if (marketing || app) {
+        await deps.events.append(bot.id, (seq) => ({
+          type: "message.created",
+          seq,
+          message: wireMessage(existing),
+        }));
+      }
+      return { runId: existing.runId, replayed: run !== null };
     }
     if (await deps.repos.runs.findActiveByBot(bot.id)) throw new RunActiveError();
     // A fresh send only: a replay's answer was recorded when it first arrived.
@@ -342,6 +518,10 @@ export async function enqueueUserMessage(
     // leaves the question open for the next try, never showing a pick that no
     // message in the chat made.
     const answered = input.answering ? await questionAnswered(deps, bot.id, input.answering) : null;
+    const marketing = input.marketingAnswer
+      ? await marketingAnswered(deps, bot.id, input.marketingAnswer)
+      : null;
+    const app = input.appAnswer ? await appAnswered(deps, bot.id, input.appAnswer) : null;
 
     const runId = randomUUID();
     const createdAt = deps.now();
@@ -350,13 +530,43 @@ export async function enqueueUserMessage(
       botId: bot.id,
       seq,
       role: "user",
-      blocks: [{ kind: "text", text: input.text }],
+      blocks: [
+        marketing
+          ? {
+              kind: "text",
+              id: marketingAnswerBlockId({
+                blockId: marketing.block.id,
+                version: marketing.block.version,
+              }),
+              text: marketing.text,
+              marketingReceipt: {
+                blockId: marketing.block.id,
+                response: structuredClone(marketing.response),
+              },
+            }
+          : app
+            ? {
+                kind: "text",
+                id: appAnswerBlockId({ blockId: app.block.id }),
+                text: app.text,
+                appReceipt: {
+                  blockId: app.block.id,
+                  appId: app.block.appId,
+                  response: structuredClone(app.response),
+                },
+              }
+            : site
+              ? { kind: "site", id: SITE_BLOCK_ID, url: site }
+              : { kind: "text", text: input.text },
+      ],
       runId,
       clientNonce: input.clientNonce,
       ...(input.scheduleId ? { scheduleId: input.scheduleId } : {}),
       createdAt,
     }));
     await initializeSessionFromMessage(deps, bot, message);
+    if (marketing) await recordMarketingAnswer(deps, bot.id, marketing);
+    if (app) await recordAppAnswer(deps, bot.id, app);
     await deps.repos.runs.create({ id: runId, botId: bot.id, status: "queued", createdAt });
     // Announced just ahead of the message, so the card is answered as it arrives.
     if (answered) await recordAnswer(deps, bot.id, answered);
@@ -397,12 +607,16 @@ export async function introduceBot(deps: ChatDeps, bot: Bot): Promise<Message | 
   });
 }
 
+/** A tool call or a workflow a crashed run left running. */
+const leftRunning = (block: MessageBlock): boolean =>
+  (block.kind === "tool" || block.kind === "workflow") && block.status === "running";
+
 /**
  * Closes out runs left queued/running by a previous process (crash or kill):
  * their transient events are pruned, a reply left mid-way keeps the blocks it
- * reached with any running tool marked stopped, and a terminal event is
- * appended so clients and the active-run guard recover. Called once at API
- * startup.
+ * reached with any running tool marked stopped and any running workflow
+ * settled as stopped, and a terminal event is appended so clients and the
+ * active-run guard recover. Called once at API startup.
  */
 export async function reconcileStaleRuns(deps: ChatDeps): Promise<void> {
   for (const run of await deps.repos.runs.listActive()) {
@@ -413,12 +627,16 @@ export async function reconcileStaleRuns(deps: ChatDeps): Promise<void> {
       const reply = (await deps.repos.messages.listByBot(run.botId)).findLast(
         (message) => message.role === "bot" && message.runId === run.id,
       );
-      if (reply?.blocks.some((block) => block.kind === "tool" && block.status === "running")) {
-        reply.blocks = reply.blocks.map((block) =>
-          block.kind === "tool" && block.status === "running"
-            ? { ...block, status: "stopped" }
-            : block,
-        );
+      if (reply?.blocks.some(leftRunning)) {
+        reply.blocks = reply.blocks.map((block) => {
+          if (block.kind === "tool" && block.status === "running") {
+            return { ...block, status: "stopped" };
+          }
+          if (block.kind !== "workflow" || block.status !== "running") return block;
+          const stopped = structuredClone(block);
+          settleWorkflow(stopped, "stopped");
+          return stopped;
+        });
         await deps.repos.messages.update(reply);
         await deps.events.append(run.botId, (seq) => ({
           type: "message.updated",

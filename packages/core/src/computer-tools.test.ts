@@ -1,11 +1,20 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import type { Computer, ComputerAction } from "./computer.js";
+import type { Computer, ComputerAction, ComputerChallenge } from "./computer.js";
+import { ComputerHandsOffError } from "./computer.js";
 import {
   ASK_OWNER_TOOL,
+  AskOwnerDuringChallengeInput,
+  CHALLENGE_ACT_REFUSAL,
+  CHALLENGE_OBSERVE_NOTICE,
   computerToolDefs,
   createComputerToolSession,
   executeComputerTool,
+  HANDS_OFF_ACT_REFUSAL,
+  HANDS_OFF_HOSTS,
+  HANDS_OFF_UPDATE_REFUSAL,
   isComputerToolName,
+  OBSERVE_BEFORE_ACTING,
   OBSERVE_MAX_WIDTH,
   scaleActions,
 } from "./computer-tools.js";
@@ -328,10 +337,89 @@ describe("computer tools", () => {
     expect(seen).toEqual(performed);
   });
 
+  it("tells the model a human check is on screen and refuses to act until a clean look", async () => {
+    const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+    const computer = fakeComputer(log);
+    const observe = computer.observe;
+    let challenge: ComputerChallenge | null = {
+      kind: "cloudflare",
+      origin: "https://example.test",
+    };
+    computer.observe = async (options) => {
+      const shot = { ...(await observe(options)), challenge };
+      return shot;
+    };
+    const session = createComputerToolSession();
+    expect(session.challenge).toBeNull();
+
+    const blocked = await executeComputerTool(computer, "computer_observe", {}, session);
+    expect(blocked.isError).toBeUndefined();
+    expect(blocked.parts.at(-1)).toEqual({ type: "text", text: CHALLENGE_OBSERVE_NOTICE });
+    expect(session.challenge).toEqual({ kind: "cloudflare", origin: "https://example.test" });
+
+    const act = { actions: [{ type: "click", x: 10, y: 20 }] };
+    const refused = await executeComputerTool(computer, "computer_act", act, session);
+    expect(refused).toEqual({
+      parts: [{ type: "text", text: CHALLENGE_ACT_REFUSAL }],
+      isError: true,
+    });
+    // Nothing reached the desktop, and no screenshot was taken for a refused act.
+    expect(log.actions).toEqual([]);
+    expect(log.observes).toHaveLength(1);
+
+    challenge = null;
+    const clean = await executeComputerTool(computer, "computer_observe", {}, session);
+    expect(clean.parts).toHaveLength(2);
+    expect(session.challenge).toBeNull();
+    const acted = await executeComputerTool(computer, "computer_act", act, session);
+    expect(acted.isError).toBeUndefined();
+    expect(log.actions).toEqual([[{ type: "click", x: 15, y: 30, button: "left", double: false }]]);
+  });
+
+  it("notices a human check an action brought up, and takes a report only in its one shape", async () => {
+    const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+    const computer = fakeComputer(log);
+    const observe = computer.observe;
+    const reports: unknown[] = [
+      undefined,
+      { kind: "hcaptcha", origin: "https://example.test" },
+      { kind: "solved", origin: "https://example.test" },
+    ];
+    computer.observe = async (options) => {
+      // The extension may report a kind this build does not know; the tool ignores it.
+      const shot = {
+        ...(await observe(options)),
+        challenge: reports.shift() as ComputerChallenge | null | undefined,
+      };
+      return shot;
+    };
+    const session = createComputerToolSession();
+    await executeComputerTool(computer, "computer_observe", {}, session);
+    const acted = await executeComputerTool(
+      computer,
+      "computer_act",
+      { actions: [{ type: "key", keys: "Return" }] },
+      session,
+    );
+    // The action went through; the screenshot after it carries the notice.
+    expect(acted.isError).toBeUndefined();
+    expect(log.actions).toHaveLength(1);
+    expect(acted.parts.at(-1)).toEqual({ type: "text", text: CHALLENGE_OBSERVE_NOTICE });
+    expect(session.challenge).toEqual({ kind: "hcaptcha", origin: "https://example.test" });
+    // A report the harness does not recognise is no report.
+    const garbled = await executeComputerTool(computer, "computer_observe", {}, session);
+    expect(garbled.parts).toHaveLength(2);
+    expect(session.challenge).toBeNull();
+  });
+
   it("offers ask_owner to the model without dispatching it against the computer", () => {
     const defs = computerToolDefs({ local: false });
     const askOwner = defs.find((def) => def.name === ASK_OWNER_TOOL);
     expect(askOwner?.description).toContain("take over the desktop");
+    expect(askOwner?.description).toContain("CAPTCHAs and other human checks");
+    // During a human check the screen says why; the model may say nothing.
+    expect(AskOwnerDuringChallengeInput.safeParse({}).success).toBe(true);
+    expect(AskOwnerDuringChallengeInput.safeParse({ reason: "x".repeat(201) }).success).toBe(false);
     expect(
       askOwner?.inputSchema.safeParse({ reason: "  Sign in to the mail account.  " }),
     ).toMatchObject({ success: true, data: { reason: "Sign in to the mail account." } });
@@ -340,5 +428,121 @@ describe("computer tools", () => {
     expect(isComputerToolName(ASK_OWNER_TOOL)).toBe(false);
     expect(isComputerToolName("computer_act")).toBe(true);
     expect(defs.find((def) => def.name === "computer_act")?.description).toContain("screenshot");
+  });
+});
+
+describe("computer tools: the hands-off gate", () => {
+  it("words the computer's refusal and the update refusal exactly", () => {
+    expect(HANDS_OFF_ACT_REFUSAL).toBe(
+      "Your owner's accounts on this site are theirs to use: read and scroll, but don't click or type here. Go back or close the tab.",
+    );
+    expect(HANDS_OFF_UPDATE_REFUSAL).toBe(
+      "This computer needs an update before it works on its own.",
+    );
+    expect(OBSERVE_BEFORE_ACTING).toBe("Observe the screen before acting.");
+  });
+
+  it("ends a batch the computer kept off the owner's account with that one answer", async () => {
+    const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+    const computer = fakeComputer(log);
+    const act = computer.act;
+    computer.act = async (actions, options) => {
+      if (log.actions.length === 1) throw new ComputerHandsOffError();
+      await act(actions, options);
+    };
+    const session = createComputerToolSession();
+    session.unattended = true;
+    const input = {
+      actions: [
+        { type: "key", keys: "ctrl+w" },
+        { type: "click", x: 10, y: 20 },
+        { type: "type", text: "sample" },
+      ],
+    };
+    const refused = await executeComputerTool(computer, "computer_act", input, session);
+    expect(refused).toEqual({
+      parts: [{ type: "text", text: `Performed 1 action. ${HANDS_OFF_ACT_REFUSAL}` }],
+      isError: true,
+    });
+    // The rest of the batch never ran, and no screenshot followed the refusal.
+    expect(log.actions).toEqual([[{ type: "key", keys: "ctrl+w" }]]);
+    expect(log.observes).toEqual([]);
+    // A refusal is no human check: the next input is tried as usual.
+    expect(session.challenge).toBeNull();
+    const first = await executeComputerTool(
+      computer,
+      "computer_act",
+      { actions: [{ type: "type", text: "sample" }] },
+      session,
+    );
+    expect(first).toEqual({
+      parts: [{ type: "text", text: HANDS_OFF_ACT_REFUSAL }],
+      isError: true,
+    });
+  });
+
+  it("marks an unattended session's input and shells, and leaves an attended one's as they were", async () => {
+    for (const unattended of [true, false, undefined]) {
+      const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+      const computer = fakeComputer(log);
+      const seen = { act: [] as unknown[][], exec: [] as unknown[][] };
+      computer.act = async (...args) => {
+        seen.act.push(args);
+      };
+      computer.exec = async (...args) => {
+        seen.exec.push(args);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      };
+      const session = createComputerToolSession();
+      if (unattended !== undefined) session.unattended = unattended;
+      const action = { type: "key", keys: "Return" } as const;
+      await executeComputerTool(
+        computer,
+        "computer_act",
+        { actions: [action], observe: false },
+        session,
+      );
+      await executeComputerTool(computer, "shell", { command: "ls", timeoutSeconds: 5 }, session);
+      expect(seen.act).toEqual(unattended ? [[[action], { unattended: true }]] : [[[action]]]);
+      expect(seen.exec).toEqual([
+        ["ls", unattended ? { timeoutMs: 5_000, unattended: true } : { timeoutMs: 5_000 }],
+      ]);
+    }
+  });
+
+  it("remembers for the run that an observe showed the computer keeps hands off", async () => {
+    const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+    const computer = fakeComputer(log);
+    const observe = computer.observe;
+    const says: (boolean | undefined)[] = [undefined, true, undefined];
+    computer.observe = async (options) => {
+      const handsOff = says.shift();
+      const shot = await observe(options);
+      return handsOff === undefined ? shot : { ...shot, handsOff };
+    };
+    const session = createComputerToolSession();
+    expect(session).toMatchObject({ observed: false, handsOffSeen: false });
+    await executeComputerTool(computer, "computer_observe", {}, session);
+    // Looked, at an older image.
+    expect(session).toMatchObject({ observed: true, handsOffSeen: false });
+    const shown = await executeComputerTool(computer, "computer_observe", {}, session);
+    expect(session.handsOffSeen).toBe(true);
+    // The model is told nothing about it.
+    expect(shown.parts).toHaveLength(2);
+    await executeComputerTool(computer, "computer_observe", {}, session);
+    expect(session.handsOffSeen).toBe(true);
+  });
+
+  it("mirrors the computer's own list of the owner's accounts", () => {
+    const control = readFileSync(
+      new URL("../../../infra/computer/control.py", import.meta.url),
+      "utf8",
+    );
+    const block = /^HANDS_OFF_HOSTS = frozenset\(\{([\s\S]*?)\}\)$/m.exec(control)?.[1];
+    expect(block).toBeDefined();
+    const hosts = [...(block ?? "").matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+    expect(hosts.length).toBeGreaterThan(20);
+    expect([...hosts].sort()).toEqual([...HANDS_OFF_HOSTS].sort());
+    expect(new Set(HANDS_OFF_HOSTS).size).toBe(HANDS_OFF_HOSTS.length);
   });
 });

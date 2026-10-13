@@ -5,7 +5,11 @@ import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult 
 import { sendMessage } from "./chat.js";
 import { createComputerBoots } from "./computer-boot.js";
 import { createComputerControl } from "./computer-control.js";
-import { delegateToolDefs } from "./delegate-tool.js";
+import {
+  delegateToolDefs,
+  SCHEDULED_DELEGATES_MAX,
+  scheduledChildBudget,
+} from "./delegate-tool.js";
 import type { Bot } from "./domain.js";
 import { createBotEvents } from "./events.js";
 import { createRunExecutor } from "./executor.js";
@@ -316,5 +320,16 @@ describe("delegate tool", () => {
     expect((await fixture.repos.messages.listByBot(child!.id)).at(-1)?.inference).toBe(
       "confidential",
     );
+  });
+});
+
+describe("scheduled sub task budgets", () => {
+  it("gives a child half of what its parent has left, one step at least, two children at most", () => {
+    expect(scheduledChildBudget(80, 1)).toBe(39);
+    expect(scheduledChildBudget(80, 2)).toBe(39);
+    expect(scheduledChildBudget(12, 11)).toBe(1);
+    expect(scheduledChildBudget(12, 12)).toBe(1);
+    expect(scheduledChildBudget(12, 40)).toBe(1);
+    expect(SCHEDULED_DELEGATES_MAX).toBe(2);
   });
 });

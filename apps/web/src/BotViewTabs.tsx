@@ -6,26 +6,26 @@ type BotViewTabsProps = {
   counts?: ViewCounts;
   botName?: string;
   disabled?: boolean;
-  onView: (view: "schedule") => void;
+  /** The selected bot (or its parent) is a CMO, which has a Feed. */
+  feed?: boolean;
+  onView: (view: "schedule" | "feed") => void;
   onSpaces: () => void;
   onMailbox?: () => void;
   mailboxActive?: boolean;
   spacesActive?: boolean;
 };
 
-/** The selected bot's schedule and shared workspace pages live below the assistant. */
+/** The selected bot's schedule, feed and shared workspace pages live below the assistant. */
 export function BotViewTabs(rawProps: BotViewTabsProps) {
-  const props = mergeProps({ mailboxActive: false, spacesActive: false }, rawProps);
+  const props = mergeProps({ mailboxActive: false, spacesActive: false, feed: false }, rawProps);
+  const current = (view: StageView) =>
+    !props.spacesActive && !props.mailboxActive && props.view === view ? "page" : undefined;
   return (
     <nav class="bot-view-tabs" aria-label="Bot views">
       <button
         type="button"
         class="bot-view-tab"
-        aria-current={
-          !props.spacesActive && !props.mailboxActive && props.view === "schedule"
-            ? "page"
-            : undefined
-        }
+        aria-current={current("schedule")}
         disabled={props.disabled}
         title={props.botName ? `${props.botName} · Schedule` : "Select a bot first"}
         onClick={() => props.onView("schedule")}
@@ -39,6 +39,21 @@ export function BotViewTabs(rawProps: BotViewTabsProps) {
           <span class="bot-view-tab-count">{props.counts?.schedules}</span>
         </Show>
       </button>
+      <Show when={props.feed}>
+        <button
+          type="button"
+          class="bot-view-tab"
+          aria-current={current("feed")}
+          disabled={props.disabled}
+          title={props.botName ? `${props.botName} · Feed` : "Select a bot first"}
+          onClick={() => props.onView("feed")}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 5h16v14H4zM4 10h16M9 10v9" />
+          </svg>
+          <span>Feed</span>
+        </button>
+      </Show>
       <button
         type="button"
         class="bot-view-tab"

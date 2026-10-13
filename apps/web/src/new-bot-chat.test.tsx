@@ -1,6 +1,6 @@
 import { findPlan } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { fireEvent, render, screen } from "@solidjs/testing-library";
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { expect, test, vi } from "vitest";
 import type { NewBot } from "./NewBotChat";
 import { NewBotChat } from "./NewBotChat";
@@ -22,21 +22,155 @@ function renderNewBot(overrides: Partial<Parameters<typeof NewBotChat>[0]> = {})
 
 const nameField = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Bot name" });
 const createButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Create" });
+const typeQuestion = () => screen.getByRole("radiogroup", { name: "What kind of bot?" });
+const typeRow = (name: string) => within(typeQuestion()).getByRole("radio", { name });
+const typeRows = () => within(typeQuestion()).getAllByRole("radio");
+const typeCard = () => document.querySelector<HTMLElement>(".new-bot-type .question-card");
+const face = () =>
+  document.querySelector<HTMLElement>(".new-bot-figure .pet-stage")?.dataset.expression;
 
-test("a new bot is who it will be and nothing else: a name, a look and Create", () => {
+test("a new bot starts blank: a name, a look, and the type question as its first message", () => {
   renderNewBot();
   expect(document.activeElement).toBe(nameField());
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Hush" }).checked).toBe(true);
   expect(createButton().disabled).toBe(false);
-  // No conversation yet: no greeting, question, starters or composer.
+  // No conversation yet: no greeting, starters or composer. The one question is the bot's own.
   expect(screen.queryByRole("article")).toBeNull();
-  expect(screen.queryByRole("radiogroup")).toBeNull();
   expect(screen.queryByRole("region", { name: "Conversation starters" })).toBeNull();
   expect(screen.queryByRole("textbox", { name: /^Message / })).toBeNull();
   expect(screen.getAllByRole("textbox")).toEqual([nameField()]);
+  expect(typeRows().map((row) => row.textContent)).toEqual([
+    "1Run my marketingReads your site, plans campaigns, drafts and publishes for your review",
+    "2Help with anythingResearch, documents, inbox and calendar",
+  ]);
+  expect(typeRows().every((row) => row.getAttribute("aria-checked") === "false")).toBe(true);
+  expect(screen.queryByText("Suggested")).toBeNull();
+  // Asked under the identity card in the thread's own row, rising in, with no own-words row.
+  expect(typeQuestion().closest(".msg.msg-bot .msg-body")).toBeTruthy();
+  expect(typeCard()?.hasAttribute("data-entering")).toBe(true);
+  expect(document.querySelector(".question-own")).toBeNull();
 
   fireEvent.input(nameField(), { target: { value: "  Field notes " } });
   expect(screen.getByRole("heading", { name: "Field notes" })).toBeTruthy();
+});
+
+test("a pick stays on this screen: the mascot cheers, the card folds, and nothing is created", async () => {
+  const props = renderNewBot();
+  expect(face()).toBe("idle");
+  fireEvent.click(typeRow("Run my marketing"));
+  await flush(2);
+  expect(props.onCreate).not.toHaveBeenCalled();
+  expect(face()).toBe("happy");
+  expect(typeCard()?.dataset.state).toBe("answered");
+  expect(typeRows().map((row) => row.textContent)).toEqual([
+    "1Run my marketingReads your site, plans campaigns, drafts and publishes for your review",
+  ]);
+  const kept = typeRow("Run my marketing");
+  expect(kept.getAttribute("aria-checked")).toBe("true");
+  expect(kept.querySelector(".question-key")?.hasAttribute("data-picked")).toBe(true);
+  // The kept row stays live: it is the way back to the choice.
+  expect(kept.getAttribute("aria-disabled")).toBeNull();
+  expect(kept.tabIndex).toBe(0);
+  expect(nameField().placeholder).toBe("CMO");
+  expect(createButton().disabled).toBe(false);
+});
+
+test("a digit picks a row from the question and never creates", async () => {
+  const props = renderNewBot();
+  fireEvent.keyDown(typeRow("Run my marketing"), { key: "2" });
+  await flush(2);
+  expect(props.onCreate).not.toHaveBeenCalled();
+  expect(typeRow("Help with anything").getAttribute("aria-checked")).toBe("true");
+  expect(nameField().placeholder).toBe("Name your bot");
+  fireEvent.click(createButton());
+  await flush(2);
+  expect(props.onCreate).toHaveBeenCalledExactlyOnceWith({ name: "Hush", character: "hush" });
+});
+
+test("picked from the keyboard, focus stays on the kept row, and Tab leads on to Create", async () => {
+  const props = renderNewBot();
+  const row = typeRow("Run my marketing");
+  row.focus();
+  fireEvent.keyDown(row, { key: "Enter" });
+  await flush(2);
+  expect(props.onCreate).not.toHaveBeenCalled();
+  expect(typeCard()?.dataset.state).toBe("answered");
+  expect(document.activeElement).toBe(typeRow("Run my marketing"));
+  // The kept row is the card's one stop on the way to Create.
+  const stops = [...document.querySelectorAll<HTMLElement>(".new-bot-type [tabindex='0']")];
+  expect(stops).toEqual([typeRow("Run my marketing")]);
+});
+
+test("Create saves the latched template under its default name, with a stable retry key", async () => {
+  const props = renderNewBot({
+    onCreate: vi.fn(async (_bot: NewBot) => {}).mockRejectedValueOnce(new Error("Lost response")),
+  });
+  fireEvent.click(typeRow("Run my marketing"));
+  await flush(2);
+  fireEvent.click(createButton());
+  await flush(3);
+  const attempted = vi.mocked(props.onCreate).mock.calls[0]?.[0];
+  expect(attempted).toEqual({
+    name: "CMO",
+    character: "hush",
+    templateId: "cmo",
+    clientNonce: expect.any(String),
+  });
+  // Frozen with the uncertain save, the choice holds: its kept row is no way back for now.
+  expect(nameField().disabled).toBe(true);
+  expect(typeRow("Run my marketing").getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(typeRow("Run my marketing"));
+  expect(typeCard()?.dataset.state).toBe("answered");
+  fireEvent.click(createButton());
+  await flush(3);
+  expect(props.onCreate).toHaveBeenNthCalledWith(2, attempted);
+  expect(nameField().disabled).toBe(false);
+});
+
+test("the kept row reopens the choice, by click or keyboard, and the last pick is what Create saves", async () => {
+  const props = renderNewBot();
+  fireEvent.input(nameField(), { target: { value: "Morrow marketing" } });
+  fireEvent.click(screen.getByRole("radio", { name: "Lens" }));
+  fireEvent.click(typeRow("Run my marketing"));
+  await flush(2);
+  expect(screen.queryByRole("radio", { name: "Help with anything" })).toBeNull();
+
+  fireEvent.keyDown(typeRow("Run my marketing"), { key: "Enter" });
+  expect(typeCard()?.dataset.state).toBe("open");
+  expect(typeRows()).toHaveLength(2);
+  expect(typeRows().every((row) => row.getAttribute("aria-checked") === "false")).toBe(true);
+  // Opened again, the card sits still rather than rising in a second time.
+  expect(typeCard()?.hasAttribute("data-entering")).toBe(false);
+
+  fireEvent.click(typeRow("Run my marketing"));
+  await flush(2);
+  fireEvent.click(typeRow("Run my marketing"));
+  expect(typeRows()).toHaveLength(2);
+  fireEvent.click(typeRow("Help with anything"));
+  await flush(2);
+  expect(nameField().placeholder).toBe("Name your bot");
+  fireEvent.click(createButton());
+  await flush(2);
+  expect(props.onCreate).toHaveBeenCalledExactlyOnceWith({
+    name: "Morrow marketing",
+    character: "lens",
+  });
+});
+
+test("a plan refusal unlocks the choice because nothing was created", async () => {
+  renderNewBot({
+    onCreate: vi.fn(async (_bot: NewBot) =>
+      Promise.reject(
+        new ORPCError("SUBSCRIPTION_REQUIRED", { status: 402, data: { reason: "bot_limit" } }),
+      ),
+    ),
+  });
+  fireEvent.click(typeRow("Run my marketing"));
+  await flush(2);
+  fireEvent.click(createButton());
+  await flush(3);
+  expect(nameField().disabled).toBe(false);
+  expect(typeRow("Run my marketing").getAttribute("aria-disabled")).toBeNull();
 });
 
 test("Create saves the bot under its typed name, or its look's when left empty", async () => {
@@ -95,6 +229,21 @@ test("Enter in the name field creates, once, and Create waits while the bot is s
   finish();
   await flush(2);
   expect(createButton().disabled).toBe(false);
+});
+
+test("Enter in the name field creates with the latched template, once", async () => {
+  const props = renderNewBot();
+  fireEvent.click(typeRow("Run my marketing"));
+  await flush(2);
+  fireEvent.submit(nameField().form as HTMLFormElement);
+  fireEvent.submit(nameField().form as HTMLFormElement);
+  await flush(2);
+  expect(props.onCreate).toHaveBeenCalledExactlyOnceWith({
+    name: "CMO",
+    character: "hush",
+    templateId: "cmo",
+    clientNonce: expect.any(String),
+  });
 });
 
 test("a full plan says so with a way to the plans, and Create can be tried again", async () => {

@@ -184,16 +184,23 @@ export function createWorkspaceStore(): WorkspaceStore {
     return state.chats[botId] as BotChat;
   };
 
-  const setRun = (botId: string, runId: string, status: RunStatus, error?: string) => {
+  const setRun = (
+    botId: string,
+    runId: string,
+    status: RunStatus,
+    error?: string,
+    metering: { steps?: number; tokens?: number } = {},
+  ) => {
     const run = state.chats[botId]?.run;
     if (run && run.id === runId) {
-      setState("chats", botId, "run", { status, error });
+      setState("chats", botId, "run", { status, error, ...metering });
       return;
     }
     setState("chats", botId, "run", {
       id: runId,
       status,
       error,
+      ...metering,
       createdAt: new Date().toISOString(),
     });
   };
@@ -278,6 +285,10 @@ export function createWorkspaceStore(): WorkspaceStore {
           event.runId,
           terminalStatus(event.type),
           event.type === "run.failed" ? event.error : undefined,
+          {
+            ...(event.steps === undefined ? {} : { steps: event.steps }),
+            ...(event.tokens === undefined ? {} : { tokens: event.tokens }),
+          },
         );
         setState("chats", botId, "live", null);
         setState("chats", botId, "retry", null);

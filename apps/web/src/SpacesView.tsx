@@ -1,16 +1,17 @@
-import type { Limit, Page, PageSummary, Space } from "@hush/contracts";
+import type { Bot, Limit, Page, PageSummary, Space } from "@hush/contracts";
 import {
+  CMO_SECTIONS,
   LIMITS,
   PAGE_BODY_MAX_LENGTH,
   PAGE_DEPTH_MAX,
   PAGE_SEARCH_QUERY_MAX_LENGTH,
   PAGE_TITLE_MAX_LENGTH,
   PAGES_PER_SPACE_MAX,
+  postFenceOf,
   SPACE_NAME_MAX_LENGTH,
   SPACES_PER_WORKSPACE_MAX,
 } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import type { JSX } from "solid-js";
 import {
   createEffect,
   createMemo,
@@ -26,11 +27,21 @@ import {
   Switch,
   untrack,
 } from "solid-js";
+import { CmoItemPane } from "./CmoItemPane";
+import { PostBlock } from "./CmoPreview";
+import { CmoSpaceHome } from "./CmoSpaceHome";
+import { ExpandGlyph } from "./expand-glyph";
+import type { CmoSpaceData } from "./lib/cmo-space-data";
+import { createCmoSpaceData } from "./lib/cmo-space-data";
+import type { CmoView } from "./lib/cmo-space-view";
+import { CMO_VIEW_NAMES, CMO_VIEWS, cmoPageGroups, isCmoView } from "./lib/cmo-space-view";
+import type { RenderCode } from "./lib/markdown";
 import { Markdown } from "./lib/markdown";
-import type { PageTemplate, PageTemplateId } from "./lib/page-templates";
+import type { PageTemplate } from "./lib/page-templates";
 import { PAGE_TEMPLATES } from "./lib/page-templates";
 import { rpc } from "./lib/rpc";
-import { createModalDialog, createOutsidePointer, Keyed } from "./lib/solid";
+import { createModalDialog, Keyed } from "./lib/solid";
+import { createSpacePreviewReader } from "./lib/space-preview";
 import {
   ancestorIds,
   byRecent,
@@ -39,6 +50,23 @@ import {
   pageAge,
   pageDepth,
 } from "./lib/space-tree";
+import { SpacePagePreview } from "./SpacePagePreview";
+import {
+  BackGlyph,
+  ChevronGlyph,
+  CloseGlyph,
+  FolderGlyph,
+  GridGlyph,
+  ListGlyph,
+  LoadFailure,
+  LoadingState,
+  Menu,
+  MoreGlyph,
+  PageIcon,
+  PlusGlyph,
+  SearchGlyph,
+  TemplateGlyph,
+} from "./SpacesParts";
 import { buttonPrimary, buttonQuiet, textButton } from "./ui";
 
 /** Quiet time after the last keystroke before an edited page saves. */
@@ -49,8 +77,25 @@ export const SEARCH_DELAY_MS = 250;
 type SpacesViewProps = {
   /** Bumps when any bot changed workspace pages during a run: refetch what is shown. */
   changes: number;
+  /**
+   * A fresh request opens a bot's bound workspace, preserving any unsaved
+   * page; with `pageId`, that page of it too; with `view`, that marketing view
+   * of a CMO's Space.
+   */
+  openSpace?: { spaceId: string; pageId?: string; view?: CmoView };
   /** Optional count for the workspace, reported only once the list is known. */
   onCount?: (count: number) => void;
+  /**
+   * Root CMOs whose Space is ready: selecting one's Space offers its marketing
+   * views (Library) beside its pages.
+   */
+  cmoBots?: readonly Bot[] | undefined;
+  /** Whether a model is connected; the Calendar says when none is and hides runs. */
+  modelConnected?: boolean | undefined;
+  /** How many runs of a CMO (or its task sessions) completed: its ledger reads again on a bump. */
+  ledgerEpoch?: ((botId: string) => number) | undefined;
+  /** How many times a Space changed: its Library reads the Space again on a bump. */
+  spaceEpoch?: ((spaceId: string) => number) | undefined;
 };
 
 type SpacesLimit = Exclude<Limit, "schedules" | "rules">;
@@ -72,9 +117,26 @@ type FocusTarget =
   | { kind: "back" }
   | { kind: "folder" }
   | { kind: "templates" }
-  | { kind: "row"; pageId: string };
-/** One library row, ready to show. */
-type Row = { page: PageSummary; space: string; parent: string | null; editor: string; age: string };
+  | { kind: "row"; pageId: string }
+  | { kind: "item"; key: string };
+/** One library row, ready to show; `count` is how many pages sit under it, when any do. */
+type Row = {
+  page: PageSummary;
+  space: string;
+  parent: string | null;
+  editor: string;
+  age: string;
+  count?: number;
+};
+/** A CMO Space's Pages view: one group per section, then the other root pages. */
+type CmoGroup = {
+  title: string;
+  /** The section's purpose; null for the other pages. */
+  purpose: string | null;
+  /** The section page new pages go under; null for the other pages. */
+  page: PageSummary | null;
+  rows: Row[];
+};
 
 const DEFAULT_SPACE_NAME = "Notes";
 const DEFAULT_PAGE_TITLE = "Untitled";
@@ -85,19 +147,22 @@ const LIMIT_COPY: Record<SpacesLimit, string> = {
   sessions: "This bot has reached its task limit.",
 };
 const FILTERS: readonly { value: Filter; label: string }[] = [
-  { value: "anyone", label: "Edited by anyone" },
-  { value: "owner", label: "Edited by you" },
-  { value: "bot", label: "Edited by bots" },
+  { value: "anyone", label: "Recent" },
+  { value: "bot", label: "By bots" },
+  { value: "owner", label: "By you" },
 ];
+/** From this many pages, a CMO Space says how full it is. */
+const CMO_CAPACITY_NOTICE = 180;
 const LAYOUT_KEY = "hush-pages-layout";
 const TEMPLATES_KEY = "hush-page-templates-hidden";
+const CMO_VIEW_KEY = "hush-cmo-view";
 
 /** Grid or list: a per-device convenience only, stored as that one word. */
 function storedLayout(): Layout {
   try {
-    return localStorage.getItem(LAYOUT_KEY) === "grid" ? "grid" : "list";
+    return localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "grid";
   } catch {
-    return "list";
+    return "grid";
   }
 }
 
@@ -106,6 +171,24 @@ function storeLayout(layout: Layout): void {
     localStorage.setItem(LAYOUT_KEY, layout);
   } catch {
     // Storage may be unavailable; the choice still holds while the view is open.
+  }
+}
+
+/** The CMO Space's last view: a per-device convenience only, stored as that one word. */
+function storedCmoView(): CmoView {
+  try {
+    const stored = localStorage.getItem(CMO_VIEW_KEY);
+    return isCmoView(stored) ? stored : "pages";
+  } catch {
+    return "pages";
+  }
+}
+
+function storeCmoView(view: CmoView): void {
+  try {
+    localStorage.setItem(CMO_VIEW_KEY, view);
+  } catch {
+    // Storage may be unavailable; the view still holds while the Spaces view is open.
   }
 }
 
@@ -137,6 +220,8 @@ function limitOf(error: unknown): SpacesLimit | null {
 function isCode(error: unknown, code: string): boolean {
   return error instanceof ORPCError && error.code === code;
 }
+
+const pageCount = (count: number) => `${count} ${count === 1 ? "page" : "pages"}`;
 
 function noticeCopy(notice: Notice): string {
   return notice === "failed" ? "Something went wrong." : LIMIT_COPY[notice];
@@ -172,11 +257,31 @@ function sameRow(shown: Row, next: Row): boolean {
   return (
     shown.page.id === next.page.id &&
     shown.page.title === next.page.title &&
+    shown.page.revision === next.page.revision &&
     shown.page.updatedAt === next.page.updatedAt &&
     shown.space === next.space &&
     shown.parent === next.parent &&
     shown.editor === next.editor &&
-    shown.age === next.age
+    shown.age === next.age &&
+    shown.count === next.count
+  );
+}
+
+/** A CMO Space's sections as library rows (`cmoPageGroups`); null without roles (an older API). */
+function cmoGroups(
+  space: Space,
+  pages: readonly PageSummary[],
+  row: (page: PageSummary, collection: string, count: number) => Row,
+): CmoGroup[] | null {
+  return (
+    cmoPageGroups(space, pages)?.map((group) => ({
+      title: group.title,
+      purpose: group.purpose,
+      page: group.section,
+      rows: group.pages.map(({ page, count }) =>
+        row(page, group.section ? group.title : space.name, count),
+      ),
+    })) ?? null
   );
 }
 
@@ -201,7 +306,7 @@ function relativeTime(value: string, now = Date.now()): string {
 /**
  * Workspace Spaces as a pages library: every page across all spaces in a list or a
  * grid, narrowed by space, by who edited it last, or by a search, with templates
- * to start from. Opening a page replaces the library with the page itself. Edits
+ * to start from. A document opens beside the library, or fills compact screens. Edits
  * autosave against the page's revision, so an owner save never overwrites what the
  * bot wrote meanwhile; the conflict is shown instead. Unsaved text lives in memory only.
  */
@@ -224,16 +329,80 @@ export function SpacesView(props: SpacesViewProps) {
   const [renaming, setRenaming] = createSignal(false);
   const [notice, setNotice] = createSignal<Notice | null>(null);
   const [opened, setOpened] = createSignal<Opened | null>(null);
+  const [expanded, setExpanded] = createSignal(false);
   const [draft, setDraft] = createSignal<Draft | null>(null);
   const [pageFailed, setPageFailed] = createSignal(false);
   const [saveState, setSaveState] = createSignal<"idle" | "saved" | "failed">("idle");
   const [conflict, setConflict] = createSignal<Page | null>(null);
-  const [mode, setMode] = createSignal<"edit" | "preview">("edit");
+  const [mode, setMode] = createSignal<"edit" | "preview">("preview");
   const [paneFailed, setPaneFailed] = createSignal(false);
   const [confirm, setConfirm] = createSignal<Confirm | null>(null);
+  /** The marketing view of a CMO's Space: its pages, or its Library. */
+  const [cmoView, setCmoView] = createSignal<CmoView>(storedCmoView());
+  /** The Library entry open in the item pane, by key; it and an open page exclude each other. */
+  const [openedItem, setOpenedItem] = createSignal<string | null>(null);
+  createEffect(
+    on(
+      () => opened() !== null || openedItem() !== null,
+      (open) => {
+        if (!open) setExpanded(false);
+      },
+    ),
+  );
+  const readPreview = createSpacePreviewReader((page, signal) =>
+    rpc.pages
+      .get({ spaceId: page.spaceId, pageId: page.id }, { signal })
+      .then(({ page }) => page.body),
+  );
+  onCleanup(() => readPreview.dispose());
 
   const spaceList = () => spaces() ?? [];
   const pageList = () => pages() ?? [];
+  /** A CMO's product Spaces: their sections and fixed pages carry a role. */
+  const cmoSpaceIds = createMemo(
+    () => new Set(pageList().flatMap((page) => (page.role ? [page.spaceId] : []))),
+  );
+  /** The ready root CMO whose Space this is, when the host named one. */
+  const cmoBotOf = (spaceId: string | null) =>
+    spaceId === null
+      ? null
+      : (props.cmoBots?.find((bot) => bot.templateSpaceId === spaceId && !bot.parentBotId) ?? null);
+  const isCmoSpace = (spaceId: string | null) =>
+    spaceId !== null && (cmoSpaceIds().has(spaceId) || cmoBotOf(spaceId) !== null);
+  /** The CMO whose Space is the open tab: its marketing views are offered. */
+  const cmoBot = createMemo(() => cmoBotOf(tab()));
+  /**
+   * Its Library's data, read only while a marketing view or an item is open:
+   * the Pages view reads nothing more than it did.
+   */
+  const cmoDataFor = createMemo(() => {
+    const bot = cmoBot();
+    return bot && (cmoView() !== "pages" || openedItem() !== null) ? bot.id : null;
+  });
+  const cmoData = createMemo(
+    on(cmoDataFor, (botId): CmoSpaceData | null =>
+      botId === null
+        ? null
+        : createCmoSpaceData(() => botId, {
+            epoch: () => props.ledgerEpoch?.(botId) ?? 0,
+            spaceEpoch: () => {
+              const spaceId = cmoBot()?.templateSpaceId;
+              return spaceId ? (props.spaceEpoch?.(spaceId) ?? 0) : 0;
+            },
+          }),
+    ),
+  );
+  /** The open item, with the data and the CMO it belongs to. */
+  const itemPane = createMemo(() => {
+    const key = openedItem();
+    const data = cmoData();
+    const bot = cmoBot();
+    return key && data && bot ? { key, data, bot } : null;
+  });
+  const missingSpace = () =>
+    tab() !== null &&
+    tab() === props.openSpace?.spaceId &&
+    !spaceList().some((space) => space.id === tab());
   /** The server's last copy of every page this view has seen: saves send its revision. */
   const known = new Map<string, Page>();
   /** Text of pages left while their save was refused; it comes back when the page reopens. */
@@ -298,6 +467,8 @@ export function SpacesView(props: SpacesViewProps) {
         revision: base.revision,
         ...patch,
       });
+      // A containing page or space may have been deleted while this save was in flight.
+      if (!known.has(snapshot.pageId)) return;
       known.set(page.id, page);
       listPage(toSummary(page));
       const open = draft();
@@ -307,6 +478,7 @@ export function SpacesView(props: SpacesViewProps) {
         if (!changesOf(next, page)) setSaveState("saved");
       }
     } catch (error) {
+      if (!known.has(snapshot.pageId)) return;
       if (isCode(error, "CONFLICT") && isOpen()) {
         // The bot wrote this page meanwhile: show theirs beside the owner's text.
         const theirs = await fetchPage(snapshot.spaceId, snapshot.pageId);
@@ -403,6 +575,8 @@ export function SpacesView(props: SpacesViewProps) {
     options: { created?: Page; focus?: "title" | "back" } = {},
   ) {
     leavePage();
+    if (!options.created) setMode("preview");
+    setOpenedItem(null);
     setOpened({ spaceId, pageId });
     setNotice(null);
     setRenaming(false);
@@ -432,17 +606,46 @@ export function SpacesView(props: SpacesViewProps) {
   /** Back to the library on `nextTab` (All when null); focus returns to the page's row. */
   function closePage(nextTab: string | null) {
     const open = opened();
+    const item = openedItem();
     leavePage();
     setOpened(null);
+    setOpenedItem(null);
+    setExpanded(false);
     setTab(nextTab);
     setNotice(null);
-    focusSoon(open ? { kind: "row", pageId: open.pageId } : null);
+    focusSoon(
+      open ? { kind: "row", pageId: open.pageId } : item ? { kind: "item", key: item } : null,
+    );
   }
 
   function chooseTab(spaceId: string | null) {
+    if (spaceId !== tab()) setOpenedItem(null);
     setTab(spaceId);
     setRenaming(false);
     setNotice(null);
+  }
+
+  function chooseView(view: CmoView) {
+    if (view === "pages") setOpenedItem(null);
+    setCmoView(view);
+    storeCmoView(view);
+  }
+
+  /** Opens a Library entry in the pane, leaving any open page (its text saves). */
+  function openItem(key: string) {
+    leavePage();
+    setOpened(null);
+    setNotice(null);
+    setOpenedItem(key);
+    focusSoon({ kind: "back" });
+  }
+
+  /** Back to the Library; focus returns to the entry's card. */
+  function closeItem() {
+    const key = openedItem();
+    setOpenedItem(null);
+    setExpanded(false);
+    focusSoon(key ? { kind: "item", key } : { kind: "folder" });
   }
 
   function chooseLayout(next: Layout) {
@@ -537,6 +740,51 @@ export function SpacesView(props: SpacesViewProps) {
     }
   }
 
+  /** A section's `+`: an `Untitled` page at the end of the section, opened in Edit. */
+  async function addToSection(section: PageSummary) {
+    if (creating) return;
+    setNotice(null);
+    const space = spaces()?.find((entry) => entry.id === section.spaceId);
+    if (space && space.pageCount >= PAGES_PER_SPACE_MAX) {
+      setNotice("pages");
+      return;
+    }
+    creating = true;
+    try {
+      const { page } = await rpc.pages.create({
+        spaceId: section.spaceId,
+        parentId: section.id,
+        title: DEFAULT_PAGE_TITLE,
+      });
+      await showCreated(page, "edit");
+    } catch (error) {
+      setNotice(limitOf(error) ?? "failed");
+    } finally {
+      creating = false;
+    }
+  }
+
+  /** Files a page, with its subpages, at the end of a CMO Space's section. */
+  async function moveToSection(pageId: string, section: PageSummary) {
+    setNotice(null);
+    setPaneFailed(false);
+    try {
+      const { pages: moved } = await rpc.pages.move({
+        spaceId: section.spaceId,
+        pageId,
+        parentId: section.id,
+        index: childPages(pageList(), section.id).length,
+      });
+      setPages((list) =>
+        list
+          ? byRecent([...list.filter((page) => page.spaceId !== section.spaceId), ...moved])
+          : list,
+      );
+    } catch (error) {
+      setNotice(limitOf(error) ?? "failed");
+    }
+  }
+
   function startSpace() {
     setNotice(null);
     if (spaceList().length >= SPACES_PER_WORKSPACE_MAX) setNotice("spaces");
@@ -610,11 +858,17 @@ export function SpacesView(props: SpacesViewProps) {
   }
 
   async function deleteSpace(spaceId: string) {
+    if (opened()?.spaceId === spaceId) clearTimer();
     try {
       await rpc.spaces.delete({ spaceId });
     } catch {
       setNotice("failed");
+      if (opened()?.spaceId === spaceId) scheduleSave();
       return;
+    }
+    if (opened()?.spaceId === spaceId) {
+      dropPage();
+      setOpened(null);
     }
     for (const page of pageList()) {
       if (page.spaceId !== spaceId) continue;
@@ -704,6 +958,12 @@ export function SpacesView(props: SpacesViewProps) {
     if (list === null) return;
     const open = opened();
     if (open && !list.some((space) => space.id === open.spaceId)) {
+      for (const [id, page] of known) {
+        if (page.spaceId === open.spaceId) {
+          known.delete(id);
+          stash.delete(id);
+        }
+      }
       dropPage();
       setOpened(null);
       focusSoon({ kind: "folder" });
@@ -723,6 +983,8 @@ export function SpacesView(props: SpacesViewProps) {
       page = (await rpc.pages.get({ spaceId: open.page.spaceId, pageId: open.page.id })).page;
     } catch (error) {
       if (isCode(error, "NOT_FOUND") && token === openToken) {
+        known.delete(open.page.id);
+        stash.delete(open.page.id);
         dropPage();
         setOpened(null);
         focusSoon({ kind: "folder" });
@@ -757,7 +1019,8 @@ export function SpacesView(props: SpacesViewProps) {
       target.kind !== "title" &&
       target.kind !== "templates" &&
       active !== null &&
-      active !== document.body
+      active !== document.body &&
+      !(target.kind === "back" && active.closest(".spaces-library"))
     )
       return;
     element.focus();
@@ -772,6 +1035,22 @@ export function SpacesView(props: SpacesViewProps) {
 
   // Read once for the workspace and per Try again.
   createEffect(on(attempt, () => void readLibrary()));
+
+  createEffect(
+    on(
+      () => props.openSpace,
+      (request) => {
+        if (!request) return;
+        closePage(request.spaceId);
+        setFilter("anyone");
+        search("");
+        setTemplatesExpanded(false);
+        setRenaming(false);
+        if (request.view) chooseView(request.view);
+        if (request.pageId) void openPage(request.spaceId, request.pageId);
+      },
+    ),
+  );
 
   // Refetch only when a workspace change is reported.
   createEffect(
@@ -798,9 +1077,23 @@ export function SpacesView(props: SpacesViewProps) {
   // A target that was not yet on screen (a page's title while it loads, the folder
   // selector while a name is typed) is tried again once what is shown changes.
   createEffect(
-    on([opened, draft, namingSpace, renaming, templatesShown, tab, spaces, pages], applyFocus, {
-      defer: true,
-    }),
+    on(
+      [
+        opened,
+        openedItem,
+        draft,
+        namingSpace,
+        renaming,
+        templatesShown,
+        tab,
+        spaces,
+        pages,
+        cmoView,
+        () => cmoData()?.entries(),
+      ],
+      applyFocus,
+      { defer: true },
+    ),
   );
 
   function NoticeLine() {
@@ -819,7 +1112,7 @@ export function SpacesView(props: SpacesViewProps) {
     );
   }
 
-  function Rows(props: { rows: readonly Row[] }) {
+  function Rows(props: { rows: readonly Row[]; hideSpace?: boolean }) {
     const open = (page: PageSummary) => void openPage(page.spaceId, page.id);
     return (
       <Show
@@ -829,9 +1122,11 @@ export function SpacesView(props: SpacesViewProps) {
             <thead>
               <tr>
                 <th scope="col">Name</th>
-                <th scope="col" class="spaces-col-space">
-                  Space
-                </th>
+                <Show when={!props.hideSpace}>
+                  <th scope="col" class="spaces-col-space">
+                    Space
+                  </th>
+                </Show>
                 <th scope="col" class="spaces-col-editor">
                   Edited by
                 </th>
@@ -850,6 +1145,7 @@ export function SpacesView(props: SpacesViewProps) {
                           type="button"
                           class="spaces-open"
                           data-page={row.page.id}
+                          aria-current={opened()?.pageId === row.page.id ? "page" : undefined}
                           onClick={() => open(row.page)}
                         >
                           <PageIcon />
@@ -860,7 +1156,9 @@ export function SpacesView(props: SpacesViewProps) {
                         </Show>
                       </span>
                     </td>
-                    <td class="spaces-col-space">{row.space}</td>
+                    <Show when={!props.hideSpace}>
+                      <td class="spaces-col-space">{row.space}</td>
+                    </Show>
                     <td class="spaces-col-editor">{row.editor}</td>
                     <td class="spaces-col-age">
                       <time datetime={row.page.updatedAt}>{row.age}</time>
@@ -876,7 +1174,12 @@ export function SpacesView(props: SpacesViewProps) {
           <For each={props.rows}>
             {(row) => (
               <li>
-                <PageCard row={row} onOpen={() => open(row.page)} />
+                <PageCard
+                  row={row}
+                  selected={opened()?.pageId === row.page.id}
+                  readPreview={readPreview}
+                  onOpen={() => open(row.page)}
+                />
               </li>
             )}
           </For>
@@ -885,13 +1188,87 @@ export function SpacesView(props: SpacesViewProps) {
     );
   }
 
+  /** A CMO Space's sections, each a heading with its purpose, `+` and its pages. */
+  function CmoPagesOverview(props: { groups: readonly CmoGroup[] }) {
+    return (
+      <Index each={props.groups}>
+        {(group) => {
+          const headingId = createUniqueId();
+          return (
+            <section aria-labelledby={headingId}>
+              <div class="spaces-collection-heading">
+                <div class="spaces-heading">
+                  <h2 id={headingId}>{group().title}</h2>
+                  <Show when={group().purpose}>
+                    {(purpose) => <span class="spaces-document-kind">{purpose()}</span>}
+                  </Show>
+                </div>
+                <Show when={group().page}>
+                  {(section) => (
+                    <button
+                      type="button"
+                      class="spaces-icon-btn"
+                      aria-label={`Add page to ${group().title}`}
+                      onClick={() => void addToSection(section())}
+                    >
+                      <PlusGlyph />
+                    </button>
+                  )}
+                </Show>
+              </div>
+              <Rows rows={group().rows} hideSpace />
+            </section>
+          );
+        }}
+      </Index>
+    );
+  }
+
   function Library() {
     const activeSpace = createMemo(() => spaceList().find((space) => space.id === tab()) ?? null);
     const searching = createMemo(() => query().trim() !== "");
+    /** A CMO's product Space is open: its fixed structure leads, and nothing here deletes it. */
+    const cmoTab = createMemo(() => isCmoSpace(activeSpace()?.id ?? null));
+    /** Its marketing views lead instead of the page filters; search sets them aside. */
+    const views = () => cmoBot() !== null && !searching();
+    /** A marketing view other than Pages is showing, with the data it reads. */
+    const home = createMemo(() => {
+      const data = cmoData();
+      const bot = cmoBot();
+      const view = cmoView();
+      if (!views() || view === "pages" || !data || !bot) return null;
+      return { data, bot, view };
+    });
+    const spacePageCount = createMemo(() => {
+      const active = activeSpace();
+      return active ? pageList().filter((page) => page.spaceId === active.id).length : 0;
+    });
+    /** The CMO Space by section; a row whose content is unchanged keeps its element. */
+    const groups = createMemo<CmoGroup[] | null>((previous) => {
+      const active = activeSpace();
+      if (!active || !cmoTab() || searching()) return null;
+      const now = Date.now();
+      const shown = new Map(
+        (previous ?? []).flatMap((group) => group.rows).map((row) => [row.page.id, row]),
+      );
+      return cmoGroups(active, pageList(), (page, collection, count) => {
+        const row: Row = {
+          page,
+          space: collection,
+          parent: null,
+          editor: page.updatedBy === "bot" ? "Bot" : "You",
+          age: pageAge(page.updatedAt, now),
+          ...(count > 0 ? { count } : {}),
+        };
+        const before = shown.get(page.id);
+        return before && sameRow(before, row) ? before : row;
+      });
+    });
     /** The rows to show; a row whose content is unchanged keeps its element. */
     const rows = createMemo<Row[] | undefined>((previous) => {
       const active = activeSpace();
-      const who = filter();
+      // A CMO Space lists everyone's pages: its structure, not an editor, orders it.
+      const who = cmoTab() ? "anyone" : filter();
       const names = new Map(spaceList().map((space) => [space.id, space.name]));
       const titles = new Map(pageList().map((page) => [page.id, page.title]));
       const matches = found();
@@ -939,10 +1316,45 @@ export function SpacesView(props: SpacesViewProps) {
             entries={[
               { label: "New page", onSelect: () => void newPage(null) },
               { label: "New space", onSelect: startSpace },
-              { label: "From template", onSelect: showTemplates },
+              ...(cmoTab() ? [] : [{ label: "From template", onSelect: showTemplates }]),
             ]}
           />
         </div>
+        <Show when={spaceList().length > 0 && !searching()}>
+          <section class="spaces-collections" aria-label="Collections">
+            <div class="spaces-collection-heading">
+              <h2>Collections</h2>
+              <Show when={activeSpace()}>
+                <button type="button" class="text-btn" onClick={() => chooseTab(null)}>
+                  All spaces
+                </button>
+              </Show>
+            </div>
+            <div class="spaces-collection-list">
+              <For each={spaceList()}>
+                {(space) => (
+                  <button
+                    type="button"
+                    class="spaces-collection"
+                    aria-label={`Open space ${space.name}`}
+                    aria-pressed={tab() === space.id}
+                    onClick={() => chooseTab(space.id)}
+                  >
+                    <span class="spaces-collection-icon">
+                      <SpaceFolderArt />
+                    </span>
+                    <span class="spaces-collection-copy">
+                      <strong>{space.name}</strong>
+                      <span>
+                        {space.pageCount} {space.pageCount === 1 ? "page" : "pages"}
+                      </span>
+                    </span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </section>
+        </Show>
         <div class="spaces-toolbar">
           <div class="spaces-folder">
             <Show
@@ -1003,11 +1415,16 @@ export function SpacesView(props: SpacesViewProps) {
                         setRenaming(true);
                       },
                     },
-                    {
-                      label: "Delete space",
-                      danger: true,
-                      onSelect: () => setConfirm({ kind: "space", spaceId: space().id }),
-                    },
+                    // A CMO works in its Space: it stays while the CMO does.
+                    ...(isCmoSpace(space().id)
+                      ? []
+                      : [
+                          {
+                            label: "Delete space",
+                            danger: true,
+                            onSelect: () => setConfirm({ kind: "space", spaceId: space().id }),
+                          },
+                        ]),
                   ]}
                 />
               )}
@@ -1045,19 +1462,6 @@ export function SpacesView(props: SpacesViewProps) {
               />
             </label>
             <div class="spaces-tools">
-              <Menu
-                label="Filter"
-                class="spaces-tool"
-                icon={<FilterGlyph />}
-                marked={filter() !== "anyone"}
-                entries={FILTERS.map((option) => ({
-                  id: option.value,
-                  label: option.label,
-                  checked: filter() === option.value,
-                  onSelect: () => setFilter(option.value),
-                }))}
-              />
-              <span class="spaces-tools-rule" aria-hidden="true" />
               <button
                 type="button"
                 class="spaces-tool"
@@ -1079,9 +1483,61 @@ export function SpacesView(props: SpacesViewProps) {
             </div>
           </div>
         </div>
+        <Show when={views()}>
+          <div class="spaces-document-heading">
+            <fieldset class="spaces-quick-filters" aria-label="Marketing views">
+              <For each={CMO_VIEWS}>
+                {(view) => (
+                  <button
+                    type="button"
+                    aria-pressed={cmoView() === view}
+                    onClick={() => chooseView(view)}
+                  >
+                    {CMO_VIEW_NAMES[view]}
+                  </button>
+                )}
+              </For>
+            </fieldset>
+          </div>
+        </Show>
+        <Show when={!cmoTab()}>
+          <div class="spaces-document-heading">
+            <fieldset class="spaces-quick-filters" aria-label="Page filters">
+              <For each={FILTERS}>
+                {(option) => (
+                  <button
+                    type="button"
+                    aria-pressed={filter() === option.value}
+                    onClick={() => setFilter(option.value)}
+                  >
+                    {option.label}
+                  </button>
+                )}
+              </For>
+            </fieldset>
+            <span class="spaces-document-kind">Documents</span>
+          </div>
+        </Show>
         <div class="spaces-scroll">
           <NoticeLine />
+          <Show when={cmoTab() && !home() && spacePageCount() >= CMO_CAPACITY_NOTICE}>
+            <p class="spaces-notice" role="status">
+              This Space holds {spacePageCount()} of {PAGES_PER_SPACE_MAX} pages.
+            </p>
+          </Show>
           <Switch>
+            <Match when={home()}>
+              {(shown) => (
+                <CmoSpaceHome
+                  view={shown().view}
+                  data={shown().data}
+                  botId={shown().bot.id}
+                  layout={layout()}
+                  selected={openedItem()}
+                  onOpen={openItem}
+                />
+              )}
+            </Match>
             <Match when={searching() && found() === "failed"}>
               <p class="spaces-notice" data-tone="failed" role="alert">
                 Couldn’t search pages.
@@ -1128,9 +1584,10 @@ export function SpacesView(props: SpacesViewProps) {
                 </Show>
               </div>
             </Match>
+            <Match when={groups()}>{(list) => <CmoPagesOverview groups={list()} />}</Match>
             <Match when={rows()}>{(list) => <Rows rows={list()} />}</Match>
           </Switch>
-          <Show when={templatesShown() && !searching()}>
+          <Show when={templatesShown() && !searching() && !cmoTab()}>
             <section class="spaces-templates" aria-labelledby={templatesId}>
               <div class="spaces-section-head">
                 <h3 id={templatesId}>
@@ -1182,7 +1639,13 @@ export function SpacesView(props: SpacesViewProps) {
     );
   }
 
-  function Doc(props: { current: Draft; subpages: readonly PageSummary[] }) {
+  function Doc(props: {
+    current: Draft;
+    subpages: readonly PageSummary[];
+    fixed: boolean;
+    /** A CMO Space's page draws its post blocks as the real posts. */
+    renderCode?: RenderCode | undefined;
+  }) {
     let bodyInput: HTMLTextAreaElement | undefined;
     const failed = () => saveState() === "failed" || paneFailed();
     const status = () => {
@@ -1202,6 +1665,8 @@ export function SpacesView(props: SpacesViewProps) {
           aria-label="Page title"
           value={props.current.title}
           maxlength={PAGE_TITLE_MAX_LENGTH}
+          readonly={props.fixed}
+          aria-readonly={props.fixed ? "true" : undefined}
           onInput={(event) => edit({ title: event.currentTarget.value })}
           onKeyDown={(event) => {
             if (event.key !== "Enter" || event.isComposing) return;
@@ -1247,7 +1712,7 @@ export function SpacesView(props: SpacesViewProps) {
             <div class="spaces-preview">
               <Show
                 when={props.current.body.trim() === ""}
-                fallback={<Markdown source={props.current.body} />}
+                fallback={<Markdown source={props.current.body} renderCode={props.renderCode} />}
               >
                 <p class="spaces-muted">Nothing here yet.</p>
               </Show>
@@ -1314,6 +1779,28 @@ export function SpacesView(props: SpacesViewProps) {
       const open = draft();
       return open?.page.id === props.open.pageId ? open : null;
     });
+    /** A CMO Space's section or fixed page: its title and place are fixed, its text is not. */
+    const fixed = () => Boolean(current()?.page.role ?? byId().get(props.open.pageId)?.role);
+    /** In a CMO's Space, a post block previews as the post it will be, under the CMO's brand. */
+    const renderCode = createMemo((): RenderCode | undefined => {
+      if (!isCmoSpace(props.open.spaceId)) return undefined;
+      const botId = cmoBotOf(props.open.spaceId)?.id;
+      return (block) => {
+        const fence = postFenceOf(block);
+        return fence ? <PostBlock fence={fence} botId={botId} /> : null;
+      };
+    });
+    /** The sections another page of a CMO Space can move to: all but the one it is directly in. */
+    const sections = createMemo(() => {
+      if (fixed() || !isCmoSpace(props.open.spaceId)) return [];
+      const parentId = byId().get(props.open.pageId)?.parentId ?? null;
+      return CMO_SECTIONS.flatMap((section) => {
+        const page = pageList().find(
+          (entry) => entry.spaceId === props.open.spaceId && entry.role === section.key,
+        );
+        return page && page.id !== parentId ? [{ title: section.title, page }] : [];
+      });
+    });
     const title = () => {
       const open = current();
       return (
@@ -1321,7 +1808,16 @@ export function SpacesView(props: SpacesViewProps) {
       );
     };
     return (
-      <div class="spaces-page">
+      <section
+        class="spaces-page"
+        aria-label="Document"
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.defaultPrevented || confirm()) return;
+          event.preventDefault();
+          event.stopPropagation();
+          closePage(tab());
+        }}
+      >
         <div class="spaces-page-bar">
           <button
             type="button"
@@ -1361,6 +1857,15 @@ export function SpacesView(props: SpacesViewProps) {
               </li>
             </ol>
           </nav>
+          <button
+            type="button"
+            class="spaces-icon-btn spaces-expand"
+            aria-label={expanded() ? "Collapse document" : "Expand document"}
+            aria-pressed={expanded()}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <ExpandGlyph expanded={expanded()} />
+          </button>
           <Show when={current()}>
             <div class="spaces-page-tools">
               <div class="spaces-mode">
@@ -1385,16 +1890,24 @@ export function SpacesView(props: SpacesViewProps) {
                 icon={<MoreGlyph />}
                 entries={[
                   { label: "Add subpage", onSelect: () => void addSubpage() },
-                  {
-                    label: "Delete page",
-                    danger: true,
-                    onSelect: () =>
-                      setConfirm({
-                        kind: "page",
-                        spaceId: props.open.spaceId,
-                        pageId: props.open.pageId,
-                      }),
-                  },
+                  ...sections().map((target) => ({
+                    label: `Move to ${target.title}`,
+                    onSelect: () => void moveToSection(props.open.pageId, target.page),
+                  })),
+                  ...(fixed()
+                    ? []
+                    : [
+                        {
+                          label: "Delete page",
+                          danger: true,
+                          onSelect: () =>
+                            setConfirm({
+                              kind: "page",
+                              spaceId: props.open.spaceId,
+                              pageId: props.open.pageId,
+                            }),
+                        },
+                      ]),
                 ]}
               />
             </div>
@@ -1409,11 +1922,18 @@ export function SpacesView(props: SpacesViewProps) {
               />
             </Match>
             <Match when={current()}>
-              {(open) => <Doc current={open()} subpages={subpages()} />}
+              {(open) => (
+                <Doc
+                  current={open()}
+                  subpages={subpages()}
+                  fixed={fixed()}
+                  renderCode={renderCode()}
+                />
+              )}
             </Match>
           </Switch>
         </div>
-      </div>
+      </section>
     );
   }
 
@@ -1437,8 +1957,54 @@ export function SpacesView(props: SpacesViewProps) {
           </Show>
         }
       >
-        <Show when={opened()} fallback={<Library />}>
-          {(open) => <PageView open={open()} />}
+        <Show
+          when={!missingSpace()}
+          fallback={
+            <div class="spaces-empty">
+              <p role="alert">This workspace is no longer available.</p>
+              <button type="button" class={buttonQuiet} onClick={() => closePage(null)}>
+                All spaces
+              </button>
+            </div>
+          }
+        >
+          <div
+            class="spaces-layout"
+            data-open={!!opened() || !!openedItem() || undefined}
+            data-expanded={((!!opened() || !!openedItem()) && expanded()) || undefined}
+          >
+            <Library />
+            <Show when={opened()}>{(open) => <PageView open={open()} />}</Show>
+            <Show when={itemPane()}>
+              {(pane) => (
+                <CmoItemPane
+                  itemKey={pane().key}
+                  data={pane().data}
+                  botId={pane().bot.id}
+                  spaceName={spaceList().find((space) => space.id === tab())?.name ?? null}
+                  expanded={expanded()}
+                  onExpand={() => setExpanded((value) => !value)}
+                  onBack={closeItem}
+                  onAll={() => closePage(null)}
+                  onOpenPage={(pageId) => {
+                    const spaceId = pane().bot.templateSpaceId;
+                    if (spaceId) void openPage(spaceId, pageId);
+                  }}
+                />
+              )}
+            </Show>
+          </div>
+          <Show when={cmoData()}>
+            {(data) => (
+              <p
+                class="cmo-feed-toast cmo-space-toast"
+                role="status"
+                data-open={data().actions.toast() ? "" : undefined}
+              >
+                {data().actions.toast()}
+              </p>
+            )}
+          </Show>
         </Show>
       </Show>
       <Show when={confirm()}>
@@ -1466,157 +2032,21 @@ function focusElement(root: HTMLElement, target: FocusTarget): HTMLElement | nul
   if (target.kind === "folder") return folder;
   if (target.kind === "templates")
     return root.querySelector<HTMLElement>(".spaces-template") ?? folder;
+  if (target.kind === "item") {
+    const cards = root.querySelectorAll<HTMLElement>(".spaces-library .cmo-card-open[data-item]");
+    return [...cards].find((card) => card.dataset.item === target.key) ?? folder;
+  }
   const rows = root.querySelectorAll<HTMLElement>(".spaces-library [data-page]");
   return [...rows].find((row) => row.dataset.page === target.pageId) ?? folder;
 }
 
-type MenuEntry = {
-  label: string;
-  onSelect: () => void;
-  /** Set for a choice among the entries (a radio item); left out for an action. */
-  checked?: boolean;
-  danger?: boolean;
-  /** Tells entries apart when two labels could match. */
-  id?: string;
-};
-
-type MenuProps = {
-  /** The button's and the menu's accessible name. */
-  label: string;
-  /** Visible words on the button; without them it is an icon button named by `label`. */
-  text?: string;
-  icon: JSX.Element;
-  class: string;
-  entries: readonly MenuEntry[];
-  /** Which edge of the button the menu lines up with. */
-  align?: "start" | "end";
-  /** Marks the button while a choice in it narrows what is shown. */
-  marked?: boolean;
-};
-
-function menuItems(menu: HTMLElement | undefined): HTMLElement[] {
-  return [...(menu?.querySelectorAll<HTMLElement>("[role^='menuitem']") ?? [])];
-}
-
-/**
- * A button that opens a short menu under it. Arrow keys, Home and End move through
- * the items; choosing one or Escape closes it and returns focus to the button; Tab
- * or a press outside closes it.
- */
-function Menu(props: MenuProps) {
-  const [open, setOpen] = createSignal(false);
-  const menuId = createUniqueId();
-  let anchor!: HTMLDivElement;
-  let trigger!: HTMLButtonElement;
-  let list: HTMLDivElement | undefined;
-
-  createEffect(
-    on(open, (shown) => {
-      if (!shown) return;
-      const items = menuItems(list);
-      (items.find((item) => item.getAttribute("aria-checked") === "true") ?? items[0])?.focus();
-    }),
-  );
-  createOutsidePointer(
-    () => anchor,
-    () => setOpen(false),
-    open,
-  );
-
-  function close() {
-    setOpen(false);
-    trigger.focus();
-  }
-
-  function onKeyDown(event: KeyboardEvent) {
-    const items = menuItems(list);
-    const active = document.activeElement;
-    const index = active instanceof HTMLElement ? items.indexOf(active) : -1;
-    const move = (next: number) => {
-      event.preventDefault();
-      items[(next + items.length) % items.length]?.focus();
-    };
-    if (event.key === "ArrowDown") move(index + 1);
-    else if (event.key === "ArrowUp") move(index - 1);
-    else if (event.key === "Home") move(0);
-    else if (event.key === "End") move(items.length - 1);
-    else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-    } else if (event.key === "Tab") setOpen(false);
-  }
-
-  return (
-    <div ref={anchor} class="spaces-menu-anchor">
-      <button
-        ref={trigger}
-        type="button"
-        class={props.class}
-        aria-label={props.text === undefined ? props.label : undefined}
-        aria-haspopup="menu"
-        aria-expanded={open()}
-        aria-controls={open() ? menuId : undefined}
-        data-marked={props.marked ? true : undefined}
-        onClick={() => setOpen((value) => !value)}
-      >
-        {props.text}
-        {props.icon}
-      </button>
-      <Show when={open()}>
-        <div
-          ref={list}
-          id={menuId}
-          role="menu"
-          aria-label={props.label}
-          tabindex={-1}
-          class="spaces-menu"
-          data-align={props.align ?? "end"}
-          onKeyDown={onKeyDown}
-        >
-          <For each={props.entries}>
-            {(entry) => {
-              const choose = () => {
-                close();
-                entry.onSelect();
-              };
-              return (
-                <Show
-                  when={entry.checked === undefined}
-                  fallback={
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={entry.checked}
-                      tabindex={-1}
-                      onClick={choose}
-                    >
-                      <CheckGlyph />
-                      <span>{entry.label}</span>
-                    </button>
-                  }
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    tabindex={-1}
-                    data-danger={entry.danger ? true : undefined}
-                    onClick={choose}
-                  >
-                    <span>{entry.label}</span>
-                  </button>
-                </Show>
-              );
-            }}
-          </For>
-        </div>
-      </Show>
-    </div>
-  );
-}
-
 /** A library card: the title names it, its space and age describe it. */
-function PageCard(props: { row: Row; onOpen: () => void }) {
+function PageCard(props: {
+  row: Row;
+  selected: boolean;
+  readPreview: (page: PageSummary, signal?: AbortSignal) => Promise<string>;
+  onOpen: () => void;
+}) {
   const titleId = createUniqueId();
   const metaId = createUniqueId();
   return (
@@ -1626,18 +2056,60 @@ function PageCard(props: { row: Row; onOpen: () => void }) {
       data-page={props.row.page.id}
       aria-labelledby={titleId}
       aria-describedby={metaId}
+      aria-current={props.selected ? "page" : undefined}
       onClick={() => props.onOpen()}
     >
-      <PageIcon />
+      <SpacePagePreview page={props.row.page} read={props.readPreview} />
       <span class="spaces-card-text">
+        <span class="spaces-card-collection">{props.row.space}</span>
         <span id={titleId} class="spaces-card-title">
           {props.row.page.title}
         </span>
         <span id={metaId} class="spaces-card-meta">
-          {props.row.space} · {props.row.age}
+          <span>
+            {props.row.editor} · {props.row.age}
+            {props.row.count ? ` · ${pageCount(props.row.count)}` : ""}
+          </span>
+          <span>v{props.row.page.revision}</span>
         </span>
       </span>
     </button>
+  );
+}
+
+function SpaceFolderArt() {
+  return (
+    <svg class="spaces-folder-art" viewBox="0 0 160 122" aria-hidden="true">
+      <path
+        class="spaces-folder-back"
+        d="M14 33a8 8 0 0 1 8-8h31l12 12h73a8 8 0 0 1 8 8v57a9 9 0 0 1-9 9H23a9 9 0 0 1-9-9Z"
+      />
+      <rect
+        class="spaces-folder-sheet spaces-folder-sheet-back"
+        x="31"
+        y="33"
+        width="103"
+        height="65"
+        rx="5"
+        transform="rotate(3 82 66)"
+      />
+      <rect
+        class="spaces-folder-sheet"
+        x="25"
+        y="40"
+        width="111"
+        height="62"
+        rx="5"
+        transform="rotate(-2 80 71)"
+      />
+      <path
+        class="spaces-folder-front"
+        d="M17 51h126a7 7 0 0 1 7 8l-9 43a10 10 0 0 1-10 8H28a10 10 0 0 1-10-8L10 60a7 7 0 0 1 7-9Z"
+      />
+      <path class="spaces-folder-edge" d="M20 55h120" />
+      <rect class="spaces-folder-badge" x="63" y="66" width="34" height="32" rx="8" />
+      <path class="spaces-folder-document" d="M75 73h7l5 5v13H74V73Zm8 0v6h4M78 83h5m-5 4h5" />
+    </svg>
   );
 }
 
@@ -1689,27 +2161,6 @@ function InlineInput(props: InlineInputProps) {
   );
 }
 
-function LoadingState(props: { copy: string }) {
-  return (
-    <div class="spaces-loading" role="status">
-      <PageIcon />
-      <span>{props.copy}</span>
-    </div>
-  );
-}
-
-function LoadFailure(props: { copy: string; onRetry: () => void }) {
-  return (
-    <div class="spaces-failure" role="alert">
-      <PageIcon />
-      <p>{props.copy}</p>
-      <button type="button" class={buttonQuiet} onClick={() => props.onRetry()}>
-        Try again
-      </button>
-    </div>
-  );
-}
-
 type ConfirmDialogProps = { question: string; onConfirm: () => void; onClose: () => void };
 
 /** A native modal: focus stays inside, the view behind it is inert, Escape cancels. */
@@ -1735,148 +2186,5 @@ function ConfirmDialog(props: ConfirmDialogProps) {
         </button>
       </div>
     </dialog>
-  );
-}
-
-function PageIcon() {
-  return (
-    <span class="spaces-page-icon">
-      <PageGlyph />
-    </span>
-  );
-}
-
-function TemplateGlyph(props: { id: PageTemplateId }) {
-  return (
-    <Switch>
-      <Match when={props.id === "guide"}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="m2 9 10-5 10 5-10 5L2 9Z" />
-          <path d="M6 11v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5M22 9v6" />
-        </svg>
-      </Match>
-      <Match when={props.id === "todo"}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="m4 7 2 2 3-4M4 16l2 2 3-4M13 7h7M13 16h7" />
-        </svg>
-      </Match>
-      <Match when={props.id === "tracker"}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M3 20h18M6 20v-8M12 20V5M18 20v-5" />
-        </svg>
-      </Match>
-      <Match when={props.id === "weekly"}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M5 5h14v15H5V5ZM5 10h14M9 3v4M15 3v4" />
-        </svg>
-      </Match>
-      <Match when={props.id === "meeting"}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4 5h16v11H9l-5 4V5ZM8 9h8M8 12h5" />
-        </svg>
-      </Match>
-      <Match when={props.id === "reading"}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M3 5c3-1 6-1 9 1 3-2 6-2 9-1v14c-3-1-6-1-9 1-3-2-6-2-9-1V5ZM12 6v14" />
-        </svg>
-      </Match>
-    </Switch>
-  );
-}
-
-function ChevronGlyph() {
-  return (
-    <svg class="spaces-chevron" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="m8 10 4 4 4-4" />
-    </svg>
-  );
-}
-
-function SearchGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M11 4.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13ZM16 16l4 4" />
-    </svg>
-  );
-}
-
-function MoreGlyph() {
-  return (
-    <svg class="spaces-more" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M6 12h.01M12 12h.01M18 12h.01" />
-    </svg>
-  );
-}
-
-function FilterGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 7h16M7 12h10M10 17h4" />
-    </svg>
-  );
-}
-
-function GridGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 4h6v6H4V4ZM14 4h6v6h-6V4ZM4 14h6v6H4v-6ZM14 14h6v6h-6v-6Z" />
-    </svg>
-  );
-}
-
-function ListGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" />
-    </svg>
-  );
-}
-
-function CloseGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="m6 6 12 12M18 6 6 18" />
-    </svg>
-  );
-}
-
-function BackGlyph() {
-  return (
-    <svg class="spaces-back-glyph" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M19 12H5M11 6l-6 6 6 6" />
-    </svg>
-  );
-}
-
-function CheckGlyph() {
-  return (
-    <svg class="spaces-check" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="m5 12 5 5 9-10" />
-    </svg>
-  );
-}
-
-function PageGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M6 3h8l4 4v14H6V3Z" />
-      <path d="M14 3v4h4M9 12h6M9 16h4" />
-    </svg>
-  );
-}
-
-function FolderGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9H3Z" />
-    </svg>
-  );
-}
-
-function PlusGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M12 5v14M5 12h14" />
-    </svg>
   );
 }

@@ -19,6 +19,13 @@ files:
   - assets/icon.png
 asar: true
 npmRebuild: false
+# The desktop's deep link: a WordPress site hands an application password back
+# to hush://connections/wordpress (apps/desktop/src/deep-link.ts). macOS only
+# routes the scheme to a bundle that declares it; setAsDefaultProtocolClient
+# alone is not enough there.
+protocols:
+  - name: Hush
+    schemes: [hush]
 # The generic provider only names where latest-mac.yml lives; the URL here is a
 # placeholder the workflow replaces with the first-party /desktop/updates route.
 # Builds always run with --publish never: the workflow uploads the files itself,

@@ -124,7 +124,12 @@ test("groups child tasks under their parent while the dashboard counts only root
   rpc.bots.list.mockResolvedValue({ bots: [INSTAGRAM, ROOT, FACEBOOK] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   expect(await screen.findByRole("heading", { name: ROOT.name })).toBeTruthy();
-  expect(rpc.chat.get).toHaveBeenCalledExactlyOnceWith({ botId: ROOT.id });
+  expect(rpc.chat.get).toHaveBeenCalledExactlyOnceWith({
+    botId: ROOT.id,
+    questions: true,
+    marketingCards: true,
+    appRequests: true,
+  });
   const group = within(screen.getByRole("group", { name: "Scout tasks" }));
   expect(group.getByRole("button", { name: "Instagram task" })).toBeTruthy();
   expect(group.getByRole("button", { name: "Facebook task" })).toBeTruthy();
@@ -147,7 +152,11 @@ test("switches isolated histories and drafts without opening the computer or sto
   fireEvent.click(screen.getByRole("button", { name: "Instagram task" }));
   expect((await conversation(INSTAGRAM)).getByText(`History for ${INSTAGRAM.id}`)).toBeTruthy();
   expect(screen.queryByRole("log", { name: `Conversation with ${ROOT.name}` })).toBeNull();
-  expect(screen.getByRole("heading", { name: "Scout / Instagram" })).toBeTruthy();
+  const crumb = screen.getByRole("heading", { name: "Scout / Instagram" });
+  // The breadcrumb keeps the header short; the whole name is on hover and in the heading.
+  const task = crumb.querySelector(".bot-session-breadcrumb > span");
+  expect(task?.textContent).toBe("Insta…");
+  expect(task?.getAttribute("title")).toBe("Instagram");
   fireEvent.input(screen.getByRole("textbox", { name: "Message Instagram" }), {
     target: { value: "Instagram draft" },
   });
@@ -197,6 +206,10 @@ test("Sub task opens a blank conversation directly and only starts on explicit s
       text: "Plan Instagram content",
       clientNonce: expect.any(String),
       questions: true,
+      marketingCards: true,
+      appRequests: true,
+      effort: "medium",
+      autoApprove: false,
     }),
   );
   expect(
@@ -331,7 +344,12 @@ test("a sub task spawned by a running bot appears under its parent from a bot fr
   // The task is a conversation of its own.
   fireEvent.click(group.getByRole("button", { name: "Instagram task" }));
   expect(await screen.findByRole("heading", { name: "Scout / Instagram" })).toBeTruthy();
-  expect(rpc.chat.get).toHaveBeenLastCalledWith({ botId: INSTAGRAM.id });
+  expect(rpc.chat.get).toHaveBeenLastCalledWith({
+    botId: INSTAGRAM.id,
+    questions: true,
+    marketingCards: true,
+    appRequests: true,
+  });
 });
 
 test("an event for a task in the background lands in its own chat, never the open one", async () => {

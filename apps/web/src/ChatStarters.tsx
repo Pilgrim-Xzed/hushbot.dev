@@ -1,4 +1,6 @@
+import type { BotTemplateId } from "@hush/contracts";
 import { For } from "solid-js";
+import { CMO_STARTER_IDS, CMO_WORKFLOWS } from "./cmo-workflows";
 
 const STARTERS = [
   {
@@ -18,15 +20,23 @@ const STARTERS = [
   },
 ] as const;
 
+// In the chips' own order, not the menu's.
+const CMO_STARTERS = CMO_STARTER_IDS.map(
+  (id) => CMO_WORKFLOWS.find((workflow) => workflow.id === id) ?? CMO_WORKFLOWS[0],
+);
+
 function focusComposer(): void {
   document.querySelector<HTMLTextAreaElement>(".message-composer-input")?.focus();
 }
 
 /** Openers for an empty chat: each fills an empty draft, then hands focus to the composer. */
-export function ChatStarters(props: { onPick: (text: string) => void }) {
+export function ChatStarters(props: {
+  templateId?: BotTemplateId;
+  onPick: (text: string) => void;
+}) {
   return (
     <section class="chat-starters" aria-label="Conversation starters">
-      <For each={STARTERS}>
+      <For each={props.templateId === "cmo" ? CMO_STARTERS : STARTERS}>
         {(starter) => (
           <button
             type="button"

@@ -1,0 +1,479 @@
+/* The review shares the conversation's width; its own size decides split or modal.
+   A document splits as Spaces does with a page open (spaces.css
+   .spaces-layout[data-open]); a panel keeps a sidebar. The chat column holds
+   the bot's header over its stage, so beside the chat the header ends at the
+   chat's edge and the pane runs from the top. */
+.marketing-review-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+}
+.marketing-chat-column {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+  /* Beside a document the column can be phone-narrow: its contents answer to it. */
+  container-type: inline-size;
+}
+.marketing-review-layout[data-split][data-size="document"]:not([data-expanded]) {
+  grid-template-columns: minmax(320px, 1fr) minmax(440px, 1.08fr);
+}
+.marketing-review-layout[data-split][data-size="panel"] {
+  grid-template-columns: minmax(0, 1fr) min(40%, 440px);
+}
+/* Expanded, the document takes the stage. The chat folds to nothing, inert (out
+   of the tab order and the accessibility tree) with its contents unrendered but
+   kept as laid out: display: none would drop the transcript's scroll, and the
+   thread would come back pinned to its latest message, not where the owner was. */
+.marketing-review-layout[data-expanded] {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+.marketing-review-layout[data-expanded] > .marketing-chat-column {
+  content-visibility: hidden;
+}
+/* A chat column narrowed by a document keeps the composer's narrow-window row
+   (composer.css, max-width: 760px). */
+@container (max-width: 560px) {
+  .marketing-review-layout[data-split] .composer-control {
+    padding-inline: 6px;
+  }
+  .marketing-review-layout[data-split] .composer-model .composer-control-label {
+    max-inline-size: 10ch;
+  }
+}
+.marketing-review-pane {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+  border: 0;
+  border-inline-start: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: var(--type-body-size) / var(--type-body-leading) var(--font);
+}
+.marketing-review-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-6);
+  border-block-end: 1px solid var(--line);
+}
+.marketing-review-header > div {
+  min-inline-size: 0;
+}
+.marketing-review-eyebrow {
+  display: block;
+  margin-block-end: var(--space-1);
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+.marketing-review-header h2 {
+  margin: 0;
+  font: 500 var(--type-body-size) / var(--type-body-leading) var(--font-display);
+  overflow-wrap: anywhere;
+}
+.marketing-review-header .marketing-review-close {
+  flex-shrink: 0;
+  inline-size: 32px;
+  block-size: 32px;
+}
+.marketing-review-header svg {
+  inline-size: 16px;
+  block-size: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+.marketing-review-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.marketing-review-content {
+  flex: 1;
+  padding: var(--space-6);
+}
+.marketing-review-actions {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  flex-shrink: 0;
+  padding: var(--space-4) var(--space-6);
+  border-block-start: 1px solid var(--line);
+  background: var(--surface);
+}
+
+/* A document reads as a Spaces page (spaces.css .spaces-page, .spaces-page-bar,
+   .spaces-crumbs, .spaces-page-scroll, .spaces-doc, .spaces-preview): paper, a
+   slim sticky bar, and the document in one centered reading column with a
+   hairline over its body. The icon buttons are Spaces' own .spaces-icon-btn.
+   Keep the two in step. */
+.marketing-review-pane[data-size="document"] {
+  --review-gutter: var(--space-6);
+  --review-column: min(100% - 2 * var(--review-gutter), var(--workspace-column));
+  background: var(--paper);
+}
+/* A control reached by keyboard scrolls clear of the sticky bar (56px beside
+   the chat, 46px in a dialog) and the pinned actions (about 72px), not under them. */
+.marketing-review-pane[data-size="document"] .marketing-review-body {
+  scroll-padding-block: 56px 88px;
+}
+.marketing-review-layout[data-expanded] > .marketing-review-pane {
+  border-inline-start: 0;
+}
+.marketing-review-bar {
+  position: sticky;
+  z-index: 2;
+  inset-block-start: 0;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  inline-size: var(--review-column);
+  min-inline-size: 0;
+  min-block-size: 34px;
+  margin-inline: auto;
+  margin-block-end: var(--space-6);
+  padding: var(--space-2) 0;
+  background: var(--paper);
+}
+.marketing-review-crumbs {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-inline-size: 0;
+  color: var(--muted);
+  font: var(--text-xs) / var(--type-ui-leading) var(--font);
+}
+.marketing-review-crumbs > :is(.marketing-review-eyebrow, h2) {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 4px 5px;
+  overflow: hidden;
+  font: inherit;
+  letter-spacing: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Plain text, not a crumb button: flush with the column, as the title is. */
+.marketing-review-crumbs > .marketing-review-eyebrow {
+  flex-shrink: 0;
+  padding-inline-start: 0;
+  color: var(--muted);
+}
+.marketing-review-crumb-rule {
+  padding-inline: 2px;
+  color: var(--line-strong);
+}
+.marketing-review-crumbs > h2 {
+  color: var(--ink);
+}
+.marketing-review-pane[data-size="document"]
+  :is(.marketing-document-head, .marketing-review-content) {
+  inline-size: var(--review-column);
+  margin-inline: auto;
+}
+.marketing-review-pane[data-size="document"] .marketing-review-content {
+  padding: var(--space-6) 0 var(--space-12);
+  border-block-start: 1px solid var(--line);
+}
+/* Under the status line, a step more than the head's own gap before the hairline. */
+.marketing-review-pane[data-size="document"] .marketing-document-head + .marketing-review-content {
+  margin-block-start: var(--space-5);
+}
+.marketing-review-pane[data-size="document"] .marketing-review-actions {
+  padding-inline: max(var(--review-gutter), (100% - var(--workspace-column)) / 2);
+  background: var(--paper);
+}
+
+/* Beside the chat the pane's top is the other half of the chat header's row
+   (workspace.css .topbar): the same 56px and surface over the same soft
+   hairline, across the pane, with the crumbs still over the reading column.
+   On paper the row would part at the divider in dark, and so would its line. */
+.marketing-review-layout[data-split] > .marketing-review-pane .marketing-review-bar {
+  inline-size: auto;
+  block-size: 56px;
+  margin-inline: 0;
+  padding-block: 0;
+  padding-inline: max(var(--review-gutter), (100% - var(--workspace-column)) / 2);
+  border-block-end: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+  background: var(--surface);
+}
+.marketing-review-layout[data-split] > .marketing-review-pane .marketing-review-header {
+  block-size: 56px;
+  padding-block: 0;
+  border-block-end-color: color-mix(in srgb, var(--line) 50%, transparent);
+}
+.marketing-review-layout[data-split] > .marketing-review-pane .marketing-review-header h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* In the desktop shell that row moves the window, as the chat header does. */
+.is-desktop
+  .marketing-review-layout[data-split]
+  > .marketing-review-pane
+  :is(.marketing-review-bar, .marketing-review-header) {
+  -webkit-app-region: drag;
+}
+.is-desktop
+  .marketing-review-layout[data-split]
+  > .marketing-review-pane
+  :is(.marketing-review-bar, .marketing-review-header)
+  button {
+  -webkit-app-region: no-drag;
+}
+
+.marketing-review-dialog {
+  position: fixed;
+  inset-block: var(--space-4);
+  inset-inline: var(--space-4);
+  inline-size: min(640px, calc(100vw - var(--space-8)));
+  max-inline-size: none;
+  block-size: calc(100dvh - var(--space-8));
+  max-block-size: none;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-panel);
+}
+.marketing-review-dialog:not([open]) {
+  display: none;
+}
+.marketing-review-dialog::backdrop {
+  background: var(--scrim);
+}
+@media (max-width: 520px) {
+  .marketing-review-dialog {
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+  .marketing-review-header,
+  .marketing-review-content,
+  .marketing-review-actions {
+    padding-inline: var(--space-4);
+  }
+  .marketing-review-pane[data-size="document"] {
+    --review-gutter: var(--space-4);
+  }
+}
+
+/* Documents waiting on the owner ride on the field, like a tab on the composer.
+   They rise from behind it when a document arrives. */
+.marketing-tray {
+  position: relative;
+  display: grid;
+  inline-size: min(100%, var(--workspace-column));
+  min-inline-size: 0;
+  /* Flush on the field: the dock's 10px gap stays between the starters only. */
+  margin-block-end: -10px;
+  padding-inline: var(--space-5);
+}
+.marketing-tray-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  min-block-size: 38px;
+  padding-inline-end: 6px;
+  border: 1px solid var(--line);
+  border-block-end: 0;
+  background: color-mix(in srgb, var(--primary) 7%, var(--canvas));
+}
+.marketing-tray-item:first-child {
+  border-start-start-radius: var(--radius-small);
+  border-start-end-radius: var(--radius-small);
+}
+.marketing-tray-item[data-entering] {
+  animation: marketing-tray-rise var(--motion-enter) var(--ease-out) backwards;
+}
+.marketing-tray-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  min-block-size: 36px;
+  overflow: hidden;
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--ink);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+  text-align: start;
+}
+.marketing-tray-open:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.marketing-tray-open > svg {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+  color: var(--primary);
+}
+.marketing-tray-title {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.marketing-tray-version {
+  flex: none;
+  color: var(--ink-muted);
+}
+.marketing-tray-status {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.marketing-tray-item[data-state="sending"] .marketing-tray-status {
+  color: var(--ink-muted);
+}
+.marketing-tray-item[data-state="retry"] .marketing-tray-status {
+  color: var(--danger);
+}
+.marketing-tray-cta {
+  flex: none;
+  margin-inline-start: auto;
+  padding: 2px var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--canvas);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+.marketing-tray-open:hover .marketing-tray-cta,
+.marketing-tray-open[aria-expanded="true"] .marketing-tray-cta {
+  border-color: var(--ink-muted);
+}
+.marketing-tray-accept {
+  flex: none;
+  padding: 2px var(--space-3);
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-control);
+  background: var(--primary);
+  color: var(--on-primary);
+  font: 500 var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.marketing-tray-accept:hover:not(:disabled) {
+  background: var(--primary-strong);
+}
+.marketing-tray-accept:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.marketing-tray-retry {
+  flex: none;
+  font-size: var(--type-caption-size);
+  font-weight: 500;
+}
+.marketing-tray-dismiss {
+  flex: none;
+  inline-size: 28px;
+  block-size: 28px;
+  color: var(--ink-muted);
+}
+.marketing-tray-dismiss svg {
+  inline-size: 14px;
+  block-size: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+@keyframes marketing-tray-rise {
+  from {
+    translate: 0 100%;
+  }
+}
+/* Narrow: the whole bar opens the review, so its version and pill step aside. */
+@container (max-width: 480px) {
+  .marketing-tray-version,
+  .marketing-tray-cta {
+    display: none;
+  }
+}
+@media (pointer: coarse) {
+  .marketing-tray-item {
+    min-block-size: 44px;
+  }
+  .marketing-tray-dismiss {
+    inline-size: 36px;
+    block-size: 36px;
+  }
+}
+
+/* A publish item's destination: a composer-style select, then the grant option. */
+.marketing-item-destination {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+.marketing-destination-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-inline-size: 100%;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.marketing-destination-pick select {
+  field-sizing: content;
+  max-inline-size: 100%;
+  min-block-size: 30px;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--canvas);
+  color: var(--ink);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.marketing-destination-pick select:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+.marketing-destination-pick select:focus-visible {
+  outline: none;
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.marketing-destination-pick select:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.marketing-destination-pick option {
+  background: var(--surface);
+  color: var(--ink);
+}
+.marketing-grant {
+  align-items: center;
+}

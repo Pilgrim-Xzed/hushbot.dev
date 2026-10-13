@@ -5,11 +5,13 @@ import {
   SPACES_PER_WORKSPACE_MAX,
 } from "@hush/contracts";
 import { describe, expect, it } from "vitest";
+import { cmoPageId, cmoSectionId } from "./cmo-structure.js";
 import type { Page } from "./domain.js";
 import { LimitReachedError } from "./errors.js";
 import type { BotLocks } from "./locks.js";
 import { createBotLocks } from "./locks.js";
 import { createMemoryRepos } from "./memory.js";
+import { createBot } from "./services.js";
 import {
   createPage,
   createSpace,
@@ -22,14 +24,17 @@ import {
   listSpaces,
   movePage,
   PageConflictError,
+  PageFixedError,
   PageMoveError,
   PageNotFoundError,
   renameSpace,
+  SpaceFixedError,
   SpaceNotFoundError,
   searchPages,
   updatePage,
 } from "./spaces.js";
 import { NoTeamError } from "./teams.js";
+import { seedEntitlement } from "./test-support.js";
 
 const T0 = "2026-03-02T08:00:00.000Z";
 
@@ -460,5 +465,101 @@ describe("every page", () => {
     expect(await searchPages(deps, { ...owner, query: "tide" })).toHaveLength(
       PAGE_SEARCH_RESULTS_MAX,
     );
+  });
+});
+
+describe("a CMO Space's fixed pages, for the owner", () => {
+  async function product() {
+    const repos = createMemoryRepos();
+    const { teamId } = await seedEntitlement(repos, "owner");
+    const deps = { repos, now: () => new Date(T0), locks: createBotLocks() };
+    const cmo = await createBot(deps, {
+      userId: "owner",
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "example-cmo",
+    });
+    const spaceId = cmo.templateSpaceId!;
+    const owner = { userId: "owner", spaceId };
+    return { repos, deps, teamId, cmo, spaceId, owner };
+  }
+
+  it("keeps fixed titles while their bodies stay the owner's to edit", async () => {
+    const f = await product();
+    const voice = cmoPageId(f.spaceId, "voice");
+    await expect(
+      updatePage(f.deps, { ...f.owner, pageId: voice, revision: 1, title: "Tone" }),
+    ).rejects.toBeInstanceOf(PageFixedError);
+    await expect(
+      updatePage(f.deps, {
+        ...f.owner,
+        pageId: cmoSectionId(f.spaceId, "strategy"),
+        revision: 1,
+        title: "Plans",
+      }),
+    ).rejects.toBeInstanceOf(PageFixedError);
+    // The same title sent along with a body is no rename.
+    const saved = await updatePage(f.deps, {
+      ...f.owner,
+      pageId: voice,
+      revision: 1,
+      title: "Voice",
+      body: "Example voice.",
+    });
+    expect(saved).toMatchObject({ title: "Voice", body: "Example voice.", revision: 2 });
+  });
+
+  it("refuses moving or deleting a section or fixed page, or a page holding one", async () => {
+    const f = await product();
+    const media = cmoPageId(f.spaceId, "media");
+    await expect(
+      movePage(f.deps, { ...f.owner, pageId: media, parentId: null, index: 9 }),
+    ).rejects.toBeInstanceOf(PageFixedError);
+    await expect(
+      deletePage(f.deps, { ...f.owner, pageId: cmoSectionId(f.spaceId, "content") }),
+    ).rejects.toBeInstanceOf(PageFixedError);
+    await expect(deletePage(f.deps, { ...f.owner, pageId: media })).rejects.toBeInstanceOf(
+      PageFixedError,
+    );
+    expect(await f.repos.pages.findById(f.teamId, media)).not.toBeNull();
+    // An owner page under Media goes, subpages and all.
+    const article = await createPage(f.deps, { ...f.owner, parentId: media, title: "Example" });
+    await deletePage(f.deps, { ...f.owner, pageId: article.id });
+    expect(await f.repos.pages.findById(f.teamId, article.id)).toBeNull();
+  });
+
+  it("lands an owner's move after the fixed pages of the list it joins", async () => {
+    const f = await product();
+    const page = await createPage(f.deps, { ...f.owner, title: "Example notes" });
+    const strategy = cmoSectionId(f.spaceId, "strategy");
+    const filed = await movePage(f.deps, {
+      ...f.owner,
+      pageId: page.id,
+      parentId: strategy,
+      index: 0,
+    });
+    expect(
+      filed
+        .filter((entry) => entry.parentId === strategy)
+        .sort((a, b) => a.position - b.position)
+        .map((entry) => entry.title),
+    ).toEqual(["Product brief", "Voice", "Campaign", "Competitors", "Example notes"]);
+    const back = await movePage(f.deps, { ...f.owner, pageId: page.id, parentId: null, index: 0 });
+    expect(
+      back
+        .filter((entry) => entry.parentId === null)
+        .sort((a, b) => a.position - b.position)
+        .map((entry) => entry.title),
+    ).toEqual(["Strategy", "Channels", "Content", "Measure", "Example notes"]);
+  });
+
+  it("refuses deleting the Space a ready CMO works in", async () => {
+    const f = await product();
+    await expect(deleteSpace(f.deps, f.owner)).rejects.toBeInstanceOf(SpaceFixedError);
+    expect(await f.repos.spaces.findById(f.teamId, f.spaceId)).not.toBeNull();
+    // Any other space still goes.
+    const other = await createSpace(f.deps, { userId: "owner", name: "Notes" });
+    await deleteSpace(f.deps, { userId: "owner", spaceId: other.id });
+    expect(await f.repos.spaces.findById(f.teamId, other.id)).toBeNull();
   });
 });

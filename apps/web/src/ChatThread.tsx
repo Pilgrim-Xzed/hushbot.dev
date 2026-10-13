@@ -1,5 +1,16 @@
-import type { Bot, Message, MessageBlock, QuestionBlock, ToolBlock } from "@hush/contracts";
-import { INTRO_TEXT_BLOCK_ID, toolLabel } from "@hush/contracts";
+import type {
+  AppRequestBlock,
+  Bot,
+  MarketingBlock,
+  MarketingResponse,
+  Message,
+  MessageBlock,
+  QuestionBlock,
+  SiteBlock,
+  ToolBlock,
+  WorkflowBlock,
+} from "@hush/contracts";
+import { COMPUTER_APPS, INTRO_TEXT_BLOCK_ID, productSiteHost, toolLabel } from "@hush/contracts";
 import type { Accessor } from "solid-js";
 import {
   createEffect,
@@ -16,18 +27,24 @@ import {
   Switch,
   untrack,
 } from "solid-js";
+import type { AppRequestState, OpenRequestedApp, RespondToAppRequest } from "./AppRequestCard";
+import { AppRequestCard, createAppRequestState } from "./AppRequestCard";
 import { ChatImage } from "./ChatImage";
 import { botArt } from "./lib/bot-identity";
 import { isRunActive } from "./lib/chat-state";
 import { Markdown, MarkdownStream } from "./lib/markdown";
+import { narrationBoundary } from "./lib/message-content";
 import type { MessageReceipt } from "./lib/message-receipt";
 import { getMessageReceipts } from "./lib/message-receipt";
 import type { QuestionAnswer, QuestionState } from "./lib/question";
 import { messageText } from "./lib/question";
 import { createEventListener, createMediaQuery, Keyed } from "./lib/solid";
 import type { BotChat } from "./lib/workspace-store";
+import type { RespondToMarketing } from "./MarketingCard";
+import { MarketingCard } from "./MarketingCard";
 import { QuestionCard } from "./QuestionCard";
 import { Shield } from "./Shield";
+import { WorkflowCard } from "./WorkflowCard";
 
 /** Sends the owner's answer to a question; resolves false when nothing was sent, already explained. */
 export type AnswerQuestion = (
@@ -41,6 +58,9 @@ type ChatThreadProps = {
   chat: BotChat;
   /** Without it a question shows, but nothing can answer it from the card. */
   onAnswer?: AnswerQuestion;
+  onMarketingResponse?: RespondToMarketing;
+  onOpenApp?: OpenRequestedApp;
+  onAppResponse?: RespondToAppRequest;
   /**
    * The bot was created moments ago on this screen: its introduction arrives
    * as a message would, typing first. A later visit shows it at once.
@@ -48,12 +68,24 @@ type ChatThreadProps = {
   revealIntro?: boolean;
   /** The introduction has arrived, or had nothing to reveal; the reveal is spent. */
   onIntroRevealed?: () => void;
+  /**
+   * Hands the bot its owner's website again after a research run failed or
+   * stopped; the card's Try again calls it with the site from their message,
+   * only on the conversation's last reply while nothing runs. A rejection
+   * tells the card the send failed.
+   */
+  onRetryResearch?: (url: string) => void | Promise<void>;
 };
 
 /** How long a bot just created types before its introduction arrives. */
 export const INTRO_TYPING_MS = 1_200;
 /** What the live status line says while the bot's words appear. */
-const TYPING = "Typing";
+export const TYPING = "Typing";
+/** What it says while a question or app request stands with the owner. */
+export const WAITING = "Waiting for you";
+
+const isSite = (block: MessageBlock): block is SiteBlock => block.kind === "site";
+const isWorkflow = (block: MessageBlock): block is WorkflowBlock => block.kind === "workflow";
 
 /** The introduction a new bot is revealing: typing, then arriving. */
 type IntroArrival = { messageId: string; typing: boolean };
@@ -98,6 +130,12 @@ export function ChatThread(props: ChatThreadProps) {
   };
 
   const botId = createMemo(() => props.bot.id);
+  const appStates = new Map<string, AppRequestState>();
+  const appState = (id: string) => {
+    if (!appStates.has(id)) appStates.set(id, createAppRequestState());
+    return appStates.get(id)!;
+  };
+  createEffect(on(botId, () => appStates.clear(), { defer: true }));
   // What can move the end of the conversation, as one value: a replaced chat
   // object with the same conversation changes nothing, and the computer
   // fields are never read. Text growing inside a block is re-pinned by the
@@ -231,6 +269,22 @@ export function ChatThread(props: ChatThreadProps) {
     const next = props.chat.messages[index + 1];
     return next?.role === "user" ? messageText(next) : undefined;
   };
+  // The owner's message right before a bot's: the website its research read.
+  const siteBefore = (index: number) => {
+    const previous = props.chat.messages[index - 1];
+    return previous?.role === "user" ? previous.blocks.find(isSite)?.url : undefined;
+  };
+  // The run's reply carries a workflow card, which says how the run ended on its own line.
+  const workflowReply = createMemo(() => {
+    const runId = props.chat.run?.id;
+    return (
+      runId !== undefined &&
+      props.chat.messages.some(
+        (message) =>
+          message.role === "bot" && message.runId === runId && message.blocks.some(isWorkflow),
+      )
+    );
+  });
   const newDay = (index: number) => {
     const previous = props.chat.messages[index - 1];
     const message = props.chat.messages[index];
@@ -282,7 +336,13 @@ export function ChatThread(props: ChatThreadProps) {
                 }
                 activityLabel={activityLabel()}
                 reply={replyTo(index())}
+                site={siteBefore(index())}
                 onAnswer={props.onAnswer}
+                onMarketingResponse={props.onMarketingResponse}
+                onOpenApp={props.onOpenApp}
+                onAppResponse={props.onAppResponse}
+                onRetryResearch={props.onRetryResearch}
+                appState={appState}
               />
             )}
           </For>
@@ -299,12 +359,12 @@ export function ChatThread(props: ChatThreadProps) {
                 </article>
               )}
             </Match>
-            <Match when={props.chat.run?.status === "failed"}>
+            <Match when={props.chat.run?.status === "failed" && !workflowReply()}>
               <p class="thread-failed" role="status">
                 Something went wrong.
               </p>
             </Match>
-            <Match when={props.chat.run?.status === "cancelled"}>
+            <Match when={props.chat.run?.status === "cancelled" && !workflowReply()}>
               <p class="thread-stopped" role="status">
                 Response stopped.
               </p>
@@ -336,20 +396,76 @@ export function ChatThread(props: ChatThreadProps) {
 }
 
 /** A block's place in the reply. Tool calls and recorded steps are the bot's own work, never shown. */
-type Segment = { kind: "text" | "image" | "question"; at: number };
+type Segment = {
+  kind: "text" | "image" | "question" | "marketing" | "app" | "workflow";
+  at: number;
+  /** Narration the card tells instead: it keeps its place, so what follows keeps its own. */
+  hidden?: boolean;
+};
 
-function segmentsOf(blocks: readonly MessageBlock[]): Segment[] {
+/**
+ * Which of the bot's words show: all of them, only its answer after its last
+ * working tool call (its narration before it is the card's to tell), or none
+ * while the card tells it live.
+ */
+type Narration = "all" | "final" | "none";
+
+function segmentsOf(blocks: readonly MessageBlock[], narration: Narration = "all"): Segment[] {
   const segments: Segment[] = [];
+  const boundary = narration === "final" ? narrationBoundary(blocks) : -1;
   for (let at = 0; at < blocks.length; at += 1) {
     const kind = blocks[at]?.kind;
-    if (kind === "text" || kind === "image" || kind === "question") segments.push({ kind, at });
+    if (kind === "text") {
+      const hidden = narration === "none" || at <= boundary;
+      segments.push(hidden ? { kind, at, hidden } : { kind, at });
+      continue;
+    }
+    if (
+      kind === "image" ||
+      kind === "question" ||
+      kind === "marketing" ||
+      kind === "app" ||
+      kind === "workflow"
+    )
+      segments.push({ kind, at });
   }
   return segments;
 }
 
 /** The reply ends in a question, however its tool call settles after it: nothing works on below it. */
 function asksLast(blocks: readonly MessageBlock[]): boolean {
-  return blocks.findLast((block) => block.kind !== "tool")?.kind === "question";
+  const last = blocks.findLast((block) => block.kind !== "tool");
+  return last?.kind === "question" || last?.kind === "marketing" || last?.kind === "app";
+}
+
+/** Keep durable review content in history and Copy; its receipt is enough in the owner's bubble. */
+function marketingReceiptLabel(response: MarketingResponse): string {
+  const version = `v${response.version}`;
+  switch (response.action) {
+    case "confirm": {
+      if (response.snapshot.type === "plan") {
+        const count = response.snapshot.channels.length;
+        return `Confirmed campaign plan · ${count} ${count === 1 ? "channel" : "channels"} · ${version}`;
+      }
+      return `Confirmed product brief · ${version}`;
+    }
+    case "approve": {
+      const count = response.selectedIds?.length ?? 0;
+      return `Approved ${count} ${count === 1 ? "draft" : "drafts"} · ${version}`;
+    }
+    case "revise":
+      return `Requested changes · ${version}`;
+    case "experiment":
+      return `Selected next experiment · ${version}`;
+    case "authorize": {
+      const count = response.selectedIds?.length ?? 0;
+      return `Authorized ${count} ${count === 1 ? "item" : "items"} · ${version}`;
+    }
+    case "apply": {
+      const count = response.selectedIds?.length ?? 0;
+      return `Applied ${count} ${count === 1 ? "fix" : "fixes"} · ${version}`;
+    }
+  }
 }
 
 function MessageRow(props: {
@@ -369,7 +485,14 @@ function MessageRow(props: {
   activityLabel: string;
   /** The owner's message that came next, kept in a question answered in their own words. */
   reply: string | undefined;
+  /** The website the owner handed over right before this reply, which its research read. */
+  site: string | undefined;
   onAnswer: AnswerQuestion | undefined;
+  onMarketingResponse: RespondToMarketing | undefined;
+  onOpenApp: OpenRequestedApp | undefined;
+  onAppResponse: RespondToAppRequest | undefined;
+  onRetryResearch: ((url: string) => void | Promise<void>) | undefined;
+  appState: (id: string) => AppRequestState;
 }) {
   // The running copy of this message, while it streams.
   const live = () => {
@@ -386,15 +509,47 @@ function MessageRow(props: {
   const streamed = createMemo<boolean>((was) => was || live() !== null, false);
   const date = () => new Date(props.message.createdAt);
   const text = createMemo(() => messageText(shown()));
-  const scheduled = () => props.message.role === "user" && props.message.scheduleId !== undefined;
-  const segments = createMemo(() => segmentsOf(shown().blocks));
-  // A question already here when the row first showed is history and sits
-  // still; one asked live, or an introduction's as it arrives, enters.
-  const settled = new Set(
-    untrack(() => shown().blocks.flatMap((block) => (block.kind === "question" ? [block.id] : []))),
+  // The owner's bubble shows a review or app decision as its receipt; the saved words stay for Copy.
+  const ownerText = createMemo(() =>
+    shown()
+      .blocks.map((block) =>
+        block.kind === "text" && block.marketingReceipt
+          ? marketingReceiptLabel(block.marketingReceipt.response)
+          : block.kind === "text" && block.appReceipt
+            ? `${block.appReceipt.response.action === "continue" ? "Check access to" : "Continue without"} ${COMPUTER_APPS.find((app) => app.id === block.appReceipt?.appId)?.name ?? block.appReceipt.appId}`
+            : messageText({ blocks: [block] }),
+      )
+      .filter(Boolean)
+      .join("\n"),
   );
-  // The status line stays through the reply's words, typing, until the run ends or asks.
-  const working = () => props.active && !asksLast(shown().blocks);
+  const scheduled = () => props.message.role === "user" && props.message.scheduleId !== undefined;
+  // The owner's website, when that is what their message is.
+  const site = () => shown().blocks.find(isSite)?.url;
+  // A reply the server worked around: its card tells the work, so the words
+  // that narrated it stay out, live and settled alike.
+  const workflow = () => shown().blocks.some(isWorkflow);
+  // The documents the reply carries: its workflow card offers them once the work is done.
+  const documents = createMemo(() =>
+    shown().blocks.filter((block): block is MarketingBlock => block.kind === "marketing"),
+  );
+  const segments = createMemo(() =>
+    segmentsOf(shown().blocks, workflow() ? (props.active ? "none" : "final") : "all"),
+  );
+  // A question, review or card already here when the row first showed is
+  // history and sits still; one asked live, or an introduction's as it
+  // arrives, enters.
+  const settled = new Set(
+    untrack(() =>
+      shown().blocks.flatMap((block) =>
+        block.kind === "question" || block.kind === "marketing" || block.kind === "workflow"
+          ? [block.id]
+          : [],
+      ),
+    ),
+  );
+  // The status line stays through the reply's words, typing, until the run
+  // ends or asks; a reply with a workflow card has the card for that.
+  const working = () => props.active && !asksLast(shown().blocks) && !workflow();
   // Open while it ends the conversation and nothing runs, or while the reply
   // asking it settles: shown open then, though it waits to be answerable.
   const questionState = (block: QuestionBlock): QuestionState =>
@@ -436,17 +591,54 @@ function MessageRow(props: {
           <Show when={!props.typing} fallback={<ThinkingLine label={TYPING} />}>
             <Switch>
               <Match when={props.message.role === "user" && text().trim()}>
-                <div class="msg-bubble">
-                  <p class="msg-text">{text()}</p>
-                </div>
+                <Show
+                  when={site()}
+                  fallback={
+                    <div class="msg-bubble">
+                      <p class="msg-text">{ownerText()}</p>
+                    </div>
+                  }
+                >
+                  {(url) => <SiteChip url={url()} />}
+                </Show>
               </Match>
               <Match when={props.message.role === "bot"}>
                 <Index each={segments()}>
                   {(segment) => {
                     const question = () => shown().blocks[segment().at] as QuestionBlock;
+                    const marketing = () => shown().blocks[segment().at] as MarketingBlock;
+                    const app = () => shown().blocks[segment().at] as AppRequestBlock;
+                    // The workflow this place last held: a card being removed (the
+                    // live copy gone before its stored one, another conversation)
+                    // still reads the block it stood for.
+                    const held = createMemo<WorkflowBlock | undefined>((last) => {
+                      const block = shown().blocks[segment().at];
+                      return block?.kind === "workflow" ? block : last;
+                    });
+                    const card = () => held() as WorkflowBlock;
                     return (
                       <Switch>
-                        <Match when={segment().kind === "text"}>
+                        <Match when={segment().kind === "workflow"}>
+                          <WorkflowCard
+                            block={card()}
+                            createdAt={props.message.createdAt}
+                            active={props.active}
+                            activity={props.activityLabel}
+                            run={props.chat.run}
+                            runId={props.message.runId}
+                            documents={documents()}
+                            entering={props.arriving || !settled.has(card().id)}
+                            onRetry={
+                              props.latest &&
+                              props.site !== undefined &&
+                              props.onRetryResearch &&
+                              !isRunActive(props.chat)
+                                ? () => props.onRetryResearch?.(props.site as string)
+                                : undefined
+                            }
+                          />
+                        </Match>
+                        <Match when={segment().kind === "text" && !segment().hidden}>
                           <TextBubble
                             block={shown().blocks[segment().at] as TextBlock}
                             streamed={streamed()}
@@ -466,6 +658,44 @@ function MessageRow(props: {
                             reply={props.reply}
                             disabled={props.active || !props.onAnswer}
                             onAnswer={(given) => answer(question().id, given)}
+                          />
+                        </Match>
+                        <Match when={segment().kind === "marketing"}>
+                          <MarketingCard
+                            block={marketing()}
+                            entering={props.arriving || !settled.has(marketing().id)}
+                            state={
+                              marketing().response ? "answered" : props.latest ? "open" : "passed"
+                            }
+                            disabled={
+                              props.active || isRunActive(props.chat) || !props.onMarketingResponse
+                            }
+                            onRespond={(answer, nonce) =>
+                              props.onMarketingResponse
+                                ? props.onMarketingResponse(props.message.id, answer, nonce)
+                                : Promise.resolve(false)
+                            }
+                          />
+                        </Match>
+                        <Match when={segment().kind === "app"}>
+                          <AppRequestCard
+                            block={app()}
+                            state={app().response ? "answered" : props.latest ? "open" : "passed"}
+                            working={props.appState(app().id)}
+                            disabled={
+                              props.active || isRunActive(props.chat) || !props.onAppResponse
+                            }
+                            computerAvailable={props.chat.computer !== "unavailable"}
+                            onOpen={() =>
+                              props.onOpenApp
+                                ? props.onOpenApp(props.message.id, app().id)
+                                : Promise.resolve(false)
+                            }
+                            onRespond={(answer, nonce) =>
+                              props.onAppResponse
+                                ? props.onAppResponse(props.message.id, answer, nonce)
+                                : Promise.resolve(false)
+                            }
                           />
                         </Match>
                       </Switch>
@@ -515,6 +745,52 @@ function MessageRow(props: {
         </Show>
       </article>
     </>
+  );
+}
+
+/**
+ * The owner's website as their message: a globe and the host, a link that
+ * opens outside when the address is secure, and otherwise the address on
+ * hover. A long address ends in an ellipsis; the link and its title keep it
+ * whole. Nothing is fetched from the site.
+ */
+function SiteChip(props: { url: string }) {
+  const host = () => productSiteHost(props.url);
+  const contents = () => (
+    <>
+      <GlobeGlyph />
+      <span class="msg-site-host">{host()}</span>
+    </>
+  );
+  return (
+    <Show
+      when={props.url.startsWith("https:")}
+      fallback={
+        <span class="msg-bubble msg-site" title={props.url}>
+          {contents()}
+        </span>
+      }
+    >
+      <a
+        class="msg-bubble msg-site"
+        href={props.url}
+        title={props.url}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {contents()}
+      </a>
+    </Show>
+  );
+}
+
+/** A website: the owner's chip and the workflow that read it carry the same globe. */
+export function GlobeGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" />
+      <path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12" />
+    </svg>
   );
 }
 
@@ -648,7 +924,9 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "Read file": "Reading a file",
   "Write file": "Writing a file",
   "List files": "Browsing files",
-  "Ask owner": "Waiting for you",
+  Ask: WAITING,
+  "Ask owner": WAITING,
+  "Open app": WAITING,
   "List spaces": "Reviewing spaces",
   "Search pages": "Searching pages",
   "Read page": "Reading a page",
@@ -708,8 +986,21 @@ function createPacedLabel(source: Accessor<string>): Accessor<string> {
   return shown;
 }
 
-/** What the bot is doing now; each new state rolls up into place as the last one rolls away. */
-function ThinkingLine(props: { label: string }) {
+/** What the bot is doing now: the turning mark and the paced label beside it. */
+export function ThinkingLine(props: { label: string }) {
+  return (
+    <div class="chat-activity">
+      <ActivityMark />
+      <ActivityTicker label={props.label} />
+    </div>
+  );
+}
+
+/**
+ * The label alone, paced and rolling: each new state rolls up into place as
+ * the last one rolls away, and the one now showing is announced.
+ */
+export function ActivityTicker(props: { label: string }) {
   const label = createPacedLabel(() => props.label);
   const [leaving, setLeaving] = createSignal<{ text: string }>();
   // Not deferred: the first run must record the label the next one replaces.
@@ -722,26 +1013,23 @@ function ThinkingLine(props: { label: string }) {
     }),
   );
   return (
-    <div class="chat-activity">
-      <ActivityMark />
-      <span class="activity-ticker">
-        <Show when={leaving()} keyed>
-          {(gone) => (
-            <span class="activity-label" data-leaving aria-hidden="true">
-              {gone.text}
-            </span>
-          )}
-        </Show>
-        <span class="activity-now" role="status" aria-live="polite">
-          <Keyed by={label}>{(text) => <span class="activity-label">{text}</span>}</Keyed>
-        </span>
+    <span class="activity-ticker">
+      <Show when={leaving()} keyed>
+        {(gone) => (
+          <span class="activity-label" data-leaving aria-hidden="true">
+            {gone.text}
+          </span>
+        )}
+      </Show>
+      <span class="activity-now" role="status" aria-live="polite">
+        <Keyed by={label}>{(text) => <span class="activity-label">{text}</span>}</Keyed>
       </span>
-    </div>
+    </span>
   );
 }
 
 /** CSS animates only this small mark; no timers or transcript renders for the loader. */
-function ActivityMark() {
+export function ActivityMark() {
   return (
     <span class="activity-mark" aria-hidden="true">
       <i />

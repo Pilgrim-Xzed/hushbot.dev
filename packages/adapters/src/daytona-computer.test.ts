@@ -529,6 +529,8 @@ interface SeenRequest {
   pathname: string;
   /** The screen the request named, in its JSON body or its query; undefined when none. */
   screen: string | undefined;
+  /** The body's `unattended` flag as sent; undefined when absent. */
+  unattended: unknown;
   sandboxId: string | undefined;
   authorization: string | null;
   previewToken: string | null;
@@ -536,6 +538,11 @@ interface SeenRequest {
   skipActivity: string | null;
   redirect: RequestInit["redirect"];
   headerValues: string[];
+}
+
+/** A JSON object body, as the control server reads one. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** The screen a control request names, the way the control server reads it. */
@@ -717,6 +724,7 @@ async function startControlStub(fake: FakeDaytona) {
       origin: url.origin,
       pathname: url.pathname,
       screen: screenOf(url, body),
+      unattended: isRecord(body) ? body.unattended : undefined,
       sandboxId,
       authorization: headers.get("authorization"),
       previewToken: headers.get("x-daytona-preview-token"),
@@ -1365,6 +1373,32 @@ describe("daytona computer provider", () => {
       expect(machine.screens.get("bot-b")?.actions).toEqual([[{ type: "move", x: 1, y: 2 }]]);
       expect(machine.screens.get("bot-b")?.streams).toBe(1);
       expect(machine.screens.get(null)?.execs).toEqual(["echo default"]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("says so on act and shell for a run nobody watches, and only then", async () => {
+    const harness = await startHarness();
+    try {
+      const computer = harness.provider.computer(screenOn("m-unattended", "bot-a"));
+      await computer.ensureRunning();
+      const booted = harness.seen.length;
+      const move = { type: "move", x: 1, y: 2 } as const;
+      await computer.act([move], { unattended: true });
+      await computer.exec("echo away", { unattended: true });
+      await computer.act([move]);
+      await computer.exec("echo here");
+      await computer.act([move], { holder: "owner" });
+      expect(
+        harness.seen.slice(booted).map((request) => [request.pathname, request.unattended]),
+      ).toEqual([
+        ["/v1/act", true],
+        ["/v1/shell", true],
+        ["/v1/act", undefined],
+        ["/v1/shell", undefined],
+        ["/v1/act", undefined],
+      ]);
     } finally {
       await harness.cleanup();
     }

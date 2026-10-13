@@ -1,0 +1,879 @@
+/* Feed: the CMO's work ledger, filling the stage and scrolling inside it, one
+   reading column wide. Type comes from the role tokens and the --type-* scale;
+   spacing, radii and colors from tokens.css. */
+.cmo-feed {
+  --feed-gutter: var(--space-6);
+  container: feed / inline-size;
+  position: relative;
+  grid-row: 1 / -1;
+  align-self: stretch;
+  justify-self: stretch;
+  inline-size: 100%;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+}
+/* The Feed's own text; a preview keeps its own rules (post-preview.css). */
+.cmo-feed :is(h2, h3, h4, h5, p, dl, dd):where(:not(.post-preview *)) {
+  margin: 0;
+}
+.cmo-feed-head,
+.cmo-feed-body > :not(.cmo-feed-toast) {
+  inline-size: min(100% - 2 * var(--feed-gutter), var(--workspace-column));
+  margin-inline: auto;
+}
+.cmo-feed-head {
+  flex-shrink: 0;
+  display: grid;
+  gap: var(--space-4);
+  padding-block: var(--space-6) var(--space-5);
+}
+.cmo-feed-head h2 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+}
+.cmo-feed-head h2:focus-visible {
+  outline: none;
+}
+
+/* The strip: four quiet numbers, and Notify me on the right; wrapping on a narrow stage. */
+.cmo-feed-strip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-6);
+}
+.cmo-feed-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+}
+.cmo-feed-strip > div {
+  display: grid;
+  gap: 2px;
+}
+.cmo-feed-strip dt {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.cmo-feed-strip dd {
+  font: 500 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+.cmo-feed-strip small {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.cmo-feed-notify {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  cursor: pointer;
+}
+.cmo-feed-notify[data-denied] {
+  cursor: default;
+}
+
+.cmo-feed-body {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-block-end: var(--space-12);
+}
+.cmo-feed-loading,
+.cmo-feed-empty {
+  color: var(--ink-muted);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+.cmo-feed-loading {
+  padding-block: var(--space-6);
+  border-block-start: 1px solid var(--line);
+}
+.cmo-feed-load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-block: var(--space-8);
+  border-block-start: 1px solid var(--line);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+
+/* Buttons in the Feed sit at the caption size of the rows around them. */
+.cmo-feed .btn {
+  min-block-size: 30px;
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+  text-decoration: none;
+}
+.cmo-feed .btn.quiet {
+  background: var(--surface);
+}
+.cmo-feed .btn.quiet:hover:not(:disabled) {
+  background: var(--canvas);
+}
+.cmo-feed .text-btn {
+  padding: 0;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.cmo-feed .text-btn:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+/* Sections: a caption heading, then the rows under a hairline. */
+.cmo-feed-section {
+  display: grid;
+  gap: var(--space-4);
+  padding-block: var(--space-5);
+  border-block-start: 1px solid var(--line);
+}
+.cmo-feed-section > h3 {
+  color: var(--ink-muted);
+  font: 500 var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.cmo-feed-group {
+  display: grid;
+  gap: var(--space-1);
+}
+.cmo-feed-group + .cmo-feed-group {
+  margin-block-start: var(--space-4);
+}
+.cmo-feed-group > h4 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+.cmo-feed-items,
+.cmo-feed-receipts {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cmo-feed-receipts {
+  gap: 0;
+}
+
+/* One post that needs the owner, as the review pane lays an item out: its
+   label, the post as its network shows it, then what can happen to it. What
+   follows the post ends where the post does (post-preview.css widths). */
+.feed-post {
+  --feed-post-width: 100%;
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  padding-block: var(--space-4) var(--space-5);
+}
+.feed-post:is([data-platform="x"], [data-platform="linkedin"], [data-platform="threads"]) {
+  --feed-post-width: 560px;
+}
+.feed-post:is([data-platform="reddit"], [data-platform="mail"]) {
+  --feed-post-width: 640px;
+}
+.feed-post[data-platform="instagram"] {
+  --feed-post-width: 470px;
+}
+.feed-post > :is(.feed-post-actions, .feed-post-editor, .marketing-item-rule) {
+  inline-size: min(100%, var(--feed-post-width));
+}
+.feed-post + .feed-post {
+  border-block-start: 1px solid var(--line);
+}
+.feed-post[aria-busy="true"] > .post-preview {
+  opacity: 0.6;
+}
+.feed-post-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+.feed-post-title {
+  font: 500 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+/* Copy no network shows as a post: plain text, folded when long. */
+.feed-post-text {
+  font: var(--type-body-size) / var(--type-body-leading) var(--font-sans);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.feed-post-text[data-folded] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+}
+.feed-post-fold {
+  justify-self: start;
+}
+
+/* The actions: the one that sends first, Not now last, where it goes on the right. */
+.feed-post-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+.feed-post-actions > .text-btn {
+  margin-inline-start: var(--space-2);
+}
+.feed-post-actions > .feed-post-line {
+  margin-inline-start: auto;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Edit and the receipt link: the composer's field, under the live preview. */
+.feed-post-editor {
+  display: grid;
+  gap: var(--space-2);
+}
+.feed-post-input,
+.feed-post-posted {
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  color: var(--ink);
+  transition:
+    border-color var(--duration),
+    box-shadow var(--duration);
+}
+.feed-post-input:focus-visible,
+.feed-post-posted:focus-within {
+  border-color: var(--line-strong);
+  outline: none;
+  box-shadow: 0 0 0 1px var(--line);
+}
+.feed-post-input {
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 140px;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-small);
+  font: var(--type-body-size) / var(--type-body-leading) var(--font-sans);
+  resize: vertical;
+}
+.feed-post-input[readonly] {
+  color: var(--ink-muted);
+}
+.feed-post-problem,
+.feed-post-notice {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.feed-post-problem {
+  color: var(--danger);
+}
+.feed-post-posted {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  max-inline-size: 560px;
+  padding: 3px 3px 3px var(--space-3);
+  border-radius: var(--radius-pill);
+}
+.feed-post-posted-input {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+.feed-post-posted-input::placeholder {
+  color: var(--ink-muted);
+}
+.feed-post-posted-input:focus-visible {
+  outline: none;
+}
+.feed-post-posted .btn {
+  flex: none;
+}
+.feed-post-error,
+.cmo-feed-item-error {
+  color: var(--danger);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+
+/* Receipts: one line each, the mark, the title and its facts, a way out. */
+.cmo-feed-receipt {
+  display: flex;
+  align-items: start;
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+  border-block-end: 1px solid var(--line);
+}
+.cmo-feed-receipt:last-child {
+  border-block-end: 0;
+}
+.cmo-feed-receipt .channel-glyph {
+  margin-block-start: 1px;
+}
+.cmo-feed-receipt-text {
+  flex: 1;
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.cmo-feed-receipt-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+  overflow-wrap: anywhere;
+}
+.cmo-feed-receipt[data-status="removed"] .cmo-feed-receipt-title,
+.cmo-feed-receipt[data-status="failed"] .cmo-feed-receipt-title,
+.cmo-feed-receipt[data-status="expired"] .cmo-feed-receipt-title {
+  color: var(--ink-muted);
+}
+.cmo-feed-receipt-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--space-3);
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.cmo-feed-checks {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cmo-feed-check {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+.cmo-feed-check[data-state="live"] {
+  background: var(--success);
+}
+.cmo-feed-check[data-state="removed"] {
+  background: var(--danger);
+}
+.cmo-feed-open {
+  flex: none;
+}
+/* On its way: the badge in the accent; a failure in its own color. */
+.cmo-feed-receipt:is(
+  [data-status="authorized"],
+  [data-status="delivering"],
+  [data-status="scheduled"]
+) .marketing-badge {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.cmo-feed-receipt-failure {
+  color: var(--danger);
+}
+.cmo-feed-receipt .cmo-feed-item-error {
+  margin-block-start: var(--space-1);
+}
+
+/* An autopilot post in Going out sits among the receipts: one hairline between rows. */
+.cmo-feed-receipts > .feed-post {
+  border-block-end: 1px solid var(--line);
+}
+.cmo-feed-receipts > .feed-post + .feed-post {
+  border-block-start: 0;
+}
+.cmo-feed-receipts > .feed-post:last-child {
+  border-block-end: 0;
+}
+/* Why autopilot held a post back: a soft chip, amber when the copy itself needs a look. */
+.feed-post-chip:is([data-need="sensitive"], [data-need="check"], [data-need="missed"]) {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+/* Take down: a short confirmation over the Feed, the safe choice focused. */
+.cmo-feed-confirm {
+  inline-size: min(400px, 100% - 2 * var(--space-4));
+  max-inline-size: none;
+  margin: auto;
+  padding: var(--space-5) var(--space-6);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-panel);
+}
+.cmo-feed-confirm[open] {
+  display: grid;
+  gap: var(--space-2);
+}
+.cmo-feed-confirm::backdrop {
+  background: var(--scrim);
+}
+.cmo-feed-confirm h2 {
+  font: 600 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+  letter-spacing: -0.015em;
+}
+.cmo-feed-confirm p {
+  color: var(--ink-muted);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+}
+.cmo-feed-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-block-start: var(--space-3);
+}
+.cmo-feed .cmo-feed-danger,
+.cmo-feed .cmo-feed-danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--on-primary);
+}
+
+/* Autopilot: a quiet card over the sections. Each channel is one row: its
+   name, what it does now, and the one button it needs next. */
+.autopilot-card {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  margin-block-end: var(--space-5);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-card);
+  background: var(--canvas);
+}
+.autopilot-card[aria-busy="true"] {
+  cursor: progress;
+}
+.autopilot-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+.autopilot-head h3 {
+  font: 500 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+  letter-spacing: -0.015em;
+}
+.autopilot-head h3:focus-visible {
+  outline: none;
+}
+/* The display face sets spaces tight: the state keeps its dot apart from the name. */
+.autopilot-state {
+  color: var(--ink-muted);
+  word-spacing: 0.12em;
+}
+.autopilot-intro,
+.autopilot-aside {
+  color: var(--ink-muted);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+}
+.autopilot-banner {
+  justify-self: start;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-small);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+/* One column grid for every row, so names, words and buttons line up: the
+   name column as wide as the longest name, up to 16rem. */
+.autopilot-rows {
+  display: grid;
+  grid-template-columns: fit-content(16rem) minmax(0, 1fr) auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.autopilot-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  min-block-size: 44px;
+  padding-block: var(--space-2);
+  border-block-start: 1px solid var(--line);
+}
+.autopilot-row:last-child {
+  border-block-end: 1px solid var(--line);
+}
+.autopilot-row-name {
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+  overflow-wrap: anywhere;
+}
+.autopilot-row-text {
+  grid-column: 2;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.autopilot-row > .btn {
+  grid-column: 3;
+  flex: none;
+}
+.autopilot-quiet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.autopilot-ai {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+.autopilot-turn-on {
+  display: flex;
+}
+.autopilot-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+}
+.autopilot-offer p {
+  flex: 1 1 16rem;
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+}
+.autopilot-notes {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.autopilot-notes li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-3);
+}
+.autopilot-notes .autopilot-note-failure {
+  color: var(--danger);
+}
+
+/* The consent sheet: a modal with a fixed head and foot around the channels. */
+.autopilot-sheet {
+  inline-size: min(560px, 100% - 2 * var(--space-4));
+  max-inline-size: none;
+  max-block-size: calc(100% - 2 * var(--space-4));
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-panel);
+}
+.autopilot-sheet[open] {
+  display: flex;
+}
+.autopilot-sheet::backdrop {
+  background: var(--scrim);
+}
+.autopilot-sheet-form {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+}
+.autopilot-sheet-head {
+  flex-shrink: 0;
+  padding: var(--space-5) var(--space-6) var(--space-4);
+  border-block-end: 1px solid var(--line);
+}
+.autopilot-sheet-head h2 {
+  font: 600 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+  letter-spacing: -0.015em;
+}
+.autopilot-sheet-body {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-6);
+}
+.autopilot-sheet-intro {
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+}
+.autopilot-channel {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--space-4) 0 0;
+  border: 0;
+  border-block-start: 1px solid var(--line);
+}
+.autopilot-channel[data-off] :is(.autopilot-choices, .autopilot-lines) {
+  opacity: 0.5;
+}
+/* A floated legend is an ordinary grid item: it lays out inside, not on the border. */
+.autopilot-channel-head {
+  float: inline-start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0;
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+.autopilot-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+.autopilot-check input {
+  inline-size: 16px;
+  block-size: 16px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+.autopilot-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+/* Selects in the composer's pill: the chosen option reads as the value. */
+.autopilot-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-inline-size: 100%;
+}
+.autopilot-select select {
+  max-inline-size: 100%;
+  min-block-size: 32px;
+  padding-block: var(--space-1);
+  padding-inline: var(--space-3) var(--space-8);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  appearance: none;
+  background: var(--canvas);
+  color: var(--ink);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: border-color var(--duration);
+}
+.autopilot-select select:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+.autopilot-select select:focus-visible {
+  border-color: var(--line-strong);
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.autopilot-select select:disabled {
+  cursor: not-allowed;
+}
+.autopilot-select option {
+  background: var(--surface);
+  color: var(--ink);
+}
+.autopilot-select svg {
+  position: absolute;
+  inset-inline-end: var(--space-3);
+  inline-size: 14px;
+  block-size: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+.autopilot-lines {
+  display: grid;
+  gap: 2px;
+  text-wrap: pretty;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-muted);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+}
+.autopilot-quiet-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--line);
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+.autopilot-quiet-note,
+.autopilot-sheet-note {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.autopilot-sheet-error {
+  flex-shrink: 0;
+  padding: 0 var(--space-6) var(--space-3);
+  color: var(--danger);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.autopilot-sheet-foot {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-6);
+  border-block-start: 1px solid var(--line);
+}
+.cmo-feed .autopilot-turn-off {
+  margin-inline-end: auto;
+  color: var(--danger);
+}
+.cmo-feed .autopilot-turn-off:hover:not(:disabled) {
+  color: var(--danger);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* A toast: one short line over the bottom of the Feed, gone on its own. */
+.cmo-feed-toast {
+  position: absolute;
+  z-index: 2;
+  inset-block-end: var(--space-6);
+  inset-inline-start: 50%;
+  max-inline-size: calc(100% - 2 * var(--feed-gutter));
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: var(--shadow-panel);
+  color: var(--ink);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+  translate: -50% 0;
+  pointer-events: none;
+  transition:
+    opacity var(--motion-fast) var(--ease-out),
+    translate var(--motion-fast) var(--ease-out);
+}
+.cmo-feed-toast:not([data-open]) {
+  opacity: 0;
+  translate: -50% var(--space-2);
+}
+
+/* A phone-width stage: a narrower gutter, and where it goes under the actions. */
+@container feed (width < 520px) {
+  .cmo-feed-head,
+  .cmo-feed-body > :not(.cmo-feed-toast) {
+    inline-size: calc(100% - 2 * var(--space-4));
+  }
+  .feed-post-actions > .feed-post-line {
+    flex-basis: 100%;
+    margin-inline-start: 0;
+    white-space: normal;
+  }
+  .feed-post-posted {
+    flex-wrap: wrap;
+    border-radius: var(--radius-small);
+  }
+  .feed-post-posted .btn {
+    inline-size: 100%;
+  }
+  /* Two buttons on a receipt drop under its words, in line with them (past the 20px glyph). */
+  .cmo-feed-receipt:has(> .cmo-feed-open ~ .cmo-feed-open) {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+  .cmo-feed-receipt:has(> .cmo-feed-open ~ .cmo-feed-open) > .cmo-feed-receipt-text {
+    flex-basis: calc(100% - 20px - var(--space-3));
+  }
+  .cmo-feed-receipt:has(> .cmo-feed-open ~ .cmo-feed-open)
+    > .cmo-feed-receipt-text
+    + .cmo-feed-open {
+    margin-inline-start: calc(20px + var(--space-3));
+  }
+  .autopilot-card {
+    padding: var(--space-4);
+  }
+  /* A row is two lines: the channel and its button, then what it does, wrapping. */
+  .autopilot-rows {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .autopilot-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .autopilot-row-name {
+    grid-row: 1;
+  }
+  .autopilot-row > .btn {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .autopilot-row-text {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .autopilot-quiet .autopilot-sep {
+    display: none;
+  }
+}
+/* The sheet on a phone: every select on its own full line, the quiet pair too. */
+@media (width < 520px) {
+  .autopilot-sheet-head,
+  .autopilot-sheet-body,
+  .autopilot-sheet-foot {
+    padding-inline: var(--space-4);
+  }
+  .autopilot-sheet-error {
+    padding-inline: var(--space-4);
+  }
+  .autopilot-choices {
+    display: grid;
+  }
+  .autopilot-channel-head .autopilot-select,
+  .autopilot-quiet-pick .autopilot-select {
+    flex: 1 1 100%;
+  }
+  .autopilot-select select {
+    inline-size: 100%;
+  }
+}

@@ -84,7 +84,7 @@ and behavior remain Hush's own.
 - `brand/`: `logo-light.svg` / `logo-dark.svg` wordmarks, `monochrome-mark.svg`,
   `app-icon.svg`, `app-icon-192.png` (favicon → `app-icon.svg`).
 - `bots/`: HUSH, LENS, SCOUT, PATCH character art, `{character}-confidential.png`. Every
-  bot is Confidential, so a bot's stored character alone picks its art. A new bot's
+  bot shares one setup, so a bot's stored character alone picks its art. A new bot's
   look starts at the next character in rotation (HUSH for the first) and is chosen
   explicitly before its first message, never derived from the bot id.
 - `hush.png` (mascot still), `hush-working.gif` (working-state loop; only play while
@@ -101,9 +101,10 @@ desktop and public site. The launch catalog is in USD:
 | Classified | $49 | $490 | 5 |
 | Top Secret | $149 | $1,490 | 20 |
 
-Every plan includes the same Confidential setup; plans differ only in bot limit and price.
-Every bot runs on the private model (NEAR AI, inside hardware enclaves), never a standard
-gateway, and gets a screen on its owner's one shared cloud machine (E2B, or Daytona with
+Every plan includes the same setup; plans differ only in bot limit and price.
+Every bot runs through the Vercel AI Gateway on `HUSH_MODEL` (default
+`xiaomi/mimo-v2.6-pro`) or a model its owner picks from `HUSH_MODELS` under the composer;
+inference is standard, so replies carry no private-inference mark. Each bot gets a screen on its owner's one shared cloud machine (E2B, or Daytona with
 `HUSH_COMPUTER_CLOUD=daytona`). An owner's bots share that machine's files, shell and
 browser sign-ins (signing in once serves them all); each drives its own screen, so several
 work side by side. Bots stay apart by personality and workspace, not by machine. There is
@@ -346,7 +347,7 @@ focused on the current account, workspace, plan or bot choice.
   owner, never through the editable name. An ordinary bot named Hush remains ordinary.
   It uses the existing bot repositories and account ownership checks.
 - It has normal chat, schedule and enabled-skill behavior, including access to the shared
-  workspace pages through the existing tools. Like any bot it is Confidential; its record
+  workspace pages through the existing tools. Like any bot, its record
   can be created without a subscription and still requires a team. Sending, starting computers and
   running schedules require active coverage. Provisioning the record starts no model run
   or computer; actual model and computer availability remain explicit.
@@ -655,6 +656,92 @@ focused on the current account, workspace, plan or bot choice.
   `Add subpage`: `This workspace has 20 spaces.`, `This space is full.`, `Pages nest 4 deep.`
   Any other failed action shows `Something went wrong.` in the same place. The server
   enforces every limit; the UI follows it.
+- A CMO's product Space has a fixed structure (see `docs/bot-templates.md`): four sections,
+  **Strategy · Channels · Content · Measure**, each holding fixed pages. The API marks them
+  with `role`. With that Space selected, the library lists it by section instead of by date:
+  each section is a `<section>` headed by an `h2` in the `Collections` heading style with its
+  purpose beside it in `--muted` caption type (`Who it’s for, how it sounds, and the plan.`,
+  `Where it shows up, and the rules there.`, `Articles, video plans and site fixes.`,
+  `What happened, and what to try next.`) and a `+` icon button `Add page to {Section}`,
+  which makes an `Untitled` page at the end of the section and opens it in Edit. Under the
+  heading come the section's own pages, fixed pages first in their fixed order, as the
+  usual cards or rows; a card's collection line reads the section, its meta line adds
+  `· 12 pages` when pages sit under it, and the table drops its `Space` column. Root pages
+  that are no section follow under `Other pages`, newest first, only when there are any.
+  From 180 pages a muted line reads `This Space holds {n} of 200 pages.` A Space whose pages
+  carry no `role` (an older API) stays the flat list. Search there works as anywhere else.
+- In that Space the `Recent` / `By bots` / `By you` filters and `Documents` give way to the
+  structure (everyone's pages show), the templates disclosure is hidden, `New` offers only
+  `New page` and `New space`, and `Space options` only `Rename space`: the Space stays
+  while its CMO does. On a section or fixed page the title is `readonly`
+  (`aria-readonly="true"`) and `Page options` has no `Delete page`; its text stays editable.
+  Any other page of the Space gains `Move to Strategy` / `Channels` / `Content` / `Measure`,
+  which files it with its subpages at the end of that section (a section it sits in
+  directly is not offered; a move past the depth limit shows `Pages nest 4 deep.`). The
+  server refuses what the UI hides, and an owner's move never lands before the fixed pages.
+  The breadcrumb follows the structure: `All / Example Co · Marketing / Content / Media /
+  Launch week`.
+- With a ready CMO's Space selected (and no search), `fieldset.spaces-quick-filters`
+  `Marketing views` offers **Pages** and **Library** (`aria-pressed`) where the page filters
+  were; the choice is a per-device convenience under localStorage `hush-cmo-view` (the word
+  only, try/catch), Pages by default, and a request may open a view
+  (`openTemplateSpace(spaceId, pageId?, view?)`). Search sets the switch aside. Pages is the
+  section list above and reads nothing more; the Library reads the CMO's ledger and its Space
+  only while it, or an item from it, is open.
+- **Library**: everything the CMO made, as it will show where it goes. Needs you, Going out
+  and Shipped are the Feed's own sections (`feed.get`, through the Feed's one store), so the
+  Feed and the Library always agree; Drafts (post blocks on pages, article and video pages
+  under Media) and Archived (skipped, expired, outdated) come from `marketingSpace.get` and
+  hide, chips and all, when it is missing (an older API). A `.cmo-filters` row holds status
+  chips `All · Needs you · Going out · Drafts · Shipped · Archived`, each but All with a
+  tabular `--ink-muted` count under the chosen channel, and the `Channel` menu (radio items,
+  `All channels` then only the channels present: X, LinkedIn, Reddit, Hacker News, Threads,
+  Instagram, Email, Articles, Site fixes, Video, Other). Each group is a `<section>` headed in
+  the Collections heading style with its count; it shows twelve, then `Show {n} more`.
+  Archived waits behind a toggle (`aria-expanded`) unless it is the chosen status.
+- A Library card (`article.cmo-card`, the `.spaces-card` frame: a hairline, the small
+  radius, `--surface`, a 2px lift on a hovering pointer only, `--primary` when its item is
+  open, a `Highlight` outline in forced colors) reads: the
+  network's letter tile (`PlatformMark`, or the channel glyph), the channel name, the status
+  badge from `receiptBadge` (soft and borderless: Needs you on `--warning-soft`, Going out on
+  `--primary-soft`, Posted and Published on `--success-soft`, Failed and Removed on
+  `--danger-soft`, but `Taken down` by the owner untinted; `Draft` and `Video plan` for page
+  entries) and the hold chip from `marketingNeedLabel` (none for a code it doesn't know),
+  amber on `--warning-soft` for `Sensitive`, `Check this` and `Missed its time` as in the
+  Feed; then the real `PostPreview` or the
+  article's search result, shown at 0.8 scale on a `--canvas` stage, `inert`, clamped to
+  300px with a fade; then the title (`h3 > button.cmo-card-open`, whose `::after` covers the
+  card) and one `--ink-muted` caption line (`To X · About $0.02`, `You post it`,
+  `To {blog}`, `{time} · Live`, `On {page} · approved`, `On Media`). A shipped post's
+  preview dates itself (`Oct 11`) where one still to go says `now`. Video plans, fixes and
+  outreach are plain cards (title, then text). The list layout is the pages table with
+  `Name`, `Channel`, `Status`, `When`. States: `Loading the library…`;
+  `Couldn’t load the library.` with `Try again` (only when the ledger read fails);
+  `Drafts and posts show up here.`; `Nothing matches.` with `Clear filters`.
+- **Item pane**: a card opens its entry beside the Library on the document surface (or in
+  its place on a narrow window), with `Back to library`, the breadcrumb
+  `All / {space} / Library / {title}` and `Expand document`. The title sits in the page
+  title's style, then `{Group} · {Channel}`, then (going out or shipped) whose say-so it went
+  under: `Under your autopilot`, `You approved {time}`, `On a card` or
+  `Under your drafts grant`; a draft's page instead (`On Campaign · approved`). Under a
+  hairline a ledger row is the Feed's own row (its own title steps aside under the pane's,
+  and a narrow pane lays it out as the Feed's narrow stage does), chosen by
+  `feedRowKind` with the Feed's shared actions: a proposal or an autopilot post in Going out
+  is `FeedPost` (Post, Edit, Not now; Stop, Edit, Post now with
+  `Goes out 2:30 PM · in 1 h 40 m`); anything else is the full preview, then `FeedReceipt`
+  (Retry, Take down, Open). The Autopilot card itself stays in the Feed. Archived shows the
+  preview only; a draft, article or video plan its preview and `Open page`, which opens the
+  page in Preview. An entry gone from the ledger reads `No longer here.` with
+  `Back to library`. Escape closes the pane and focus returns to the card; Escape in Take
+  down's dialog closes only the dialog, and in an open editor keeps what was typed. After
+  Stop, Post now or Take down, focus stays with the row wherever it now stands, in the pane
+  as in the Feed. Toasts are the Feed's (`.cmo-feed-toast`).
+- A post block on a CMO Space page (```` ```post channel="x" title="…" ````, see
+  `post-fence.ts`) previews as the real post on a `--canvas` stage, with `Approved` on a draft
+  code kept from an approved card; Edit shows its text; a block that breaks the grammar is
+  code, and chat and other Spaces show it as code. The page's markdown rules live in
+  `@scope (.markdown) to (.cmo-post-block)`, so nothing of the page's type reaches a post. A
+  CMS never receives post blocks (`markdownToHtml` leaves them out).
 - Preview is a hand-written renderer of a safe subset, straight to DOM elements:
   headings `#` to `###` (one level below the app's own headings), paragraphs, `-` / `*` /
   `1.` lists with one nested level, task items `- [ ]` / `- [x]` as disabled checkboxes,

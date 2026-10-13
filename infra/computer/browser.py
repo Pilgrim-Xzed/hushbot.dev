@@ -9,6 +9,17 @@ through its native messaging host (cookie-host.py) and a unix socket in a
 server can read and write. CookieBridge brings all of them to one shared set
 every couple of seconds, as cookies.py decides.
 
+The same channel carries one report the other way: the extension says when
+the page on screen is a human-verification check (a CAPTCHA, Turnstile or
+managed challenge) and when it is gone, as a kind and a site origin only. A
+Peer keeps the latest; control.py hands it to the bot's harness, which stops
+and asks the owner. Nothing here reads or solves anything on the page.
+
+Asked, the extension also names the site of the tab on screen
+(active_origin): control.py checks it before each input of a run nobody
+watches, so such a run never clicks or types on the owner's accounts. That
+answer is used once and dropped, never kept or logged.
+
 Nothing drives the browsers here: no DevTools connection, so sign-in pages
 see an ordinary browser rather than an automated one (a DevTools pipe sets
 navigator.webdriver, and Google refuses to sign such a browser in).
@@ -20,6 +31,7 @@ fixed strings.
 import itertools
 import json
 import os
+import re
 import socket
 import stat
 import threading
@@ -37,10 +49,41 @@ MAX_BATCH_BYTES = 512 * 1024
 # Chromium keeps a few thousand cookies of at most 4 KiB each.
 MAX_LINE_BYTES = 64 * 1024 * 1024
 MAX_HELLO_BYTES = 4 * 1024
+CHALLENGE_KINDS = frozenset({"cloudflare", "hcaptcha", "recaptcha", "other"})
+# A site origin: scheme, host and maybe a port, so never a path, query or title.
+ORIGIN = re.compile(r"https?://[A-Za-z0-9.\-:\[\]]{1,260}")
+# The site on screen is asked before each input of a run nobody watches: an
+# answer slower than this counts as none, and the input is refused.
+ACTIVE_TIMEOUT_SEC = 0.5
 
 
 class BrowserError(Exception):
     """A browser call that did not complete."""
+
+
+def challenge_state(value):
+    """A browser's challenge report in its one shape ({"kind", "origin"}), or
+    None for no challenge and for anything that is not exactly that."""
+    if not isinstance(value, dict):
+        return None
+    kind, origin = value.get("kind"), value.get("origin")
+    if kind not in CHALLENGE_KINDS or not isinstance(origin, str) or not ORIGIN.fullmatch(origin):
+        return None
+    return {"kind": kind, "origin": origin}
+
+
+def active_state(value):
+    """A browser's answer to "active" in its one shape: (True, its origin, or
+    None for a tab that shows no web page). Anything else is no answer:
+    (False, None)."""
+    if not isinstance(value, dict) or "origin" not in value:
+        return False, None
+    origin = value["origin"]
+    if origin is None:
+        return True, None
+    if isinstance(origin, str) and ORIGIN.fullmatch(origin):
+        return True, origin
+    return False, None
 
 
 class _Call:
@@ -61,6 +104,8 @@ class Peer:
     def __init__(self, conn, screen):
         self.id = next(Peer._ids)  # connection order
         self.screen = screen
+        # The human check this browser last reported on screen, or None.
+        self.challenge = None
         self._conn = conn
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
@@ -132,7 +177,13 @@ class Peer:
             message = json.loads(line)
         except ValueError:
             return
-        if not isinstance(message, dict) or not isinstance(message.get("id"), int):
+        if not isinstance(message, dict):
+            return
+        # The browser's own report, not an answer: the latest one stands.
+        if message.get("event") == "challenge":
+            self.challenge = challenge_state(message.get("challenge"))
+            return
+        if not isinstance(message.get("id"), int):
             return
         with self._lock:
             pending = self._calls.get(message["id"])
@@ -293,6 +344,35 @@ class BridgeServer:
         with self._lock:
             self._peers = [peer for peer in self._peers if peer.usable]
             return list(self._peers)
+
+    def _speaker(self, screen):
+        """The newest browser of a screen, which speaks for it, so one that was
+        replaced but not yet reaped cannot keep a stale answer alive."""
+        for peer in reversed(self.peers()):
+            if peer.screen == screen:
+                return peer
+        return None
+
+    def challenge(self, screen):
+        """The human check the browser on a screen reports, or None."""
+        peer = self._speaker(screen)
+        if peer is None or peer.challenge is None:
+            return None
+        return dict(peer.challenge)
+
+    def active_origin(self, screen):
+        """The site of the tab on a screen, asked of its browser now:
+        (answered, origin or None). A screen without a browser, a browser that
+        does not answer in time, and a malformed answer are all (False, None).
+        The origin is returned only: never stored and never logged."""
+        peer = self._speaker(screen)
+        if peer is None:
+            return False, None
+        try:
+            value = peer.call("active", timeout=ACTIVE_TIMEOUT_SEC)
+        except BrowserError:
+            return False, None
+        return active_state(value)
 
     def start(self):
         """False, with nothing listening, when the directory is not safely ours;

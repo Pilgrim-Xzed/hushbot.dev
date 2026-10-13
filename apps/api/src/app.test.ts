@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ComputerEgress } from "@hush/adapters";
 import {
   createFakeComputerProvider,
@@ -12,12 +13,17 @@ import type {
   ComputerState,
   ComputerStatus,
   Inference,
+  ModelOption,
   PlanId,
   StreamFrame,
 } from "@hush/contracts";
 import {
   BOT_CONTROL,
   BOT_SESSION_LIMIT,
+  CMO_PRIOR_KIT_BODIES,
+  CMO_ROLES,
+  CMO_SECTIONS,
+  findBotTemplate,
   findSkill,
   INTRO_QUESTION_BLOCK_ID,
   introductionBlocks,
@@ -43,11 +49,15 @@ import type {
 } from "@hush/core";
 import {
   ComputerFrameUnsupportedError,
+  cmoPageId,
+  cmoSectionId,
   createMemoryRepos,
   egressGrantState,
   egressRoutesFor,
   hashSessionToken,
   IDLE_SWEEP_MS,
+  planCmoStructure,
+  productResearchPrompt,
   SCHEDULED_PROMPT_PREFIX,
   sharedMachineId,
 } from "@hush/core";
@@ -92,6 +102,8 @@ function createHarness(
     egress?: ComputerEgress | null;
     localComputers?: ComputerProvider | null;
     model?: string | null;
+    models?: ModelOption[];
+    runtimeFor?: (model: string) => AgentRuntime | undefined;
     repos?: Repos;
     now?: () => Date;
     computerIdleMs?: number;
@@ -109,6 +121,8 @@ function createHarness(
     egress: options.egress ?? null,
     localComputers: options.localComputers ?? null,
     model: options.model ?? null,
+    ...(options.models ? { models: options.models } : {}),
+    ...(options.runtimeFor ? { runtimeFor: options.runtimeFor } : {}),
     ...(options.now ? { now: options.now } : {}),
     ...(options.computerIdleMs !== undefined ? { computerIdleMs: options.computerIdleMs } : {}),
     ...(options.port !== undefined ? { port: options.port } : {}),
@@ -465,6 +479,93 @@ describe("rpc", () => {
     // Without it, a new bot's chat starts empty.
     const { bot: plain } = await client.bots.create({ name: "Plain" });
     expect((await client.chat.get({ botId: plain.id })).messages).toEqual([]);
+  });
+
+  it("creates a CMO kit once with its specialized intro and refuses foreign setup retries", async () => {
+    const repos = createMemoryRepos();
+    const { client, app } = createHarness({ repos });
+    await signIn(client, "classified");
+    const input = { name: "CMO", templateId: "cmo", clientNonce: "fake-template-create" } as const;
+    const { bot } = await client.bots.create(input);
+    expect(bot).toMatchObject({
+      templateId: "cmo",
+      templateSetup: "ready",
+      templateSpaceId: expect.any(String),
+    });
+    expect(await client.bots.create(input)).toEqual({ bot });
+    const chat = await client.chat.get({ botId: bot.id });
+    expect(chat.messages).toHaveLength(1);
+    expect(chat.messages[0]?.blocks).toEqual(introductionBlocks(bot));
+    const stored = (await repos.bots.findById(bot.id))!;
+    const team = (await repos.teams.findByOwnerId(stored.userId))!;
+    // The template's own pages inside its four sections; slots arrive only with a confirmed plan.
+    expect(
+      (await repos.pages.listBySpace(team.id, bot.templateSpaceId!))
+        .map((page) => page.title)
+        .sort(),
+    ).toEqual(
+      [
+        ...CMO_SECTIONS.map((section) => section.title),
+        ...(findBotTemplate("cmo")?.pages.map((page) => page.title) ?? []),
+      ].sort(),
+    );
+    expect(await repos.schedules.listByBot(bot.id)).toEqual([]);
+    const { client: other } = connect(app);
+    await signIn(other);
+    await expect(other.bots.retryTemplateSetup({ botId: bot.id })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+  });
+
+  it("keeps a failed CMO setup and intro available, then retries its existing workspace", async () => {
+    const repos = createMemoryRepos();
+    const complete = vi
+      .spyOn(repos.bots, "completeTemplateSetup")
+      .mockRejectedValueOnce(new Error("fake storage failure"));
+    const { client } = createHarness({ repos });
+    await signIn(client);
+    const { bot } = await client.bots.create({
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "fake-pending-template",
+    });
+    expect(bot.templateSetup).toBe("pending");
+    expect((await client.chat.get({ botId: bot.id })).messages[0]?.blocks).toEqual(
+      introductionBlocks(bot),
+    );
+    const { bot: ready } = await client.bots.retryTemplateSetup({ botId: bot.id });
+    expect(ready).toMatchObject({
+      id: bot.id,
+      templateSpaceId: bot.templateSpaceId,
+      templateSetup: "ready",
+    });
+    expect((await client.chat.get({ botId: bot.id })).messages).toHaveLength(1);
+    expect((await client.bots.retryTemplateSetup({ botId: bot.id })).bot).toEqual(ready);
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
+  it("allows URL-first CMO creation to suppress the intro while omitted introduce keeps the default", async () => {
+    const { client } = createHarness();
+    await signIn(client, "classified");
+    const input = {
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "url-first-template",
+      introduce: false,
+    } as const;
+    const { bot } = await client.bots.create(input);
+    expect(bot.templateSetup).toBe("ready");
+    expect((await client.chat.get({ botId: bot.id })).messages).toEqual([]);
+    expect(await client.bots.create(input)).toEqual({ bot });
+    expect((await client.chat.get({ botId: bot.id })).messages).toEqual([]);
+    const { bot: standard } = await client.bots.create({
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "standard-template",
+    });
+    expect((await client.chat.get({ botId: standard.id })).messages[0]?.blocks).toEqual(
+      introductionBlocks(standard),
+    );
   });
 
   it("the offline runtime asks when told to, and the pick reaches its next turn", async () => {
@@ -1164,7 +1265,9 @@ describe("rpc", () => {
     expect(await client.system.status()).toEqual({
       modelConnected: true,
       model: "scripted",
+      models: [],
       computers: { cloud: "e2b", host: "none", egress: false },
+      connections: { providers: [] },
     });
   });
 
@@ -1217,6 +1320,123 @@ describe("rpc", () => {
     });
   });
 
+  it("offers the configured models and runs a reply on the owner's pick, effort and approval", async () => {
+    const MODELS: ModelOption[] = [
+      { id: "example/default", name: "Default Model", contextWindow: 1048576 },
+      { id: "example/picked", name: "Picked Model", contextWindow: null },
+    ];
+    const requests: { model: string; request: AgentRunRequest }[] = [];
+    const runtimeOf = (model: string, inference: Inference): AgentRuntime => ({
+      inference,
+      async *run(request) {
+        requests.push({ model, request });
+        yield { type: "text", delta: "Done." };
+        yield { type: "usage", contextTokens: 4321 };
+        yield { type: "step.finished" };
+        yield { type: "done", text: "Done." };
+      },
+    });
+    const picked = runtimeOf("example/picked", "confidential");
+    const { client } = createHarness({
+      runtime: runtimeOf("example/default", "standard"),
+      model: "example/default",
+      models: MODELS,
+      runtimeFor: (model) => (model === "example/picked" ? picked : undefined),
+    });
+    await signIn(client);
+    expect(await client.system.status()).toEqual({
+      modelConnected: true,
+      model: "example/default",
+      models: MODELS,
+      computers: { cloud: "none", host: "none", egress: false },
+      connections: { providers: [] },
+    });
+    const { bot } = await client.bots.create({ name: "Scout" });
+
+    await client.chat.send({
+      botId: bot.id,
+      text: "Plan the launch.",
+      clientNonce: "nonce-picked",
+      questions: true,
+      model: "example/picked",
+      effort: "high",
+      autoApprove: true,
+    });
+    expect((await consumeRun(client, bot.id)).at(-1)?.type).toBe("run.completed");
+    await client.chat.send({ botId: bot.id, text: "Again.", clientNonce: "nonce-default" });
+    expect((await consumeRun(client, bot.id)).at(-1)?.type).toBe("run.completed");
+
+    expect(requests.map(({ model }) => model)).toEqual(["example/picked", "example/default"]);
+    const [first, second] = requests.map(({ request }) => request);
+    expect([first?.maxSteps, first?.reasoning]).toEqual([80, "high"]);
+    // Approved automatically: no question to stop on, and the bot is told to decide.
+    expect(first?.tools.some((tool) => tool.name === "ask")).toBe(false);
+    expect(first?.system).toContain("decide with the option you would recommend");
+    expect(second).not.toHaveProperty("maxSteps");
+    expect(second).not.toHaveProperty("reasoning");
+    expect(second?.system).not.toContain("chose not to wait");
+    const replies = (await client.chat.get({ botId: bot.id })).messages.filter(
+      (message) => message.role === "bot",
+    );
+    expect(replies.map((reply) => [reply.inference, reply.contextTokens])).toEqual([
+      ["confidential", 4321],
+      ["standard", 4321],
+    ]);
+  });
+
+  it("refuses a model that isn't offered before storing anything, never repeating it", async () => {
+    const runtime = createTestRuntime();
+    const runs = vi.spyOn(runtime, "run");
+    const { client, repos } = createHarness({
+      runtime,
+      model: "example/default",
+      models: [{ id: "example/default", name: "Default Model", contextWindow: null }],
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const before = (await repos.messages.listByBot(bot.id)).length;
+
+    for (const model of ["example/not-offered", "private-model-fixture/x"]) {
+      const error = await client.chat
+        .send({ botId: bot.id, text: "Go.", clientNonce: `nonce-${model}`, model })
+        .then(
+          () => null,
+          (caught: unknown) => caught,
+        );
+      expect(error).toMatchObject({ code: "BAD_REQUEST", message: "That model isn't available." });
+      expect(JSON.stringify(error)).not.toContain(model);
+    }
+    expect(await repos.messages.listByBot(bot.id)).toHaveLength(before);
+    expect(runs).not.toHaveBeenCalled();
+
+    // The default named outright is offered like any other.
+    await client.chat.send({
+      botId: bot.id,
+      text: "Go.",
+      clientNonce: "nonce-default",
+      model: "example/default",
+    });
+    expect((await consumeRun(client, bot.id)).at(-1)?.type).toBe("run.completed");
+    expect(runs).toHaveBeenCalledOnce();
+  });
+
+  it("offers no model to pick, and refuses every one, without a connected model", async () => {
+    const { client } = createHarness({
+      models: [{ id: "example/default", name: "Default Model", contextWindow: null }],
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    expect((await client.system.status()).models).toEqual([]);
+    await expect(
+      client.chat.send({
+        botId: bot.id,
+        text: "Go.",
+        clientNonce: "nonce-offline",
+        model: "example/default",
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
   it("puts an owner's bots on one shared machine, a screen each", async () => {
     const provider = createFakeComputerProvider();
     const { client } = createHarness({
@@ -1247,7 +1467,9 @@ describe("rpc", () => {
     expect(await client.system.status()).toEqual({
       modelConnected: true,
       model: "scripted",
+      models: [],
       computers: { cloud: "e2b", host: "none", egress: false },
+      connections: { providers: [] },
     });
   });
 
@@ -1751,7 +1973,9 @@ describe("rpc", () => {
       expect(await client.system.status()).toEqual({
         modelConnected: false,
         model: null,
+        models: [],
         computers: { cloud: kind, host: "none", egress: false },
+        connections: { providers: [] },
       });
     },
   );
@@ -1764,7 +1988,9 @@ describe("rpc", () => {
     expect(await client.system.status()).toEqual({
       modelConnected: false,
       model: null,
+      models: [],
       computers: { cloud: "none", host: "none", egress: false },
+      connections: { providers: [] },
     });
     expect(await client.computer.status({ botId: bot.id })).toEqual({
       status: { state: "unavailable" },
@@ -1779,6 +2005,105 @@ describe("rpc", () => {
     await client.chat.send({ botId: bot.id, text: "Hello?", clientNonce: "nonce-offline" });
     const events = await consumeRun(client, bot.id);
     expect(events.at(-1)).toMatchObject({ type: "run.failed", error: "No model connected." });
+  });
+
+  it("keeps a site handed over without a model through reload, and reads it as the instruction once one is configured", async () => {
+    const { client, repos, app, jar } = createHarness();
+    await signIn(client);
+    const { bot } = await client.bots.create({
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "offline-website-bot",
+    });
+    const site = "https://example.com/product";
+    const input = {
+      botId: bot.id,
+      text: site,
+      site,
+      clientNonce: `cmo-site:${INTRO_QUESTION_BLOCK_ID}`,
+      answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [] },
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+    };
+    const accepted = await client.chat.send(input);
+    const events = await consumeRun(client, bot.id);
+    expect(events.at(-1)).toMatchObject({
+      type: "run.failed",
+      runId: accepted.runId,
+      error: "No model connected.",
+    });
+
+    const reloaded = connect(app);
+    reloaded.jar.cookie = jar.cookie;
+    const snapshot = await reloaded.client.chat.get({ botId: bot.id });
+    expect(snapshot.run).toMatchObject({
+      id: accepted.runId,
+      status: "failed",
+      error: "No model connected.",
+    });
+    // The introduction's question is answered, the address stands as the
+    // owner's message, and the reply holds the failed workflow and nothing else.
+    expect(snapshot.messages[0]?.blocks.at(-1)).toMatchObject({
+      kind: "question",
+      id: INTRO_QUESTION_BLOCK_ID,
+      answer: { selected: [] },
+    });
+    expect(snapshot.messages[1]).toMatchObject({
+      role: "user",
+      blocks: [{ kind: "site", id: "site", url: site }],
+    });
+    expect(snapshot.messages[2]?.blocks).toEqual([
+      {
+        kind: "workflow",
+        id: expect.any(String),
+        title: "example.com/product",
+        status: "failed",
+        durationMs: expect.any(Number),
+        phases: [
+          {
+            id: "brief",
+            title: "Brief",
+            status: "failed",
+            durationMs: expect.any(Number),
+            steps: [],
+          },
+        ],
+      },
+    ]);
+    expect(JSON.stringify(snapshot)).not.toContain("Research my product website");
+    // An uncertain transport retry returns its original failed run; it never
+    // duplicates or silently retries the request just because a page reloaded.
+    expect(await reloaded.client.chat.send(input)).toEqual(accepted);
+    expect(
+      (await repos.messages.listByBot(bot.id)).filter((message) => message.role === "user"),
+    ).toHaveLength(1);
+
+    const requests: AgentRunRequest[] = [];
+    const configured = createHarness({
+      repos,
+      runtime: {
+        inference: "standard",
+        async *run(request) {
+          requests.push(request);
+          yield { type: "done", text: "Ready to work from the site." };
+        },
+      },
+      model: "fixture-model",
+    });
+    configured.jar.cookie = jar.cookie;
+    await configured.client.chat.send({
+      botId: bot.id,
+      text: "Continue with the site.",
+      clientNonce: "configured-research",
+    });
+    await untilSettled(configured.client, bot.id, 5);
+    expect(requests).toHaveLength(1);
+    // The transcript holds the address; the model reads the instruction built from it.
+    expect(requests[0]?.history).toContainEqual({
+      role: "user",
+      text: productResearchPrompt(site),
+    });
   });
 
   it("grants, serves and revokes the owner's own machine, additive to the Confidential one", async () => {
@@ -1889,6 +2214,9 @@ describe("rpc", () => {
       const spaceName = "Lighthouse ledger";
       const pageTitle = "Northern beacons";
       const pageBody = "The beacon on Gull Rock blinks twice.";
+      const itemTitle = "Fictional beacon note";
+      const itemBody = "A fictional post about the Gull Rock beacon.";
+      const itemUrl = "https://x.com/fictional_handle/status/4242424242";
       await client.auth.me();
       const { bot } = await client.bots.create({ name: botName, description });
       await client.bots.list();
@@ -1917,6 +2245,55 @@ describe("rpc", () => {
       });
       await client.schedules.update({ botId: bot.id, scheduleId: schedule.id, enabled: false });
       await client.schedules.list({ botId: bot.id });
+      await client.schedules.runNow({ botId: bot.id, scheduleId: schedule.id });
+      await untilSettled(client, bot.id, 4);
+      const at = new Date();
+      await repos.marketingItems.create({
+        id: "item-for-the-log-check",
+        botId: bot.id,
+        kind: "post",
+        channel: "x",
+        status: "waiting",
+        path: "handoff",
+        title: itemTitle,
+        body: itemBody,
+        bodyHash: createHash("sha256").update(itemBody).digest("hex"),
+        checks: [],
+        metrics: [],
+        version: 1,
+        createdAt: at,
+        updatedAt: at,
+      });
+      await client.items.list({ botId: bot.id });
+      await client.feed.get({ botId: bot.id });
+      // A refused receipt is as quiet as an accepted one.
+      await expect(
+        client.items.markPosted({
+          botId: bot.id,
+          id: "item-for-the-log-check",
+          url: "https://example.com/not-the-channel",
+          version: 1,
+        }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      await client.items.markPosted({
+        botId: bot.id,
+        id: "item-for-the-log-check",
+        url: itemUrl,
+        version: 1,
+      });
+      // Autopilot's owner actions, and refused Going out moves, are as quiet.
+      await client.autopilot.get({ botId: bot.id });
+      await client.autopilot.set({ botId: bot.id, version: 0, discloseAi: true });
+      await client.autopilot.pause({ botId: bot.id });
+      await client.autopilot.resume({ botId: bot.id });
+      for (const move of [client.items.stop, client.items.postNow, client.items.takeDown]) {
+        await expect(
+          move({ botId: bot.id, id: "item-for-the-log-check", version: 2 }),
+        ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      }
+      await expect(client.marketingSpace.get({ botId: bot.id })).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      });
       const { space } = await client.spaces.create({ name: spaceName });
       await client.spaces.list({});
       const target = { spaceId: space.id };
@@ -1960,6 +2337,9 @@ describe("rpc", () => {
         expect(line).not.toContain(spaceName);
         expect(line).not.toContain(pageTitle);
         expect(line).not.toContain(pageBody);
+        expect(line).not.toContain(itemTitle);
+        expect(line).not.toContain(itemBody);
+        expect(line).not.toContain(itemUrl);
         for (const value of egressValues) expect(line).not.toContain(value);
       }
     } finally {
@@ -4067,6 +4447,268 @@ describe("spaces and pages", () => {
       limitReached("pages"),
     );
     expect((await client.spaces.list({})).spaces[1]?.pageCount).toBe(PAGES_PER_SPACE_MAX);
+  });
+});
+
+describe("a CMO's product Space", () => {
+  async function product(repos = createMemoryRepos()) {
+    const { app, client } = createHarness({ repos });
+    await signIn(client);
+    const { bot } = await client.bots.create({
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "example-product-space",
+    });
+    const spaceId = bot.templateSpaceId!;
+    const stored = (await repos.bots.findById(bot.id))!;
+    const team = (await repos.teams.findByOwnerId(stored.userId))!;
+    /** Puts the Space back the way 41174ec left it: thirteen pages at the top, nothing else. */
+    const flatten = async () => {
+      for (const [slot, role] of CMO_ROLES.slice(0, 13).entries()) {
+        const page = (await repos.pages.findById(team.id, cmoPageId(spaceId, role)))!;
+        await repos.pages.update({ ...page, parentId: null, position: slot }, page.revision);
+      }
+      await repos.pages.deleteMany(team.id, [
+        ...CMO_SECTIONS.map((section) => cmoSectionId(spaceId, section.key)),
+        cmoPageId(spaceId, "experiments"),
+      ]);
+    };
+    return { app, client, repos, bot, spaceId, team, flatten };
+  }
+
+  it("marks only sections and fixed pages with their role", async () => {
+    const f = await product();
+    const media = cmoPageId(f.spaceId, "media");
+    const { page: article } = await f.client.pages.create({
+      spaceId: f.spaceId,
+      parentId: media,
+      title: "Articles/Example guide",
+    });
+    const { space: notes } = await f.client.spaces.create({ name: "Notes" });
+    await f.client.pages.create({ spaceId: notes.id, title: "Example note" });
+    const { pages } = await f.client.pages.all({});
+    const roles = Object.fromEntries(pages.map((page) => [page.title, page.role ?? null]));
+    expect(roles).toMatchObject({
+      Strategy: "strategy",
+      Media: "media",
+      "AI visibility": "geo",
+      Experiments: "experiments",
+      "Articles/Example guide": null,
+      "Example note": null,
+    });
+    expect(pages.filter((page) => page.role)).toHaveLength(18);
+    expect(article).not.toHaveProperty("role");
+    expect((await f.client.pages.get({ spaceId: f.spaceId, pageId: media })).page.role).toBe(
+      "media",
+    );
+    expect(
+      (await f.client.pages.list({ spaceId: f.spaceId })).pages.find(
+        (page) => page.id === cmoSectionId(f.spaceId, "measure"),
+      )?.role,
+    ).toBe("measure");
+  });
+
+  it("refuses renaming, moving or deleting a fixed page, and deleting the Space, saying nothing", async () => {
+    const f = await product();
+    const target = { spaceId: f.spaceId, pageId: cmoPageId(f.spaceId, "voice") };
+    for (const call of [
+      f.client.pages.update({ ...target, revision: 1, title: "Example tone" }),
+      f.client.pages.move({ ...target, parentId: null, index: 0 }),
+      f.client.pages.delete({ spaceId: f.spaceId, pageId: cmoSectionId(f.spaceId, "content") }),
+    ]) {
+      const error = await call.then(
+        () => null,
+        (reason: unknown) => reason as { code: string; message: string },
+      );
+      expect(error).toMatchObject({ code: "BAD_REQUEST", status: 400 });
+      expect(error?.message).not.toMatch(/Voice|Content|tone|fixed/i);
+    }
+    const refused = await f.client.spaces.delete({ spaceId: f.spaceId }).then(
+      () => null,
+      (reason: unknown) => reason as { code: string; message: string },
+    );
+    expect(refused).toMatchObject({ code: "FORBIDDEN", status: 403 });
+    expect(refused?.message).not.toMatch(/Marketing|CMO|space/i);
+    // Its text stays the owner's to edit.
+    const { page } = await f.client.pages.update({ ...target, revision: 1, body: "Example." });
+    expect(page).toMatchObject({ title: "Voice", body: "Example.", role: "voice" });
+  });
+
+  it("upgrades a flat Space on its first read, and still answers when the upgrade fails", async () => {
+    const f = await product();
+    await f.flatten();
+    const create = vi.spyOn(f.repos.pages, "create").mockRejectedValueOnce(new Error("offline"));
+    const flat = (await f.client.pages.all({})).pages;
+    expect(flat).toHaveLength(13);
+    expect(flat.every((page) => page.parentId === null)).toBe(true);
+    create.mockRestore();
+    const { pages } = await f.client.pages.all({});
+    expect(pages).toHaveLength(18);
+    const voice = pages.find((page) => page.id === cmoPageId(f.spaceId, "voice"));
+    expect(voice).toMatchObject({ parentId: cmoSectionId(f.spaceId, "strategy"), revision: 1 });
+    expect((await f.client.spaces.list({})).spaces).toMatchObject([{ pageCount: 18 }]);
+  });
+
+  it("gives a first-kit Space its structure before the spaces list answers, keeping its pages as written", async () => {
+    const f = await product();
+    // Back to what 330d55f left: the Product brief, Campaign and Results at the top, nothing else.
+    const kept = (["brief", "campaign", "results"] as const).map((role) =>
+      cmoPageId(f.spaceId, role),
+    );
+    await f.repos.pages.deleteMany(f.team.id, [
+      ...CMO_SECTIONS.map((section) => cmoSectionId(f.spaceId, section.key)),
+      ...CMO_ROLES.map((role) => cmoPageId(f.spaceId, role)).filter((id) => !kept.includes(id)),
+    ]);
+    for (const [slot, id] of kept.entries()) {
+      const page = (await f.repos.pages.findById(f.team.id, id))!;
+      await f.repos.pages.update(
+        { ...page, parentId: null, position: slot, body: CMO_PRIOR_KIT_BODIES[slot]!, revision: 4 },
+        page.revision,
+      );
+    }
+    expect((await f.client.spaces.list({})).spaces).toMatchObject([{ pageCount: 18 }]);
+    const stored = await f.repos.pages.listBySpace(f.team.id, f.spaceId);
+    for (const [slot, id] of kept.entries()) {
+      expect(stored.find((page) => page.id === id)).toMatchObject({
+        body: CMO_PRIOR_KIT_BODIES[slot],
+        revision: 4,
+      });
+    }
+    // Structured: a second plan has nothing to do.
+    expect(
+      planCmoStructure({
+        teamId: f.team.id,
+        spaceId: f.spaceId,
+        spaceCreatedAt: new Date(0),
+        pages: stored,
+        boundPageIds: new Set(),
+      }),
+    ).toEqual({ create: [], move: [], retitle: [] });
+  });
+
+  it("structures a flat Space before one Space's pages are listed", async () => {
+    const f = await product();
+    await f.flatten();
+    const { pages } = await f.client.pages.list({ spaceId: f.spaceId });
+    expect(pages).toHaveLength(18);
+    expect(pages.find((page) => page.id === cmoPageId(f.spaceId, "media"))).toMatchObject({
+      parentId: cmoSectionId(f.spaceId, "content"),
+      role: "media",
+    });
+  });
+
+  it("answers a listing even when the owner's bots cannot be read for the upgrade", async () => {
+    const f = await product();
+    await f.flatten();
+    vi.spyOn(f.repos.bots, "listByUserId").mockRejectedValueOnce(new Error("offline"));
+    const { pages } = await f.client.pages.all({});
+    expect(pages).toHaveLength(13);
+  });
+
+  it("reads the Library's drafts, articles, archive and runs, for the owner alone", async () => {
+    const f = await product();
+    const campaign = cmoPageId(f.spaceId, "campaign");
+    const { page: current } = await f.client.pages.get({ spaceId: f.spaceId, pageId: campaign });
+    const fence = '```post channel="x" title="Example launch"\nA fictional launch post.\n```';
+    await f.client.pages.update({
+      spaceId: f.spaceId,
+      pageId: campaign,
+      revision: current.revision,
+      body: `${current.body}\n## Drafts and review\n\n${fence}\n`,
+    });
+    const { page: article } = await f.client.pages.create({
+      spaceId: f.spaceId,
+      parentId: cmoPageId(f.spaceId, "media"),
+      title: "Articles/Example guide",
+      body: "# Example guide\n\nA fictional guide.",
+    });
+    const at = new Date();
+    await f.repos.marketingItems.create({
+      id: "item-skipped",
+      botId: f.bot.id,
+      kind: "post",
+      channel: "x",
+      status: "skipped",
+      path: "api",
+      title: "Example skipped",
+      body: "A fictional skipped post.",
+      bodyHash: createHash("sha256").update("A fictional skipped post.").digest("hex"),
+      checks: [],
+      metrics: [],
+      version: 2,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await f.repos.schedules.create({
+      id: "slot-social",
+      botId: f.bot.id,
+      instruction: "Slot Social.",
+      days: [...SCHEDULE_DAYS],
+      time: "08:30",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastOutcome: "needs_plan",
+      useComputer: false,
+      freshStart: true,
+      effort: "medium",
+      slot: "social",
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    const space = await f.client.marketingSpace.get({ botId: f.bot.id });
+    expect(Object.keys(space).sort()).toEqual([
+      "archived",
+      "articles",
+      "drafts",
+      "runs",
+      "runsBlocked",
+      "spaceId",
+    ]);
+    expect(space.spaceId).toBe(f.spaceId);
+    expect(space.drafts).toMatchObject([
+      {
+        id: `${campaign}:0`,
+        pageId: campaign,
+        pageTitle: "Campaign",
+        channel: "x",
+        title: "Example launch",
+        body: "A fictional launch post.",
+        approved: false,
+      },
+    ]);
+    expect(space.articles).toMatchObject([
+      { pageId: article.id, kind: "article", title: "Example guide" },
+    ]);
+    // Archived items are wire items: dates as ISO strings.
+    expect(space.archived).toMatchObject([
+      { id: "item-skipped", status: "skipped", createdAt: at.toISOString() },
+    ]);
+    expect(space.runs).toHaveLength(14);
+    expect(space.runs[0]).toMatchObject({ slot: "social", name: "Social" });
+    expect(space.runsBlocked).toBe("needs_plan");
+
+    // Another owner, a bot that is not a CMO, and no session read nothing.
+    const stranger = connect(f.app).client;
+    await signIn(stranger);
+    const refusals = [
+      stranger.marketingSpace.get({ botId: f.bot.id }),
+      f.client.bots
+        .create({ name: "Scout" })
+        .then(({ bot }) => f.client.marketingSpace.get({ botId: bot.id })),
+      connect(f.app).client.marketingSpace.get({ botId: f.bot.id }),
+    ];
+    const codes = await Promise.all(
+      refusals.map((call) =>
+        call.then(
+          () => null,
+          (error: { code: string }) => error.code,
+        ),
+      ),
+    );
+    expect(codes).toEqual(["NOT_FOUND", "NOT_FOUND", "UNAUTHORIZED"]);
   });
 });
 

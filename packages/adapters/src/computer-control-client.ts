@@ -5,8 +5,21 @@ import {
   ComputerFrameMetaSchema,
   ComputerFrameRequestSchema,
 } from "@hush/contracts";
-import type { ComputerFrame, ComputerStream, EgressRoute, ScreenRef } from "@hush/core";
-import { ComputerFrameUnsupportedError } from "@hush/core";
+import type {
+  ComputerAction,
+  ComputerActOptions,
+  ComputerExecOptions,
+  ComputerFrame,
+  ComputerStream,
+  EgressRoute,
+  ScreenRef,
+} from "@hush/core";
+import {
+  ComputerChallengeError,
+  ComputerChallengeSchema,
+  ComputerFrameUnsupportedError,
+  ComputerHandsOffError,
+} from "@hush/core";
 import * as z from "zod";
 
 /**
@@ -98,7 +111,48 @@ export const ObserveResponseSchema = z.object({
   width: z.number().int().min(1),
   height: z.number().int().min(1),
   screen: z.object({ width: z.number().int().min(1), height: z.number().int().min(1) }),
+  /** The human check the screen's browser reports; older images send none. */
+  challenge: ComputerChallengeSchema.nullable().optional(),
+  /** The machine keeps an unattended run off its owner's accounts; older images send none. */
+  handsOff: z.boolean().optional(),
 });
+/**
+ * How the control server refuses the bot's /v1/act: while the screen shows a
+ * human check, or, for an unattended run, on its owner's account (which it
+ * never names).
+ */
+const RefusalSchema = z.discriminatedUnion("error", [
+  z.object({
+    error: z.literal("challenge"),
+    challenge: ComputerChallengeSchema,
+    performed: z.number().int().min(0).default(0),
+  }),
+  z.object({
+    error: z.literal("hands_off"),
+    performed: z.number().int().min(0).default(0),
+  }),
+]);
+
+/** /v1/act's body; an unattended run says so, and the computer gates it. */
+export function actRequestBody(
+  actions: ComputerAction[],
+  options?: ComputerActOptions,
+): { actions: ComputerAction[]; holder?: "owner"; unattended?: true } {
+  return {
+    actions,
+    ...(options?.holder ? { holder: options.holder } : {}),
+    ...(options?.unattended ? { unattended: true as const } : {}),
+  };
+}
+
+/** /v1/shell's body; an unattended run's shell gets no screen. */
+export function shellRequestBody(
+  command: string,
+  timeoutMs: number,
+  options?: ComputerExecOptions,
+): { command: string; timeoutMs: number; unattended?: true } {
+  return { command, timeoutMs, ...(options?.unattended ? { unattended: true as const } : {}) };
+}
 export const ReadFileResponseSchema = z.object({ content: z.string() });
 export const ListFilesResponseSchema = z.object({
   entries: z.array(
@@ -145,6 +199,21 @@ export interface ComputerControlClient {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A 409 body in one of the control server's refusal shapes, as its error; null for any other. */
+function refusalError(text: string): ComputerChallengeError | ComputerHandsOffError | null {
+  let parsed: ReturnType<typeof RefusalSchema.safeParse>;
+  try {
+    parsed = RefusalSchema.safeParse(JSON.parse(text));
+  } catch {
+    return null;
+  }
+  if (!parsed.success) return null;
+  const refusal = parsed.data;
+  return refusal.error === "challenge"
+    ? new ComputerChallengeError(refusal.challenge, refusal.performed)
+    : new ComputerHandsOffError(refusal.performed);
 }
 
 /** A control server's non-2xx answer; the status lets callers tell a missing route apart. */
@@ -423,6 +492,8 @@ export function createComputerControlClient(
       }
       const text = await readBounded(response, limits.maxBytes);
       if (!response.ok) {
+        const refusal = response.status === 409 ? refusalError(text) : null;
+        if (refusal) throw refusal;
         throw new ComputerControlStatusError(
           `Computer control ${pathname} failed (${response.status}): ${redact(text)}`,
           response.status,

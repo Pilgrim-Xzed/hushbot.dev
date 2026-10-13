@@ -3,7 +3,7 @@ import { BOT_NAME_MAX_LENGTH } from "@hush/contracts";
 import { createEffect, createSignal, on, Show } from "solid-js";
 import { AgentPanel } from "./AgentPanel";
 import { BotSessionBreadcrumb, SubTaskButton } from "./BotSessions";
-import { botArt } from "./lib/bot-identity";
+import { botArt, headerName } from "./lib/bot-identity";
 import { Keyed } from "./lib/solid";
 import type { StageView } from "./lib/types";
 import type { BotChat } from "./lib/workspace-store";
@@ -30,6 +30,12 @@ type ChatTopbarProps = {
   onCall: () => void;
   onSlack: () => void;
   onResources: () => void;
+  /** Opens the CMO's marketing Space. */
+  onTemplateSpace: (spaceId: string) => void;
+  /** Runs the CMO's setup again; resolves with the saved bot. */
+  onRetryTemplateSetup: (botId: string) => Promise<Bot>;
+  /** Opens the CMO's connections; the entry shows only for a CMO. */
+  onConnections?: (botId: string) => void;
   onComputer: () => void;
   onOpenLocalComputer: () => void;
   onAllowLocal: () => void;
@@ -40,6 +46,8 @@ type ChatTopbarProps = {
 /** The open chat's heading: who it is, and the bot's actions. */
 export function ChatTopbar(props: ChatTopbarProps) {
   const [renameFailed, setRenameFailed] = createSignal(false);
+  // A task session works in its CMO's Space, and setup belongs to that CMO.
+  const root = () => props.parent ?? props.bot;
   // A failed rename belongs to the bot it was for.
   createEffect(
     on(
@@ -53,16 +61,20 @@ export function ChatTopbar(props: ChatTopbarProps) {
       <div class="agent-heading">
         <img src={botArt(props.bot)} alt="" />
         <span class="agent-heading-copy">
+          {/* Names show cut short here; the heading carries them whole. */}
           <h2
             aria-label={
-              props.bot.parentBotId ? `${props.parent?.name} / ${props.bot.name}` : undefined
+              props.bot.parentBotId ? `${props.parent?.name} / ${props.bot.name}` : props.bot.name
             }
           >
             <Show
               when={props.bot.parentBotId ? props.parent : undefined}
               fallback={
                 // The workspace assistant is Hush everywhere, so its name stays put.
-                <Show when={!props.bot.isWorkspaceAssistant} fallback={props.bot.name}>
+                <Show
+                  when={!props.bot.isWorkspaceAssistant}
+                  fallback={<span title={props.bot.name}>{headerName(props.bot.name)}</span>}
+                >
                   <Keyed by={() => props.bot.id}>
                     {(botId) => (
                       <BotTitle
@@ -129,6 +141,20 @@ export function ChatTopbar(props: ChatTopbarProps) {
               onCall={() => props.onCall()}
               onSlack={() => props.onSlack()}
               onResources={() => props.onResources()}
+              templateSpace={
+                root().templateId === "cmo"
+                  ? {
+                      bot: root(),
+                      onOpen: (spaceId) => props.onTemplateSpace(spaceId),
+                      onRetry: (botId) => props.onRetryTemplateSetup(botId),
+                    }
+                  : undefined
+              }
+              onConnections={
+                root().templateId === "cmo" && props.onConnections
+                  ? () => props.onConnections?.(root().id)
+                  : undefined
+              }
               onComputer={() => props.onComputer()}
               onOpenLocalComputer={() => props.onOpenLocalComputer()}
               onAllowLocal={() => props.onAllowLocal()}
@@ -191,8 +217,14 @@ function BotTitle(props: {
     <Show
       when={editing()}
       fallback={
-        <button type="button" class="bot-title" title="Rename" onClick={start}>
-          {props.name}
+        <button
+          type="button"
+          class="bot-title"
+          aria-label={props.name}
+          title={`Rename ${props.name}`}
+          onClick={start}
+        >
+          {headerName(props.name)}
         </button>
       }
     >

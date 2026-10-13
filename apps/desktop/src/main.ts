@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { IpcMainEvent, Rectangle, UtilityProcess, WebContents, WebFrameMain } from "electron";
 import {
   app,
@@ -25,6 +25,7 @@ import {
 } from "./appearance.js";
 import type { WhatsNew } from "./bridge.js";
 import { BRIDGE_CHANNELS } from "./bridge.js";
+import { parseWordPressHandoff, postWordPressHandoff } from "./deep-link.js";
 import { loadDeviceId, MAX_DEVICE_BYTES } from "./device-id.js";
 import type {
   ChildMessage,
@@ -33,7 +34,7 @@ import type {
   LinkController,
 } from "./link-controller.js";
 import { createLinkController, parseChildState } from "./link-controller.js";
-import type { EgressLinkResult } from "./link-rpc.js";
+import type { EgressLinkResult, Fetch } from "./link-rpc.js";
 import { fetchEgressLink, isSessionCookie, prepareEgress } from "./link-rpc.js";
 import { menuTemplate } from "./menu.js";
 import { permissionAllowed } from "./permissions.js";
@@ -62,10 +63,12 @@ import { createSubscriptions } from "./subscriptions.js";
 import { checkFromMenu, createDesktopUpdater, startUpdateChecks } from "./updater.js";
 import type { UpdaterController } from "./updater-controller.js";
 import {
+  deepLinkFromArgv,
   isAllowedUrl,
   isSameOrigin,
   packagedUpdateUrl,
   packagedWebUrl,
+  protocolClientArgs,
   resolveWebUrl,
 } from "./url-policy.js";
 import type { Release } from "./whats-new.js";
@@ -148,6 +151,14 @@ let deviceId = "";
 let egress: LinkController | undefined;
 /** The running link child, for the quit backstop. */
 let linkProcess: UtilityProcess | null = null;
+/** A hush:// link that arrived before start() ran; macOS launches the app with one. */
+let pendingLink: string | null = null;
+/** start() has run: the session, its handlers and the device id exist, so a window or a POST can. */
+let started = false;
+
+/** Through the window session, so the API sees the app origin and its cookie as it does from the renderer. */
+const sessionFetch: Fetch = (url, init) =>
+  session.defaultSession.fetch(url, { ...init, bypassCustomProtocolHandlers: true });
 
 function userFile(name: string): string {
   return join(app.getPath("userData"), name);
@@ -274,6 +285,23 @@ function showMain(intent?: PetIntent) {
   if (intent) void window.loadURL(url).catch(() => {});
 }
 
+/**
+ * hush://connections/wordpress: the application password WordPress handed
+ * back goes to the API in a request body, from main; the renderer never sees
+ * the link, and any other hush:// link does nothing. Until start() has run,
+ * one link (the last) waits for it.
+ */
+function openDeepLink(raw: string) {
+  if (!started) {
+    pendingLink = raw;
+    return;
+  }
+  const handoff = parseWordPressHandoff(raw);
+  if (!handoff) return;
+  showMain();
+  void postWordPressHandoff(sessionFetch, new URL(webUrl).origin, handoff);
+}
+
 function livePet(): BrowserWindow | null {
   return pet && !pet.isDestroyed() ? pet : null;
 }
@@ -398,12 +426,7 @@ function isPetSender(event: IpcMainEvent): boolean {
 /** The pet can only prepare this account's existing network choice, never supply a device. */
 async function onPetPrepareConnection(event: Sender): Promise<void> {
   if (!isSenderOf(livePet(), event)) throw new Error("Connection unavailable.");
-  const ready = await prepareEgress(
-    (url, init) =>
-      session.defaultSession.fetch(url, { ...init, bypassCustomProtocolHandlers: true }),
-    new URL(webUrl).origin,
-    deviceId,
-  );
+  const ready = await prepareEgress(sessionFetch, new URL(webUrl).origin, deviceId);
   if (!ready) throw new Error("Connection unavailable.");
   await egress?.sync();
 }
@@ -585,12 +608,7 @@ async function onEgressSync(event: Sender): Promise<void> {
 
 /** `computer.egressLink` for this install, through the window session and its cookie. */
 function fetchLink(): Promise<EgressLinkResult> {
-  return fetchEgressLink(
-    (url, init) =>
-      session.defaultSession.fetch(url, { ...init, bypassCustomProtocolHandlers: true }),
-    new URL(webUrl).origin,
-    deviceId,
-  );
+  return fetchEgressLink(sessionFetch, new URL(webUrl).origin, deviceId);
 }
 
 /**
@@ -765,9 +783,19 @@ function start() {
   });
   // A Dock click must reopen a closed main window even though the pet is still open.
   app.on("activate", () => showMain());
+  started = true;
+  // The link this launch was started with: argv on Windows and Linux, open-url on macOS.
+  const launchLink = pendingLink ?? deepLinkFromArgv(process.argv);
+  pendingLink = null;
+  if (launchLink) openDeepLink(launchLink);
 }
 
 app.on("web-contents-created", (_event, contents) => lockToOrigin(contents));
+// macOS hands hush:// links here, before ready when the link launched the app.
+app.on("open-url", (event, url) => {
+  event.preventDefault();
+  openDeepLink(url);
+});
 app.on("before-quit", () => {
   quitting = true;
   // Closed links let the relay refuse the bots' browsers at once rather than after silence.
@@ -792,6 +820,14 @@ app.setPath("userData", join(app.getPath("appData"), PROFILE_DIR));
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => showMain());
+  // The OS hands hush:// links to this app, in development (`electron .`) too.
+  const client = protocolClientArgs(process.defaultApp, process.execPath, process.argv, resolve);
+  if (client) app.setAsDefaultProtocolClient(...client);
+  app.on("second-instance", (_event, argv) => {
+    // A second launch before start() has a window coming anyway; its link waits.
+    if (started) showMain();
+    const link = deepLinkFromArgv(argv);
+    if (link) openDeepLink(link);
+  });
   void app.whenReady().then(start);
 }

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type * as z from "zod";
-import type { Plan, PlanId } from "./index.js";
+import type {
+  Plan,
+  PlanId,
+  WorkflowBlock,
+  WorkflowPhase,
+  WorkflowStep,
+  WorkflowStepStatus,
+} from "./index.js";
 import {
   AccountNumberInput,
   AccountNumberSchema,
@@ -22,6 +29,7 @@ import {
   CreateScheduleInput,
   EgressStateSchema,
   findPlan,
+  formatDuration,
   isValidTimeZone,
   LIMITS,
   LiveEventSchema,
@@ -31,6 +39,7 @@ import {
   MeSchema,
   MessageBlockSchema,
   MessageSchema,
+  normalizeProductUrl,
   PAGE_AUTHORS,
   PAGE_BODY_MAX_LENGTH,
   PAGE_DEPTH_MAX,
@@ -46,6 +55,8 @@ import {
   PLAN_IDS,
   PLAN_TERMS,
   PLANS,
+  PRODUCT_URL_MAX_LENGTH,
+  productSiteHost,
   SCHEDULE_DAYS,
   SCHEDULE_EFFORTS,
   SCHEDULE_INSTRUCTION_MAX_LENGTH,
@@ -55,6 +66,7 @@ import {
   ScheduleDaysSchema,
   ScheduleEffortSchema,
   ScheduleSchema,
+  SiteBlockSchema,
   SPACE_NAME_MAX_LENGTH,
   SPACES_PER_BOT_MAX,
   SpaceNameInput,
@@ -77,6 +89,19 @@ import {
   termPrice,
   toolLabel,
   UpdateScheduleInput,
+  WORKFLOW_BRIEF_PHASE,
+  WORKFLOW_ID_MAX_LENGTH,
+  WORKFLOW_LABEL_MAX_LENGTH,
+  WORKFLOW_PHASE_STATUSES,
+  WORKFLOW_PHASE_TITLE_MAX_LENGTH,
+  WORKFLOW_PHASES_MAX,
+  WORKFLOW_SITE_PHASE,
+  WORKFLOW_SITEMAP_STEP,
+  WORKFLOW_STATUSES,
+  WORKFLOW_STEP_STATUSES,
+  WORKFLOW_STEPS_MAX,
+  WorkflowBlockSchema,
+  workflowSummary,
   YEAR_PRICE_MONTHS,
 } from "./index.js";
 
@@ -1160,12 +1185,48 @@ describe("appContract", () => {
       "events",
       "computer",
       "schedules",
+      "items",
+      "feed",
+      "autopilot",
+      "marketingSpace",
+      "connections",
+      "grants",
       "spaces",
       "pages",
       "skills",
       "rules",
       "system",
     ]);
+    expect(Object.keys(appContract.items)).toEqual([
+      "list",
+      "markPosted",
+      "dismiss",
+      "retry",
+      "approve",
+      "edit",
+      "stop",
+      "postNow",
+      "takeDown",
+    ]);
+    expect(Object.keys(appContract.autopilot)).toEqual([
+      "get",
+      "allow",
+      "set",
+      "pause",
+      "resume",
+      "turnOff",
+    ]);
+    expect(Object.keys(appContract.marketingSpace)).toEqual(["get"]);
+    expect(Object.keys(appContract.connections)).toEqual([
+      "list",
+      "begin",
+      "connectToken",
+      "check",
+      "revoke",
+      "destinations",
+    ]);
+    expect(Object.keys(appContract.grants)).toEqual(["list", "revoke"]);
+    expect(Object.keys(appContract.feed)).toEqual(["get"]);
     expect(Object.keys(appContract.health)).toEqual(["ping"]);
     expect(Object.keys(appContract.auth)).toEqual([
       "onboard",
@@ -1190,6 +1251,7 @@ describe("appContract", () => {
       "list",
       "workspaceAssistant",
       "create",
+      "retryTemplateSetup",
       "createSession",
       "rename",
     ]);
@@ -1199,6 +1261,7 @@ describe("appContract", () => {
       "status",
       "start",
       "openApp",
+      "openRequestedApp",
       "takeOver",
       "returnControl",
       "input",
@@ -1209,7 +1272,13 @@ describe("appContract", () => {
       "revokeEgress",
       "egressLink",
     ]);
-    expect(Object.keys(appContract.schedules)).toEqual(["list", "create", "update", "delete"]);
+    expect(Object.keys(appContract.schedules)).toEqual([
+      "list",
+      "create",
+      "update",
+      "delete",
+      "runNow",
+    ]);
     expect(Object.keys(appContract.spaces)).toEqual(["list", "create", "rename", "delete"]);
     expect(Object.keys(appContract.pages)).toEqual([
       "list",
@@ -1360,5 +1429,273 @@ describe("reply blocks and live events", () => {
       Array.from({ length: STREAM_CURSORS_MAX + 1 }, (_, i) => [`bot-${i}`, 0]),
     );
     expect(StreamCursorsInput.safeParse(many).success).toBe(false);
+  });
+});
+
+describe("site blocks", () => {
+  const site = { kind: "site", id: "site", url: "https://acme.example/" };
+
+  it("is the owner's message: the canonical address, nothing else", () => {
+    expect(SiteBlockSchema.parse(site)).toEqual(site);
+    expect(MessageBlockSchema.parse({ ...site, text: "Research my product website" })).toEqual(
+      site,
+    );
+    expect(MessageBlockSchema.parse({ kind: "site", url: "https://example.com/pricing" })).toEqual({
+      kind: "site",
+      url: "https://example.com/pricing",
+    });
+    const message = {
+      id: "m1",
+      seq: 3,
+      role: "user",
+      blocks: [site],
+      runId: "r1",
+      createdAt: "2026-01-02T03:04:05.000Z",
+    };
+    expect(MessageSchema.parse(message)).toEqual(message);
+  });
+
+  it("stores only what normalizeProductUrl returns, in fixed words when it refuses", () => {
+    for (const url of [
+      "acme.example",
+      "https://Acme.example/",
+      "https://acme.example/?utm_source=x",
+      "https://acme.example/#top",
+      "https://user:secret@acme.example/",
+      "http://localhost/",
+      "http://127.0.0.1/",
+      "",
+      `https://acme.example/${"a".repeat(PRODUCT_URL_MAX_LENGTH)}`,
+    ]) {
+      const result = SiteBlockSchema.safeParse({ ...site, url });
+      expect(result.success).toBe(false);
+      expect(JSON.stringify(result.error?.issues)).not.toContain("secret");
+    }
+    expect(
+      SiteBlockSchema.safeParse({ ...site, url: "https://user:secret@acme.example/" }).error
+        ?.issues[0]?.message,
+    ).toBe("Use a public website address.");
+    const cleaned = normalizeProductUrl("https://acme.example/?utm_source=x")!;
+    expect(SiteBlockSchema.parse({ ...site, url: cleaned }).url).toBe("https://acme.example/");
+  });
+
+  it("is named by its host in the chat", () => {
+    expect(productSiteHost(site.url)).toBe("acme.example");
+    expect(productSiteHost("https://example.com/pricing")).toBe("example.com/pricing");
+  });
+});
+
+describe("workflow blocks", () => {
+  const step = (
+    id: string,
+    label: string,
+    status: WorkflowStepStatus = "done",
+    extra: Partial<WorkflowStep> = {},
+  ): WorkflowStep => ({
+    id,
+    label,
+    status,
+    durationMs: 700,
+    ...extra,
+  });
+  const sitePhase: WorkflowPhase = {
+    ...WORKFLOW_SITE_PHASE,
+    status: "done",
+    durationMs: 4200,
+    steps: [
+      step(WORKFLOW_SITEMAP_STEP.id, WORKFLOW_SITEMAP_STEP.label, "done", {
+        detail: "12 pages listed",
+      }),
+      step("p1", "/", "done", { detail: "Acme - Sell more" }),
+      step("p2", "/pricing", "done", { detail: "Pricing" }),
+      step("p3", "/about", "error"),
+    ],
+  };
+  const briefPhase: WorkflowPhase = {
+    ...WORKFLOW_BRIEF_PHASE,
+    status: "running",
+    steps: [step("t1", "Reading the playbook"), step("t2", "Writing the brief", "running")],
+  };
+  const workflow: WorkflowBlock = {
+    kind: "workflow",
+    id: "workflow",
+    title: "acme.example",
+    status: "running",
+    phases: [sitePhase, briefPhase],
+  };
+
+  it("names its phases, steps and bounds", () => {
+    expect(WORKFLOW_PHASES_MAX).toBe(8);
+    expect(WORKFLOW_STEPS_MAX).toBe(40);
+    expect(WORKFLOW_ID_MAX_LENGTH).toBe(32);
+    expect(WORKFLOW_LABEL_MAX_LENGTH).toBe(80);
+    expect(WORKFLOW_PHASE_TITLE_MAX_LENGTH).toBe(40);
+    expect(WORKFLOW_STATUSES).toEqual(["running", "done", "failed", "stopped"]);
+    expect(WORKFLOW_PHASE_STATUSES).toEqual(["pending", "running", "done", "failed"]);
+    expect(WORKFLOW_STEP_STATUSES).toEqual(["pending", "running", "done", "error"]);
+    expect(WORKFLOW_SITE_PHASE).toEqual({ id: "site", title: "Site" });
+    expect(WORKFLOW_BRIEF_PHASE).toEqual({ id: "brief", title: "Brief" });
+    expect(WORKFLOW_SITEMAP_STEP).toEqual({ id: "sitemap", label: "Sitemap" });
+  });
+
+  it("is a bot message block that stores and streams like any other", () => {
+    expect(WorkflowBlockSchema.parse(workflow)).toEqual(workflow);
+    expect(MessageBlockSchema.parse(workflow)).toEqual(workflow);
+    const settled = {
+      ...workflow,
+      status: "done",
+      durationMs: 72_000,
+      phases: [sitePhase, { ...briefPhase, status: "done", durationMs: 67_800 }],
+    };
+    expect(MessageBlockSchema.parse(settled)).toEqual(settled);
+    const live = { type: "block.updated", runId: "r1", messageId: "m1", block: workflow };
+    expect(LiveEventSchema.parse(live)).toEqual(live);
+    const message = {
+      id: "m2",
+      seq: 4,
+      role: "bot",
+      blocks: [workflow, { kind: "text", id: "b1", text: "Here is the brief.", status: "done" }],
+      runId: "r1",
+      createdAt: "2026-01-02T03:04:05.000Z",
+    };
+    expect(MessageSchema.parse(message)).toEqual(message);
+  });
+
+  it("holds no more than the card can show, and no step without a label", () => {
+    const steps = (count: number) =>
+      Array.from({ length: count }, (_, index) => step(`s${index}`, `/page-${index}`));
+    const phases = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `phase-${index}`,
+        title: `Phase ${index}`,
+        status: "pending",
+        steps: [],
+      }));
+    expect(
+      WorkflowBlockSchema.safeParse({ ...workflow, phases: phases(WORKFLOW_PHASES_MAX) }).success,
+    ).toBe(true);
+    expect(
+      WorkflowBlockSchema.safeParse({ ...workflow, phases: phases(WORKFLOW_PHASES_MAX + 1) })
+        .success,
+    ).toBe(false);
+    const withSteps = (count: number) => ({
+      ...workflow,
+      phases: [{ ...sitePhase, steps: steps(count) }],
+    });
+    expect(WorkflowBlockSchema.safeParse(withSteps(WORKFLOW_STEPS_MAX)).success).toBe(true);
+    expect(WorkflowBlockSchema.safeParse(withSteps(WORKFLOW_STEPS_MAX + 1)).success).toBe(false);
+    const withStep = (change: object) => ({
+      ...workflow,
+      phases: [{ ...sitePhase, steps: [{ ...sitePhase.steps[1], ...change }] }],
+    });
+    expect(
+      WorkflowBlockSchema.safeParse(withStep({ label: "l".repeat(WORKFLOW_LABEL_MAX_LENGTH) }))
+        .success,
+    ).toBe(true);
+    expect(
+      WorkflowBlockSchema.safeParse(
+        withStep({ detail: "d".repeat(WORKFLOW_LABEL_MAX_LENGTH), durationMs: 0 }),
+      ).success,
+    ).toBe(true);
+    expect(WorkflowBlockSchema.safeParse(withStep({ detail: "" })).success).toBe(true);
+    for (const bad of [
+      { label: "" },
+      { label: "l".repeat(WORKFLOW_LABEL_MAX_LENGTH + 1) },
+      { detail: "d".repeat(WORKFLOW_LABEL_MAX_LENGTH + 1) },
+      { id: "" },
+      { id: "i".repeat(WORKFLOW_ID_MAX_LENGTH + 1) },
+      { status: "complete" },
+      { status: "stopped" },
+      { durationMs: -1 },
+      { durationMs: 1.5 },
+    ]) {
+      expect(WorkflowBlockSchema.safeParse(withStep(bad)).success).toBe(false);
+    }
+    for (const bad of [
+      { title: "" },
+      { title: "t".repeat(WORKFLOW_LABEL_MAX_LENGTH + 1) },
+      { status: "pending" },
+      { status: "error" },
+      { id: "" },
+      { durationMs: -1 },
+      { phases: [{ ...sitePhase, title: "t".repeat(WORKFLOW_PHASE_TITLE_MAX_LENGTH + 1) }] },
+      { phases: [{ ...sitePhase, status: "stopped" }] },
+      { phases: [{ ...sitePhase, status: "error" }] },
+      { phases: [{ ...sitePhase, id: "" }] },
+    ]) {
+      expect(WorkflowBlockSchema.safeParse({ ...workflow, ...bad }).success).toBe(false);
+    }
+  });
+
+  it("carries page paths and titles, never tool arguments, results or page text", () => {
+    const parsed = WorkflowBlockSchema.parse({
+      ...workflow,
+      input: { url: "https://acme.example/" },
+      phases: [
+        {
+          ...sitePhase,
+          reason: "timeout",
+          steps: sitePhase.steps.map((s) => ({ ...s, text: "page body", error: "ECONNRESET" })),
+        },
+      ],
+    });
+    expect(parsed).toEqual({ ...workflow, phases: [sitePhase] });
+  });
+
+  it("sums up what was read, honestly counting only the pages that completed", () => {
+    const done: WorkflowBlock = { ...workflow, status: "done", durationMs: 72_000 };
+    expect(workflowSummary(done, "acme.example")).toBe("Read acme.example · 2 pages · 1m 12s");
+    expect(workflowSummary(done)).toBe("Read acme.example · 2 pages · 1m 12s");
+    expect(workflowSummary({ ...done, durationMs: undefined })).toBe("Read acme.example · 2 pages");
+    const onePage = {
+      ...done,
+      phases: [{ ...sitePhase, steps: sitePhase.steps.slice(0, 2) }, briefPhase],
+    };
+    expect(workflowSummary(onePage)).toBe("Read acme.example · 1 page · 1m 12s");
+    const noPages = {
+      ...done,
+      phases: [
+        { ...sitePhase, steps: sitePhase.steps.map((s) => ({ ...s, status: "error" as const })) },
+        briefPhase,
+      ],
+    };
+    expect(workflowSummary(noPages)).toBe("Couldn't read acme.example · 1m 12s");
+    // The sitemap step is not a page: listing one reads nothing.
+    const sitemapOnly = { ...done, phases: [{ ...sitePhase, steps: sitePhase.steps.slice(0, 1) }] };
+    expect(workflowSummary(sitemapOnly)).toBe("Couldn't read acme.example · 1m 12s");
+    // Without a Site phase the server never tried, so it claims nothing about pages.
+    expect(workflowSummary({ ...done, phases: [briefPhase] })).toBe("Read acme.example · 1m 12s");
+  });
+
+  it("says where it stands while running and how it ended otherwise", () => {
+    expect(workflowSummary(workflow)).toBe("Reading acme.example…");
+    expect(workflowSummary(workflow, "example.com/pricing")).toBe("Reading example.com/pricing…");
+    expect(workflowSummary({ ...workflow, status: "failed", durationMs: 9_000 })).toBe(
+      "Stopped before the brief",
+    );
+    expect(workflowSummary({ ...workflow, status: "stopped", durationMs: 9_000 })).toBe("Stopped");
+  });
+});
+
+describe("formatDuration", () => {
+  it("shows tenths under ten seconds, whole seconds under a minute, then minutes", () => {
+    expect(formatDuration(0)).toBe("0.0s");
+    expect(formatDuration(49)).toBe("0.0s");
+    expect(formatDuration(750)).toBe("0.8s");
+    expect(formatDuration(4_200)).toBe("4.2s");
+    expect(formatDuration(9_949)).toBe("9.9s");
+    expect(formatDuration(9_950)).toBe("10s");
+    expect(formatDuration(12_000)).toBe("12s");
+    expect(formatDuration(59_400)).toBe("59s");
+    expect(formatDuration(59_500)).toBe("1m");
+    expect(formatDuration(72_000)).toBe("1m 12s");
+    expect(formatDuration(120_000)).toBe("2m");
+    expect(formatDuration(3_725_000)).toBe("62m 5s");
+  });
+
+  it("treats a missing or impossible duration as none", () => {
+    expect(formatDuration(-5)).toBe("0.0s");
+    expect(formatDuration(Number.NaN)).toBe("0.0s");
+    expect(formatDuration(Number.POSITIVE_INFINITY)).toBe("0.0s");
   });
 });

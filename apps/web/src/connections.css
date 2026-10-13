@@ -1,0 +1,122 @@
+/* Connections: the owner's verified sign-ins, as rows in Settings' cards. */
+.connections-view {
+  display: grid;
+  gap: 24px;
+}
+.connections-view :is(h3, p) {
+  margin: 0;
+}
+.connections-list {
+  display: grid;
+}
+.connections-row {
+  min-inline-size: 0;
+}
+.connections-list > .connections-row:not(:first-child) {
+  border-block-start: 1px solid var(--line);
+}
+.connections-row .settings-row {
+  align-items: start;
+}
+.connections-row[data-status="expired"] .settings-row-copy h3 {
+  color: var(--ink-muted);
+}
+/* The state badge takes the status tones the feed's checks use. */
+.connections-row .marketing-badge[data-status="connected"] {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.connections-row .marketing-badge[data-status="expired"] {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.connections-meta,
+.connections-destinations {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-block-start: 2px;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+  font-variant-numeric: tabular-nums;
+}
+.connections-destinations {
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.connections-none {
+  color: var(--ink-muted);
+}
+.connections-view .text-btn {
+  padding: 0;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+  text-decoration: none;
+}
+.connections-view .text-btn:hover:not(:disabled) {
+  color: var(--ink);
+}
+.connections-view .text-btn:disabled {
+  opacity: 0.5;
+}
+.connections-row > .settings-error {
+  padding: 0 16px 14px;
+}
+
+/* The form under a row: the composer's fields, one per line, then the actions. */
+.connections-form,
+.connections-browsing {
+  display: grid;
+  gap: 12px;
+  padding: 0 16px 16px;
+}
+.connections-field {
+  display: grid;
+  gap: 6px;
+  max-inline-size: 420px;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+.connections-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.connections-browsing {
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 8px 16px;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+.connections-browsing > .settings-error {
+  grid-column: 1 / -1;
+}
+
+/* Settings' bot picker above the view: the select the Appearance rows use. */
+.connections-bot .settings-select select {
+  text-align: start;
+  text-align-last: start;
+}
+
+@container settings (width < 520px) {
+  .connections-row .settings-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .connections-row .settings-row-control {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .connections-browsing {
+    grid-template-columns: 1fr;
+  }
+}

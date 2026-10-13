@@ -15,7 +15,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@ai-sdk/openai-compatible": "3.0.62",
     "@hush/contracts": "workspace:*",
     "@hush/core": "workspace:*",
     "ai": "7.0.127",

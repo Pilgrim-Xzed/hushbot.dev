@@ -1,10 +1,11 @@
-import type { Page, PageSummary, Space } from "@hush/contracts";
+import type { Bot, Page, PageSummary, Space } from "@hush/contracts";
 import { PAGE_SEARCH_QUERY_MAX_LENGTH } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { fireEvent, screen, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, screen, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { PAGE_TEMPLATES } from "./lib/page-templates";
 import { AUTOSAVE_DELAY_MS, SEARCH_DELAY_MS, SpacesView } from "./SpacesView";
+import spacesStyles from "./spaces.css?raw";
 import { renderWithProps } from "./test-solid";
 
 const spaces = vi.hoisted(() => ({
@@ -23,7 +24,16 @@ const pages = vi.hoisted(() => ({
   move: vi.fn(),
   delete: vi.fn(),
 }));
-vi.mock("./lib/rpc", () => ({ rpc: { spaces, pages } }));
+// A CMO's Library reads its ledger; these answer as an empty one.
+const ledger = vi.hoisted(() => ({
+  feed: { get: vi.fn() },
+  grants: { list: vi.fn() },
+  connections: { list: vi.fn() },
+  autopilot: { get: vi.fn() },
+  marketingSpace: { get: vi.fn() },
+}));
+vi.mock("./lib/rpc", () => ({ rpc: { spaces, pages, ...ledger } }));
+const pagesRpc = pages;
 
 // Fake ids and sample content only.
 const HOUR = 3_600_000;
@@ -85,6 +95,17 @@ function limitReached(limit: string) {
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  // Existing editor/library regressions deliberately use the saved list preference.
+  localStorage.setItem(LAYOUT_KEY, "list");
+  // Gallery preview loading is covered separately; these pages remain offscreen.
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    },
+  );
   let created = 0;
   spaces.list.mockResolvedValue({ spaces: [SPACE, OTHER_SPACE] });
   spaces.create.mockImplementation(async ({ name }) => ({
@@ -119,10 +140,30 @@ beforeEach(() => {
     };
   });
   pages.delete.mockResolvedValue({ ok: true });
+  ledger.feed.get.mockResolvedValue({
+    waiting: [],
+    shipped: [],
+    runsToday: 0,
+    runsCap: 40,
+    editFreeRate: null,
+    needsYou: [],
+    goingOut: [],
+  });
+  ledger.grants.list.mockResolvedValue({ grants: [] });
+  ledger.connections.list.mockResolvedValue({ connections: [], destinations: [] });
+  ledger.autopilot.get.mockRejectedValue(new Error("older API"));
+  ledger.marketingSpace.get.mockResolvedValue({
+    spaceId: "test-cmo-space",
+    drafts: [],
+    articles: [],
+    archived: [],
+    runs: [],
+  });
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   localStorage.clear();
 });
@@ -199,6 +240,9 @@ function subpages() {
 async function openRow(title: string) {
   fireEvent.click(table().getByRole("button", { name: title }));
   await flushAsyncWork();
+  // Editor regressions opt in; every existing document otherwise opens in Preview.
+  const edit = screen.queryByRole("button", { name: "Edit" });
+  if (edit?.getAttribute("aria-pressed") === "false") fireEvent.click(edit);
 }
 
 async function choose(menu: string, item: string, role: "menuitem" | "menuitemradio" = "menuitem") {
@@ -230,6 +274,83 @@ async function back() {
 
 // The library
 
+test("a new device starts with a gallery and real collections filter by space id", async () => {
+  localStorage.removeItem(LAYOUT_KEY);
+  await renderView();
+  expect(screen.getByRole("button", { name: "Grid view" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  expect(screen.queryByRole("table")).toBeNull();
+  const collections = within(screen.getByRole("region", { name: "Collections" }));
+  const recipes = collections.getByRole("button", { name: "Open space Recipes" });
+  const trips = collections.getByRole("button", { name: "Open space Trips" });
+  expect(collections.getAllByRole("button")).toHaveLength(2);
+  for (const title of ["Bread", "Soup", "Stock", "Map"]) {
+    expect(screen.getByRole("button", { name: title })).toBeTruthy();
+  }
+  // Offscreen previews must not fetch full documents simply because the gallery mounted.
+  expect(pages.get).not.toHaveBeenCalled();
+  fireEvent.click(trips);
+  expect(selectedSpace()).toBe("Trips");
+  expect(trips.getAttribute("aria-pressed")).toBe("true");
+  expect(recipes.getAttribute("aria-pressed")).toBe("false");
+  expect(screen.getByRole("button", { name: "Map" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Soup" })).toBeNull();
+  fireEvent.click(recipes);
+  expect(selectedSpace()).toBe("Recipes");
+  expect(screen.queryByRole("button", { name: "Map" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Soup" })).toBeTruthy();
+  expect(spaces.list).toHaveBeenCalledOnce();
+  expect(pages.all).toHaveBeenCalledOnce();
+  expect(pages.create).not.toHaveBeenCalled();
+});
+
+test("a gallery refresh recognizes a new revision even when the title and timestamp are unchanged", async () => {
+  localStorage.removeItem(LAYOUT_KEY);
+  const { rerender } = await renderView();
+  const card = () => screen.getByRole("button", { name: "Soup" });
+  expect(within(card()).getByText("v3")).toBeTruthy();
+  pages.all.mockResolvedValue({
+    pages: PAGES.map((page) => (page.id === SOUP.id ? { ...page, revision: 4 } : page)),
+  });
+  await rerender(1);
+  expect(within(card()).queryByText("v3")).toBeNull();
+  expect(within(card()).getByText("v4")).toBeTruthy();
+  expect(pages.get).not.toHaveBeenCalled();
+  expect(pages.update).not.toHaveBeenCalled();
+});
+
+test("opening a bot workspace filters by its id and saves the page being left", async () => {
+  const view = renderWithProps<Parameters<typeof SpacesView>[0]>(SpacesView, { changes: 0 });
+  await flushAsyncWork();
+  await openRow("Soup");
+  type("Page", "Keep this unsaved draft.");
+  view.setProps({ openSpace: { spaceId: OTHER_SPACE.id } });
+  await flushAsyncWork();
+  expect(selectedSpace()).toBe("Trips");
+  expect(rows()).toEqual(["Map"]);
+  expect(pages.update).toHaveBeenCalledWith({
+    spaceId: SPACE.id,
+    pageId: SOUP.id,
+    revision: SOUP.revision,
+    body: "Keep this unsaved draft.",
+  });
+
+  // Reopening the same bot's workspace resets an unrelated filter chosen meanwhile.
+  chooseSpace("Recipes");
+  view.setProps({ openSpace: { spaceId: OTHER_SPACE.id } });
+  expect(selectedSpace()).toBe("Trips");
+});
+
+test("a request for a page of a bot's workspace opens that page", async () => {
+  const view = renderWithProps<Parameters<typeof SpacesView>[0]>(SpacesView, { changes: 0 });
+  await flushAsyncWork();
+  view.setProps({ openSpace: { spaceId: SPACE.id, pageId: BREAD.id } });
+  await flushAsyncWork();
+  expect(pages.get).toHaveBeenCalledExactlyOnceWith({ spaceId: SPACE.id, pageId: BREAD.id });
+  expect(await screen.findByText("Bread notes")).toBeTruthy();
+});
+
 test("the library lists every page under All, most recently edited first", async () => {
   const { onCount } = await renderView();
 
@@ -252,6 +373,16 @@ test("the library lists every page under All, most recently edited first", async
   expect(cells("Map")).toEqual(["Map", "Trips", "Bot", "1d"]);
   // A subpage is its own row, with its parent beside it.
   expect(cells("Stock")[0]).toBe("StockSoup");
+});
+
+test("a deleted bot workspace never falls back to another product's pages", async () => {
+  renderWithProps(SpacesView, { changes: 0, openSpace: { spaceId: "deleted-marketing-space" } });
+  await flushAsyncWork();
+  expect(screen.getByRole("alert").textContent).toBe("This workspace is no longer available.");
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.queryByRole("button", { name: "New" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "All spaces" }));
+  expect(rows()).toEqual(["Bread", "Soup", "Stock", "Map"]);
 });
 
 test("the workspace library needs no bot or count callback and preserves a draft across rerenders", async () => {
@@ -297,34 +428,32 @@ test("the folder selector narrows the library while the canvas title stays Space
   expect(screen.queryByRole("button", { name: "Space options" })).toBeNull();
 });
 
-test("the filter lists pages by who edited them last", async () => {
+test("quick filters list pages by who edited them last and expose the active choice", async () => {
   await renderView();
-  const filter = screen.getByRole("button", { name: "Filter" });
-  expect(filter.getAttribute("aria-haspopup")).toBe("menu");
-
-  fireEvent.click(filter);
-  expect(filter.getAttribute("aria-expanded")).toBe("true");
-  const menu = within(screen.getByRole("menu", { name: "Filter" }));
-  expect(
-    menu.getAllByRole("menuitemradio").map((item) => item.getAttribute("aria-checked")),
-  ).toEqual(["true", "false", "false"]);
-  expect(document.activeElement).toBe(
-    menu.getByRole("menuitemradio", { name: "Edited by anyone" }),
-  );
-  fireEvent.click(menu.getByRole("menuitemradio", { name: "Edited by bots" }));
-  expect(screen.queryByRole("menu")).toBeNull();
-  expect(document.activeElement).toBe(filter);
-  expect(filter.hasAttribute("data-marked")).toBe(true);
+  const filters = within(screen.getByRole("group", { name: "Page filters" }));
+  const recent = filters.getByRole("button", { name: "Recent" });
+  const bots = filters.getByRole("button", { name: "By bots" });
+  const owner = filters.getByRole("button", { name: "By you" });
+  expect([recent, bots, owner].map((button) => button.getAttribute("aria-pressed"))).toEqual([
+    "true",
+    "false",
+    "false",
+  ]);
+  fireEvent.click(bots);
+  expect(bots.getAttribute("aria-pressed")).toBe("true");
+  expect(recent.getAttribute("aria-pressed")).toBe("false");
   expect(rows()).toEqual(["Bread", "Map"]);
-
-  await choose("Filter", "Edited by you", "menuitemradio");
+  fireEvent.click(owner);
+  expect(owner.getAttribute("aria-pressed")).toBe("true");
   expect(rows()).toEqual(["Soup", "Stock"]);
   chooseSpace("Trips");
   expect(screen.getByText("No pages match.")).toBeTruthy();
-
-  await choose("Filter", "Edited by anyone", "menuitemradio");
-  expect(filter.hasAttribute("data-marked")).toBe(false);
+  fireEvent.click(recent);
+  expect(recent.getAttribute("aria-pressed")).toBe("true");
+  expect(owner.getAttribute("aria-pressed")).toBe("false");
   expect(rows()).toEqual(["Map"]);
+  expect(pages.create).not.toHaveBeenCalled();
+  expect(pages.update).not.toHaveBeenCalled();
 });
 
 test("menus move with the arrow keys and close on Escape, back on their button", async () => {
@@ -366,9 +495,10 @@ test("grid or list is remembered on this device as one word", async () => {
   expect(screen.queryByRole("table")).toBeNull();
   const card = screen.getByRole("button", { name: "Soup" });
   expect(card.getAttribute("aria-describedby")).toBeTruthy();
-  expect(document.getElementById(card.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
-    "Recipes · 2h",
+  expect(document.getElementById(card.getAttribute("aria-describedby") ?? "")?.textContent).toMatch(
+    /^You · 2h\s*v3$/,
   );
+  expect(within(card).getByText("Recipes")).toBeTruthy();
   expect(localStorage.getItem(LAYOUT_KEY)).toBe("grid");
 
   first.unmount();
@@ -381,7 +511,7 @@ test("grid or list is remembered on this device as one word", async () => {
   expect(rows()).toHaveLength(4);
 });
 
-test("blocked storage keeps the list and the templates, and the toggles still work", async () => {
+test("blocked storage keeps the default gallery and templates, and layout toggles still work", async () => {
   vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
     throw new Error("Storage blocked in this test");
   });
@@ -390,10 +520,13 @@ test("blocked storage keeps the list and the templates, and the toggles still wo
   });
   await renderView();
 
-  expect(screen.getByRole("table")).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "Start with a template" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Grid view" }));
   expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.getByRole("button", { name: "Grid view" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  expect(screen.getByRole("heading", { name: "Start with a template" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "List view" }));
+  expect(screen.getByRole("table")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Hide templates" }));
   expect(screen.queryByRole("heading", { name: "Start with a template" })).toBeNull();
 });
@@ -453,7 +586,7 @@ test("empty filters and searches offer direct recovery without creating or chang
   vi.useFakeTimers();
   pages.all.mockResolvedValue({ pages: [SOUP] });
   await renderView();
-  await choose("Filter", "Edited by bots", "menuitemradio");
+  fireEvent.click(screen.getByRole("button", { name: "By bots" }));
   expect(screen.getByText("No pages match.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
   expect(rows()).toEqual(["Soup"]);
@@ -661,6 +794,55 @@ test("Delete space asks first, then shows All without it", async () => {
   expect(document.activeElement).toBe(folder());
 });
 
+test("deleting the current space closes its dirty document and cancels the pending autosave", async () => {
+  vi.useFakeTimers();
+  await renderView();
+  chooseSpace("Recipes");
+  await openRow("Soup");
+  type("Page", "This draft belongs only to the deleted collection.");
+  await choose("Space options", "Delete space");
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+  await flushAsyncWork();
+  expect(spaces.delete).toHaveBeenCalledExactlyOnceWith(LOCATION);
+  expect(screen.queryByRole("region", { name: "Document" })).toBeNull();
+  expect(selectedSpace()).toBe("All");
+  expect(rows()).toEqual(["Map"]);
+  await advance(AUTOSAVE_DELAY_MS * 2);
+  expect(pages.update).not.toHaveBeenCalled();
+  expect(rows()).toEqual(["Map"]);
+});
+
+test("a delayed autosave response cannot restore a page from a deleted collection", async () => {
+  vi.useFakeTimers();
+  await renderView();
+  chooseSpace("Recipes");
+  await openRow("Soup");
+  let resolveSave: ((value: { page: Page }) => void) | undefined;
+  pages.update.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveSave = resolve;
+      }),
+  );
+  type("Page", "Saved just before collection deletion.");
+  fireEvent.blur(field("Page"));
+  await flushAsyncWork();
+  expect(pages.update).toHaveBeenCalledOnce();
+  await choose("Space options", "Delete space");
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+  await flushAsyncWork();
+  resolveSave?.({
+    page: { ...stored(SOUP.id), revision: 4, body: "Saved just before collection deletion." },
+  });
+  await flushAsyncWork();
+  expect(spaces.delete).toHaveBeenCalledExactlyOnceWith(LOCATION);
+  expect(screen.queryByRole("region", { name: "Document" })).toBeNull();
+  expect(rows()).toEqual(["Map"]);
+  expect(screen.queryByRole("button", { name: "Soup" })).toBeNull();
+  await advance(AUTOSAVE_DELAY_MS * 2);
+  expect(pages.update).toHaveBeenCalledOnce();
+});
+
 // Search
 
 test("search runs after a pause, lists matches, and Escape brings the library back", async () => {
@@ -729,12 +911,181 @@ test("a late search answer never replaces a newer one, and a failed search says 
 
 // The page view
 
-test("a page opens in place of the library, with a breadcrumb and its subpages", async () => {
+test("each gallery document opens as formatted Preview and explicit Edit keeps the same pane", async () => {
+  localStorage.removeItem(LAYOUT_KEY);
+  const body = "## Audience\n\nBuilt for **small teams**.";
+  pages.get.mockImplementation(async ({ pageId }) => ({
+    page: pageId === SOUP.id ? { ...stored(pageId), body } : stored(pageId),
+  }));
+  await renderView();
+  const card = screen.getByRole("button", { name: "Soup" });
+  fireEvent.click(card);
+  await flushAsyncWork();
+  const pane = screen.getByRole("region", { name: "Document" });
+  const title = field("Page title");
+  expect(screen.getByRole("button", { name: "Preview" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByRole("textbox", { name: "Page" })).toBeNull();
+  expect(within(pane).getByRole("heading", { name: "Audience" })).toBeTruthy();
+  expect(within(pane).getByText("small teams").tagName).toBe("STRONG");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(screen.getByRole("region", { name: "Document" })).toBe(pane);
+  expect(field("Page title")).toBe(title);
+  expect(screen.getByRole("button", { name: "Soup" })).toBe(card);
+  expect(field("Page").value).toBe(body);
+  expect(pages.get).toHaveBeenCalledExactlyOnceWith({ ...LOCATION, pageId: SOUP.id });
+  expect(pages.update).not.toHaveBeenCalled();
+
+  // Choosing Edit is local to the open document; the next one opens ready to read.
+  await back();
+  fireEvent.click(screen.getByRole("button", { name: "Bread" }));
+  await flushAsyncWork();
+  expect(screen.getByRole("button", { name: "Preview" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByRole("textbox", { name: "Page" })).toBeNull();
+  expect(
+    within(screen.getByRole("region", { name: "Document" })).getByText("Bread notes"),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(field("Page").value).toBe("Bread notes");
+});
+
+test("changing and closing documents preserves the mounted library, search and selected collection", async () => {
+  vi.useFakeTimers();
+  await renderView();
+  chooseSpace("Recipes");
+  pages.search.mockResolvedValue({ pages: [SOUP, BREAD] });
+  const search = searchBox();
+  fireEvent.input(search, { target: { value: "sample notes" } });
+  await advance(SEARCH_DELAY_MS);
+  const library = screen.getByRole("table");
+  await openRow("Soup");
+  const pane = screen.getByRole("region", { name: "Document" });
+  expect(screen.getByRole("table")).toBe(library);
+  expect(searchBox()).toBe(search);
+  type("Page", "Keep these edits while selecting another result.");
+  await openRow("Bread");
+  expect(screen.getByRole("region", { name: "Document" })).toBe(pane);
+  expect(field("Page title").value).toBe("Bread");
+  expect(pages.update).toHaveBeenCalledExactlyOnceWith({
+    ...LOCATION,
+    pageId: SOUP.id,
+    revision: SOUP.revision,
+    body: "Keep these edits while selecting another result.",
+  });
+  await back();
+  expect(screen.queryByRole("region", { name: "Document" })).toBeNull();
+  expect(screen.getByRole("table")).toBe(library);
+  expect(searchBox()).toBe(search);
+  expect(search.value).toBe("sample notes");
+  expect(selectedSpace()).toBe("Recipes");
+  expect(rows()).toEqual(["Soup", "Bread"]);
+  expect(pages.search).toHaveBeenCalledExactlyOnceWith({ query: "sample notes" });
+  expect(document.activeElement).toBe(table().getByRole("button", { name: "Bread" }));
+});
+
+test("expanding and collapsing a document preserves its editor, unsaved draft and revision", async () => {
+  vi.useFakeTimers();
+  await renderView();
+  await openRow("Soup");
+  const pane = screen.getByRole("region", { name: "Document" });
+  const editor = field("Page");
+  type("Page", "A draft that spans both pane sizes.");
+  fireEvent.click(screen.getByRole("button", { name: "Expand document" }));
+  expect(field("Page")).toBe(editor);
+  expect(editor.value).toBe("A draft that spans both pane sizes.");
+  expect(screen.getByRole("region", { name: "Document" })).toBe(pane);
+  fireEvent.click(screen.getByRole("button", { name: "Collapse document" }));
+  expect(field("Page")).toBe(editor);
+  expect(screen.getByRole("button", { name: "Expand document" })).toBeTruthy();
+  expect(pages.get).toHaveBeenCalledExactlyOnceWith({ ...LOCATION, pageId: SOUP.id });
+  await advance(AUTOSAVE_DELAY_MS);
+  expect(pages.update).toHaveBeenCalledExactlyOnceWith({
+    ...LOCATION,
+    pageId: SOUP.id,
+    revision: SOUP.revision,
+    body: "A draft that spans both pane sizes.",
+  });
+});
+
+test("a failed save while closing a document is restored after another selection", async () => {
+  vi.useFakeTimers();
+  await renderView();
+  await openRow("Soup");
+  pages.update.mockRejectedValueOnce(new Error("Offline test failure"));
+  type("Page", "Unsaved text survives closing.");
+  await back();
+  expect(pages.update).toHaveBeenCalledOnce();
+  await openRow("Bread");
+  expect(field("Page").value).toBe("Bread notes");
+  fireEvent.click(table().getByRole("button", { name: "Soup" }));
+  await flushAsyncWork();
+  expect(screen.getByRole("button", { name: "Preview" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByRole("textbox", { name: "Page" })).toBeNull();
+  expect(
+    within(screen.getByRole("region", { name: "Document" })).getByText(
+      "Unsaved text survives closing.",
+    ),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(field("Page").value).toBe("Unsaved text survives closing.");
+  await advance(AUTOSAVE_DELAY_MS);
+  expect(pages.update).toHaveBeenCalledTimes(2);
+  expect(pages.update).toHaveBeenLastCalledWith({
+    ...LOCATION,
+    pageId: SOUP.id,
+    revision: SOUP.revision,
+    body: "Unsaved text survives closing.",
+  });
+  expect(screen.getByRole("status").textContent).toBe("Saved");
+});
+
+test("a conflicted draft survives expand, close and reopen until the owner chooses a revision", async () => {
+  vi.useFakeTimers();
+  await renderView();
+  await openRow("Soup");
+  const theirs: Page = {
+    ...stored(SOUP.id),
+    revision: 4,
+    body: "The bot's newer notes",
+    updatedBy: "bot",
+  };
+  pages.update.mockRejectedValueOnce(new ORPCError("CONFLICT", { status: 409 }));
+  pages.get.mockImplementation(async ({ pageId }) => ({
+    page: pageId === SOUP.id ? theirs : stored(pageId),
+  }));
+  type("Page", "My unresolved draft.");
+  await advance(AUTOSAVE_DELAY_MS);
+  const editor = field("Page");
+  expect(screen.getByRole("alert").textContent).toContain("A bot changed this page.");
+  fireEvent.click(screen.getByRole("button", { name: "Expand document" }));
+  fireEvent.click(screen.getByRole("button", { name: "Collapse document" }));
+  expect(field("Page")).toBe(editor);
+  await back();
+  await openRow("Bread");
+  await openRow("Soup");
+  expect(field("Page").value).toBe("My unresolved draft.");
+  expect(screen.getByRole("alert").textContent).toContain("A bot changed this page.");
+  await advance(AUTOSAVE_DELAY_MS * 2);
+  expect(pages.update).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+  await flushAsyncWork();
+  expect(pages.update).toHaveBeenLastCalledWith({
+    ...LOCATION,
+    pageId: SOUP.id,
+    revision: 4,
+    body: "My unresolved draft.",
+  });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(field("Page").value).toBe("My unresolved draft.");
+});
+
+test("a page opens beside the mounted library, with a breadcrumb and its subpages", async () => {
   await renderView();
 
+  const library = screen.getByRole("table");
   await openRow("Soup");
   expect(pages.get).toHaveBeenCalledWith({ ...LOCATION, pageId: SOUP.id });
-  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.getByRole("table")).toBe(library);
+  expect(screen.getByRole("region", { name: "Document" })).toBeTruthy();
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back to pages" }));
   expect(
     crumbs()
@@ -753,12 +1104,16 @@ test("a page opens in place of the library, with a breadcrumb and its subpages",
       .getAllByRole("listitem")
       .map((item) => item.textContent),
   ).toEqual(["All", "Recipes", "Soup", "Stock"]);
-  expect(field("Page").value).toBe("Stock notes");
+  expect(screen.getByRole("button", { name: "Preview" }).getAttribute("aria-pressed")).toBe("true");
+  expect(
+    within(screen.getByRole("region", { name: "Document" })).getByText("Stock notes"),
+  ).toBeTruthy();
   expect(subpages().queryAllByRole("listitem")).toHaveLength(0);
 
   fireEvent.click(crumbs().getByRole("button", { name: "Soup" }));
   await flushAsyncWork();
   expect(field("Page title").value).toBe("Soup");
+  expect(screen.getByRole("button", { name: "Preview" }).getAttribute("aria-pressed")).toBe("true");
 
   // The space's crumb goes back to the library on that space.
   fireEvent.click(crumbs().getByRole("button", { name: "Recipes" }));
@@ -865,6 +1220,7 @@ test("leaving the editor, the page or the view saves at once", async () => {
   const saved = pages.update.mock.invocationCallOrder[1] ?? Number.POSITIVE_INFINITY;
   const read = pages.get.mock.invocationCallOrder.at(-1) ?? 0;
   expect(saved).toBeLessThan(read);
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
   expect(field("Page").value).toBe("Stock notes");
 
   type("Page", "Three");
@@ -1092,6 +1448,7 @@ test("a page that fails to load offers Try again", async () => {
   fireEvent.click(within(failure).getByRole("button", { name: "Try again" }));
   await flushAsyncWork();
 
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
   expect(field("Page").value).toBe("Soup notes");
 });
 
@@ -1246,6 +1603,31 @@ test("a page or space the bot deleted closes to the library", async () => {
   expect(rows()).toEqual(["Bread"]);
 });
 
+test.each(["page", "space"] as const)(
+  "an expanded document removed by an external %s deletion restores the mounted library",
+  async (deleted) => {
+    const { rerender } = await renderView();
+    const library = screen.getByRole("table");
+    await openRow("Soup");
+    fireEvent.click(screen.getByRole("button", { name: "Expand document" }));
+    const layout = library.closest(".spaces-layout");
+    expect(layout?.hasAttribute("data-expanded")).toBe(true);
+    if (deleted === "space") {
+      spaces.list.mockResolvedValue({ spaces: [OTHER_SPACE] });
+      pages.all.mockResolvedValue({ pages: [MAP] });
+    } else {
+      pages.all.mockResolvedValue({ pages: [BREAD, MAP] });
+      pages.get.mockRejectedValueOnce(new ORPCError("NOT_FOUND", { status: 404 }));
+    }
+    await rerender(1);
+    expect(screen.queryByRole("region", { name: "Document" })).toBeNull();
+    expect(screen.getByRole("table")).toBe(library);
+    expect(layout?.hasAttribute("data-expanded")).toBe(false);
+    expect(layout?.hasAttribute("data-open")).toBe(false);
+    expect(rows()).toEqual(deleted === "space" ? ["Map"] : ["Bread", "Map"]);
+  },
+);
+
 test("the folder keeps showing the chosen space when a refresh reorders or drops spaces", async () => {
   const { rerender } = await renderView();
   chooseSpace("Trips");
@@ -1283,4 +1665,454 @@ test("the folder keeps showing the chosen space when a refresh reorders or drops
   expect(folder().value).toBe("");
   expect(selectedSpace()).toBe("All");
   expect(rows()).toHaveLength(4);
+});
+
+// A CMO's product Space
+
+const CMO_SPACE: Space = {
+  ...SPACE,
+  id: "test-cmo-space",
+  name: "Example Co · Marketing",
+  pageCount: 0,
+};
+
+/** A product Space as the API lists it: sections and fixed pages carry their role. */
+function cmoPages(extra: PageSummary[] = []): PageSummary[] {
+  const at = (
+    id: string,
+    title: string,
+    parentId: string | null,
+    position: number,
+    role?: string,
+  ) =>
+    summary(id, title, parentId, position, {
+      spaceId: CMO_SPACE.id,
+      updatedBy: "bot",
+      ...(role ? { role: role as PageSummary["role"] } : {}),
+    });
+  return [
+    at("cmo-strategy", "Strategy", null, 0, "strategy"),
+    at("cmo-channels", "Channels", null, 1, "channels"),
+    at("cmo-content", "Content", null, 2, "content"),
+    at("cmo-measure", "Measure", null, 3, "measure"),
+    at("cmo-brief", "Product brief", "cmo-strategy", 0, "brief"),
+    at("cmo-voice", "Voice", "cmo-strategy", 1, "voice"),
+    at("cmo-campaign", "Campaign", "cmo-strategy", 2, "campaign"),
+    at("cmo-competitors", "Competitors", "cmo-strategy", 3, "competitors"),
+    at("cmo-search", "Search", "cmo-channels", 0, "search"),
+    at("cmo-geo", "AI visibility", "cmo-channels", 1, "geo"),
+    at("cmo-communities", "Communities", "cmo-channels", 2, "communities"),
+    at("cmo-social", "Social", "cmo-channels", 3, "social"),
+    at("cmo-creators", "Creators", "cmo-channels", 4, "creators"),
+    at("cmo-media", "Media", "cmo-content", 0, "media"),
+    at("cmo-fixes", "Fixes", "cmo-content", 1, "fixes"),
+    at("cmo-results", "Results", "cmo-measure", 0, "results"),
+    at("cmo-site", "Site snapshot", "cmo-measure", 1, "site"),
+    at("cmo-experiments", "Experiments", "cmo-measure", 2, "experiments"),
+    at("cmo-article", "Articles/Example guide", "cmo-media", 0),
+    at("cmo-part", "Example part", "cmo-article", 0),
+    ...extra,
+  ];
+}
+
+async function renderCmo(pages: PageSummary[] = cmoPages()) {
+  const space = { ...CMO_SPACE, pageCount: pages.length };
+  spaces.list.mockResolvedValue({ spaces: [SPACE, space] });
+  const listed = [...PAGES, ...pages];
+  pagesRpc.all.mockResolvedValue({ pages: listed });
+  pagesRpc.get.mockImplementation(async ({ pageId }: { pageId: string }) => {
+    const found = listed.find((entry) => entry.id === pageId) ?? SOUP;
+    return { page: { ...found, body: `${found.title} notes` } };
+  });
+  const view = await renderView();
+  chooseSpace("Example Co · Marketing");
+  await flushAsyncWork();
+  return view;
+}
+
+/** Opens a page of the grouped view, whose sections each have their own table. */
+async function openCmoPage(title: string) {
+  const [button] = screen
+    .getAllByRole("button", { name: title })
+    .filter((element) => element.classList.contains("spaces-open"));
+  if (!button) throw new Error(`Missing page ${title}`);
+  fireEvent.click(button);
+  await flushAsyncWork();
+}
+
+/** The grouped view's sections, by heading, each with its purpose and rows. */
+function sections() {
+  return screen
+    .getAllByRole("region")
+    .filter((region) => region.querySelector("h2") && region.getAttribute("aria-label") === null)
+    .map((region) => ({
+      title: region.querySelector("h2")?.textContent ?? "",
+      purpose: region.querySelector(".spaces-document-kind")?.textContent ?? null,
+      rows: within(region)
+        .queryAllByRole("button")
+        .filter((button) => button.classList.contains("spaces-open"))
+        .map((button) => button.textContent ?? ""),
+    }));
+}
+
+test("a CMO Space lists its pages by section, fixed pages first, then other root pages", async () => {
+  await renderCmo(
+    cmoPages([
+      summary("cmo-owner", "Owner notes", "cmo-strategy", 4, { spaceId: CMO_SPACE.id }),
+      summary("cmo-loose", "Loose page", null, 4, { spaceId: CMO_SPACE.id }),
+    ]),
+  );
+  expect(sections()).toEqual([
+    {
+      title: "Strategy",
+      purpose: "Who it’s for, how it sounds, and the plan.",
+      rows: ["Product brief", "Voice", "Campaign", "Competitors", "Owner notes"],
+    },
+    {
+      title: "Channels",
+      purpose: "Where it shows up, and the rules there.",
+      rows: ["Search", "AI visibility", "Communities", "Social", "Creators"],
+    },
+    {
+      title: "Content",
+      purpose: "Articles, video plans and site fixes.",
+      rows: ["Media", "Fixes"],
+    },
+    {
+      title: "Measure",
+      purpose: "What happened, and what to try next.",
+      rows: ["Results", "Site snapshot", "Experiments"],
+    },
+    { title: "Other pages", purpose: null, rows: ["Loose page"] },
+  ]);
+  for (const name of ["Strategy", "Channels", "Content", "Measure"]) {
+    expect(screen.getByRole("button", { name: `Add page to ${name}` })).toBeTruthy();
+  }
+  expect(screen.queryByRole("button", { name: "Add page to Other pages" })).toBeNull();
+  // The tables leave the Space column out: every row is this Space's.
+  expect(screen.queryByRole("columnheader", { name: "Space" })).toBeNull();
+  // The page filters, the templates and other spaces' pages stay out of it.
+  expect(screen.queryByRole("group", { name: "Page filters" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Start with a template" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Soup" })).toBeNull();
+});
+
+test("a CMO Space's cards count the pages under them", async () => {
+  localStorage.setItem(LAYOUT_KEY, "grid");
+  await renderCmo();
+  const media = screen.getByRole("button", { name: "Media" });
+  expect(media.textContent).toContain("Content");
+  expect(media.textContent).toContain("· 2 pages");
+  expect(screen.getByRole("button", { name: "Fixes" }).textContent).not.toContain("pages");
+});
+
+test("a section's + adds an Untitled page inside it and opens it in Edit", async () => {
+  await renderCmo();
+  fireEvent.click(screen.getByRole("button", { name: "Add page to Measure" }));
+  await flushAsyncWork();
+  expect(pagesRpc.create).toHaveBeenCalledWith({
+    spaceId: CMO_SPACE.id,
+    parentId: "cmo-measure",
+    title: "Untitled",
+  });
+  expect(field("Page title").value).toBe("Untitled");
+  expect(screen.getByRole("button", { name: "Edit" }).getAttribute("aria-pressed")).toBe("true");
+});
+
+test("a CMO tab offers no template and cannot delete its Space", async () => {
+  await renderCmo();
+  fireEvent.click(screen.getByRole("button", { name: "New" }));
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+    "New page",
+    "New space",
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: "New" }));
+  fireEvent.click(screen.getByRole("button", { name: "Space options" }));
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Rename space"]);
+});
+
+test("a fixed page keeps its title and place; other pages move between sections", async () => {
+  await renderCmo();
+  await openCmoPage("Voice");
+  const title = field("Page title");
+  expect(title.readOnly).toBe(true);
+  expect(title.getAttribute("aria-readonly")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Page options" }));
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Add subpage"]);
+  fireEvent.click(screen.getByRole("button", { name: "Page options" }));
+
+  // An article sits under Media: it opens from Media's subpages.
+  await openCmoPage("Media");
+  fireEvent.click(subpages().getByRole("button", { name: "Articles/Example guide" }));
+  await flushAsyncWork();
+  expect(field("Page title").readOnly).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Page options" }));
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+    "Add subpage",
+    "Move to Strategy",
+    "Move to Channels",
+    "Move to Content",
+    "Move to Measure",
+    "Delete page",
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: "Page options" }));
+  const moved = cmoPages().map((page) =>
+    page.id === "cmo-article" ? { ...page, parentId: "cmo-strategy", position: 4 } : page,
+  );
+  pagesRpc.move.mockResolvedValueOnce({ pages: moved });
+  await choose("Page options", "Move to Strategy");
+  expect(pagesRpc.move).toHaveBeenCalledWith({
+    spaceId: CMO_SPACE.id,
+    pageId: "cmo-article",
+    parentId: "cmo-strategy",
+    index: 4,
+  });
+  expect(crumbs().getByRole("button", { name: "Strategy" })).toBeTruthy();
+  expect(crumbs().queryByRole("button", { name: "Media" })).toBeNull();
+  // Filed directly in Strategy now: that section is no longer offered.
+  fireEvent.click(screen.getByRole("button", { name: "Page options" }));
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+    "Add subpage",
+    "Move to Channels",
+    "Move to Content",
+    "Move to Measure",
+    "Delete page",
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: "Page options" }));
+  // A refused move says why, in the page's own words.
+  pagesRpc.move.mockRejectedValueOnce(limitReached("depth"));
+  await choose("Page options", "Move to Measure");
+  expect(subpages().getByText("Pages nest 4 deep.")).toBeTruthy();
+});
+
+test("a CMO Space nearly full says how full it is", async () => {
+  const filler = Array.from({ length: 160 }, (_, index) =>
+    summary(`cmo-fill-${index}`, `Example ${index}`, "cmo-media", index + 1, {
+      spaceId: CMO_SPACE.id,
+    }),
+  );
+  await renderCmo(cmoPages(filler));
+  expect(screen.getByText("This Space holds 180 of 200 pages.")).toBeTruthy();
+});
+
+test("a CMO tab lists everyone's pages, whatever filter was chosen before it", async () => {
+  vi.useFakeTimers();
+  const listed = cmoPages();
+  spaces.list.mockResolvedValue({ spaces: [SPACE, { ...CMO_SPACE, pageCount: listed.length }] });
+  pagesRpc.all.mockResolvedValue({ pages: [...PAGES, ...listed] });
+  await renderView();
+  const filters = within(screen.getByRole("group", { name: "Page filters" }));
+  fireEvent.click(filters.getByRole("button", { name: "By you" }));
+  chooseSpace("Example Co · Marketing");
+  await flushAsyncWork();
+  // The bot wrote every page here; the hidden filter does not hide them.
+  expect(document.querySelector(".spaces-total")?.textContent).toBe(`${listed.length} pages`);
+  pagesRpc.search.mockResolvedValueOnce({
+    pages: listed.filter((page) => page.title === "Voice"),
+  });
+  fireEvent.input(searchBox(), { target: { value: "voice" } });
+  await advance(SEARCH_DELAY_MS);
+  expect(rows()).toEqual(["Voice"]);
+});
+
+test("a CMO Space not yet in its sections (its upgrade failed) is listed flat", async () => {
+  // Fixed pages carry their role, but no section exists yet: nothing to group by.
+  const flat = cmoPages()
+    .filter((page) => !["strategy", "channels", "content", "measure"].includes(page.role ?? ""))
+    .map((page) => (page.role ? { ...page, parentId: null } : page));
+  await renderCmo(flat);
+  expect(sections()).toEqual([]);
+  expect(rows()).toContain("Voice");
+  expect(rows()).toContain("Articles/Example guide");
+  // Still the CMO's Space: no templates, and it cannot be deleted from here.
+  expect(screen.queryByRole("region", { name: "Start with a template" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Space options" }));
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Rename space"]);
+});
+
+test("without roles (an older API) the CMO Space is the ordinary flat list", async () => {
+  const plain = cmoPages().map(({ role: _role, ...page }) => page);
+  await renderCmo(plain);
+  expect(sections()).toEqual([]);
+  expect(rows()).toContain("Strategy");
+  expect(rows()).toContain("Articles/Example guide");
+  expect(screen.getByRole("group", { name: "Page filters" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Space options" }));
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toContain("Delete space");
+});
+
+// A ready CMO's marketing views
+
+const CMO_BOT: Bot = {
+  id: "test-cmo",
+  name: "CMO",
+  description: "Runs marketing.",
+  character: "hush",
+  templateId: "cmo",
+  templateSetup: "ready",
+  templateSpaceId: CMO_SPACE.id,
+  createdAt: "2026-01-01T00:00:00.000Z",
+};
+const CMO_VIEW_KEY = "hush-cmo-view";
+
+/** Spaces on the CMO's Space, its CMO named, so its marketing views are offered. */
+async function renderCmoViews(
+  openSpace: { spaceId: string; view?: "pages" | "library" } = { spaceId: CMO_SPACE.id },
+) {
+  const listed = cmoPages();
+  spaces.list.mockResolvedValue({
+    spaces: [SPACE, { ...CMO_SPACE, pageCount: listed.length }],
+  });
+  pagesRpc.all.mockResolvedValue({ pages: [...PAGES, ...listed] });
+  pagesRpc.get.mockImplementation(async ({ pageId }: { pageId: string }) => {
+    const found = [...PAGES, ...listed].find((entry) => entry.id === pageId) ?? SOUP;
+    return { page: { ...found, body: `${found.title} notes` } };
+  });
+  const view = renderWithProps(SpacesView, { changes: 0, openSpace, cmoBots: [CMO_BOT] });
+  await flushAsyncWork(20);
+  return view;
+}
+
+const marketingViews = () => within(screen.getByRole("group", { name: "Marketing views" }));
+
+test("a CMO's Space offers Pages and its Library, remembered on this device as one word", async () => {
+  await renderCmoViews();
+  expect(
+    marketingViews()
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Pages", "Library"]);
+  // Pages first, its sections as before, and no ledger read for it.
+  expect(marketingViews().getByRole("button", { name: "Pages" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  expect(sections().map((section) => section.title)).toContain("Strategy");
+  expect(screen.queryByRole("group", { name: "Page filters" })).toBeNull();
+  expect(ledger.feed.get).not.toHaveBeenCalled();
+  expect(ledger.marketingSpace.get).not.toHaveBeenCalled();
+
+  fireEvent.click(marketingViews().getByRole("button", { name: "Library" }));
+  await flushAsyncWork(20);
+  expect(localStorage.getItem(CMO_VIEW_KEY)).toBe("library");
+  expect(ledger.feed.get).toHaveBeenCalledWith({ botId: CMO_BOT.id });
+  expect(ledger.marketingSpace.get).toHaveBeenCalledWith({ botId: CMO_BOT.id });
+  expect(screen.getByText("Drafts and posts show up here.")).toBeTruthy();
+  expect(sections()).toEqual([]);
+  // The grid and list tools still lay the Library out.
+  expect(screen.getByRole("button", { name: "Grid view" })).toBeTruthy();
+  cleanup();
+
+  // The next visit opens where the owner left it.
+  await renderCmoViews();
+  expect(
+    marketingViews().getByRole("button", { name: "Library" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+});
+
+test("a request can open the CMO's Library, and other Spaces have no marketing views", async () => {
+  await renderCmoViews({ spaceId: CMO_SPACE.id, view: "library" });
+  expect(
+    marketingViews().getByRole("button", { name: "Library" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(screen.getByText("Drafts and posts show up here.")).toBeTruthy();
+  chooseSpace("Recipes");
+  await flushAsyncWork();
+  expect(screen.queryByRole("group", { name: "Marketing views" })).toBeNull();
+  expect(screen.getByRole("group", { name: "Page filters" })).toBeTruthy();
+});
+
+test("search sets the marketing views aside and lists the matching pages", async () => {
+  vi.useFakeTimers();
+  await renderCmoViews({ spaceId: CMO_SPACE.id, view: "library" });
+  pagesRpc.search.mockResolvedValueOnce({
+    pages: cmoPages().filter((page) => page.title === "Voice"),
+  });
+  fireEvent.input(searchBox(), { target: { value: "voice" } });
+  await advance(SEARCH_DELAY_MS);
+  expect(screen.queryByRole("group", { name: "Marketing views" })).toBeNull();
+  expect(rows()).toEqual(["Voice"]);
+  fireEvent.keyDown(searchBox(), { key: "Escape" });
+  await flushAsyncWork();
+  expect(marketingViews().getByRole("button", { name: "Library" })).toBeTruthy();
+});
+
+test("blocked storage keeps Pages first, and the views still switch", async () => {
+  vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+    throw new Error("blocked");
+  });
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new Error("blocked");
+  });
+  await renderCmoViews();
+  expect(marketingViews().getByRole("button", { name: "Pages" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  fireEvent.click(marketingViews().getByRole("button", { name: "Library" }));
+  await flushAsyncWork(20);
+  expect(screen.getByText("Drafts and posts show up here.")).toBeTruthy();
+});
+
+const POST_PAGE = [
+  "Notes for the week.",
+  "",
+  '```post channel="x" title="Day 2: the brief template" status="approved" id="0123456789abcdef"',
+  "Day 2 of launch week: the one-page brief template.",
+  "```",
+  "",
+  '```post channel="x" stray',
+  "Not a post block: a stray token.",
+  "```",
+].join("\n");
+
+test("a post block on a CMO Space page previews as the post, and stays text in Edit", async () => {
+  await renderCmoViews();
+  pagesRpc.get.mockImplementation(async ({ pageId }: { pageId: string }) => {
+    const found = cmoPages().find((entry) => entry.id === pageId) ?? SOUP;
+    return { page: { ...found, body: POST_PAGE } };
+  });
+  await openCmoPage("Campaign");
+  const block = document.querySelector<HTMLElement>(".spaces-preview .cmo-post-block");
+  if (!block) throw new Error("No post block");
+  expect(within(block).getByRole("figure", { name: "X post preview" })).toBeTruthy();
+  expect(within(block).getByText("Approved").classList).toContain("marketing-badge");
+  expect(
+    within(block).getByText("Day 2 of launch week: the one-page brief template."),
+  ).toBeTruthy();
+  // A block that breaks the grammar is code, as any other fence.
+  const code = [...document.querySelectorAll(".spaces-preview pre code")].map(
+    (element) => element.textContent,
+  );
+  expect(code).toEqual(["Not a post block: a stray token."]);
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(field("Page").value).toContain('```post channel="x" title="Day 2: the brief template"');
+  expect(document.querySelector(".cmo-post-block")).toBeNull();
+});
+
+test("a post block outside a CMO's Space stays code", async () => {
+  pagesRpc.get.mockResolvedValue({ page: { ...SOUP, body: POST_PAGE } });
+  await renderView();
+  await openRow("Soup");
+  fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+  expect(document.querySelector(".cmo-post-block")).toBeNull();
+  expect(document.querySelectorAll(".spaces-preview pre code")).toHaveLength(2);
+});
+
+test("the page's markdown styles stop at a post block's edge", () => {
+  // Every markdown rule sits inside the one scope that ends at a post block, so a
+  // post previews in its own type (checked in Chromium: the figure keeps its own margins).
+  const scope = "@scope (.markdown) to (.cmo-post-block) {";
+  const start = spacesStyles.indexOf(scope);
+  expect(start).toBeGreaterThan(-1);
+  let depth = 0;
+  let end = start + scope.length - 1;
+  for (; end < spacesStyles.length; end += 1) {
+    if (spacesStyles[end] === "{") depth += 1;
+    if (spacesStyles[end] === "}") depth -= 1;
+    if (depth === 0) break;
+  }
+  const inside = spacesStyles.slice(start, end + 1);
+  const outside = spacesStyles.slice(0, start) + spacesStyles.slice(end + 1);
+  expect(outside).not.toMatch(/\.markdown[\s>:.{,[]/);
+  expect(inside).toMatch(/:scope h2/);
+  expect(inside).toMatch(/:scope pre/);
 });

@@ -67,6 +67,32 @@ describe("question tool", () => {
     }
   });
 
+  it("never takes a field, or any other key, from the model", () => {
+    const question = asked(
+      normalizeQuestion({
+        question: "Your product's website?",
+        field: { kind: "url", placeholder: "yourproduct.com" },
+        options: [{ label: "I'll describe it instead" }, { label: "Later" }],
+        answer: { selected: [0] },
+      }),
+    );
+    expect(question).toEqual({
+      question: "Your product's website?",
+      options: [{ label: "I'll describe it instead" }, { label: "Later" }],
+    });
+    expect(question).not.toHaveProperty("field");
+    const [def] = questionToolDefs({ enabled: true });
+    expect(JSON.stringify(z.toJSONSchema(def?.inputSchema as z.ZodType))).not.toContain("field");
+    // A question with a field still needs two options from the model.
+    expect(
+      normalizeQuestion({
+        question: "Which?",
+        field: { kind: "url", placeholder: "x" },
+        options: [{ label: "Only" }],
+      }),
+    ).toEqual({ ok: false, error: TOO_FEW });
+  });
+
   it("keeps a well-formed question as asked", () => {
     const question = asked(
       normalizeQuestion({

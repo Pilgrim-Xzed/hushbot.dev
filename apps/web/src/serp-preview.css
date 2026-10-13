@@ -1,0 +1,318 @@
+/* A page as a results page lists it (SerpPreview.tsx), set in Hush's own type:
+   names and prose in --font-sans, the title in --font-display, the address
+   and notes in --font, all on the --type-* scale. Its colors are the --serp-*
+   tokens, and nothing here names a product. */
+.serp {
+  container: serp / inline-size;
+  position: relative;
+  display: grid;
+  inline-size: 100%;
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--space-5) clamp(var(--space-4), 4%, var(--space-6)) var(--space-6);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--serp-surface);
+  color: var(--serp-snippet);
+  font: var(--type-chat-size) / var(--type-chat-leading) var(--font-sans);
+  font-variant-numeric: normal;
+  text-align: start;
+}
+.serp :where(p, ul) {
+  margin: 0;
+}
+/* A site's mark (SiteIcon): its icon in a circle, or its first letter sized by the circle. */
+.site-icon {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--site-icon-size, 26px);
+  block-size: var(--site-icon-size, 26px);
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--serp-icon-surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--serp-url) 14%, transparent);
+}
+.site-icon-monogram {
+  color: var(--serp-site);
+  font-family: var(--font-display);
+  font-size: calc(var(--site-icon-size, 26px) * 0.5);
+  font-weight: 500;
+  line-height: 1;
+}
+.site-icon img {
+  position: absolute;
+  inset: 0;
+  inline-size: 69%;
+  block-size: 69%;
+  margin: auto;
+  object-fit: contain;
+}
+.site-icon[data-state="loading"] img {
+  opacity: 0;
+}
+
+/* The figure's tool, not the result's: top right, clear of the source line. */
+.serp-switch {
+  position: absolute;
+  margin: 0;
+  min-inline-size: 0;
+  inset-block-start: var(--space-4);
+  inset-inline-end: var(--space-4);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.serp-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  inline-size: min(100%, 600px);
+  min-inline-size: 0;
+}
+/* Mobile: a phone-wide result card on a tinted page, as mobile results sit. */
+.serp[data-mode="mobile"] {
+  background: color-mix(in srgb, var(--serp-line) 45%, var(--serp-surface));
+}
+.serp[data-mode="mobile"] .serp-result {
+  justify-self: center;
+  inline-size: min(100%, 360px);
+  padding: var(--space-4);
+  border-radius: var(--radius-card);
+  background: var(--serp-surface);
+  box-shadow: 0 0 0 1px var(--serp-line);
+}
+
+/* Site and breadcrumb beside the icon; on mobile the breadcrumb takes a row of its own. */
+.serp-source {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "icon site" "icon url";
+  align-items: center;
+  column-gap: var(--space-3);
+  min-inline-size: 0;
+}
+.serp[data-mode="mobile"] .serp-source {
+  grid-template-areas: "icon site" "url url";
+  row-gap: var(--space-1);
+}
+/* Room for the Now / After switch beside the source line. */
+.serp-switch ~ .serp-result .serp-source {
+  padding-inline-end: calc(var(--space-16) * 2);
+}
+.serp[data-mode="mobile"] .serp-switch ~ .serp-result .serp-source {
+  padding-inline-end: 0;
+}
+.serp-source > .site-icon {
+  grid-area: icon;
+}
+.serp-site,
+.serp-url {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.serp-site {
+  grid-area: site;
+  color: var(--serp-site);
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+}
+.serp-url {
+  grid-area: url;
+  color: var(--serp-url);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+
+/* One line cut at the result's width, as results pages cut a title; two on mobile. */
+.serp-title {
+  margin-block: var(--space-2) var(--space-1);
+  overflow: hidden;
+  color: var(--serp-title);
+  font: 500 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.serp-snippet {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--serp-snippet);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.serp[data-mode="mobile"] .serp-title {
+  display: -webkit-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.serp[data-mode="mobile"] .serp-snippet {
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+/* What no fix touches: muted bars, one per line of the text they stand for. */
+.serp-skeleton {
+  display: grid;
+  grid-auto-rows: var(--type-chat-leading);
+  align-items: center;
+}
+.serp-skeleton > i {
+  display: block;
+  block-size: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--serp-line);
+}
+.serp-skeleton > i:last-child:not(:first-child) {
+  inline-size: 58%;
+}
+.serp-skeleton[data-field="title"] {
+  grid-auto-rows: var(--type-section-leading);
+  margin-block: var(--space-2) var(--space-1);
+}
+.serp-skeleton[data-field="title"] > i {
+  inline-size: 64%;
+  block-size: 12px;
+}
+.serp-note,
+.serp-rich {
+  margin-block-start: var(--space-2);
+  color: var(--serp-url);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+
+/* An FAQ rich result: up to three questions, a chevron each, hairlines between. */
+.serp-faq {
+  display: grid;
+  /* A long question cuts with an ellipsis; it never widens a phone-wide result. */
+  grid-template-columns: minmax(0, 1fr);
+  margin-block-start: var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+.serp-faq li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-block-size: 40px;
+  border-block-start: 1px solid var(--serp-line);
+  color: var(--serp-site);
+}
+.serp-faq span {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.serp-faq svg {
+  flex: none;
+  inline-size: 1.4em;
+  block-size: 1.4em;
+  fill: none;
+  stroke: var(--serp-url);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The document's one size switch is a fieldset, as the documents' other switches are. */
+.serp-mode-switch {
+  margin: 0;
+  min-inline-size: 0;
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+
+/* Lengths against the limits a results page cuts at. */
+.serp-meters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.serp-meter {
+  display: grid;
+  flex: 0 1 200px;
+  grid-template-columns: auto auto;
+  justify-content: space-between;
+  row-gap: var(--space-1);
+  column-gap: var(--space-3);
+  min-inline-size: 140px;
+}
+.serp-meter-count {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.serp-meter-bar {
+  grid-column: 1 / -1;
+  block-size: 3px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+.serp-meter-bar > span {
+  display: block;
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--success);
+  transition:
+    inline-size var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) var(--ease-out);
+}
+.serp-meter[data-state="warn"] .serp-meter-count {
+  color: var(--warning);
+}
+.serp-meter[data-state="warn"] .serp-meter-bar > span {
+  background: var(--warning);
+}
+.serp-meter[data-state="over"] .serp-meter-count {
+  color: var(--danger);
+}
+.serp-meter[data-state="over"] .serp-meter-bar > span {
+  background: var(--danger);
+}
+
+/* Narrow: the switch takes its own row over the result (a phone card sooner, being centered). */
+@container serp (width < 480px) {
+  .serp-switch ~ .serp-result {
+    padding-block-start: var(--space-12);
+  }
+  .serp-switch ~ .serp-result .serp-source {
+    padding-inline-end: 0;
+  }
+}
+@container serp (width < 620px) {
+  .serp[data-mode="mobile"] .serp-switch ~ .serp-result {
+    margin-block-start: var(--space-12);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .serp-meter-bar > span {
+    transition: none;
+  }
+}
+
+/* Without colors, hairlines keep the circle, the placeholders and the bars, and the counts read. */
+@media (forced-colors: active) {
+  .site-icon,
+  .serp-skeleton > i {
+    border: 1px solid currentColor;
+  }
+  .serp-meter-bar {
+    block-size: 5px;
+    border: 1px solid currentColor;
+  }
+  .serp-meter-bar > span {
+    border-block-start: 3px solid currentColor;
+  }
+  /* The soft fill that marks the chosen side and size is dropped: the system's selection marks it. */
+  :is(.serp-switch, .serp-mode-switch) button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}

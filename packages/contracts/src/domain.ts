@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { BOT_TEMPLATE_IDS } from "./bot-templates.js";
 import { PLAN_IDS, PLAN_TERMS } from "./plans.js";
 
 export const Id = z.string().min(1);
@@ -14,6 +15,9 @@ export const BOT_CHARACTERS = ["hush", "lens", "scout", "patch"] as const;
 export const BotCharacterSchema = z.enum(BOT_CHARACTERS);
 export type BotCharacter = z.infer<typeof BotCharacterSchema>;
 export const BotDescriptionSchema = z.string().trim().max(BOT_DESCRIPTION_MAX_LENGTH);
+export const BotTemplateIdSchema = z.enum(BOT_TEMPLATE_IDS);
+export const BotTemplateSetupSchema = z.enum(["pending", "ready"]);
+export type BotTemplateSetup = z.infer<typeof BotTemplateSetupSchema>;
 
 export const DEFAULT_BOT_CHARACTER: BotCharacter = "hush";
 
@@ -35,6 +39,10 @@ export const BotSchema = z.object({
   name: z.string().min(1).max(BOT_NAME_MAX_LENGTH),
   description: BotDescriptionSchema,
   character: BotCharacterSchema,
+  templateId: BotTemplateIdSchema.optional(),
+  /** Dedicated product workspace, reserved before setup. Opaque, never a URL. */
+  templateSpaceId: Id.optional(),
+  templateSetup: BotTemplateSetupSchema.optional(),
   /**
    * Deprecated and always "cloud", the one type every plan in their bundled
    * catalog lists: desktop renderers from before every bot was Confidential lock
@@ -101,6 +109,9 @@ export const CreateBotInput = z.object({
   name: z.string().trim().min(1).max(BOT_NAME_MAX_LENGTH),
   description: BotDescriptionSchema.default(""),
   character: BotCharacterSchema.default(DEFAULT_BOT_CHARACTER),
+  templateId: BotTemplateIdSchema.optional(),
+  /** Retry key scoped to the owner. Not a credential and never logged. */
+  clientNonce: z.string().min(1).max(64).optional(),
   /**
    * Store the bot's introduction as its first message, so its new chat opens
    * on a greeting and a question.

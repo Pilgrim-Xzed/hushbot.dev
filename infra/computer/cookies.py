@@ -37,6 +37,11 @@ EXTENSION_SAME_SITE = {"no_restriction": "None", "lax": "Lax", "strict": "Strict
 SAME_SITE_EXTENSION = {stored: given for given, stored in EXTENSION_SAME_SITE.items()}
 # Characters that would break the URL a cookie is re-set through.
 _UNSAFE_DOMAIN = set(" \t\r\n/\\?#@")
+# Cloudflare ties its clearance and bot-management cookies to the visitor's
+# device and network. Carried to another screen they are useless at best and a
+# challenge loop at worst, so each browser keeps its own.
+UNBRIDGED_NAMES = frozenset({"cf_clearance", "__cf_bm", "_cf_bm"})
+UNBRIDGED_PREFIXES = ("cf_chl_",)
 
 # Cloudflare's bot-management cookies. cf_clearance is bound to the browser
 # (and IP) that solved the challenge, so a copy on another screen is at best
@@ -96,12 +101,17 @@ def fingerprint(cookie):
     )
 
 
+def bridged(name):
+    """Whether a cookie of this name travels between screens at all."""
+    return name not in UNBRIDGED_NAMES and not name.startswith(UNBRIDGED_PREFIXES)
+
+
 def _carriable(cookie):
     if not isinstance(cookie, dict) or cookie.get("partitionKeyOpaque"):
         return False
     name, value = cookie.get("name"), cookie.get("value")
     domain, path = cookie.get("domain"), cookie.get("path")
-    if not (isinstance(name, str) and isinstance(value, str)):
+    if not (isinstance(name, str) and isinstance(value, str)) or not bridged(name):
         return False
     if is_device_bound(name):
         return False
@@ -117,7 +127,8 @@ def _carriable(cookie):
 
 def index_cookies(cookies):
     """A getCookies list keyed by cookie_key, without the cookies the bridge
-    cannot carry (malformed, or partitioned under an opaque key)."""
+    cannot carry (malformed, or partitioned under an opaque key) or must not
+    (Cloudflare's device-bound ones)."""
     return {cookie_key(cookie): cookie for cookie in cookies if _carriable(cookie)}
 
 

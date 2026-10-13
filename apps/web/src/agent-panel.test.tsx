@@ -2,6 +2,7 @@ import type { Bot, ComputerState, Message, Run } from "@hush/contracts";
 import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
 import { AgentPanel, LocalComputerDialog, WorkspaceConnectionDialog } from "./AgentPanel";
+import { ChatTopbar } from "./ChatTopbar";
 import type { BotChat } from "./lib/workspace-store";
 import { emptyBotChat } from "./lib/workspace-store";
 import { renderWithProps } from "./test-solid";
@@ -25,6 +26,46 @@ function emptyChat(computer: ComputerState = "unavailable"): BotChat {
 
 function actions() {
   return { onCall: vi.fn(), onSlack: vi.fn(), onComputer: vi.fn(), onClose: vi.fn() };
+}
+
+const CMO: Bot = {
+  ...BOT,
+  id: "test-cmo",
+  name: "CMO",
+  templateId: "cmo",
+  templateSetup: "ready",
+  templateSpaceId: "test-marketing-space",
+};
+
+function topbarProps(bot: Bot, parent: Bot) {
+  return {
+    bot,
+    parent,
+    chat: emptyChat(),
+    system: null,
+    stageView: "chat" as const,
+    sessionCreating: false,
+    optionsOpen: true,
+    optionsId: "test-chat-options",
+    hostAvailable: false,
+    localLabel: "This computer",
+    locked: false,
+    onParent: vi.fn(),
+    onRename: vi.fn(),
+    onCreateTask: vi.fn(),
+    onToggleOptions: vi.fn(),
+    onCloseOptions: vi.fn(),
+    onCall: vi.fn(),
+    onSlack: vi.fn(),
+    onResources: vi.fn(),
+    onTemplateSpace: vi.fn(),
+    onRetryTemplateSetup: vi.fn(),
+    onComputer: vi.fn(),
+    onOpenLocalComputer: vi.fn(),
+    onAllowLocal: vi.fn(),
+    onRevokeLocal: vi.fn(),
+    onScreenError: vi.fn(),
+  };
 }
 
 function openActivity() {
@@ -58,6 +99,54 @@ test("chat options expose actual identity and connection actions without invente
   fireEvent.click(panel.getByRole("button", { name: "Open computer" }));
   fireEvent.click(panel.getByRole("button", { name: "Close chat options" }));
   for (const action of Object.values(callbacks)) expect(action).toHaveBeenCalledOnce();
+});
+
+test("a template space sits directly above Mailbox, and only when given", () => {
+  const onOpen = vi.fn();
+  const { unmount } = render(() => (
+    <AgentPanel bot={BOT} chat={emptyChat()} modelConnected onResources={vi.fn()} {...actions()} />
+  ));
+  expect(screen.queryByRole("button", { name: "Open marketing space" })).toBeNull();
+  unmount();
+
+  render(() => (
+    <AgentPanel
+      bot={CMO}
+      chat={emptyChat()}
+      modelConnected
+      onResources={vi.fn()}
+      templateSpace={{ bot: CMO, onOpen, onRetry: vi.fn() }}
+      {...actions()}
+    />
+  ));
+  const entry = screen.getByRole("button", { name: "Open marketing space" });
+  const mailbox = screen.getByRole("button", { name: "Open workspace mailbox" });
+  expect(entry.nextElementSibling).toBe(mailbox);
+  fireEvent.click(entry);
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(CMO.templateSpaceId);
+});
+
+test("a CMO's task session reaches its parent's space and retries the parent's setup", async () => {
+  const session: Bot = { ...BOT, id: "test-session", name: "Launch", parentBotId: CMO.id };
+  const pending: Bot = { ...CMO, templateSetup: "pending", templateSpaceId: undefined };
+  const props = topbarProps(session, pending);
+  props.onRetryTemplateSetup.mockResolvedValue(CMO);
+  const view = renderWithProps(ChatTopbar, props);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(props.onRetryTemplateSetup).toHaveBeenCalledExactlyOnceWith(CMO.id);
+
+  view.setProps({ parent: CMO });
+  fireEvent.click(await screen.findByRole("button", { name: "Open marketing space" }));
+  expect(props.onTemplateSpace).toHaveBeenCalledExactlyOnceWith(CMO.templateSpaceId);
+});
+
+test("bots without the CMO template have no template space row", () => {
+  const bot: Bot = { ...BOT, templateSetup: "ready", templateSpaceId: "test-space" };
+  render(() => <ChatTopbar {...topbarProps(bot, bot)} />);
+  expect(screen.getByRole("complementary", { name: "Chat options" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Open marketing space" })).toBeNull();
+  expect(screen.queryByText("Setup incomplete")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
 test("agent details show a computer thumbnail and current tool activity without another live screen", () => {
@@ -340,3 +429,41 @@ test.each(["call", "slack"] as const)(
     expect(screen.queryByRole("dialog")).toBeNull();
   },
 );
+
+test("a Connections entry sits above Mailbox, only when given, and opens the connections", () => {
+  const { unmount } = render(() => (
+    <AgentPanel bot={BOT} chat={emptyChat()} modelConnected onResources={vi.fn()} {...actions()} />
+  ));
+  expect(screen.queryByRole("button", { name: "Open connections" })).toBeNull();
+  unmount();
+
+  const onConnections = vi.fn();
+  render(() => (
+    <AgentPanel
+      bot={CMO}
+      chat={emptyChat()}
+      modelConnected
+      onResources={vi.fn()}
+      onConnections={onConnections}
+      {...actions()}
+    />
+  ));
+  const entry = screen.getByRole("button", { name: "Open connections" });
+  expect(entry.nextElementSibling).toBe(
+    screen.getByRole("button", { name: "Open workspace mailbox" }),
+  );
+  fireEvent.click(entry);
+  expect(onConnections).toHaveBeenCalledOnce();
+});
+
+test("the topbar offers connections for a CMO and its task sessions, naming the root bot", () => {
+  const session: Bot = { ...BOT, id: "test-session", name: "Launch", parentBotId: CMO.id };
+  const props = { ...topbarProps(session, CMO), onConnections: vi.fn() };
+  const { unmount } = render(() => <ChatTopbar {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Open connections" }));
+  expect(props.onConnections).toHaveBeenCalledExactlyOnceWith(CMO.id);
+  unmount();
+
+  render(() => <ChatTopbar {...topbarProps(BOT, BOT)} onConnections={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: "Open connections" })).toBeNull();
+});

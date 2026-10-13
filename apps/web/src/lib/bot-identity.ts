@@ -15,6 +15,19 @@ export const CHARACTER_TRAITS: Record<BotCharacter, string> = {
   patch: "Hands-on and practical",
 };
 
+/** How much of a name the chat header shows, so breadcrumbs and actions keep their room. */
+export const HEADER_NAME_LENGTH = 5;
+
+/** A name cut to the header's length by visible character, with an ellipsis when cut. */
+export function headerName(name: string): string {
+  const characters = Array.from(
+    new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(name),
+    (part) => part.segment,
+  );
+  if (characters.length <= HEADER_NAME_LENGTH) return name;
+  return `${characters.slice(0, HEADER_NAME_LENGTH).join("").trimEnd()}…`;
+}
+
 export function botArt({ character }: { character: BotCharacter }): string {
   return `/assets/bots/${character}-confidential.png`;
 }

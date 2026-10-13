@@ -208,6 +208,46 @@
   color: var(--ink);
 }
 
+/* The owner's website as a chip: a globe and the host, a link when the address
+   is secure. A long address ends in an ellipsis inside the bubble; the link
+   and its title keep it whole. */
+.msg-site {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-inline-size: 100%;
+  overflow: hidden;
+  font-size: var(--type-chat-size);
+  line-height: var(--type-chat-leading);
+  text-decoration: none;
+}
+
+.msg-site > svg {
+  flex: none;
+  inline-size: 14px;
+  block-size: 14px;
+  color: var(--muted);
+}
+
+.msg-site-host {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+a.msg-site:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 4px;
+}
+
+a.msg-site:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
 .msg-text {
   margin: 0;
   white-space: pre-wrap;
@@ -421,6 +461,16 @@
 .msg-bot .msg-bubble + .chat-image,
 .msg-bot .chat-image + .msg-bubble,
 .msg-bot .chat-image + .chat-image {
+  margin-block-start: 6px;
+}
+.msg-bot .msg-bubble + :is(.marketing-row, .marketing-plan),
+.msg-bot :is(.marketing-row, .marketing-plan) + .msg-bubble,
+.msg-bot .msg-bubble + .app-request-card,
+.msg-bot .app-request-card + .msg-bubble {
+  margin-block-start: calc(var(--space-3) - 2px);
+}
+/* The work card opens the reply; what follows it keeps its distance. */
+.msg-bot .workflow-card + :not(.msg-footer) {
   margin-block-start: 6px;
 }
 .chat-image-open {

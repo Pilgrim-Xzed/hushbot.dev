@@ -1,12 +1,25 @@
 import type { BotEvent } from "@hush/contracts";
-import { DEFAULT_TASK_SESSION_NAME, TRANSIENT_EVENT_TYPES } from "@hush/contracts";
+import {
+  DEFAULT_TASK_SESSION_NAME,
+  ITEM_NEEDS,
+  isAutopilotScope,
+  MARKETING_ITEMS_LIST_MAX,
+  PAUSE_REASONS,
+  scopeForItem,
+  TRANSIENT_EVENT_TYPES,
+  X_THREAD_PARTS_MAX,
+  xThreadMillicents,
+} from "@hush/contracts";
 import type { AgentCardAccount, AgentCardRecord } from "./agent-cards.js";
 import type { AgentMailBinding } from "./agent-mail-bindings.js";
 import type {
   Bot,
   BotSkill,
+  Connection,
   EgressGrant,
   LocalComputerGrant,
+  MarketingAutopilot,
+  MarketingItem,
   Message,
   OwnerRule,
   Page,
@@ -14,6 +27,7 @@ import type {
   Schedule,
   Session,
   Space,
+  StandingGrant,
   Subscription,
   Team,
   TeamInvite,
@@ -21,8 +35,12 @@ import type {
   User,
   WorkspaceEgressGrant,
 } from "./domain.js";
+import { MarketingAutopilotConflictError } from "./errors.js";
+import { nextMarketingScanAt } from "./marketing-items.js";
 import type { Repos } from "./repos.js";
-import { TeamExistsError } from "./repos.js";
+import { ConnectionConflictError, MarketingItemConflictError, TeamExistsError } from "./repos.js";
+import type { SecretRecord } from "./secret-vault.js";
+import { startOfUtcDay } from "./standing-grants.js";
 
 /** In-memory repositories for the API's memory mode and unit tests. */
 export function createMemoryRepos(): Repos {
@@ -47,6 +65,11 @@ export function createMemoryRepos(): Repos {
   const pages = new Map<string, Page>();
   const skills = new Map<string, BotSkill>();
   const rules = new Map<string, OwnerRule>();
+  const marketingItems = new Map<string, MarketingItem>();
+  const connections = new Map<string, Connection>();
+  const secrets = new Map<string, SecretRecord>();
+  const standingGrants = new Map<string, StandingGrant>();
+  const autopilots = new Map<string, MarketingAutopilot>();
   const messageSeqs = new Map<string, number>();
   const eventSeqs = new Map<string, number>();
 
@@ -375,6 +398,42 @@ export function createMemoryRepos(): Repos {
       async create(bot) {
         bots.set(bot.id, { ...bot });
       },
+      async createOnce(bot) {
+        if (!bots.has(bot.id)) bots.set(bot.id, { ...bot });
+        return { ...bots.get(bot.id)! };
+      },
+      async completeTemplateSetup(input) {
+        const { botId, userId, space, pages: starterPages, skills: starterSkills } = input;
+        const bot = bots.get(botId);
+        if (
+          !bot ||
+          bot.userId !== userId ||
+          bot.parentBotId ||
+          !bot.templateId ||
+          bot.templateSpaceId !== space.id ||
+          teams.get(space.teamId)?.ownerId !== userId ||
+          starterSkills.some((skill) => skill.botId !== botId) ||
+          starterPages.some((page) => page.teamId !== space.teamId || page.spaceId !== space.id)
+        )
+          throw new Error("Template setup unavailable");
+        if (bot.templateSetup === "ready") return { ...bot };
+        if (
+          bot.templateSetup !== "pending" ||
+          spaces.has(space.id) ||
+          starterPages.some((page) => pages.has(page.id))
+        )
+          throw new Error("Template setup unavailable");
+        // All validation precedes these synchronous writes: the kit is atomic.
+        spaces.set(space.id, { ...space });
+        for (const page of starterPages) pages.set(page.id, { ...page });
+        for (const skill of starterSkills) {
+          if (!skills.has(skillKey(botId, skill.skillId)))
+            skills.set(skillKey(botId, skill.skillId), { ...skill });
+        }
+        const ready: Bot = { ...bot, templateSetup: "ready" };
+        bots.set(botId, ready);
+        return { ...ready };
+      },
       async createTaskSession(bot) {
         if (!bots.has(bot.id)) bots.set(bot.id, { ...bot });
         return { ...bots.get(bot.id)! };
@@ -418,6 +477,7 @@ export function createMemoryRepos(): Repos {
           ...list[index]!,
           blocks: structuredClone(message.blocks),
           ...(message.inference ? { inference: message.inference } : {}),
+          ...(message.contextTokens !== undefined ? { contextTokens: message.contextTokens } : {}),
         };
       },
       async findByClientNonce(botId, clientNonce) {
@@ -468,6 +528,13 @@ export function createMemoryRepos(): Repos {
       },
       async update(run) {
         runs.set(run.id, { ...run });
+      },
+      async countByBotSince(botId, since) {
+        let count = 0;
+        for (const run of runs.values()) {
+          if (run.botId === botId && run.createdAt.getTime() >= since.getTime()) count += 1;
+        }
+        return count;
       },
     },
     events: {
@@ -719,5 +786,340 @@ export function createMemoryRepos(): Repos {
         if (rules.get(id)?.userId === userId) rules.delete(id);
       },
     },
+    marketingItems: {
+      async create(item) {
+        if (marketingItems.has(item.id)) throw new Error("Item already exists");
+        // Lenient on create, unlike the database: tests seed rows it would refuse to prove a
+        // reader drops them. Every write after that is checked as Postgres checks it.
+        marketingItems.set(item.id, copyItem(item));
+      },
+      async findById(id) {
+        const item = marketingItems.get(id);
+        return item ? copyItem(item) : null;
+      },
+      async listByBot(botId, filter = {}, limit = MARKETING_ITEMS_LIST_MAX) {
+        const statuses = filter.status ? new Set(filter.status) : null;
+        const since = filter.createdSince?.getTime();
+        return [...marketingItems.values()]
+          .filter(
+            (item) =>
+              item.botId === botId &&
+              (!statuses || statuses.has(item.status)) &&
+              (!filter.channel || item.channel === filter.channel) &&
+              (!filter.destinationId || item.destinationId === filter.destinationId) &&
+              (since === undefined || item.createdAt.getTime() >= since),
+          )
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
+          .slice(0, limit)
+          .map(copyItem);
+      },
+      async update(item) {
+        // Check and set in one synchronous step, like the database's conditional update.
+        const current = marketingItems.get(item.id);
+        // An item never moves between bots: a wrong botId is as stale as a wrong version.
+        if (!current || current.botId !== item.botId || current.version !== item.version)
+          throw new MarketingItemConflictError();
+        checkItemColumns(item);
+        const next = copyItem({ ...item, version: item.version + 1 });
+        marketingItems.set(item.id, next);
+        return copyItem(next);
+      },
+      async listDue(now, limit = MARKETING_ITEMS_LIST_MAX) {
+        // Checks and forgotten deliveries alike, by when each fell due.
+        const due = (item: MarketingItem) =>
+          nextMarketingScanAt(item)?.getTime() ?? Number.POSITIVE_INFINITY;
+        return [...marketingItems.values()]
+          .filter((item) => due(item) <= now.getTime())
+          .sort((a, b) => due(a) - due(b) || a.id.localeCompare(b.id))
+          .slice(0, limit)
+          .map(copyItem);
+      },
+      async hasOwnerPublished(botId, channel) {
+        return [...marketingItems.values()].some(
+          (item) => item.botId === botId && item.channel === channel && isOwnerPublished(item),
+        );
+      },
+      async autopilotSpentMillicents(botId, channel, since) {
+        let spent = 0;
+        for (const item of marketingItems.values()) {
+          if (item.botId === botId && item.channel === channel)
+            spent += autopilotSpendOf(item, since);
+        }
+        return spent;
+      },
+    },
+    connections: {
+      async create(connection) {
+        if (connections.has(connection.id)) throw new Error("Connection already exists");
+        connections.set(connection.id, copyConnection(connection));
+      },
+      async findById(botId, id) {
+        const connection = connections.get(id);
+        return connection?.botId === botId ? copyConnection(connection) : null;
+      },
+      async findByStateHash(stateHash) {
+        for (const connection of connections.values()) {
+          if (connection.status === "pending" && connection.stateHash === stateHash)
+            return copyConnection(connection);
+        }
+        return null;
+      },
+      async listByBot(botId) {
+        return [...connections.values()]
+          .filter((connection) => connection.botId === botId)
+          .sort(byCreatedAsc)
+          .map(copyConnection);
+      },
+      async listByUser(userId) {
+        return [...connections.values()]
+          .filter((connection) => connection.userId === userId)
+          .sort(byCreatedAsc)
+          .map(copyConnection);
+      },
+      async update(connection) {
+        // Check and set in one synchronous step, like the database's conditional update.
+        const current = connections.get(connection.id);
+        if (
+          !current ||
+          current.botId !== connection.botId ||
+          current.version !== connection.version
+        )
+          throw new ConnectionConflictError();
+        // Owner and createdAt never change, whatever the caller passed.
+        const next = copyConnection({
+          ...connection,
+          userId: current.userId,
+          createdAt: current.createdAt,
+          version: connection.version + 1,
+        });
+        connections.set(connection.id, next);
+        return copyConnection(next);
+      },
+    },
+    secrets: {
+      async create(secret) {
+        if (secrets.has(secret.id)) throw new Error("Secret already exists");
+        secrets.set(secret.id, copySecret(secret));
+      },
+      async findById(id) {
+        const secret = secrets.get(id);
+        return secret ? copySecret(secret) : null;
+      },
+      async update(secret) {
+        if (secrets.has(secret.id)) secrets.set(secret.id, copySecret(secret));
+      },
+      async delete(id) {
+        secrets.delete(id);
+      },
+    },
+    standingGrants: {
+      async create(grant) {
+        if (standingGrants.has(grant.id)) throw new Error("Grant already exists");
+        checkGrantColumns(grant);
+        standingGrants.set(grant.id, { ...grant });
+      },
+      async findById(botId, id) {
+        const grant = standingGrants.get(id);
+        return grant?.botId === botId ? { ...grant } : null;
+      },
+      async listByBot(botId) {
+        return [...standingGrants.values()]
+          .filter((grant) => grant.botId === botId)
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
+          .map((grant) => ({ ...grant }));
+      },
+      async update(grant) {
+        if (standingGrants.get(grant.id)?.botId !== grant.botId) return;
+        checkGrantColumns(grant);
+        standingGrants.set(grant.id, { ...grant });
+      },
+      async pause(botId, id, at, reason) {
+        // Check and set in one synchronous step, like the database's conditional update.
+        const current = standingGrants.get(id);
+        if (current?.botId !== botId || current.revokedAt !== null) return false;
+        // A cleared column reads absent, as every nullable grant column does.
+        const { pausedAt: _pausedAt, pauseReason: _pauseReason, ...rest } = current;
+        const next: StandingGrant = {
+          ...rest,
+          ...(at ? { pausedAt: at } : {}),
+          ...(reason ? { pauseReason: reason } : {}),
+        };
+        checkGrantColumns(next);
+        standingGrants.set(id, next);
+        return true;
+      },
+      async revoke(botId, id, at, reason) {
+        const current = standingGrants.get(id);
+        if (current?.botId !== botId || current.revokedAt !== null) return false;
+        const next: StandingGrant = {
+          ...current,
+          revokedAt: at,
+          ...(reason ? { pauseReason: reason } : {}),
+        };
+        checkGrantColumns(next);
+        standingGrants.set(id, next);
+        return true;
+      },
+      async countUsedToday(grant, now) {
+        const since = startOfUtcDay(now).getTime();
+        let used = 0;
+        for (const item of marketingItems.values()) {
+          // The same rule as the database count: the items made under this grant.
+          if (
+            item.botId === grant.botId &&
+            item.grantId === grant.id &&
+            item.createdAt.getTime() >= since
+          )
+            used += 1;
+        }
+        return used;
+      },
+    },
+    marketingAutopilot: {
+      async find(botId) {
+        const row = autopilots.get(botId);
+        return row ? { ...row } : null;
+      },
+      async save(row, expectedVersion) {
+        // Check and set in one synchronous step, like the database's conditional update.
+        const current = autopilots.get(row.botId);
+        const stale =
+          expectedVersion === null ? current !== undefined : current?.version !== expectedVersion;
+        if (stale) throw new MarketingAutopilotConflictError();
+        const next: MarketingAutopilot = {
+          ...row,
+          version: (expectedVersion ?? 0) + 1,
+          createdAt: current?.createdAt ?? row.createdAt,
+        };
+        autopilots.set(row.botId, next);
+        return { ...next };
+      },
+    },
+  };
+}
+
+/** Thrown where the database would refuse a row by one of its CHECKs; names the check, never a value. */
+export class MemoryCheckViolationError extends Error {
+  constructor(readonly check: string) {
+    super(`Check ${check} refused the row`);
+    this.name = "MemoryCheckViolationError";
+  }
+}
+
+const ITEM_NEED_SET: ReadonlySet<string> = new Set(ITEM_NEEDS);
+const PAUSE_REASON_SET: ReadonlySet<string> = new Set(PAUSE_REASONS);
+/** A mandate's hold and gap, in minutes: the database's bounds. */
+const MANDATE_MINUTES_MAX = 10_080;
+
+const inMinutes = (minutes: number | undefined) =>
+  minutes !== undefined &&
+  Number.isInteger(minutes) &&
+  minutes >= 0 &&
+  minutes <= MANDATE_MINUTES_MAX;
+
+/**
+ * The database's CHECKs on an item's autopilot columns, so the in-memory store
+ * refuses what Postgres refuses (`MarketingItem_needs_check`,
+ * `MarketingItem_autopilot_check`): a hold code only while proposed and only
+ * one of ITEM_NEEDS, a charge never negative, thread reply ids on X only and
+ * at most a thread's worth.
+ */
+function checkItemColumns(item: MarketingItem): void {
+  if (item.needs !== undefined && (item.status !== "proposed" || !ITEM_NEED_SET.has(item.needs)))
+    throw new MemoryCheckViolationError("MarketingItem_needs_check");
+  if (
+    (item.chargedMillicents !== undefined && item.chargedMillicents < 0) ||
+    (item.remoteParts !== undefined &&
+      (item.channel !== "x" || item.remoteParts.length > X_THREAD_PARTS_MAX - 1))
+  )
+    throw new MemoryCheckViolationError("MarketingItem_autopilot_check");
+}
+
+/**
+ * The database's CHECKs on a grant's autopilot columns
+ * (`StandingGrant_autopilot_check`, `StandingGrant_pauseReason_check`): a
+ * card grant carries none of them; a mandate carries its hold, gap and
+ * consent version, and a fee limit exactly when it covers X.
+ */
+function checkGrantColumns(grant: StandingGrant): void {
+  if (grant.pauseReason !== undefined && !PAUSE_REASON_SET.has(grant.pauseReason))
+    throw new MemoryCheckViolationError("StandingGrant_pauseReason_check");
+  const fits = isAutopilotScope(grant.scope)
+    ? inMinutes(grant.holdMinutes) &&
+      inMinutes(grant.minGapMinutes) &&
+      grant.consentVersion !== undefined &&
+      grant.consentVersion >= 1 &&
+      (grant.scope === "x_posts") === (grant.feeCapMillicents !== undefined) &&
+      (grant.feeCapMillicents === undefined || grant.feeCapMillicents >= 0)
+    : grant.holdMinutes === undefined &&
+      grant.minGapMinutes === undefined &&
+      grant.feeCapMillicents === undefined &&
+      grant.consentVersion === undefined &&
+      !grant.pausedAt &&
+      grant.pauseReason === undefined;
+  if (!fits) throw new MemoryCheckViolationError("StandingGrant_autopilot_check");
+}
+
+/**
+ * The first-post rule's test for one item (`MarketingItemRepo.hasOwnerPublished`):
+ * an X post or CMS article the owner sent, by an approval in the Feed or on a
+ * card, that went out. One rule for every in-memory repository.
+ */
+export function isOwnerPublished(item: MarketingItem): boolean {
+  return (
+    scopeForItem(item) !== null &&
+    (item.status === "published" || item.status === "removed") &&
+    (item.approvedAt !== undefined || item.blockId !== undefined)
+  );
+}
+
+/**
+ * One item's share of `MarketingItemRepo.autopilotSpentMillicents` for the
+ * window from `since`, in millicents: what it was charged when it went out in
+ * the window, plus, on X, its price while it is reserved (scheduled), being
+ * sent (delivering: no receipt yet, so no charge either) or may have posted
+ * (failed with "network" in the window). Zero for anything the owner approved
+ * or that no grant covers. One rule for every in-memory repository.
+ */
+export function autopilotSpendOf(item: MarketingItem, since: Date): number {
+  if (item.grantId === undefined || item.approvedAt !== undefined) return 0;
+  const from = since.getTime();
+  const charged =
+    (item.publishedAt?.getTime() ?? Number.NEGATIVE_INFINITY) >= from
+      ? (item.chargedMillicents ?? 0)
+      : 0;
+  const reserved =
+    item.channel === "x" &&
+    (item.status === "scheduled" ||
+      item.status === "delivering" ||
+      (item.status === "failed" && item.failure === "network" && item.updatedAt.getTime() >= from));
+  return charged + (reserved ? xThreadMillicents(item.body) : 0);
+}
+
+const byCreatedAsc = (a: Connection, b: Connection): number =>
+  a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id);
+
+function copyConnection(connection: Connection): Connection {
+  return {
+    ...connection,
+    scopes: [...connection.scopes],
+    destinations: structuredClone(connection.destinations),
+  };
+}
+
+function copySecret(secret: SecretRecord): SecretRecord {
+  return {
+    ...secret,
+    ciphertext: new Uint8Array(secret.ciphertext),
+    nonce: new Uint8Array(secret.nonce),
+  };
+}
+
+function copyItem(item: MarketingItem): MarketingItem {
+  return {
+    ...item,
+    checks: item.checks.map((check) => ({ ...check })),
+    metrics: item.metrics.map((entry) => ({ ...entry, values: { ...entry.values } })),
+    ...(item.remoteParts ? { remoteParts: [...item.remoteParts] } : {}),
   };
 }

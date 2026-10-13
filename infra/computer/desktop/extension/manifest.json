@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "hush",
-  "description": "Shares sign-ins between the screens of this computer.",
-  "version": "1.0.0",
+  "description": "Shares sign-ins between the screens of this computer and reports a human check on screen.",
+  "version": "1.1.0",
   "icons": {
     "16": "icons/hush-16.png",
     "32": "icons/hush-32.png",
@@ -13,5 +13,12 @@
   "minimum_chrome_version": "120",
   "permissions": ["alarms", "cookies", "nativeMessaging", "tabs"],
   "host_permissions": ["<all_urls>"],
-  "background": { "service_worker": "background.js" }
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["challenge.js"],
+      "run_at": "document_start"
+    }
+  ]
 }

@@ -1,11 +1,16 @@
 import type { HttpBindings } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type { ComputerEgress } from "@hush/adapters";
-import type { ComputerSurface, SystemStatus } from "@hush/contracts";
+import type { ComputerSurface, ModelOption, SystemStatus } from "@hush/contracts";
 import {
   COMPUTER_FRAME_MAX_BYTES,
+  CONNECTIONS_CALLBACK_PATH,
+  CONNECTIONS_WORDPRESS_PATH,
   ComputerFrameMetaSchema,
   ComputerFrameRequestSchema,
+  ConnectionProviderSchema,
+  ConnectionStateInput,
+  ConnectWordPressInput,
 } from "@hush/contracts";
 import type {
   AgentCardProvider,
@@ -13,16 +18,28 @@ import type {
   AgentRuntime,
   BillingProvider,
   BotComputer,
+  BotLocks,
   ChatImageStore,
   Computer,
   ComputerProvider,
+  ConnectionDeps,
+  ExecutorDeps,
+  JobQueue,
+  ProviderRegistry,
   Repos,
+  SafeFetch,
+  SecretVault,
+  StateKey,
 } from "@hush/core";
 import {
   authenticate,
   botComputerFor,
   COMPUTER_IDLE_MS,
   ComputerFrameUnsupportedError,
+  ConnectionStateError,
+  completeConnection,
+  completeTokenConnection,
+  connectableProviders,
   createBotEvents,
   createBotLocks,
   createComputerBoots,
@@ -30,15 +47,20 @@ import {
   createLiveRuns,
   createLocalBillingProvider,
   createRunExecutor,
+  createSiteIcons,
+  deliveryReasonOf,
   fireDueSchedules,
   isChatImageBotId,
   isChatImageId,
   isLocalGrantActive,
   isSessionValid,
   localComputerFor,
+  ProviderUnavailableError,
   reconcileStaleRuns,
   requireComputerStart,
+  siteIconHost,
   validateChatImage,
+  wordPressApplicationSecret,
 } from "@hush/core";
 import { RPCHandler } from "@orpc/server/fetch";
 import type { Context } from "hono";
@@ -63,6 +85,17 @@ import { watchSession } from "./session-watch.js";
 const DEFAULT_API_PORT = 3102;
 /** How often a long-lived stream re-checks that its session still exists. */
 export const SESSION_RECHECK_MS = 15_000;
+/** An OAuth code or a GitHub installation id is far shorter; the cap only bounds a stray query. */
+const CALLBACK_CODE_MAX_LENGTH = 2000;
+/** POST /connections/wordpress carries four short fields; anything larger is not that body. */
+const WORDPRESS_BODY_MAX_BYTES = 8192;
+
+/** What the API hands core's connections hub; null when no provider is configured. */
+export interface ConnectionsOptions {
+  vault: SecretVault;
+  providers: ProviderRegistry;
+  stateKey: StateKey;
+}
 
 export interface AppOptions {
   repos: Repos;
@@ -72,8 +105,13 @@ export interface AppOptions {
   now?: () => Date;
   /** Defaults to NODE_ENV=production so local development stays on plain http. */
   secureCookies?: boolean;
-  /** The private model every bot runs on; null fails chat runs fast and visibly. */
+  /** The default model; null fails chat runs fast and visibly. */
   runtime?: AgentRuntime | null;
+  /**
+   * The runtime for a model an owner picked from `models`; replies on any
+   * other id run on the default.
+   */
+  runtimeFor?: (model: string) => AgentRuntime | undefined;
   /** The cloud backend serving each owner's shared Confidential machine; null when off. */
   computers?: ComputerProvider | null;
   /**
@@ -88,6 +126,11 @@ export interface AppOptions {
   localComputers?: ComputerProvider | null;
   /** Catalog id of the connected model, for system.status only. */
   model?: string | null;
+  /**
+   * The models an owner may pick for a reply, default first. A send naming
+   * any other is refused. Empty (the default) offers no choice.
+   */
+  models?: readonly ModelOption[];
   /** Values that must never appear in persisted errors (e.g. the API key). */
   secrets?: string[];
   /** Stops a machine nobody has used for this long; 0 never does. */
@@ -115,6 +158,30 @@ export interface AppOptions {
    * null answers 404 under /desktop/updates.
    */
   desktopUpdatesUpstream?: string | null;
+  /**
+   * Background jobs (site snapshots, liveness checks, deliveries): the
+   * in-process queue, or the Postgres one apps/worker drains (HUSH_WORKER).
+   * Null offers the bots no site_snapshot, no item is ever measured, and
+   * authorized api items wait for a queue.
+   */
+  jobs?: Pick<JobQueue, "enqueue"> | null;
+  /**
+   * The bot locks, shared with the job queue so a token refresh and a
+   * delivery never race; the app makes its own when none is given.
+   */
+  locks?: BotLocks;
+  /** The connections hub (vault, providers, state key); null offers no Connections. */
+  connections?: ConnectionsOptions | null;
+  /** A second reader for publish cards in attended runs; null leaves the lint alone. */
+  critic?: ExecutorDeps["critic"];
+  /**
+   * The SSRF-guarded fetch a research run reads the owner's site with before
+   * the model's turn; null (the default) leaves the site to the bot's own
+   * computer and the workflow to its Brief phase. Unused by runs without a
+   * model: a run that fails fast reads nothing. `/site-icon` reads the icons
+   * of sites a bot names with it too; null serves none.
+   */
+  fetch?: SafeFetch | null;
 }
 
 /** Stands in when no model is configured: sends succeed, runs fail fast. */
@@ -180,6 +247,8 @@ const API_PREFIXES = [
   "/rpc",
   "/computers",
   "/chat-images",
+  "/site-icon",
+  "/connections",
   "/healthz",
   DESKTOP_UPDATES_PREFIX,
   DESKTOP_DOWNLOAD_PREFIX,
@@ -227,6 +296,28 @@ function serveWebApp(app: Hono, root: string, secure: boolean): void {
   app.get("*", (c, next) => (isApiPath(c.req.path) ? next() : fallback(c, next)));
 }
 
+/** The callback page is a dead end: no script, no frame, no referrer, nothing cached. */
+function connectionPageHeaders(c: Context): void {
+  c.header("cache-control", "no-store");
+  c.header("referrer-policy", "no-referrer");
+  c.header("x-frame-options", "DENY");
+  c.header("x-content-type-options", "nosniff");
+  c.header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'");
+}
+
+/**
+ * Fixed text only: the page never names the provider, the bot or what went
+ * wrong. The browser's own light and dark colours, so no product colour is
+ * named outside the web app's tokens.
+ */
+export function connectionPage(connected: boolean): string {
+  const title = connected ? "Connected" : "Not connected";
+  const line = connected
+    ? "Connected. Return to Hush."
+    : "Could not connect. Return to Hush and try again.";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>${title}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 system-ui,sans-serif}</style></head><body><p>${line}</p></body></html>`;
+}
+
 export function createApp(options: AppOptions): Hono {
   const now = options.now ?? (() => new Date());
   const secure = options.secureCookies ?? process.env.NODE_ENV === "production";
@@ -243,7 +334,12 @@ export function createApp(options: AppOptions): Hono {
   const localComputers = options.localComputers ?? null;
   const events = createBotEvents(options.repos.events, options.repos.bots);
   const liveRuns = createLiveRuns();
-  const locks = createBotLocks();
+  const locks = options.locks ?? createBotLocks();
+  const jobs = options.jobs ?? null;
+  // Core's deps for the hub: the vault and registry from the composition root, this app's locks.
+  const hub: ConnectionDeps | null = options.connections
+    ? { repos: options.repos, now, locks, ...options.connections }
+    : null;
   const control = createComputerControl({ events });
   const idleMs = options.computerIdleMs ?? COMPUTER_IDLE_MS;
   const boots = createComputerBoots({
@@ -272,6 +368,7 @@ export function createApp(options: AppOptions): Hono {
     events,
     liveRuns,
     runtime: runtime ?? disconnectedRuntime,
+    ...(runtime && options.runtimeFor ? { runtimeFor: options.runtimeFor } : {}),
     computers,
     localComputers,
     boots,
@@ -281,6 +378,13 @@ export function createApp(options: AppOptions): Hono {
     secrets: options.secrets,
     images: options.images,
     mailProvider: options.mailProvider,
+    jobs,
+    critic: options.critic ?? null,
+    // The autopilot view in scheduled CMO runs checks the CMS adapter can unpublish.
+    connections: hub,
+    // A site is read only ahead of a model's turn: without one the run fails
+    // fast, and the owner's site is never crawled for a reply nobody writes.
+    fetch: runtime ? (options.fetch ?? null) : null,
   });
   // Close out runs stranded by a previous process so bots accept sends again.
   const reconciled = reconcileStaleRuns({ repos: options.repos, events, now, locks }).catch(
@@ -313,19 +417,28 @@ export function createApp(options: AppOptions): Hono {
       billing: options.billing ?? createLocalBillingProvider(),
       sessionRecheckMs,
       accessCode: options.accessCode ?? null,
+      jobs,
+      hub,
       system: {
         modelConnected: runtime !== null,
         model: runtime ? (options.model ?? null) : null,
+        models: runtime ? [...(options.models ?? [])] : [],
         computers: {
           cloud: cloudBackend(computers),
           host: hostBackend(localComputers),
           egress: egress !== null,
         },
+        connections: { providers: hub ? connectableProviders(hub.providers) : [] },
       },
     }),
   );
 
   const services = { repos: options.repos, now };
+  const siteIcons = createSiteIcons({
+    messages: options.repos.messages,
+    fetch: options.fetch ?? null,
+    now,
+  });
   /**
    * The caller's session for a plain (non-RPC) route, re-issuing a renewed
    * cookie and dropping a stale one, like the RPC auth middleware.
@@ -408,6 +521,79 @@ export function createApp(options: AppOptions): Hono {
   const guard = requestGuard(allowedOrigins);
   app.use("/rpc/*", guard);
   app.use("/computers/*", guard);
+  // The OAuth callback is a top-level navigation from the provider, so it
+  // stays outside the guard: the signed state alone names the owner and bot,
+  // and no cookie is read. The credential in the query is a single-use code.
+  app.get(`${CONNECTIONS_CALLBACK_PATH}/:provider`, async (c) => {
+    connectionPageHeaders(c);
+    const provider = ConnectionProviderSchema.safeParse(c.req.param("provider"));
+    const state = ConnectionStateInput.safeParse(c.req.query("state"));
+    // GitHub's install flow returns the installation id where others return a
+    // code; an App that also asks for user authorization sends both, and the
+    // installation is what gets exchanged.
+    const code = provider.data === "github" ? c.req.query("installation_id") : c.req.query("code");
+    if (
+      !hub ||
+      !provider.success ||
+      !state.success ||
+      !code ||
+      code.length > CALLBACK_CODE_MAX_LENGTH
+    ) {
+      return c.html(connectionPage(false), 400);
+    }
+    try {
+      await completeConnection(hub, { provider: provider.data, state: state.data, code });
+    } catch (error) {
+      // A stale or foreign state, a provider this server lacks, or a provider
+      // that refused: one fixed page for all, nothing of theirs repeated.
+      if (
+        error instanceof ConnectionStateError ||
+        error instanceof ProviderUnavailableError ||
+        deliveryReasonOf(error)
+      ) {
+        return c.html(connectionPage(false), 400);
+      }
+      throw error;
+    }
+    return c.html(connectionPage(true));
+  });
+  // WordPress hands its application password to the desktop (hush://) or the
+  // web, which post it here in a JSON body: never a query. The signed state
+  // binds it to one pending connection; the guard keeps HTML forms and other
+  // sites out. The body is read once and never logged.
+  app.use(CONNECTIONS_WORDPRESS_PATH, guard);
+  app.post(CONNECTIONS_WORDPRESS_PATH, async (c) => {
+    c.header("cache-control", "no-store");
+    if (!hub) return c.json({ error: "unavailable" }, 412);
+    const length = Number(c.req.header("content-length") ?? "0");
+    if (length > WORDPRESS_BODY_MAX_BYTES) return c.json({ error: "too large" }, 413);
+    const text = await c.req.text();
+    if (text.length > WORDPRESS_BODY_MAX_BYTES) return c.json({ error: "too large" }, 413);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return c.json({ error: "invalid" }, 400);
+    }
+    const body = ConnectWordPressInput.safeParse(raw);
+    if (!body.success) return c.json({ error: "invalid" }, 400);
+    try {
+      await completeTokenConnection(hub, {
+        provider: "wordpress",
+        state: body.data.state,
+        secret: wordPressApplicationSecret(body.data),
+        target: body.data.siteUrl,
+      });
+    } catch (error) {
+      if (error instanceof ConnectionStateError) return c.json({ error: "state" }, 400);
+      if (error instanceof ProviderUnavailableError) return c.json({ error: "unavailable" }, 412);
+      const reason = deliveryReasonOf(error);
+      // The site refused or could not be read: a 4xx, so the desktop says "rejected".
+      if (reason) return c.json({ error: "failed", reason }, 422);
+      throw error;
+    }
+    return c.json({ ok: true });
+  });
   app.use("/chat-images/*", async (c, next) => {
     c.header("cache-control", "no-store");
     c.header("x-content-type-options", "nosniff");
@@ -446,6 +632,39 @@ export function createApp(options: AppOptions): Hono {
     c.header("content-length", String(image.bytes.byteLength));
     c.header("content-disposition", "inline");
     return c.body(new Uint8Array(image.bytes));
+  });
+  // A site's icon for the owner's previews, read here so the browser never
+  // calls the site: only a host this bot already names (core's allow-list),
+  // a checked raster image, cached in this process. The host is never logged.
+  app.use("/site-icon/*", async (c, next) => {
+    c.header("cache-control", "no-store");
+    c.header("x-content-type-options", "nosniff");
+    c.header("cross-origin-resource-policy", "same-origin");
+    c.header("content-security-policy", "default-src 'none'; sandbox");
+    await next();
+  });
+  app.use("/site-icon/*", guard);
+  app.get("/site-icon/:botId/:host", async (c) => {
+    const session = await sessionOf(c);
+    if (!session) return c.json({ error: "unauthorized" }, 401);
+    const botId = c.req.param("botId");
+    const host = siteIconHost(c.req.param("host"));
+    if (!isChatImageBotId(botId) || !host) return c.json({ error: "not found" }, 404);
+    const bot = await options.repos.bots.findById(botId);
+    if (!bot || bot.userId !== session.user.id) return c.json({ error: "not found" }, 404);
+    const icon = await siteIcons.get(botId, host);
+    // A slow site read must not outlive logout or an ownership change.
+    if (!(await isSessionValid(services, session.token))) {
+      return c.json({ error: "unauthorized" }, 401);
+    }
+    const current = await options.repos.bots.findById(botId);
+    if (!current || current.userId !== session.user.id || !icon) {
+      return c.json({ error: "not found" }, 404);
+    }
+    c.header("content-type", icon.mediaType);
+    c.header("content-length", String(icon.bytes.byteLength));
+    c.header("cache-control", "private, max-age=86400");
+    return c.body(new Uint8Array(icon.bytes));
   });
   app.get("/computers/:botId/frame", async (c) => {
     const botId = c.req.param("botId");

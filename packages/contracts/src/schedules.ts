@@ -1,10 +1,15 @@
 import * as z from "zod";
-import { MESSAGE_TEXT_MAX_LENGTH } from "./chat.js";
+import { MESSAGE_TEXT_MAX_LENGTH, MODEL_ID_MAX_LENGTH } from "./chat.js";
 import { Id, IsoDate } from "./domain.js";
+import type { ScheduleEffort } from "./effort.js";
+import { ScheduleEffortSchema } from "./effort.js";
+import { TimeZoneSchema } from "./time-zone.js";
 
 export const SCHEDULES_PER_BOT_MAX = 10;
 /** A fired instruction becomes the run's user message, so it shares the message cap. */
 export const SCHEDULE_INSTRUCTION_MAX_LENGTH = MESSAGE_TEXT_MAX_LENGTH;
+/** A slot id such as "measure"; set by a bot template, never by the owner. */
+export const SCHEDULE_SLOT_MAX_LENGTH = 32;
 
 export const SCHEDULE_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 export type ScheduleDay = (typeof SCHEDULE_DAYS)[number];
@@ -13,31 +18,27 @@ export const ScheduleDaySchema = z.enum(SCHEDULE_DAYS);
 /** Local wall time, "HH:MM" on a 24-hour clock. */
 export const TimeOfDaySchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 
-/** Whether the runtime knows this IANA time zone. */
-export function isValidTimeZone(zone: string): boolean {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: zone });
-    return true;
-  } catch {
-    return false;
-  }
-}
+export { isValidTimeZone, localDateKey, TimeZoneSchema } from "./time-zone.js";
 
 /**
- * The owner's IANA time zone, stored per schedule only. Coarse location data:
- * never logged.
+ * How the latest due occurrence went; "missed" means it was too late to run.
+ * "human_check" and "needs_owner" mean the run stopped on the computer: at a
+ * human check, or at something only the owner can do. An older web shows no
+ * label for a code it doesn't know.
  */
-export const TimeZoneSchema = z.string().min(1).max(64).refine(isValidTimeZone);
-
-/** How the latest due occurrence went; "missed" means it was too late to run. */
-export const SCHEDULE_OUTCOMES = ["ran", "busy", "needs_plan", "missed"] as const;
+export const SCHEDULE_OUTCOMES = [
+  "ran",
+  "busy",
+  "needs_plan",
+  "missed",
+  "human_check",
+  "needs_owner",
+] as const;
 export type ScheduleOutcome = (typeof SCHEDULE_OUTCOMES)[number];
 export const ScheduleOutcomeSchema = z.enum(SCHEDULE_OUTCOMES);
 
-/** How much a scheduled run may do: low, medium or high sets its step budget. */
-export const SCHEDULE_EFFORTS = ["low", "medium", "high"] as const;
-export type ScheduleEffort = (typeof SCHEDULE_EFFORTS)[number];
-export const ScheduleEffortSchema = z.enum(SCHEDULE_EFFORTS);
+export type { ScheduleEffort } from "./effort.js";
+export { SCHEDULE_EFFORTS, ScheduleEffortSchema } from "./effort.js";
 
 /**
  * Per-schedule run options when none were chosen (and for a run whose schedule
@@ -63,6 +64,9 @@ export const ScheduleInstructionInput = z
   .min(1)
   .max(SCHEDULE_INSTRUCTION_MAX_LENGTH);
 
+/** One of SystemStatus.models; the server's default model when left out. */
+export const ScheduleModelInput = z.string().trim().min(1).max(MODEL_ID_MAX_LENGTH);
+
 /** Wire schedule — never carries botId or userId. Fires at most once a day. */
 export const ScheduleSchema = z.object({
   id: Id,
@@ -80,11 +84,16 @@ export const ScheduleSchema = z.object({
   /** On: the run starts without the chat's earlier history. */
   freshStart: z.boolean(),
   effort: ScheduleEffortSchema,
+  /** Set when a bot template owns this schedule (a CMO slot); such schedules cannot be deleted. */
+  slot: z.string().max(SCHEDULE_SLOT_MAX_LENGTH).optional(),
+  /** The owner's model for these runs; the server's default when absent. */
+  model: z.string().max(MODEL_ID_MAX_LENGTH).optional(),
   createdAt: IsoDate,
   updatedAt: IsoDate,
 });
 export type Schedule = z.infer<typeof ScheduleSchema>;
 
+/** `slot` is never accepted here: only a template's own setup assigns one. */
 export const CreateScheduleInput = z.object({
   botId: Id,
   instruction: ScheduleInstructionInput,
@@ -95,10 +104,11 @@ export const CreateScheduleInput = z.object({
   useComputer: z.boolean().default(SCHEDULE_OPTION_DEFAULTS.useComputer),
   freshStart: z.boolean().default(SCHEDULE_OPTION_DEFAULTS.freshStart),
   effort: ScheduleEffortSchema.default(SCHEDULE_OPTION_DEFAULTS.effort),
+  model: ScheduleModelInput.optional(),
 });
 export type CreateScheduleInput = z.input<typeof CreateScheduleInput>;
 
-/** Absent fields stay as they are. */
+/** Absent fields stay as they are; a null `model` returns to the server's default. */
 export const UpdateScheduleInput = z.object({
   botId: Id,
   scheduleId: Id,
@@ -110,5 +120,6 @@ export const UpdateScheduleInput = z.object({
   useComputer: z.boolean().optional(),
   freshStart: z.boolean().optional(),
   effort: ScheduleEffortSchema.optional(),
+  model: ScheduleModelInput.nullable().optional(),
 });
 export type UpdateScheduleInput = z.input<typeof UpdateScheduleInput>;

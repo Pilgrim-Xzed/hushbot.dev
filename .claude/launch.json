@@ -4,13 +4,19 @@
     {
       "name": "hush-dev",
       "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["dev"],
+      "runtimeArgs": [
+        "dev"
+      ],
       "port": 5175
     },
     {
       "name": "hush-site",
       "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["--filter", "@hush/site", "dev"],
+      "runtimeArgs": [
+        "--filter",
+        "@hush/site",
+        "dev"
+      ],
       "port": 5186
     },
     {
@@ -43,8 +49,29 @@
     {
       "name": "hush-dev-review",
       "runtimeExecutable": "sh",
-      "runtimeArgs": ["-c", "API_PORT=3302 API_URL=http://127.0.0.1:3302 WEB_PORT=5385 pnpm dev"],
+      "runtimeArgs": [
+        "-c",
+        "API_PORT=3302 API_URL=http://127.0.0.1:3302 WEB_PORT=5385 pnpm dev"
+      ],
       "port": 5385
+    },
+    {
+      "name": "hush-dev-settings",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd .claude/worktrees/settings-revamp && API_PORT=3702 API_URL=http://127.0.0.1:3702 WEB_PORT=5785 HUSH_AGENT_RUNTIME=scripted HUSH_COMPUTER_HOST=fake pnpm dev"
+      ],
+      "port": 5785
+    },
+    {
+      "name": "hush-prod-perf",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd .claude/worktrees/perf-probe && HUSH_WEB_DIST=apps/web/dist API_PORT=3802 HUSH_WEB_ORIGINS=http://localhost:3802,http://127.0.0.1:3802 HUSH_AGENT_RUNTIME=scripted HUSH_COMPUTER_HOST=fake pnpm --filter @hush/api start"
+      ],
+      "port": 3802
     }
   ]
 }

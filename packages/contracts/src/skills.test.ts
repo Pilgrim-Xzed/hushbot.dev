@@ -6,6 +6,7 @@ import {
   AddSkillResultSchema,
   appContract,
   BotSkillSchema,
+  CMO_CHANNEL_SKILL_IDS,
   CreateScheduleInput,
   findSkill,
   PAGE_TITLE_MAX_LENGTH,
@@ -43,6 +44,9 @@ function source(file: string): string {
   return readFileSync(new URL(file, import.meta.url), "utf8");
 }
 
+const STEP_ONE_DUE =
+  'In a scheduled run, follow "Since your last run"; stop for your channel when it is not due.';
+
 const PLAYBOOK_SECTIONS = [
   "## When to use",
   "## How to work",
@@ -52,8 +56,8 @@ const PLAYBOOK_SECTIONS = [
 ];
 
 describe("skill library", () => {
-  it("lists all ten skills once, in library order", () => {
-    expect(SKILL_IDS).toHaveLength(10);
+  it("lists all twenty-one skills once, in library order", () => {
+    expect(SKILL_IDS).toHaveLength(21);
     expect(SKILLS.map((skill) => skill.id)).toEqual([...SKILL_IDS]);
     expect(new Set(SKILLS.map((skill) => skill.name)).size).toBe(SKILLS.length);
   });
@@ -79,7 +83,8 @@ describe("skill library", () => {
       expect(skill.uses).toEqual(SKILL_USES.filter((use) => skill.uses.includes(use)));
       expect(new Set(skill.uses).size).toBe(skill.uses.length);
       expect(skill.uses.includes("schedule")).toBe(skill.starter.tasks.length > 0);
-      expect(skill.uses.includes("spaces")).toBe(skill.starter.space !== null);
+      // A starter space implies the chip; the CMO channel skills read the bot's own Space instead.
+      if (skill.starter.space !== null) expect(skill.uses).toContain("spaces");
     }
   });
 
@@ -89,7 +94,7 @@ describe("skill library", () => {
       expect(playbook.startsWith(`# ${skill.name}\n\n`)).toBe(true);
       expect(playbook.trim()).toBe(playbook);
       expect(playbook.length).toBeGreaterThan(1000);
-      expect(playbook.length).toBeLessThan(3500);
+      expect(playbook.length).toBeLessThanOrEqual(4000);
       const positions = PLAYBOOK_SECTIONS.map((section) => playbook.indexOf(`\n${section}\n`));
       expect(positions.every((position) => position > 0)).toBe(true);
       expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -138,6 +143,128 @@ describe("skill library", () => {
         expect(page.body.trim().length).toBeGreaterThan(0);
       }
     }
+  });
+
+  it("gives the CMO skills no starter kit: the bot's own Space holds their pages", () => {
+    const skill = findSkill("product_marketing");
+    expect(skill?.uses).toEqual(["computer", "spaces", "asks_you"]);
+    expect(skill?.starter).toEqual({ tasks: [], space: null });
+    expect(skill?.playbook).toContain("## Proposals");
+    expect(skill?.playbook).toContain("items_list");
+    expect(
+      AddSkillInput.parse({
+        botId: "b1",
+        skillId: "product_marketing",
+        starter: { space: true },
+      }),
+    ).toEqual({
+      botId: "b1",
+      skillId: "product_marketing",
+      starter: { tasks: [], space: true },
+    });
+  });
+
+  it("writes each channel skill as a daily routine that reads first, caps itself and stops", () => {
+    const channel = CMO_CHANNEL_SKILL_IDS.map((id) => findSkill(id)!);
+    expect(channel.map((skill) => skill.id)).toEqual([
+      "seo",
+      "geo",
+      "reddit",
+      "hacker_news",
+      "x",
+      "linkedin",
+      "articles",
+      "site_fixes",
+      "ugc_video",
+      "influencer",
+    ]);
+    for (const skill of channel) {
+      expect(skill.starter).toEqual({ tasks: [], space: null });
+      expect(skill.uses).toContain("spaces");
+      expect(skill.uses).toContain("asks_you");
+      expect(skill.playbook.length).toBeGreaterThanOrEqual(1500);
+      expect(skill.playbook).toContain("## Summary");
+      expect(skill.playbook).toContain("**Voice**");
+      // Step 1 follows the digest code appends to a slot run, not the page's own heading.
+      const [stepOne = ""] = skill.playbook.split("\n").filter((line) => line.startsWith("1. "));
+      expect(stepOne).toMatch(/: ## Instructions[.,]/);
+      expect(stepOne.endsWith(STEP_ONE_DUE)).toBe(true);
+      expect(skill.playbook).not.toContain("If ## Changed since last run is empty");
+      expect(skill.playbook).toContain("only after a tool confirmed it");
+      expect(skill.playbook).toMatch(/publish|fixes/);
+    }
+    expect(findSkill("reddit")?.uses).toContain("computer");
+    expect(findSkill("reddit")?.playbook).toMatch(/30 days.*100 karma/);
+    expect(findSkill("reddit")?.playbook).toContain("6 hours");
+    expect(findSkill("x")?.playbook).toContain("280 characters");
+    expect(findSkill("articles")?.playbook).toContain("Articles/<title>");
+    expect(findSkill("geo")?.playbook).toContain("structural readiness");
+    expect(findSkill("site_fixes")?.playbook).toContain("merged");
+    expect(findSkill("ugc_video")?.playbook).toContain("not a video");
+    expect(findSkill("influencer")?.playbook).toContain("opt-out");
+  });
+
+  it("proposes posts and articles into the Feed, going out after the owner's tap or under their autopilot", () => {
+    const playbook = (id: string) => findSkill(id)?.playbook ?? "";
+    expect(playbook("product_marketing")).toContain(
+      "Send, publish or spend only through an item your owner approved, a standing grant or their autopilot. In a scheduled run, propose posts with propose_post and articles with propose_article; they wait in your owner’s Feed or go out under their autopilot. Never write posts as page text. Draft approval is not execution permission. Changed facts/goals/content make affected items stale: review again. Slots come from the owner’s plan confirmation, never from you.",
+    );
+    expect(playbook("product_marketing")).not.toContain("authorized publish or fixes item");
+    expect(playbook("x")).toContain(
+      '5. Propose at most 3 posts a day with propose_post: channel "x", kind "post". A body over 280 becomes a thread at paragraph breaks, at most 6 posts. Never repeat a body you proposed.',
+    );
+    expect(playbook("x")).toContain(
+      "- Each post goes out after your owner’s tap or, under their autopilot, after a wait they can stop. Never post, reply, like or follow from the browser.",
+    );
+    expect(playbook("x")).not.toContain("Nothing goes out until your owner taps Post");
+    expect(playbook("linkedin")).toContain(
+      '5. Propose at most 1 post a day with propose_post: channel "linkedin", kind "post", 600 to 1,300 characters.',
+    );
+    expect(playbook("linkedin")).toContain(
+      "- Nothing goes out until your owner taps Post. Never post, comment, react or message from the browser.",
+    );
+    expect(playbook("articles")).toContain(
+      "5. When the page is saved: under a drafts grant call publish_draft; otherwise call propose_article with the page. If the page changes before your owner publishes, the proposal follows it.",
+    );
+    expect(playbook("articles")).toContain(
+      "- Each article goes live after your owner’s Publish or, under their autopilot, after a wait they can stop.",
+    );
+    expect(playbook("articles")).not.toContain("Nothing goes live until");
+    for (const id of ["x", "linkedin", "articles"]) {
+      expect(playbook(id), id).not.toContain('path "handoff"');
+      expect(playbook(id), id).not.toContain("Nothing is live until");
+      expect(playbook(id), id).not.toContain("Social** ## Proposals");
+    }
+  });
+
+  it("leaves Reddit posting to the owner, with the affiliation said plainly", () => {
+    const reddit = findSkill("reddit")?.playbook ?? "";
+    expect(reddit).toContain(
+      '5. For each thread worth answering, call `propose_post`: channel "reddit", kind "comment" (or "post"), community "r/<name>", rule = the subreddit\'s self-promotion rule quoted, inReplyTo = the thread id from its link. A draft that names the product says so plainly, e.g. "I work on <product>." If the subreddit bans AI-written posts or self-promotion, propose nothing there; write talking points under ## Proposals for your owner\'s own words. At most 2 a day, 1 per subreddit.',
+    );
+    expect(reddit).toContain(
+      "- Your owner posts every Reddit item. Never post, vote or comment from the browser.",
+    );
+    // No browser opt-in is left to the Instructions.
+    expect(reddit).not.toContain('"browser"');
+    expect(reddit).not.toContain("opt the browser in");
+    expect(reddit).not.toContain('path "handoff"');
+  });
+
+  it("coaches Hacker News and never writes text to post there", () => {
+    const hn = findSkill("hacker_news");
+    const playbook = hn?.playbook ?? "";
+    expect(playbook).toContain(
+      "5. Never write a Show HN title, body or comment: HN bans generated text. Under ## Proposals write the launch checklist (works without signup, one plain line on what it is, points for the first comment in your owner's words), the best hour to post, and the questions people will ask.",
+    );
+    expect(playbook).toContain(
+      "- Never post, vote or comment on Hacker News, and never hand your owner text to paste there.",
+    );
+    expect(playbook).not.toMatch(/variant/i);
+    expect(playbook).not.toContain("Show HN: <product>");
+    expect(playbook).not.toMatch(/Write (three|a) Show HN/);
+    expect(playbook).not.toMatch(/draft replies|`publish` entry|publish card/);
+    expect(hn?.description).not.toMatch(/variant|repl/i);
   });
 
   it("keeps to skill vocabulary everywhere", () => {

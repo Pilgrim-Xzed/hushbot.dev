@@ -4,12 +4,16 @@ import {
   MessageBlockSchema,
   MessageSchema,
   QUESTION_DESCRIPTION_MAX_LENGTH,
+  QUESTION_FIELD_OPTIONS_MIN,
+  QUESTION_FIELD_PLACEHOLDER_MAX_LENGTH,
   QUESTION_LABEL_MAX_LENGTH,
   QUESTION_OPTIONS_MAX,
+  QUESTION_OPTIONS_MIN,
   QUESTION_TEXT_MAX_LENGTH,
   QuestionBlockSchema,
   SendMessageInput,
 } from "./chat.js";
+import { PRODUCT_URL_MAX_LENGTH } from "./product-url.js";
 
 const question = {
   kind: "question",
@@ -121,6 +125,67 @@ describe("question blocks", () => {
   });
 });
 
+describe("question fields", () => {
+  const field = { kind: "url", placeholder: "yourproduct.com" };
+  const asked = { ...question, question: "Your product's website?", field, options: options(1) };
+
+  it("lets a question with a field offer a single option, where two are needed otherwise", () => {
+    expect(QUESTION_FIELD_OPTIONS_MIN).toBe(1);
+    expect(QUESTION_OPTIONS_MIN).toBe(2);
+    expect(QuestionBlockSchema.parse(asked)).toEqual(asked);
+    expect(MessageBlockSchema.parse(asked)).toEqual(asked);
+    expect(QuestionBlockSchema.safeParse({ ...asked, field: undefined }).success).toBe(false);
+    expect(QuestionBlockSchema.safeParse({ ...asked, options: [] }).success).toBe(false);
+    expect(
+      QuestionBlockSchema.safeParse({ ...asked, options: options(QUESTION_OPTIONS_MAX + 1) })
+        .success,
+    ).toBe(false);
+    const full = { ...asked, options: options(QUESTION_OPTIONS_MAX) };
+    expect(QuestionBlockSchema.parse(full)).toEqual(full);
+  });
+
+  it("names the reason a short question is refused without echoing it", () => {
+    const result = QuestionBlockSchema.safeParse({ ...question, options: options(1) });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map((issue) => [issue.path, issue.message])).toEqual([
+      [["options"], "A question needs at least two options"],
+    ]);
+  });
+
+  it("records a field answer like the owner's own words, and a skip as its option", () => {
+    for (const selected of [[], [0]]) {
+      const answered = { ...asked, answer: { selected } };
+      expect(QuestionBlockSchema.parse(answered)).toEqual(answered);
+    }
+  });
+
+  it("bounds the placeholder and knows only the url kind", () => {
+    const placeholder = "p".repeat(QUESTION_FIELD_PLACEHOLDER_MAX_LENGTH);
+    expect(QuestionBlockSchema.parse({ ...asked, field: { ...field, placeholder } }).field).toEqual(
+      {
+        ...field,
+        placeholder,
+      },
+    );
+    for (const bad of [
+      { kind: "url", placeholder: `${placeholder}p` },
+      { kind: "url" },
+      { kind: "text", placeholder: "Anything" },
+      { kind: "email", placeholder: "you@example.com" },
+      "url",
+    ]) {
+      expect(QuestionBlockSchema.safeParse({ ...asked, field: bad }).success).toBe(false);
+    }
+  });
+
+  it("keeps the field's kind and placeholder only", () => {
+    expect(
+      QuestionBlockSchema.parse({ ...asked, field: { ...field, value: "https://x.example" } })
+        .field,
+    ).toEqual(field);
+  });
+});
+
 describe("SendMessageInput", () => {
   const send = { botId: "bot-1", text: "  Deep dive  ", clientNonce: "n1" };
 
@@ -163,5 +228,80 @@ describe("SendMessageInput", () => {
     ["more picks than options", { blockId: "q1", selected: [0, 1, 2, 3, 0] }],
   ])("rejects answering with %s", (_, answering) => {
     expect(SendMessageInput.safeParse({ ...send, answering }).success).toBe(false);
+  });
+
+  describe("site", () => {
+    const url = "https://acme.example/";
+    const site = { ...send, text: url, site: url, answering: { blockId: "q1", selected: [] } };
+
+    it("hands over a website whose text is the same canonical address", () => {
+      expect(SendMessageInput.parse(site)).toEqual(site);
+      expect(SendMessageInput.parse({ ...site, text: `  ${url}  ` })).toEqual(site);
+      expect("site" in SendMessageInput.parse(send)).toBe(false);
+    });
+
+    it("accepts a tracking link whose text is the cleaned address", () => {
+      const parsed = SendMessageInput.parse({
+        ...site,
+        site: "https://acme.example/?utm_source=x",
+      });
+      expect(parsed.site).toBe("https://acme.example/?utm_source=x");
+      expect(parsed.text).toBe(url);
+    });
+
+    it("refuses a site whose text differs, in fixed words that never carry the address", () => {
+      const result = SendMessageInput.safeParse({ ...site, text: "Research my product website" });
+      expect(result.success).toBe(false);
+      expect(result.error?.issues.map((issue) => [issue.path, issue.message])).toEqual([
+        [["site"], "Use a public website address."],
+      ]);
+      expect(JSON.stringify(result.error?.issues)).not.toContain("acme");
+    });
+
+    it.each([
+      ["a private address", "http://localhost"],
+      ["an address with credentials", "https://user:secret@acme.example/"],
+      ["a port", "https://acme.example:8443/"],
+      ["an address that is not one", "not a website"],
+      ["a blank address", ""],
+      ["an oversized address", `https://acme.example/${"a".repeat(PRODUCT_URL_MAX_LENGTH)}`],
+    ])("refuses %s", (_, bad) => {
+      expect(SendMessageInput.safeParse({ ...site, site: bad, text: bad || "x" }).success).toBe(
+        false,
+      );
+    });
+
+    it("answers a question in its field only, never with an option picked", () => {
+      expect(SendMessageInput.parse({ ...site, answering: undefined })).toEqual({
+        ...send,
+        text: url,
+        site: url,
+      });
+      for (const selected of [[0], [1, 2]]) {
+        const result = SendMessageInput.safeParse({
+          ...site,
+          answering: { blockId: "q1", selected },
+        });
+        expect(result.success).toBe(false);
+        expect(result.error?.issues.map((issue) => [issue.path, issue.message])).toEqual([
+          [["site"], "A site message picks no option"],
+        ]);
+        expect(JSON.stringify(result.error?.issues)).not.toContain("acme");
+      }
+    });
+
+    it("never answers a review card or an app request", () => {
+      const marketingAnswer = { blockId: "m1", version: 1, action: "approve" };
+      const appAnswer = { blockId: "a1", action: "continue" };
+      expect(SendMessageInput.safeParse({ ...send, marketingAnswer }).success).toBe(true);
+      expect(SendMessageInput.safeParse({ ...send, appAnswer }).success).toBe(true);
+      for (const answer of [{ marketingAnswer }, { appAnswer }]) {
+        const result = SendMessageInput.safeParse({ ...site, ...answer });
+        expect(result.success).toBe(false);
+        expect(result.error?.issues.map((issue) => [issue.path, issue.message])).toEqual([
+          [["site"], "A site message answers no card"],
+        ]);
+      }
+    });
   });
 });

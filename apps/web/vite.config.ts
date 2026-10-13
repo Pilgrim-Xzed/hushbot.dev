@@ -15,6 +15,9 @@ export default defineConfig({
       "/rpc": { target: apiTarget, changeOrigin: true },
       "/computers": { target: apiTarget, changeOrigin: true },
       "/chat-images": { target: apiTarget, changeOrigin: true },
+      "/site-icon": { target: apiTarget, changeOrigin: true },
+      // The OAuth callback and the desktop's hush:// WordPress hand-back land on the app origin.
+      "/connections": { target: apiTarget, changeOrigin: true },
       "/healthz": { target: apiTarget, changeOrigin: true },
     },
   },

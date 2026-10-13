@@ -1,3 +1,4 @@
+import type { ScheduleOutcome } from "@hush/contracts";
 import { describe, expect, it } from "vitest";
 import {
   daysFor,
@@ -76,6 +77,12 @@ describe("outcome", () => {
     expect(outcomeLabel("missed")).toBe("Missed");
     expect(outcomeLabel("ran")).toBeNull();
     expect(outcomeLabel(null)).toBeNull();
+  });
+
+  it("says a run stopped on the computer, and nothing for a code a newer server sends", () => {
+    expect(outcomeLabel("human_check")).toBe("Stopped: a human check");
+    expect(outcomeLabel("needs_owner")).toBe("Stopped: needs you on the computer");
+    expect(outcomeLabel("some_new_code" as ScheduleOutcome)).toBeNull();
   });
 });
 

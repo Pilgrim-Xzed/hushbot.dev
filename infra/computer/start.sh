@@ -18,6 +18,14 @@ if ! mkdir -p "$HOME/Desktop" 2>/dev/null; then
 fi
 cd "$HOME"
 
+# control.py drives every screen with this xdotool, kept off PATH so a bot's
+# shell does not find it (Dockerfile). Without it no screen can come up, so
+# say that plainly rather than as a display that never starts.
+if [ ! -x /opt/hush/libexec/xdotool ]; then
+  echo "xdotool is missing from /opt/hush/libexec" >&2
+  exit 1
+fi
+
 # Stale locks survive an unclean stop when /tmp is a volume. Nothing serves a
 # display yet, so every lock on control.py's displays (:1, and :2 to :21 for
 # its MAX_SCREENS named screens) is stale.

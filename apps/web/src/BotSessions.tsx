@@ -1,5 +1,6 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
 import { For, Show } from "solid-js";
+import { headerName } from "./lib/bot-identity";
 import { awaitsAnswer } from "./lib/question";
 
 export function taskIsRunning(preview: ChatPreview | undefined): boolean {
@@ -61,7 +62,10 @@ export function BotSessionList(props: {
 /** Task navigation lives in the sidebar; this breadcrumb keeps the current context light. */
 export function BotSessionBreadcrumb(props: { parent: Bot; session: Bot; onParent: () => void }) {
   return (
-    <Show when={props.session.parentBotId} fallback={props.parent.name}>
+    <Show
+      when={props.session.parentBotId}
+      fallback={<span title={props.parent.name}>{headerName(props.parent.name)}</span>}
+    >
       <span class="bot-session-breadcrumb">
         <button
           type="button"
@@ -74,7 +78,7 @@ export function BotSessionBreadcrumb(props: { parent: Bot; session: Bot; onParen
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <path d="m6 4 4 4-4 4" />
         </svg>
-        <span title={props.session.name}>{props.session.name}</span>
+        <span title={props.session.name}>{headerName(props.session.name)}</span>
       </span>
     </Show>
   );

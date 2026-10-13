@@ -1,4 +1,4 @@
-import type { Bot, Schedule } from "@hush/contracts";
+import type { Bot, ModelOption, Schedule } from "@hush/contracts";
 import { SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
@@ -12,6 +12,7 @@ const schedules = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
   delete: vi.fn(),
+  runNow: vi.fn(),
 }));
 
 vi.mock("./lib/rpc", () => ({ rpc: { schedules } }));
@@ -670,4 +671,138 @@ test("a zone chosen in Settings reaches a new task instead of this device's", as
   expect(schedules.create).toHaveBeenCalledWith(
     expect.objectContaining({ botId: BOT.id, timeZone: "Asia/Tokyo" }),
   );
+});
+
+const MODELS: readonly ModelOption[] = [
+  { id: "sample/default", name: "Sample Default", contextWindow: null },
+  { id: "sample/fast", name: "Sample Fast", contextWindow: 128_000 },
+];
+
+test("Run now fires the task and says whether it started or the bot was busy", async () => {
+  schedules.list.mockResolvedValue({ schedules: [WEEKDAYS] });
+  schedules.runNow
+    .mockResolvedValueOnce({ runId: "test-run" })
+    .mockResolvedValueOnce({ runId: null });
+  renderView();
+
+  await screen.findByRole("button", { name: "Tidy the sample notes." });
+  const row = rowOf("Tidy the sample notes.");
+  const runNow = row.getByRole("button", { name: "Run now" });
+  fireEvent.click(runNow);
+  expect((await row.findByRole("status")).textContent).toBe("Started");
+  expect(schedules.runNow).toHaveBeenCalledExactlyOnceWith({
+    botId: BOT.id,
+    scheduleId: WEEKDAYS.id,
+  });
+  fireEvent.click(runNow);
+  await waitFor(() => expect(row.getByRole("status").textContent).toBe("Busy"));
+  expect(schedules.update).not.toHaveBeenCalled();
+});
+
+test("Run now needs a plan, and a refusal shows the gate", async () => {
+  schedules.list.mockResolvedValue({ schedules: [WEEKDAYS] });
+  renderView({ locked: true });
+  await screen.findByRole("button", { name: "Tidy the sample notes." });
+  expect(
+    rowOf("Tidy the sample notes.")
+      .getByRole("button", { name: "Run now" })
+      .hasAttribute("disabled"),
+  ).toBe(true);
+  cleanup();
+
+  schedules.runNow.mockRejectedValue(
+    new ORPCError("SUBSCRIPTION_REQUIRED", { status: 402, data: { reason: "expired" } }),
+  );
+  renderView();
+  await screen.findByRole("button", { name: "Tidy the sample notes." });
+  fireEvent.click(rowOf("Tidy the sample notes.").getByRole("button", { name: "Run now" }));
+  expect(await screen.findByText("Subscribe to run schedules.")).toBeTruthy();
+});
+
+test("a CMO slot wears its badge and keeps its task: no delete, only the switch", async () => {
+  const slot = schedule({
+    id: "schedule-measure",
+    instruction: "Slot Measure. Read the Product brief's ## Summary.",
+    slot: "measure",
+    time: "07:05",
+  });
+  schedules.list.mockResolvedValue({ schedules: [slot, WEEKDAYS] });
+  renderView();
+
+  await screen.findByRole("button", { name: "Slot Measure. Read the Product brief's ## Summary." });
+  const row = rowOf("Slot Measure. Read the Product brief's ## Summary.");
+  expect(row.getByText("CMO · Measure")).toBeTruthy();
+  expect(rowOf("Tidy the sample notes.").queryByText(/^CMO/)).toBeNull();
+  expect(row.getByRole("switch", { name: "Run this task" })).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Slot Measure. Read the Product brief's ## Summary." }),
+  );
+  const dialog = dialogNamed("Edit task");
+  expect(dialog.queryByRole("button", { name: "Delete task" })).toBeNull();
+  expect(dialog.getByRole("button", { name: "Save" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Tidy the sample notes." }));
+  expect(dialogNamed("Edit task").getByRole("button", { name: "Delete task" })).toBeTruthy();
+});
+
+test("the model choice lists the server's models under Advanced and travels only when it changes", async () => {
+  schedules.list.mockResolvedValue({ schedules: [WEEKDAYS] });
+  schedules.update.mockResolvedValue({ schedule: { ...WEEKDAYS, model: "sample/fast" } });
+  renderView({ models: MODELS });
+
+  fireEvent.click(await screen.findByRole("button", { name: "Tidy the sample notes." }));
+  let dialog = dialogNamed("Edit task");
+  fireEvent.click(dialog.getByRole("button", { name: "Advanced" }));
+  const model = dialog.getByLabelText("Model") as HTMLSelectElement;
+  expect(model.value).toBe("");
+  expect(
+    within(model)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["Default", "Sample Default", "Sample Fast"]);
+  fireEvent.change(model, { target: { value: "sample/fast" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(schedules.update).toHaveBeenLastCalledWith(
+    expect.objectContaining({ scheduleId: WEEKDAYS.id, model: "sample/fast" }),
+  );
+
+  // A task with its own model opens on it; Default clears it back to the server's.
+  schedules.update.mockResolvedValue({ schedule: WEEKDAYS });
+  fireEvent.click(screen.getByRole("button", { name: "Tidy the sample notes." }));
+  dialog = dialogNamed("Edit task");
+  expect(dialog.getByRole("button", { name: "Advanced" }).getAttribute("aria-expanded")).toBe(
+    "true",
+  );
+  expect((dialog.getByLabelText("Model") as HTMLSelectElement).value).toBe("sample/fast");
+  fireEvent.change(dialog.getByLabelText("Model"), { target: { value: "" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(schedules.update).toHaveBeenLastCalledWith(expect.objectContaining({ model: null }));
+
+  // Untouched, it stays out of the request.
+  fireEvent.click(screen.getByRole("button", { name: "Tidy the sample notes." }));
+  fireEvent.click(dialogNamed("Edit task").getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(schedules.update.mock.lastCall?.[0]).not.toHaveProperty("model");
+});
+
+test("a new task carries a chosen model, and without models the choice is absent", async () => {
+  schedules.create.mockResolvedValue({ schedule: WEEKLY });
+  renderView({ models: MODELS });
+  fireEvent.click(await screen.findByRole("button", { name: "New task" }));
+  let dialog = dialogNamed("Schedule a task");
+  fireEvent.input(dialog.getByLabelText("Instructions"), { target: { value: "Plan the week." } });
+  fireEvent.click(dialog.getByRole("button", { name: "Advanced" }));
+  fireEvent.change(dialog.getByLabelText("Model"), { target: { value: "sample/fast" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(schedules.create).toHaveBeenCalledWith(expect.objectContaining({ model: "sample/fast" }));
+  cleanup();
+
+  renderView();
+  fireEvent.click(await screen.findByRole("button", { name: "New task" }));
+  dialog = dialogNamed("Schedule a task");
+  fireEvent.click(dialog.getByRole("button", { name: "Advanced" }));
+  expect(dialog.queryByLabelText("Model")).toBeNull();
 });

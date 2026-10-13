@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { CmoStructureKeySchema } from "./cmo-space.js";
 import { Id, IsoDate } from "./domain.js";
 
 export const SPACES_PER_WORKSPACE_MAX = 20;
@@ -51,6 +52,11 @@ export const PageSummarySchema = z.object({
   revision: z.number().int().min(1),
   updatedBy: PageAuthorSchema,
   updatedAt: IsoDate,
+  /**
+   * Set on a CMO Space's sections and fixed pages: their place and title are
+   * fixed. Derived from the page's id on every read; never stored.
+   */
+  role: CmoStructureKeySchema.optional(),
 });
 export type PageSummary = z.infer<typeof PageSummarySchema>;
 

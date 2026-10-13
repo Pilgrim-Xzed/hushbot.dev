@@ -2,6 +2,7 @@ import type { ComputerState } from "@hush/contracts";
 import type {
   Computer,
   ComputerAction,
+  ComputerActOptions,
   ComputerProvider,
   ComputerScreenshot,
   ComputerStream,
@@ -15,6 +16,7 @@ import * as z from "zod";
 import type { ComputerControlClient, ComputerEgress } from "./computer-control-client.js";
 import {
   ACT_REQUEST_TIMEOUT_MS,
+  actRequestBody,
   controlTokenFor,
   createComputerControlClient,
   createEgressSender,
@@ -32,6 +34,7 @@ import {
   readBounded,
   SCREEN_ID_PATTERN,
   ShellResponseSchema,
+  shellRequestBody,
 } from "./computer-control-client.js";
 
 /**
@@ -50,8 +53,7 @@ import {
  * control plane is a small fetch client for Daytona's REST API instead.
  *
  * Daytona stores the sandbox env (including the machine's control token) and
- * can read the sandbox's files, memory, and screens, a Confidential bot's
- * machine included: only that bot's model is private.
+ * can read the sandbox's files, memory, and screens.
  *
  * This module must never log: the API key, the control secret, the derived
  * control tokens, the egress secret and passwords, and the preview tokens are
@@ -903,7 +905,7 @@ export function createDaytonaComputerProvider(
         return controlRequest(
           ShellResponseSchema,
           "/v1/shell",
-          { command, timeoutMs: execTimeoutMs },
+          shellRequestBody(command, execTimeoutMs, execOptions),
           { timeoutMs: execTimeoutMs + EXEC_REQUEST_SLACK_MS, maxBytes: MAX_RESPONSE_BYTES },
         );
       },
@@ -925,13 +927,11 @@ export function createDaytonaComputerProvider(
         return clientFor(await resolveSandbox()).stream(signal);
       },
 
-      async act(actions: ComputerAction[]): Promise<void> {
-        await controlRequest(
-          LooseResponseSchema,
-          "/v1/act",
-          { actions },
-          { timeoutMs: ACT_REQUEST_TIMEOUT_MS, maxBytes: MAX_RESPONSE_BYTES },
-        );
+      async act(actions: ComputerAction[], actOptions?: ComputerActOptions): Promise<void> {
+        await controlRequest(LooseResponseSchema, "/v1/act", actRequestBody(actions, actOptions), {
+          timeoutMs: ACT_REQUEST_TIMEOUT_MS,
+          maxBytes: MAX_RESPONSE_BYTES,
+        });
       },
 
       async readFile(filePath: string): Promise<string> {

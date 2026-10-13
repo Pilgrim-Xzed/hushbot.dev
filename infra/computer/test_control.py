@@ -530,6 +530,61 @@ class ScreenFrameTests(unittest.TestCase):
         self.assertEqual(json.loads(handler.wfile.getvalue()), {"error": "internal error"})
 
 
+class ChallengeTests(unittest.TestCase):
+    """What a screen's browser reports about the page on it reaches the bot's
+    harness with every observation, and alone through a cheap GET."""
+
+    REPORT = {"kind": "cloudflare", "origin": "https://example.test"}
+
+    def handler(self, path, authorized=True):
+        handler = object.__new__(control.Handler)
+        handler.path = path
+        handler.headers = {"Authorization": "Bearer synthetic-control-test-token"} if authorized else {}
+        handler.wfile = io.BytesIO()
+        handler.send_response = Mock()
+        handler.send_header = Mock()
+        handler.end_headers = Mock()
+        return handler
+
+    def test_observe_carries_the_screens_human_check(self):
+        screen = SimpleNamespace(id="bot-one", display=":99")
+        for report in (self.REPORT, None):
+            with self.subTest(report=report):
+                with patch.object(control, "screen_for", return_value=screen), \
+                     patch.object(control, "grab_screen", return_value=Image.new("RGB", (64, 40))), \
+                     patch.object(control.BRIDGE_SERVER, "challenge", return_value=report) as challenge:
+                    result = control.handle_observe({"screen": "bot-one", "maxWidth": 32})
+                challenge.assert_called_once_with("bot-one")
+                self.assertEqual(result["challenge"], report)
+                self.assertEqual((result["width"], result["height"]), (32, 20))
+
+    def test_challenge_endpoint_answers_without_capturing_or_starting_a_screen(self):
+        with patch.object(control.SCREENS, "get") as get, \
+             patch.object(control, "grab_screen") as grab, \
+             patch.object(control.BRIDGE_SERVER, "challenge", return_value=self.REPORT) as challenge:
+            named = self.handler("/v1/challenge?screen=bot-one")
+            named.do_GET()
+            named.send_response.assert_called_once_with(200)
+            self.assertEqual(json.loads(named.wfile.getvalue()), {"challenge": self.REPORT})
+            challenge.assert_called_once_with("bot-one")
+            default = self.handler("/v1/challenge")
+            default.do_GET()
+            default.send_response.assert_called_once_with(200)
+            challenge.assert_called_with(None)
+        get.assert_not_called()
+        grab.assert_not_called()
+
+    def test_challenge_endpoint_rejects_bad_screens_and_strangers(self):
+        with patch.object(control.BRIDGE_SERVER, "challenge") as challenge:
+            invalid = self.handler("/v1/challenge?screen=../bad")
+            invalid.do_GET()
+            invalid.send_response.assert_called_once_with(400)
+            unauthorized = self.handler("/v1/challenge?screen=bot-one", authorized=False)
+            unauthorized.do_GET()
+            unauthorized.send_response.assert_called_once_with(401)
+        challenge.assert_not_called()
+
+
 class ScreenCapacityTests(unittest.TestCase):
     """At the cap a new screen takes the display of the least recently used
     idle one; desktop programs are intercepted, so no display is needed."""
@@ -773,6 +828,255 @@ def _post(path, body):
     handler.handle_one_request()
     status = int(handler.wfile.getvalue().split(b" ", 2)[1])
     return status, handler.wfile.getvalue().split(b"\r\n\r\n", 1)[1]
+
+
+class HandsOffTests(unittest.TestCase):
+    """A run nobody watches keeps its hands off the owner's accounts. The
+    browser's answers and the desktop's input are intercepted: each answer is
+    (answered, origin), taken in order, the last one standing."""
+
+    CLICK = {"type": "click", "x": 10, "y": 20}
+    TYPE = {"type": "type", "text": "sample text"}
+    REFUSED = {"error": "hands_off", "performed": 0}
+
+    def setUp(self):
+        inject = patch.object(control, "_xdotool")
+        self.inject = inject.start()
+        self.addCleanup(inject.stop)
+        self.screen = SimpleNamespace(
+            id="bot-one",
+            display=":7",
+            input_lock=threading.Lock(),
+            env={"DISPLAY": ":7", "HUSH_SCREEN": "bot-one"},
+            broadcast=Mock(),
+        )
+        self.answers = [(True, None)]
+        self.asked = []
+        self.browser = True
+
+        def active_origin(screen_id):
+            self.asked.append(screen_id)
+            return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+        for target, name, value in (
+            (control, "screen_for", lambda _body: self.screen),
+            (control.BRIDGE_SERVER, "active_origin", active_origin),
+            (control, "_screen_has_browser", lambda _screen: self.browser),
+        ):
+            patcher = patch.object(target, name, side_effect=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def site(self, origin):
+        self.answers[:] = [(True, origin)]
+
+    def act(self, actions, unattended=True):
+        body = {"screen": "bot-one", "actions": actions}
+        if unattended is not None:
+            body["unattended"] = unattended
+        status, reply = _post("/v1/act", body)
+        return status, json.loads(reply)
+
+    def test_clicking_typing_and_keys_on_the_owners_accounts_are_refused(self):
+        for origin in ("https://x.com", "https://www.reddit.com", "https://mail.google.com"):
+            for action in (
+                self.CLICK,
+                {**self.CLICK, "button": "right", "double": True},
+                self.TYPE,
+                {"type": "key", "keys": "Return"},
+                {"type": "key", "keys": "ctrl+l"},
+                # Each key of the action must only leave or reload the page.
+                {"type": "key", "keys": "ctrl+t Return"},
+            ):
+                with self.subTest(origin=origin, action=action):
+                    self.site(origin)
+                    self.assertEqual(self.act([action]), (409, self.REFUSED))
+        self.inject.assert_not_called()
+        self.assertEqual(set(self.asked), {"bot-one"})
+
+    def test_reading_and_leaving_still_work_there(self):
+        self.site("https://x.com")
+        free = [
+            {"type": "move", "x": 1, "y": 2},
+            {"type": "scroll", "x": 1, "y": 2, "direction": "down"},
+            {"type": "wait", "ms": 1},
+        ]
+        # Compared without case, as far as xdotool's names allow.
+        keys = ["ctrl+t", "ctrl+w", "alt+Left", "F5", "ctrl+r", "Escape", "ctrl+T", "ctrl+R"]
+        actions = [*free, *({"type": "key", "keys": key} for key in keys)]
+        self.assertEqual(self.act(actions), (200, {"ok": True}))
+        # Every input but the wait reached the desktop.
+        self.assertEqual(self.inject.call_count, len(actions) - 1)
+        # Moves, scrolls and waits never ask the browser.
+        self.assertEqual(len(self.asked), len(keys))
+
+    def test_a_tab_without_a_site_and_other_sites_take_input(self):
+        for origin in (None, "https://example.com", "https://www.example.com:8443"):
+            with self.subTest(origin=origin):
+                self.site(origin)
+                self.assertEqual(
+                    self.act([self.CLICK, self.TYPE, {"type": "key", "keys": "Return"}]),
+                    (200, {"ok": True}),
+                )
+        self.assertEqual(self.inject.call_count, 9)
+
+    def test_subdomains_and_www_are_covered_and_lookalikes_are_not(self):
+        for origin in (
+            "https://x.com",
+            "https://www.x.com",
+            "https://mobile.x.com",
+            "http://twitter.com",
+            "https://old.reddit.com",
+            "https://WWW.LinkedIn.com",
+            "https://www.mail.google.com",
+            "https://x.com:443",
+            "https://x.com.",
+            "https://news.ycombinator.com",
+            # No host to judge: treated as theirs.
+            "https://:443",
+        ):
+            with self.subTest(origin=origin):
+                self.assertTrue(control.hands_off_host(origin))
+        for origin in (
+            "https://notx.com",
+            "https://x.com.example.com",
+            "https://google.com",
+            "https://www.google.com",
+            "https://ycombinator.com",
+            "https://example.com",
+            "https://myreddit.com",
+        ):
+            with self.subTest(origin=origin):
+                self.assertFalse(control.hands_off_host(origin))
+
+    def test_a_browser_that_does_not_answer_is_refused(self):
+        self.answers[:] = [(False, None)]
+        self.assertEqual(self.act([self.TYPE]), (409, self.REFUSED))
+        self.assertEqual(self.act([self.CLICK]), (409, self.REFUSED))
+        # Pointing and reading need no answer.
+        self.assertEqual(self.act([{"type": "move", "x": 1, "y": 2}]), (200, {"ok": True}))
+        # With no browser on the screen at all, no site can take the input:
+        # the bot can open the browser from the dock.
+        self.browser = False
+        self.assertEqual(self.act([self.CLICK]), (200, {"ok": True}))
+        self.assertEqual(self.inject.call_count, 2)
+
+    def test_a_site_that_changes_mid_batch_refuses_at_its_index(self):
+        self.answers[:] = [
+            (True, "https://example.com"),
+            (True, "https://example.com"),
+            (True, "https://x.com"),
+        ]
+        actions = [self.CLICK, self.TYPE, self.TYPE, {"type": "key", "keys": "Return"}]
+        self.assertEqual(self.act(actions), (409, {"error": "hands_off", "performed": 2}))
+        self.assertEqual(self.inject.call_count, 2)
+        self.assertEqual(len(self.asked), 3)
+        self.screen.broadcast.wake.assert_called()
+
+    def test_attended_input_never_asks_the_browser(self):
+        self.site("https://x.com")
+        for unattended in (None, False):
+            with self.subTest(unattended=unattended):
+                self.assertEqual(self.act([self.CLICK, self.TYPE], unattended), (200, {"ok": True}))
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.inject.call_count, 4)
+
+    def test_unattended_is_a_flag(self):
+        for value in ("true", 1, None):
+            with self.subTest(value=value):
+                body = {"actions": [self.CLICK], "unattended": value}
+                for path in ("/v1/act", "/v1/shell"):
+                    status, reply = _post(path, {**body, "command": "true"})
+                    self.assertEqual((status, json.loads(reply)), (400, {"error": "invalid unattended"}))
+        self.inject.assert_not_called()
+
+    def test_the_refusal_carries_no_site(self):
+        self.site("https://mail.google.com")
+        status, reply = _post("/v1/act", {"actions": [self.TYPE], "unattended": True})
+        self.assertEqual(status, 409)
+        self.assertEqual(reply, b'{"error":"hands_off","performed":0}')
+        self.assertNotIn(b"google", reply)
+
+    def test_observe_says_this_machine_keeps_hands_off(self):
+        with patch.object(control, "grab_screen", return_value=Image.new("RGB", (64, 40))), \
+             patch.object(control.BRIDGE_SERVER, "challenge", return_value=None):
+            result = control.handle_observe({"screen": "bot-one"})
+        self.assertIs(result["handsOff"], True)
+        self.assertEqual(self.asked, [])
+
+    def shell_env(self, body):
+        """The environment /v1/shell runs `body`'s command with; the command
+        itself is never run."""
+        seen = {}
+        real = subprocess.Popen
+
+        def popen(argv, **kwargs):
+            seen.update(argv=argv, env=kwargs["env"])
+            return real(["true"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        stdin=subprocess.DEVNULL)
+
+        self.screen.env = {
+            "DISPLAY": ":7",
+            "XAUTHORITY": "/tmp/sample-xauthority",
+            "HUSH_SCREEN": "bot-one",
+            "HOME": "/home/hush",
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+        }
+        with patch.object(control.subprocess, "Popen", side_effect=popen):
+            status, reply = _post("/v1/shell", {"command": "sample-command", **body})
+        self.assertEqual((status, json.loads(reply)["exitCode"]), (200, 0))
+        self.assertEqual(seen["argv"], ["bash", "-lc", "sample-command"])
+        return seen["env"]
+
+    def test_an_unattended_shell_has_no_way_to_the_screen(self):
+        env = self.shell_env({"unattended": True})
+        for name in ("DISPLAY", "XAUTHORITY", "HUSH_SCREEN"):
+            self.assertNotIn(name, env)
+        self.assertEqual(env, {"HOME": "/home/hush", "PATH": "/usr/local/bin:/usr/bin:/bin"})
+        self.assertNotIn(os.path.dirname(control.XDOTOOL), env["PATH"].split(":"))
+        # An attended shell still opens GUI programs on its screen.
+        self.assertEqual(self.shell_env({})["DISPLAY"], ":7")
+        self.assertEqual(self.shell_env({"unattended": False})["HUSH_SCREEN"], "bot-one")
+
+
+class HandsOffMachineTests(unittest.TestCase):
+    """Where the machine itself keeps a run nobody watches off the screen."""
+
+    def test_xdotool_lives_off_path_and_only_the_server_calls_it(self):
+        self.assertEqual(control.XDOTOOL, "/opt/hush/libexec/xdotool")
+        dockerfile = Path(__file__).with_name("Dockerfile").read_text()
+        self.assertIn("mv /usr/bin/xdotool /opt/hush/libexec/xdotool", dockerfile)
+        # The image never puts it back on a PATH.
+        self.assertNotIn("PATH=", dockerfile)
+        self.assertIn("/opt/hush/libexec/xdotool", Path(__file__).with_name("start.sh").read_text())
+        result = SimpleNamespace(returncode=0)
+        with patch.object(control.subprocess, "run", return_value=result) as run:
+            control._xdotool(["key", "Return"], {"DISPLAY": ":7"})
+        self.assertEqual(run.call_args.args[0], [control.XDOTOOL, "key", "Return"])
+        self.assertNotIn('"xdotool"', Path(__file__).with_name("control.py").read_text())
+
+    def test_a_screen_has_a_browser_when_a_chromium_carries_its_display_or_id(self):
+        environs = {
+            "/proc/11/environ": b"DISPLAY=:1\0HOME=/home/hush",
+            "/proc/13/environ": b"DISPLAY=:2\0HUSH_SCREEN=bot-two",
+        }
+
+        def read(path, _mode):
+            if path not in environs:
+                raise FileNotFoundError(path)
+            return io.BytesIO(environs[path])
+
+        has = control._screen_has_browser
+        with patch.object(control, "_browser_pids", return_value=[11, 12, 13]), \
+             patch.object(control, "open", side_effect=read, create=True):
+            self.assertTrue(has(SimpleNamespace(id=None, display=":1")))
+            self.assertTrue(has(SimpleNamespace(id="bot-two", display=":2")))
+            self.assertTrue(has(SimpleNamespace(id="bot-two", display=":9")))
+            self.assertFalse(has(SimpleNamespace(id="bot-three", display=":3")))
+            self.assertFalse(has(SimpleNamespace(id=None, display=":12")))
+        # Unsure is yes.
+        with patch.object(control, "_browser_pids", side_effect=OSError("synthetic")):
+            self.assertTrue(has(SimpleNamespace(id="bot-three", display=":3")))
 
 
 class EgressTests(unittest.TestCase):

@@ -87,7 +87,14 @@ test("the permanent assistant provisions on demand and sends through its real sa
   expect(rpc.bots.workspaceAssistant).not.toHaveBeenCalled();
   fireEvent.click(assistantEntry());
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Message Hush" });
-  await waitFor(() => expect(rpc.chat.get).toHaveBeenCalledWith({ botId: ASSISTANT.id }));
+  await waitFor(() =>
+    expect(rpc.chat.get).toHaveBeenCalledWith({
+      botId: ASSISTANT.id,
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+    }),
+  );
   fireEvent.input(input, { target: { value: "Help organize the sample workspace." } });
   await waitFor(() =>
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
@@ -101,6 +108,10 @@ test("the permanent assistant provisions on demand and sends through its real sa
       text: "Help organize the sample workspace.",
       clientNonce: expect.any(String),
       questions: true,
+      marketingCards: true,
+      appRequests: true,
+      effort: "medium",
+      autoApprove: false,
     }),
   );
   expect(assistantEntry().getAttribute("aria-current")).toBe("page");
@@ -213,7 +224,12 @@ test.each(["companion", "settings", "inactive"] as const)(
     finish({ bot: ASSISTANT });
     await settle();
     expect(assistantEntry().getAttribute("aria-current")).toBeNull();
-    expect(rpc.chat.get).not.toHaveBeenCalledWith({ botId: ASSISTANT.id });
+    expect(rpc.chat.get).not.toHaveBeenCalledWith({
+      botId: ASSISTANT.id,
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+    });
     if (destination === "settings")
       expect(screen.getByRole("heading", { name: "Settings" })).toBeTruthy();
     else
@@ -262,6 +278,10 @@ test("setup opens its saved bot rather than the first list item and is ready for
       text: "Help me plan my first task.",
       clientNonce: expect.any(String),
       questions: true,
+      marketingCards: true,
+      appRequests: true,
+      effort: "medium",
+      autoApprove: false,
     }),
   );
   expect(rpc.bots.workspaceAssistant).not.toHaveBeenCalled();

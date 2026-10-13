@@ -5,6 +5,7 @@ import type {
   AgentToolResult,
   AgentToolResultPart,
 } from "@hush/core";
+import { CRITIC_SYSTEM } from "@hush/core";
 
 /** One deterministic step of a scripted run. */
 export type ScriptedTurn =
@@ -67,9 +68,58 @@ async function* replay(
   }
 }
 
+/**
+ * Posts the Social slot proposes offline, in turn, so autopilot can be tried
+ * end to end: each differs enough to pass the duplicate guard, and none
+ * carries a figure the brief would have to back.
+ */
+const SCRIPTED_POSTS = [
+  {
+    title: "Plan the few things",
+    body: "Most plans fail on Monday morning, not in the planning. Pick the few things that matter, block time for them first, and let the rest wait.",
+  },
+  {
+    title: "Say no early",
+    body: "A calm week starts with saying no early. Write down what you will not do this week, then plan around what is left.",
+  },
+  {
+    title: "Keep what worked",
+    body: "Busy is not the same as moving forward. Look back at last week, keep what worked, drop what did not, and plan from there.",
+  },
+  {
+    title: "A plan you still follow",
+    body: "The best plan is the one you still follow on Thursday. Keep yours short enough to read at a glance.",
+  },
+];
+let scriptedPostTurn = 0;
+
 async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntimeEvent> {
   if (request.signal.aborted) return;
   const hasTool = (name: string) => request.tools.some((tool) => tool.name === name);
+  if (request.system === CRITIC_SYSTEM) {
+    // The copy critic: offline, every draft passes.
+    yield { type: "text", delta: "PASS" };
+    yield { type: "step.finished" };
+    yield { type: "done", text: "PASS" };
+    return;
+  }
+  if (hasTool("propose_post") && /\bSlot Social\./.test(request.prompt)) {
+    // The Social slot: propose one X post, as a model following the digest would.
+    const post = SCRIPTED_POSTS[scriptedPostTurn++ % SCRIPTED_POSTS.length];
+    const result = yield* callTool(request, "propose_post", {
+      channel: "x",
+      kind: "post",
+      ...post,
+    });
+    if (request.signal.aborted) return;
+    const text = result.isError
+      ? "I couldn't propose a post this run."
+      : "I proposed one post for X.";
+    yield { type: "text", delta: text };
+    yield { type: "step.finished" };
+    yield { type: "done", text };
+    return;
+  }
   if (hasTool("ask") && /ask me/i.test(request.prompt)) {
     // A question card to try offline: say so, ask, and end the reply.
     yield { type: "text", delta: "Happy to help. " };

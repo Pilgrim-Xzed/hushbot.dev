@@ -88,6 +88,35 @@ describe("blocks", () => {
   });
 });
 
+describe("renderCode", () => {
+  it("lets a fence with an info string draw itself, and keeps code where it declines", () => {
+    const seen: { info: string; text: string }[] = [];
+    const { container } = render(() => (
+      <Markdown
+        source={
+          'Intro\n\n```post channel="x"\nHello\n```\n\n```js\nconst a = 1;\n```\n\n```\nplain\n```'
+        }
+        renderCode={(block) => {
+          seen.push(block);
+          return block.info.startsWith("post") ? <figure class="own">{block.text}</figure> : null;
+        }}
+      />
+    ));
+    const root = container.firstElementChild as HTMLElement;
+    expect(outline(root)).toEqual(["p: Intro", "figure: Hello", "pre: const a = 1;", "pre: plain"]);
+    // A fence without an info string is never offered.
+    expect(seen).toEqual([
+      { info: 'post channel="x"', text: "Hello" },
+      { info: "js", text: "const a = 1;" },
+    ]);
+  });
+
+  it("is code everywhere without it", () => {
+    const root = show('```post channel="x"\nHello\n```');
+    expect(outline(root)).toEqual(["pre: Hello"]);
+  });
+});
+
 describe("inline", () => {
   it("renders bold, italic and inline code", () => {
     const root = show("**bold** and *italic* with `**code**`, *a **b** c*");

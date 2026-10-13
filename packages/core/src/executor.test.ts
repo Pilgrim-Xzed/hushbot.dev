@@ -6,23 +6,53 @@ import type {
   StreamFrame,
   ToolStatus,
 } from "@hush/contracts";
-import { findSkill, introductionBlocks, SCHEDULE_OPTION_DEFAULTS } from "@hush/contracts";
+import {
+  CMO_PAGE_TITLES,
+  destinationId,
+  findSkill,
+  INTRO_QUESTION_BLOCK_ID,
+  introductionBlocks,
+  MessageSchema,
+  SCHEDULE_OPTION_DEFAULTS,
+  WORKFLOW_BRIEF_PHASE,
+  WORKFLOW_SITE_PHASE,
+  workflowSummary,
+} from "@hush/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
-import { enqueueUserMessage, getChat, historyText, introduceBot, sendMessage } from "./chat.js";
+import type * as AutopilotService from "./autopilot-service.js";
+import { autopilotView, regateReturned } from "./autopilot-service.js";
+import {
+  enqueueUserMessage,
+  getChat,
+  historyText,
+  introduceBot,
+  sendMessage,
+  wireMessage,
+} from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { validateChatImage } from "./chat-images.js";
-import type { Computer, ComputerAction, ComputerProvider } from "./computer.js";
+import { cmoPageId } from "./cmo-structure.js";
+import type { Computer, ComputerAction, ComputerChallenge, ComputerProvider } from "./computer.js";
 import { sharedMachineId } from "./computer.js";
 import type { ComputerBoots } from "./computer-boot.js";
 import { createComputerBoots } from "./computer-boot.js";
 import type { ComputerControl } from "./computer-control.js";
 import { createComputerControl } from "./computer-control.js";
-import { computerToolDefs } from "./computer-tools.js";
-import type { Bot, Schedule } from "./domain.js";
+import {
+  CHALLENGE_ACT_REFUSAL,
+  CHALLENGE_OBSERVE_NOTICE,
+  computerToolDefs,
+  HUMAN_CHECK_REASON,
+  OBSERVE_BEFORE_ACTING,
+} from "./computer-tools.js";
+import type { Critic, CriticInput } from "./critic.js";
+import { scheduledChildBudget } from "./delegate-tool.js";
+import type { Bot, MarketingItem, Schedule } from "./domain.js";
 import type { BotEvents } from "./events.js";
 import { createBotEvents } from "./events.js";
+import type { ExecutorDeps } from "./executor.js";
 import {
   createRunExecutor,
   RETRY_ATTEMPTS,
@@ -30,12 +60,35 @@ import {
   SCHEDULED_PROMPT_PREFIX,
 } from "./executor.js";
 import { agentInstructions } from "./instructions.js";
+import type { FakeSafeFetch } from "./jobs/test-support.js";
+import { createFakeSafeFetch, createRecordingQueue, seedConnection } from "./jobs/test-support.js";
 import { createLiveRuns } from "./live-runs.js";
 import { createBotLocks } from "./locks.js";
+import { marketingBodyHash, marketingItemId } from "./marketing-items.js";
 import { createMemoryRepos } from "./memory.js";
 import type { Repos } from "./repos.js";
+import {
+  productResearchPrompt,
+  RESEARCH_READ_NOTE,
+  RESEARCH_UNREAD_NOTE,
+  researchPrompt,
+} from "./research.js";
+import type { SafeFetch } from "./safe-fetch.js";
+import { fireDueSchedules } from "./schedules.js";
+import { createMemoryVault } from "./secret-vault.js";
+import { createBot, createBotSession } from "./services.js";
 import { spaceToolDefs } from "./space-tools.js";
 import { seedEntitlement } from "./test-support.js";
+
+// The autopilot service as it is, watched: a test may stand in for its view.
+vi.mock("./autopilot-service.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof AutopilotService>();
+  return {
+    ...actual,
+    autopilotView: vi.fn(actual.autopilotView),
+    regateReturned: vi.fn(actual.regateReturned),
+  };
+});
 
 const now = () => new Date("2026-01-02T03:04:05.000Z");
 
@@ -157,6 +210,10 @@ async function setup(
     retryBaseMs?: number;
     images?: ChatImageStore;
     mailProvider?: AgentMailProvider | null;
+    runtimeFor?: ExecutorDeps["runtimeFor"];
+    jobs?: ExecutorDeps["jobs"];
+    critic?: ExecutorDeps["critic"];
+    fetch?: ExecutorDeps["fetch"];
   } = {},
 ) {
   const repos = createMemoryRepos();
@@ -188,6 +245,10 @@ async function setup(
     retryBaseMs: options.retryBaseMs ?? 0,
     images: options.images,
     mailProvider: options.mailProvider,
+    ...(options.runtimeFor ? { runtimeFor: options.runtimeFor } : {}),
+    ...(options.jobs ? { jobs: options.jobs } : {}),
+    ...(options.critic ? { critic: options.critic } : {}),
+    ...(options.fetch ? { fetch: options.fetch } : {}),
   });
   const deps = { repos, events, now, locks, liveRuns };
   /** Every frame bot-1's owner's stream carries from now on. */
@@ -1822,6 +1883,114 @@ describe("run executor", () => {
     expect(control.snapshot("bot-1")).toEqual({ holder: "bot", request: null });
   });
 
+  it("stops at a human check: the screenshot says so and acting is refused until a clean look", async () => {
+    const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
+    const base = fakeComputer(log);
+    let challenge: ComputerChallenge | null = {
+      kind: "cloudflare",
+      origin: "https://example.test",
+    };
+    const computer: Computer = {
+      ...base,
+      async observe(options) {
+        const shot = { ...(await base.observe(options)), challenge };
+        return shot;
+      },
+    };
+    const results: AgentToolResult[] = [];
+    const act = { actions: [{ type: "click", x: 10, y: 20 }] };
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      results.push(await executeTool("computer_observe", {}));
+      results.push(await executeTool("computer_act", act));
+      // Looking again changes nothing while the check stands.
+      results.push(await executeTool("computer_observe", {}));
+      results.push(await executeTool("computer_act", act));
+      challenge = null;
+      results.push(await executeTool("computer_observe", {}));
+      results.push(await executeTool("computer_act", act));
+      yield { type: "done", text: "ok" };
+    });
+    const { executor, deps } = await setup(runtime, fakeProvider(computer));
+    const { runId } = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "go",
+      clientNonce: "n1",
+    });
+    executor.start(runId);
+    await executor.wait(runId);
+
+    expect(results[0]?.isError).toBeFalsy();
+    expect(toolResultText(results[0])).toBe(`Screenshot 800x500.\n${CHALLENGE_OBSERVE_NOTICE}`);
+    for (const refused of [results[1], results[3]]) {
+      expect(refused?.isError).toBe(true);
+      expect(toolResultText(refused)).toBe(CHALLENGE_ACT_REFUSAL);
+    }
+    expect(toolResultText(results[2])).toContain(CHALLENGE_OBSERVE_NOTICE);
+    expect(toolResultText(results[4])).toBe("Screenshot 800x500.");
+    expect(results[5]?.isError).toBeFalsy();
+    // Only the act after the clean look reached the desktop.
+    expect(log.actions).toEqual([[{ type: "click", x: 20, y: 40, button: "left", double: false }]]);
+  });
+
+  it("asks the owner to pass a human check in fixed words when the model gives none", async () => {
+    const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
+    const base = fakeComputer(log);
+    const computer: Computer = {
+      ...base,
+      async observe(options) {
+        const shot = {
+          ...(await base.observe(options)),
+          challenge: { kind: "recaptcha" as const, origin: "https://example.test" },
+        };
+        return shot;
+      },
+    };
+    const ref: ControlRef = {};
+    const results: AgentToolResult[] = [];
+    const seen: unknown[] = [];
+    const handoff = async (asked: Promise<AgentToolResult>) => {
+      await sleep(20);
+      seen.push(ref.control?.snapshot("bot-1"));
+      await ref.control?.takeOver("bot-1");
+      await ref.control?.returnControl("bot-1");
+      results.push(await asked);
+    };
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      // With no check on screen, the reason is the model's to give.
+      results.push(await executeTool("ask_owner", {}));
+      await executeTool("computer_observe", {});
+      await handoff(executeTool("ask_owner", {}));
+      // The model's own words stand when it has them.
+      await handoff(executeTool("ask_owner", { reason: "Cloudflare check on the harbour site." }));
+      yield { type: "done", text: "ok" };
+    });
+    const { executor, deps } = await setup(runtime, fakeProvider(computer), { ref });
+    const { runId } = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "go",
+      clientNonce: "n1",
+    });
+    executor.start(runId);
+    await executor.wait(runId);
+
+    expect(results[0]?.isError).toBe(true);
+    expect(toolResultText(results[0])).toContain("Invalid ask_owner input");
+    expect(seen[0]).toEqual({
+      holder: "bot",
+      request: { reason: HUMAN_CHECK_REASON, kind: "human-check" },
+    });
+    expect(seen[1]).toEqual({
+      holder: "bot",
+      request: { reason: "Cloudflare check on the harbour site.", kind: "human-check" },
+    });
+    for (const result of [results[1], results[2]]) {
+      expect(result?.isError).toBeFalsy();
+      expect(toolResultText(result)).toContain("Your owner has finished with the desktop");
+    }
+  });
+
   it("announces where the bot points, never what it types, only while the run lives", async () => {
     const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
     const computer = fakeComputer(log);
@@ -2306,7 +2475,6 @@ describe("run executor — scheduled runs", () => {
       if (requests.length === 1) {
         results.push(await executeTool("computer_observe", { target: "local" }));
         results.push(await executeTool("ask_owner", { reason: "Sign in to the harbour site." }));
-        results.push(await executeTool("delegate", { task: "Check it for me." }));
       }
       yield { type: "done", text: "ok" };
     });
@@ -2332,17 +2500,16 @@ describe("run executor — scheduled runs", () => {
     expect(first?.prompt).toBe(`${SCHEDULED_PROMPT_PREFIX}Check the harbour.`);
     // The system instructions stay as stable as any run's, the local paragraph aside.
     expect(first?.system).toBe(
-      agentInstructions(bot, { computer: true, local: false, delegate: false }),
+      agentInstructions(bot, { computer: true, local: false, delegate: true, scheduled: true }),
     );
     expect(
       first?.tools.find((tool) => tool.name === "computer_observe")?.description,
     ).not.toContain('target "local"');
-    // No sub task either: its run would be attended, outside the schedule's budget.
-    expect(first?.tools.some((tool) => tool.name === "delegate")).toBe(false);
+    // Sub tasks are offered: they inherit the schedule and a share of its budget.
+    expect(first?.tools.some((tool) => tool.name === "delegate")).toBe(true);
     expect(results.map((result) => [result.isError, toolResultText(result)])).toEqual([
       [true, "Your owner's computer isn't connected."],
       [true, "The owner isn't watching this scheduled run. Decide on your own or stop."],
-      [true, "Unknown tool: delegate"],
     ]);
     expect(hostLog.actions).toEqual([]);
     expect(control.snapshot("bot-1")).toEqual({ holder: "bot", request: null });
@@ -2427,11 +2594,17 @@ describe("run executor — scheduled runs", () => {
     const runId = await fireAfterChat(harness, "schedule-1");
 
     const scheduled = requests[1];
-    expect(scheduled?.tools.map((tool) => tool.name)).toEqual(
-      spaceToolDefs().map((tool) => tool.name),
-    );
+    expect(scheduled?.tools.map((tool) => tool.name)).toEqual([
+      ...spaceToolDefs().map((tool) => tool.name),
+      "delegate",
+    ]);
     expect(scheduled?.system).toBe(
-      agentInstructions(harness.bot, { computer: false, local: false, delegate: false }),
+      agentInstructions(harness.bot, {
+        computer: false,
+        local: false,
+        delegate: true,
+        scheduled: true,
+      }),
     );
     expect(results.map((result) => [result.isError, toolResultText(result)])).toEqual([
       [true, "Your own computer isn't connected."],
@@ -2463,10 +2636,12 @@ describe("run executor — scheduled runs", () => {
     expect(messages[3]).toMatchObject({ role: "bot", runId });
   });
 
-  it("budgets steps by effort; owner messages keep the runtime's default", async () => {
+  it("budgets steps and reasoning by effort; owner messages keep the runtime's default", async () => {
     const seen: (number | undefined)[] = [];
+    const reasoning: (string | undefined)[] = [];
     const runtime = scriptedRuntime(async function* (_executeTool, _signal, request) {
       seen.push(request.maxSteps);
+      reasoning.push(request.reasoning);
       yield { type: "done", text: "ok" };
     });
     const harness = await setup(runtime, null);
@@ -2480,7 +2655,8 @@ describe("run executor — scheduled runs", () => {
         clientNonce: `sched:${scheduleId}:${index}`,
         scheduleId,
       });
-      harness.executor.start(runId);
+      // A schedule's own effort holds whatever a start asks for.
+      harness.executor.start(runId, { effort: "low" });
       await harness.executor.wait(runId);
     }
     expect(seen).toEqual([
@@ -2489,6 +2665,7 @@ describe("run executor — scheduled runs", () => {
       SCHEDULE_EFFORT_STEPS.high,
       SCHEDULE_EFFORT_STEPS[SCHEDULE_OPTION_DEFAULTS.effort],
     ]);
+    expect(reasoning).toEqual([undefined, "low", "high", SCHEDULE_OPTION_DEFAULTS.effort]);
     expect(SCHEDULE_EFFORT_STEPS).toEqual({ low: 12, medium: 40, high: 80 });
   });
 
@@ -2515,6 +2692,73 @@ describe("run executor — scheduled runs", () => {
       { role: "assistant", text: "ok" },
     ]);
     expect(scheduled?.maxSteps).toBe(SCHEDULE_EFFORT_STEPS.medium);
+  });
+
+  it("lets a scheduled run delegate: children inherit the schedule and half the remaining steps, two at most", async () => {
+    const requests: AgentRunRequest[] = [];
+    const results: AgentToolResult[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      requests.push(request);
+      if (request.prompt === `${SCHEDULED_PROMPT_PREFIX}Check the harbour.`) {
+        for (const task of ["Count the boats.", "Count the gulls.", "Count the nets."]) {
+          yield* callTool(executeTool, results, "delegate", { task });
+        }
+      } else if (request.prompt.startsWith(SCHEDULED_PROMPT_PREFIX)) {
+        // A child: unattended like its parent, and no nesting.
+        yield* callTool(executeTool, results, "ask", { question: "Which?", options: ["a", "b"] });
+        yield* callTool(executeTool, results, "delegate", { task: "Nested." });
+      }
+      yield { type: "done", text: "ok" };
+    });
+    const harness = await setup(runtime, fakeProvider(fakeComputer({ execs: [], actions: [] })));
+    await seedSchedule(harness.repos, { effort: "high", useComputer: false });
+    const runId = await fireAfterChat(harness, "schedule-1");
+
+    const parent = requests[1];
+    expect(parent?.maxSteps).toBe(SCHEDULE_EFFORT_STEPS.high);
+    expect(parent?.system).toBe(
+      agentInstructions(harness.bot, {
+        computer: false,
+        local: false,
+        delegate: true,
+        scheduled: true,
+      }),
+    );
+    const children = requests.slice(2);
+    expect(children.map((request) => request.prompt)).toEqual([
+      `${SCHEDULED_PROMPT_PREFIX}Count the boats.`,
+      `${SCHEDULED_PROMPT_PREFIX}Count the gulls.`,
+    ]);
+    // Half of what the parent had left: one call spent before the first, two before the second.
+    expect(children.map((request) => request.maxSteps)).toEqual([
+      scheduledChildBudget(SCHEDULE_EFFORT_STEPS.high, 1),
+      scheduledChildBudget(SCHEDULE_EFFORT_STEPS.high, 2),
+    ]);
+    expect(children.map((request) => request.maxSteps)).toEqual([39, 39]);
+    for (const child of children) {
+      // The parent's schedule: no computer, high effort, and no owner-facing or nested tools.
+      expect(child.tools.map((tool) => tool.name)).toEqual(
+        spaceToolDefs().map((tool) => tool.name),
+      );
+      expect(child.reasoning).toBe("high");
+    }
+    const subTasks = (await harness.repos.bots.listByUserId("user-1")).filter(
+      (bot) => bot.parentBotId === "bot-1",
+    );
+    expect(subTasks).toHaveLength(2);
+    for (const child of subTasks) {
+      expect((await harness.repos.messages.listByBot(child.id))[0]?.scheduleId).toBe("schedule-1");
+    }
+    expect(results.map((result) => [result.isError ?? false, toolResultText(result)])).toEqual([
+      [true, "Unknown tool: ask"],
+      [true, "Unknown tool: delegate"],
+      [false, expect.stringContaining('state="completed"')],
+      [true, "Unknown tool: ask"],
+      [true, "Unknown tool: delegate"],
+      [false, expect.stringContaining('state="completed"')],
+      [true, "No more sub tasks in this scheduled run. Finish the work yourself."],
+    ]);
+    expect((await harness.repos.runs.findById(runId))?.status).toBe("done");
   });
 
   it("fails computer tools fast while the owner holds the desktop, never waiting", async () => {
@@ -2549,6 +2793,121 @@ describe("run executor — scheduled runs", () => {
     expect(await computer.status()).toBe("off");
     expect(control.snapshot("bot-1").holder).toBe("owner");
     expect((await repos.runs.findById(runId))?.status).toBe("done");
+  });
+});
+
+describe("run executor — the hands-off gate", () => {
+  /** A computer that notes each act's and exec's options; its observe says `handsOff` when given. */
+  function gatedComputer(handsOff?: boolean) {
+    const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
+    const options = { act: [] as unknown[], exec: [] as unknown[] };
+    const base = fakeComputer(log);
+    const computer: Computer = {
+      ...base,
+      async observe() {
+        const shot = await base.observe();
+        return handsOff === undefined ? shot : { ...shot, handsOff };
+      },
+      async act(actions, actOptions) {
+        options.act.push(actOptions);
+        await base.act(actions);
+      },
+      async exec(command, execOptions) {
+        options.exec.push(execOptions);
+        return base.exec(command);
+      },
+    };
+    return { computer, log, options };
+  }
+
+  const CLICK = { actions: [{ type: "click", x: 10, y: 20 }], observe: false };
+
+  /** A run that acts, looks, acts again and runs a shell; its results in order. */
+  function lookAround(results: AgentToolResult[]): AgentRuntime {
+    return scriptedRuntime(async function* (executeTool) {
+      yield* callTool(executeTool, results, "computer_act", CLICK);
+      yield* callTool(executeTool, results, "computer_observe", {});
+      yield* callTool(executeTool, results, "computer_act", CLICK);
+      yield* callTool(executeTool, results, "shell", { command: "ls" });
+      yield { type: "done", text: "ok" };
+    });
+  }
+
+  const outcomes = (results: AgentToolResult[]) =>
+    results.map((result) => [result.isError ?? false, toolResultText(result)]);
+
+  async function scheduledRun(handsOff?: boolean) {
+    const results: AgentToolResult[] = [];
+    const gated = gatedComputer(handsOff);
+    const { bot, executor, deps } = await setup(lookAround(results), fakeProvider(gated.computer));
+    const { runId } = await enqueueUserMessage(deps, {
+      bot,
+      text: "Check the harbour.",
+      clientNonce: "sched:schedule-1:1",
+      scheduleId: "schedule-1",
+    });
+    executor.start(runId);
+    await executor.wait(runId);
+    return { results, ...gated };
+  }
+
+  it("lets a scheduled run act only once an observe shows its computer keeps hands off", async () => {
+    // An older image says nothing: the run may look and use the shell, never act.
+    const old = await scheduledRun();
+    expect(outcomes(old.results)).toEqual([
+      // Before its first look, the run is told to look.
+      [true, OBSERVE_BEFORE_ACTING],
+      [false, "Screenshot 800x500."],
+      [true, "This computer needs an update before it works on its own."],
+      [false, "exit code: 0\nstdout:\nran: ls"],
+    ]);
+    expect(old.log.actions).toEqual([]);
+    expect(old.options.exec).toEqual([{ timeoutMs: 60_000, unattended: true }]);
+
+    const current = await scheduledRun(true);
+    expect(outcomes(current.results)).toEqual([
+      // Not before this run has seen it.
+      [true, "Observe the screen before acting."],
+      [false, "Screenshot 800x500."],
+      [false, "Performed 1 action."],
+      [false, "exit code: 0\nstdout:\nran: ls"],
+    ]);
+    expect(current.log.actions).toEqual([
+      [{ type: "click", x: 20, y: 40, button: "left", double: false }],
+    ]);
+    expect(current.options.act).toEqual([{ unattended: true }]);
+    expect(current.options.exec).toEqual([{ timeoutMs: 60_000, unattended: true }]);
+  });
+
+  it("marks Auto approve unattended without the update gate, and leaves Ask first as it was", async () => {
+    for (const autoApprove of [true, false]) {
+      const results: AgentToolResult[] = [];
+      // An older image: Auto approve still works on it, as before.
+      const gated = gatedComputer();
+      const fixture = await setup(lookAround(results), fakeProvider(gated.computer));
+      const { runId } = await sendMessage(fixture.deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        text: "Look around.",
+        clientNonce: `look-${autoApprove}`,
+      });
+      fixture.executor.start(runId, autoApprove ? { autoApprove: true } : {});
+      await fixture.executor.wait(runId);
+
+      expect(outcomes(results)).toEqual([
+        [false, "Performed 1 action."],
+        [false, "Screenshot 800x500."],
+        [false, "Performed 1 action."],
+        [false, "exit code: 0\nstdout:\nran: ls"],
+      ]);
+      expect(gated.log.actions).toHaveLength(2);
+      expect(gated.options.act).toEqual(
+        autoApprove ? [{ unattended: true }, { unattended: true }] : [undefined, undefined],
+      );
+      expect(gated.options.exec).toEqual([
+        autoApprove ? { timeoutMs: 60_000, unattended: true } : { timeoutMs: 60_000 },
+      ]);
+    }
   });
 });
 
@@ -2754,7 +3113,7 @@ describe("run executor — questions", () => {
     recommended: 0,
   };
 
-  it("puts one question on screen, last in the reply, and refuses a second", async () => {
+  it("puts one question on screen, last in the reply, and ends before a second", async () => {
     const results: AgentToolResult[] = [];
     const requests: AgentRunRequest[] = [];
     const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
@@ -2793,7 +3152,6 @@ describe("run executor — questions", () => {
         false,
         "Your question is on screen. End your reply now; your owner's answer arrives as their next message.",
       ],
-      [true, "You already asked; end your reply."],
     ]);
     const question = {
       kind: "question",
@@ -2809,7 +3167,6 @@ describe("run executor — questions", () => {
       textBlock("Checked your notes."),
       toolBlock("ask", 1, "error"),
       toolBlock("ask", 1),
-      toolBlock("ask", 1, "error"),
       question,
     ]);
     expect((await repos.runs.findById(runId))?.status).toBe("done");
@@ -3075,5 +3432,2131 @@ describe("run executor — transient workspace mail", () => {
     await executor.wait(runId);
     expect(request?.tools.some((tool) => tool.name.startsWith("mail"))).toBe(false);
     expect(results[0]?.isError).toBe(true);
+  });
+});
+
+describe("run executor — the owner's model, effort and approval", () => {
+  /** Sends one owner message and runs it to the end with these start options. */
+  async function send(
+    fixture: Awaited<ReturnType<typeof setup>>,
+    clientNonce: string,
+    options: Parameters<typeof fixture.executor.start>[1] = {},
+  ): Promise<string> {
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Plan the launch.",
+      clientNonce,
+    });
+    fixture.executor.start(runId, options);
+    await fixture.executor.wait(runId);
+    return runId;
+  }
+
+  it("runs a reply on the model its owner picked, and on the default otherwise", async () => {
+    const ran: string[] = [];
+    const runtimeOf = (name: string, inference: Inference): AgentRuntime =>
+      scriptedRuntime(async function* () {
+        ran.push(name);
+        yield { type: "done", text: `From ${name}.` };
+      }, inference);
+    const picked = runtimeOf("picked", "confidential");
+    const asked: string[] = [];
+    const fixture = await setup(runtimeOf("default", "standard"), null, {
+      runtimeFor: (model) => {
+        asked.push(model);
+        return model === "example/picked" ? picked : undefined;
+      },
+    });
+
+    await send(fixture, "n1", { model: "example/picked" });
+    await send(fixture, "n2", { model: "example/not-offered" });
+    await send(fixture, "n3");
+
+    expect(ran).toEqual(["picked", "default", "default"]);
+    expect(asked).toEqual(["example/picked", "example/not-offered"]);
+    const replies = (await fixture.repos.messages.listByBot("bot-1")).filter(
+      (message) => message.role === "bot",
+    );
+    // Each reply records the inference of the model that wrote it.
+    expect(replies.map((reply) => reply.inference)).toEqual([
+      "confidential",
+      "standard",
+      "standard",
+    ]);
+  });
+
+  it("budgets an owner's reply by its effort and keeps today's run without one", async () => {
+    const requests: AgentRunRequest[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (_executeTool, _signal, request) {
+        requests.push(request);
+        yield { type: "done", text: "ok" };
+      }),
+      null,
+    );
+    for (const [index, effort] of (["low", "medium", "high"] as const).entries()) {
+      await send(fixture, `effort-${index}`, { effort });
+    }
+    await send(fixture, "no-effort");
+
+    expect(requests.map((request) => [request.maxSteps, request.reasoning])).toEqual([
+      [SCHEDULE_EFFORT_STEPS.low, "low"],
+      [SCHEDULE_EFFORT_STEPS.medium, "medium"],
+      [SCHEDULE_EFFORT_STEPS.high, "high"],
+      [undefined, undefined],
+    ]);
+    expect(requests[3]).not.toHaveProperty("maxSteps");
+    expect(requests[3]).not.toHaveProperty("reasoning");
+  });
+
+  it("offers no question when the owner won't wait, and says to decide and keep going", async () => {
+    const requests: AgentRunRequest[] = [];
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (executeTool, _signal, request) {
+        requests.push(request);
+        yield* callTool(executeTool, results, "ask", {
+          question: "Which channel first?",
+          options: [{ label: "Email" }, { label: "Social" }],
+        });
+        yield { type: "text", delta: "Went with email, the one I'd recommend." };
+        yield { type: "step.finished" };
+        yield { type: "done", text: "" };
+      }),
+      fakeProvider(fakeComputer({ execs: [], actions: [] })),
+    );
+
+    const runId = await send(fixture, "auto", { questions: true, autoApprove: true });
+
+    const [request] = requests;
+    const names = request?.tools.map((tool) => tool.name) ?? [];
+    expect(names).not.toContain("ask");
+    // Human checks and passwords still go to the owner.
+    expect(names).toContain("ask_owner");
+    expect(request?.system).toBe(
+      agentInstructions(fixture.bot, {
+        computer: true,
+        local: false,
+        delegate: true,
+        autoApprove: true,
+      }),
+    );
+    expect(request?.system).toContain("Your owner chose not to wait for reviews or questions");
+    expect(request?.system).toContain("call ask_owner for passwords, codes and human checks");
+    expect(request?.system).toContain(
+      "Never publish, send, accept, book or pay without your owner's explicit instruction.",
+    );
+    expect(request?.system).not.toContain("call ask:");
+    expect(results.map((result) => [result.isError, toolResultText(result)])).toEqual([
+      [true, "Unknown tool: ask"],
+    ]);
+    expect(await latestReply(fixture.repos)).toEqual([
+      toolBlock("ask", 1, "error"),
+      textBlock("Went with email, the one I'd recommend."),
+    ]);
+    expect((await fixture.repos.runs.findById(runId))?.status).toBe("done");
+
+    // Asking first is the default: the next reply may ask again.
+    await send(fixture, "ask-first", { questions: true });
+    expect(requests[1]?.tools.map((tool) => tool.name)).toContain("ask");
+    expect(requests[1]?.system).not.toContain("chose not to wait");
+  });
+
+  it("names only the owner's tools it offers in the auto-approve instruction", () => {
+    const bot: Bot = {
+      id: "bot-1",
+      userId: "user-1",
+      name: "Testbot",
+      description: "",
+      character: "hush",
+      createdAt: now(),
+    };
+    const plain = agentInstructions(bot, { computer: false, autoApprove: true });
+    expect(plain).toContain("decide with the option you would recommend");
+    expect(plain).not.toContain("ask_owner");
+    expect(plain).not.toContain("request_app for app sign-ins");
+    const full = agentInstructions(bot, { computer: true, appRequests: true, autoApprove: true });
+    expect(full).toContain(
+      "Still call ask_owner for passwords, codes and human checks, and call request_app for app sign-ins.",
+    );
+    expect(agentInstructions(bot, { computer: true })).not.toContain("chose not to wait");
+  });
+
+  it("records the latest call's context tokens on the reply, live and stored", async () => {
+    let fixtureRef: Awaited<ReturnType<typeof setup>> | undefined;
+    const liveTokens: (number | undefined)[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "text", delta: "Reading." };
+        yield { type: "usage", contextTokens: 1200 };
+        yield { type: "step.finished" };
+        liveTokens.push(fixtureRef?.liveRuns.get("bot-1")?.message.contextTokens);
+        // Nonsense counts never reach the wire.
+        yield { type: "usage", contextTokens: -5 };
+        yield { type: "usage", contextTokens: 1.5 };
+        yield { type: "usage", contextTokens: 2 ** 31 };
+        yield { type: "usage", contextTokens: Number.NaN };
+        yield { type: "text", delta: "Done." };
+        yield { type: "usage", contextTokens: 1850 };
+        yield { type: "step.finished" };
+        yield { type: "done", text: "Reading.\n\nDone." };
+      }),
+      null,
+    );
+    fixtureRef = fixture;
+
+    await send(fixture, "tokens");
+
+    expect(liveTokens).toEqual([1200]);
+    const reply = (await fixture.repos.messages.listByBot("bot-1")).findLast(
+      (message) => message.role === "bot",
+    );
+    expect(reply?.contextTokens).toBe(1850);
+    const updated = (await fixture.events.listSince("bot-1", 0)).findLast(
+      (event) => event.type === "message.updated",
+    );
+    expect(updated).toMatchObject({ message: { id: reply?.id, contextTokens: 1850 } });
+    const chat = await getChat(fixture.deps, { userId: "user-1", botId: "bot-1" });
+    expect(chat.messages.at(-1)?.contextTokens).toBe(1850);
+  });
+
+  it("leaves context tokens off a reply whose runtime reports none", async () => {
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "done", text: "ok" };
+      }),
+      null,
+    );
+    await send(fixture, "no-usage");
+    const reply = (await fixture.repos.messages.listByBot("bot-1")).findLast(
+      (message) => message.role === "bot",
+    );
+    expect(reply).not.toHaveProperty("contextTokens");
+    const updated = (await fixture.events.listSince("bot-1", 0)).findLast(
+      (event) => event.type === "message.updated",
+    );
+    expect(updated?.type === "message.updated" && updated.message).not.toHaveProperty(
+      "contextTokens",
+    );
+  });
+});
+
+describe("run executor — schedule model, metering and the CMO brief", () => {
+  /** Stores bot-1's schedule with the given fields and fires it; returns the run id. */
+  async function fireSchedule(
+    fixture: Awaited<ReturnType<typeof setup>>,
+    schedule: Partial<Schedule> & Pick<Schedule, "id">,
+    options: Parameters<typeof fixture.executor.start>[1] = {},
+  ): Promise<string> {
+    await fixture.repos.schedules.create({
+      botId: "bot-1",
+      instruction: "Check the harbour.",
+      days: ["mon"],
+      time: "09:00",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastOutcome: null,
+      ...SCHEDULE_OPTION_DEFAULTS,
+      createdAt: now(),
+      updatedAt: now(),
+      ...schedule,
+    });
+    const { runId } = await enqueueUserMessage(fixture.deps, {
+      bot: fixture.bot,
+      text: "Check the harbour.",
+      clientNonce: `sched:${schedule.id}:1`,
+      scheduleId: schedule.id,
+    });
+    fixture.executor.start(runId, options);
+    await fixture.executor.wait(runId);
+    return runId;
+  }
+
+  it("runs a scheduled run on its schedule's model, whatever the start asks for", async () => {
+    const ran: string[] = [];
+    const runtimeOf = (name: string, inference: Inference): AgentRuntime =>
+      scriptedRuntime(async function* () {
+        ran.push(name);
+        yield { type: "done", text: `From ${name}.` };
+      }, inference);
+    const slotRuntime = runtimeOf("slot", "confidential");
+    const pickedRuntime = runtimeOf("picked", "confidential");
+    const fixture = await setup(runtimeOf("default", "standard"), null, {
+      runtimeFor: (model) =>
+        model === "example/slot"
+          ? slotRuntime
+          : model === "example/picked"
+            ? pickedRuntime
+            : undefined,
+    });
+
+    await fireSchedule(
+      fixture,
+      { id: "s-model", model: "example/slot" },
+      { model: "example/picked" },
+    );
+    await fireSchedule(fixture, { id: "s-none" }, { model: "example/picked" });
+    await fireSchedule(fixture, { id: "s-gone", model: "example/retired" });
+    // Another bot's schedule with the same id is never read for bot-1.
+    await fixture.repos.schedules.create({
+      id: "s-other",
+      botId: "bot-2",
+      instruction: "x",
+      days: ["mon"],
+      time: "09:00",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastOutcome: null,
+      ...SCHEDULE_OPTION_DEFAULTS,
+      model: "example/slot",
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    const { runId } = await enqueueUserMessage(fixture.deps, {
+      bot: fixture.bot,
+      text: "Again.",
+      clientNonce: "sched:s-other:1",
+      scheduleId: "s-other",
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+
+    expect(ran).toEqual(["slot", "default", "default", "default"]);
+    const replies = (await fixture.repos.messages.listByBot("bot-1")).filter(
+      (message) => message.role === "bot",
+    );
+    expect(replies.map((reply) => reply.inference)).toEqual([
+      "confidential",
+      "standard",
+      "standard",
+      "standard",
+    ]);
+  });
+
+  it("meters each run: tool calls plus model turns, and the context tokens of every call", async () => {
+    const fixture = await setup(
+      scriptedRuntime(async function* (executeTool) {
+        yield { type: "text", delta: "Looking." };
+        yield { type: "usage", contextTokens: 1200 };
+        yield { type: "step.finished" };
+        yield* callTool(executeTool, [], "spaces_list", {});
+        // A call reported only on completion still counts once.
+        await executeTool("spaces_list", {});
+        yield { type: "tool.completed", name: "spaces_list", outcome: "ok", durationMs: 1 };
+        yield { type: "usage", contextTokens: 1850 };
+        yield { type: "usage", contextTokens: -5 };
+        yield { type: "step.finished" };
+        yield { type: "text", delta: "Done." };
+        yield { type: "usage", contextTokens: 2100 };
+        yield { type: "step.finished" };
+        yield { type: "done", text: "" };
+      }),
+      null,
+    );
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Look around.",
+      clientNonce: "meter",
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      steps: 5,
+      tokens: 5150,
+    });
+    const chat = await getChat(fixture.deps, { userId: "user-1", botId: "bot-1" });
+    expect(chat.run).toMatchObject({ id: runId, steps: 5, tokens: 5150 });
+    // The terminal event carries the same metering, so an open chat needs no reload.
+    const events = await fixture.repos.events.listSince("bot-1", 0);
+    expect(events.at(-1)).toMatchObject({ type: "run.completed", runId, steps: 5, tokens: 5150 });
+  });
+
+  it("counts one step and no tokens for a runtime that only hands its reply over", async () => {
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "done", text: "ok" };
+      }),
+      null,
+    );
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "go",
+      clientNonce: "quiet",
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ steps: 1, tokens: 0 });
+    // A run that failed before the model answered counts nothing.
+    const failing = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "error", message: "Model unavailable." };
+      }),
+      null,
+    );
+    const failed = await sendMessage(failing.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "go",
+      clientNonce: "fail",
+    });
+    failing.executor.start(failed.runId);
+    await failing.executor.wait(failed.runId);
+    expect(await failing.repos.runs.findById(failed.runId)).toMatchObject({
+      status: "failed",
+      steps: 1,
+      tokens: 0,
+    });
+  });
+
+  it("tells a CMO bot its brief's summary as it stood when the run started", async () => {
+    const requests: AgentRunRequest[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (_executeTool, _signal, request) {
+        requests.push(request);
+        yield { type: "done", text: "ok" };
+      }),
+      null,
+    );
+    const cmo = await createBot(
+      { repos: fixture.repos, now, locks: fixture.deps.locks },
+      { userId: "user-1", name: "CMO", templateId: "cmo", clientNonce: "cmo" },
+    );
+    const team = (await fixture.repos.teams.findByOwnerId("user-1"))!;
+    const brief = (await fixture.repos.pages.listBySpace(team.id, cmo.templateSpaceId!)).find(
+      (page) => page.title === CMO_PAGE_TITLES.brief,
+    )!;
+    await fixture.repos.pages.update(
+      {
+        ...brief,
+        body: "Purpose.\n\n## Summary\n\nFictional tide tables for small harbours.\n\n## Other\n\nx",
+        revision: 2,
+      },
+      1,
+    );
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: cmo.id,
+      text: "What do we sell?",
+      clientNonce: "brief",
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+
+    const [request] = requests;
+    expect(request?.system).toBe(
+      agentInstructions(cmo, {
+        computer: false,
+        local: false,
+        delegate: true,
+        skills: await enabledSkillsOf(fixture.repos, cmo.id),
+        template: {
+          id: "cmo",
+          spaceId: cmo.templateSpaceId!,
+          brief: "Fictional tide tables for small harbours.",
+        },
+      }),
+    );
+    expect(request?.system).toContain("Fictional tide tables for small harbours.");
+    // The summary never reaches events or the stored reply.
+    const serialized = JSON.stringify([
+      await fixture.repos.events.listSince(cmo.id, 0),
+      await latestReply(fixture.repos, cmo.id),
+    ]);
+    expect(serialized).not.toContain("tide tables");
+  });
+});
+
+describe("run executor — the CMO ledger tools", () => {
+  const LEDGER = ["items_list", "site_snapshot"];
+  const RECEIPTS = ["items_list", "item_update", "site_snapshot"];
+
+  /** The CMO bot of bot-1's owner, with its template Space ready. */
+  async function cmoBot(fixture: Awaited<ReturnType<typeof setup>>): Promise<Bot> {
+    return createBot(
+      { repos: fixture.repos, now, locks: fixture.deps.locks },
+      { userId: "user-1", name: "CMO", templateId: "cmo", clientNonce: "cmo" },
+    );
+  }
+
+  /** Runs one owner message on `botId` and returns the request the runtime saw. */
+  async function attended(
+    fixture: Awaited<ReturnType<typeof setup>>,
+    requests: AgentRunRequest[],
+    botId: string,
+    clientNonce: string,
+  ): Promise<AgentRunRequest | undefined> {
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId,
+      text: "What shipped?",
+      clientNonce,
+    });
+    fixture.executor.start(runId, { questions: true });
+    await fixture.executor.wait(runId);
+    return requests.at(-1);
+  }
+
+  const ledgerTools = (request: AgentRunRequest | undefined) =>
+    (request?.tools ?? []).map((tool) => tool.name).filter((name) => RECEIPTS.includes(name));
+
+  it("offers the ledger to CMO runs only, and receipts only where the bot posts itself", async () => {
+    const requests: AgentRunRequest[] = [];
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (executeTool, _signal, request) {
+        requests.push(request);
+        if (requests.length === 1) results.push(await executeTool("items_list", {}));
+        yield { type: "done", text: "ok" };
+      }),
+      fakeProvider(fakeComputer({ execs: [], actions: [] })),
+    );
+    // bot-1 has no template: no ledger, and a call is an unknown tool.
+    expect(ledgerTools(await attended(fixture, requests, "bot-1", "plain"))).toEqual([]);
+    expect(results).toEqual([
+      { parts: [{ type: "text", text: "Unknown tool: items_list" }], isError: true },
+    ]);
+
+    const cmo = await cmoBot(fixture);
+    expect(ledgerTools(await attended(fixture, requests, cmo.id, "root"))).toEqual(RECEIPTS);
+    const session = await createBotSession(
+      { repos: fixture.repos, now, locks: fixture.deps.locks },
+      { userId: "user-1", botId: cmo.id },
+    );
+    expect(ledgerTools(await attended(fixture, requests, session.id, "sub"))).toEqual(LEDGER);
+
+    // Scheduled: a receipt only when the run has the browser to post from.
+    for (const [index, useComputer] of [false, true].entries()) {
+      const scheduleId = `slot-${index}`;
+      await fixture.repos.schedules.create({
+        id: scheduleId,
+        botId: cmo.id,
+        instruction: "Slot Social.",
+        days: ["mon"],
+        time: "09:00",
+        timeZone: "UTC",
+        enabled: true,
+        nextRunAt: null,
+        lastRunAt: null,
+        lastOutcome: null,
+        useComputer,
+        freshStart: true,
+        effort: "low",
+        slot: "social",
+        createdAt: now(),
+        updatedAt: now(),
+      });
+      const { runId } = await enqueueUserMessage(fixture.deps, {
+        bot: cmo,
+        text: "Slot Social.",
+        clientNonce: `sched:${scheduleId}:1`,
+        scheduleId,
+      });
+      fixture.executor.start(runId);
+      await fixture.executor.wait(runId);
+      expect(ledgerTools(requests.at(-1))).toEqual(useComputer ? RECEIPTS : LEDGER);
+    }
+  });
+
+  it("queues a site snapshot through the jobs seam, and says so when there is none", async () => {
+    const enqueued: unknown[] = [];
+    const results: AgentToolResult[] = [];
+    const script = async function* (
+      executeTool: (name: string, input: unknown) => Promise<AgentToolResult>,
+    ): AsyncGenerator<AgentRuntimeEvent> {
+      yield* callTool(executeTool, results, "site_snapshot", { url: "https://example.com/" });
+      yield { type: "done", text: "Asked for a crawl." };
+    };
+    const without = await setup(scriptedRuntime(script), null);
+    const requests: AgentRunRequest[] = [];
+    const cmo = await cmoBot(without);
+    await attended(without, requests, cmo.id, "none");
+    expect(results).toEqual([
+      {
+        parts: [{ type: "text", text: "Site snapshots are unavailable right now." }],
+        isError: true,
+      },
+    ]);
+
+    const fixture = await setup(scriptedRuntime(script), null, {
+      jobs: {
+        async enqueue(name, payload) {
+          enqueued.push([name, payload]);
+        },
+      },
+    });
+    const bot = await cmoBot(fixture);
+    await attended(fixture, requests, bot.id, "queued");
+    expect(enqueued).toEqual([
+      ["site.snapshot", { botId: bot.id, url: "https://example.com/" }],
+      ["analytics.pull", { botId: bot.id }],
+      ["cwv.pull", { botId: bot.id, url: "https://example.com/" }],
+    ]);
+    expect(results[1]).toEqual({
+      parts: [
+        { type: "text", text: "Queued. The Site snapshot page updates when the crawl finishes." },
+      ],
+    });
+    // The url the bot asked about never reaches events or the stored reply.
+    const serialized = JSON.stringify([
+      await fixture.repos.events.listSince(bot.id, 0),
+      await latestReply(fixture.repos, bot.id),
+    ]);
+    expect(serialized).not.toContain("example.com");
+  });
+});
+
+/** The catalog entries of a bot's enabled skills, as the executor passes them. */
+async function enabledSkillsOf(repos: Repos, botId: string) {
+  return (await repos.skills.listByBot(botId)).flatMap((skill) =>
+    skill.enabled ? [findSkill(skill.skillId)!] : [],
+  );
+}
+
+describe("run executor — the critic and granted drafts", () => {
+  const card = {
+    type: "publish" as const,
+    objective: "Announce the quiet mode",
+    items: [
+      {
+        id: "p1",
+        kind: "post" as const,
+        channel: "x" as const,
+        title: "Launch note",
+        body: "We shipped the quiet mode.",
+        path: "handoff" as const,
+      },
+    ],
+  };
+
+  async function cmoBot(fixture: Awaited<ReturnType<typeof setup>>): Promise<Bot> {
+    const created = await createBot(
+      { repos: fixture.repos, now, locks: fixture.deps.locks },
+      { userId: "user-1", name: "CMO", templateId: "cmo", clientNonce: "cmo" },
+    );
+    return (await fixture.repos.bots.findById(created.id)) ?? created;
+  }
+
+  it("sends a flagged publish card back once with the critic's reasons, then lets the same copy through", async () => {
+    const reviews: CriticInput[] = [];
+    const critic: Critic = {
+      async review(input) {
+        reviews.push(input);
+        return input.items.some((item) => item.body.includes("quiet"))
+          ? { verdict: "flag", reasons: ["p1: says quiet twice"] }
+          : { verdict: "pass" };
+      },
+    };
+    const results: AgentToolResult[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      yield* callTool(executeTool, results, "present_marketing", {
+        intro: "The launch note.",
+        card,
+      });
+      yield* callTool(executeTool, results, "present_marketing", {
+        intro: "The launch note.",
+        card,
+      });
+      yield { type: "done", text: "" };
+    });
+    const fixture = await setup(runtime, null, { critic });
+    const bot = await cmoBot(fixture);
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: bot.id,
+      text: "Draft the launch note.",
+      clientNonce: "c1",
+    });
+    fixture.executor.start(runId, { marketingCards: true });
+    await fixture.executor.wait(runId);
+    expect(results.map((result) => [result.isError ?? false, toolResultText(result)])).toEqual([
+      [
+        true,
+        "The critic flagged this copy. Fix what it names and present again, or present the same copy again to send it as is:\n- p1: says quiet twice",
+      ],
+      [
+        false,
+        "Your marketing card is on screen. End your reply now; your owner's response arrives as their next message.",
+      ],
+    ]);
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toMatchObject({
+      objective: "Announce the quiet mode",
+      items: [{ id: "p1", channel: "x", title: "Launch note", body: "We shipped the quiet mode." }],
+      voice: { neverSay: [], learned: [] },
+    });
+    expect(
+      (await latestReply(fixture.repos, bot.id)).some((block) => block.kind === "marketing"),
+    ).toBe(true);
+    // The critic's words reach the model only.
+    const serialized = JSON.stringify([
+      await fixture.repos.events.listSince(bot.id, 0),
+      await latestReply(fixture.repos, bot.id),
+    ]);
+    expect(serialized).not.toContain("says quiet twice");
+  });
+
+  it("tells an attended CMO run which destinations are connected, and a scheduled one nothing", async () => {
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (_executeTool, _signal, request) {
+      requests.push(request);
+      yield { type: "done", text: "ok" };
+    });
+    const fixture = await setup(runtime, null, { jobs: createRecordingQueue() });
+    const bot = await cmoBot(fixture);
+    await seedConnection(fixture.repos, createMemoryVault(), now(), {
+      botId: bot.id,
+      destinations: [
+        { target: "account", kind: "social", name: "Fake" },
+        { target: "blog", kind: "cms", name: "Fake blog" },
+        { target: "site", kind: "analytics", name: "Fake property" },
+      ],
+    });
+    const attended = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: bot.id,
+      text: "Hello.",
+      clientNonce: "d1",
+    });
+    fixture.executor.start(attended.runId, { marketingCards: true });
+    await fixture.executor.wait(attended.runId);
+    expect(requests[0]?.system).toContain(
+      `Your owner connected these destinations: Fake (x, linkedin): destinationId ${destinationId("conn-1", "account")}; Fake blog (cms): destinationId ${destinationId("conn-1", "blog")}.`,
+    );
+    // An analytics destination carries nothing a card could send.
+    expect(requests[0]?.system).not.toContain("Fake property");
+    // Without cards (no client support), the model is told nothing to name.
+    const plain = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: bot.id,
+      text: "Again.",
+      clientNonce: "d2",
+    });
+    fixture.executor.start(plain.runId);
+    await fixture.executor.wait(plain.runId);
+    expect(requests[1]?.system).not.toContain("connected these destinations");
+  });
+
+  it("offers publish_draft to a scheduled CMO run with a live grant, and queues the page as a draft", async () => {
+    const queue = createRecordingQueue();
+    const results: AgentToolResult[] = [];
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      requests.push(request);
+      if (request.prompt.startsWith(SCHEDULED_PROMPT_PREFIX)) {
+        yield* callTool(executeTool, results, "publish_draft", { pageId: "article" });
+      }
+      yield { type: "done", text: "ok" };
+    });
+    const fixture = await setup(runtime, null, { jobs: queue });
+    const bot = await cmoBot(fixture);
+    const team = await fixture.repos.teams.findByOwnerId("user-1");
+    await seedConnection(fixture.repos, createMemoryVault(), now(), {
+      botId: bot.id,
+      destinations: [{ target: "blog", kind: "cms", name: "Fake blog" }],
+    });
+    await fixture.repos.pages.create({
+      id: "article",
+      teamId: team?.id ?? "",
+      spaceId: bot.templateSpaceId ?? "",
+      // An article is its own page under Media.
+      parentId: cmoPageId(bot.templateSpaceId ?? "", "media"),
+      title: "Why quiet planning works",
+      body: "Article body.",
+      position: 9,
+      revision: 1,
+      updatedBy: "bot",
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    await fixture.repos.standingGrants.create({
+      id: "grant-1",
+      botId: bot.id,
+      scope: "cms_drafts",
+      destinationId: destinationId("conn-1", "blog"),
+      cap: 2,
+      expiresAt: new Date(now().getTime() + 86_400_000),
+      createdAt: now(),
+      revokedAt: null,
+    });
+    // Attended: no publish_draft; a card is the way.
+    const attended = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: bot.id,
+      text: "Hello.",
+      clientNonce: "a1",
+    });
+    fixture.executor.start(attended.runId);
+    await fixture.executor.wait(attended.runId);
+    expect(requests[0]?.tools.map((tool) => tool.name)).not.toContain("publish_draft");
+    expect(requests[0]?.system).not.toContain("granted you drafts");
+
+    await fixture.repos.schedules.create({
+      id: "content",
+      botId: bot.id,
+      instruction: "Slot Content.",
+      days: ["tue"],
+      time: "09:00",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastOutcome: null,
+      useComputer: false,
+      freshStart: true,
+      effort: "high",
+      slot: "content",
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    const { runId } = await enqueueUserMessage(fixture.deps, {
+      bot,
+      text: "Slot Content.",
+      clientNonce: "sched:content:1",
+      scheduleId: "content",
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+    const scheduled = requests[1];
+    expect(scheduled?.tools.map((tool) => tool.name)).toContain("publish_draft");
+    expect(scheduled?.system).toContain("Your owner granted you drafts at Fake blog:");
+    expect(results.map((result) => [result.isError ?? false, toolResultText(result)])).toEqual([
+      [false, expect.stringMatching(/^Queued as a draft: item [0-9a-f]{64} \(version 1\)\.$/)],
+    ]);
+    const items = await fixture.repos.marketingItems.listByBot(bot.id);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      kind: "article",
+      channel: "cms",
+      status: "authorized",
+      path: "api",
+      destinationId: destinationId("conn-1", "blog"),
+      pageId: "article",
+      revision: 1,
+    });
+    expect(items[0]).not.toHaveProperty("blockId");
+    expect(items[0]).toMatchObject({ grantId: "grant-1" });
+    expect(queue.jobs).toEqual([
+      { name: "publish.deliver", payload: { botId: bot.id, itemId: items[0]?.id } },
+    ]);
+    expect((await fixture.repos.runs.findById(runId))?.status).toBe("done");
+  });
+});
+
+describe("run executor — proposals into the Feed", () => {
+  async function cmoBot(fixture: Awaited<ReturnType<typeof setup>>): Promise<Bot> {
+    const created = await createBot(
+      { repos: fixture.repos, now, locks: fixture.deps.locks },
+      { userId: "user-1", name: "CMO", templateId: "cmo", clientNonce: "cmo" },
+    );
+    return (await fixture.repos.bots.findById(created.id)) ?? created;
+  }
+
+  /** A slot schedule of the bot's, fired once; resolves when its run is done. */
+  async function fireSlot(
+    fixture: Awaited<ReturnType<typeof setup>>,
+    bot: Bot,
+    slot: string,
+    nonce: string,
+  ): Promise<string> {
+    if (!(await fixture.repos.schedules.findById(bot.id, slot))) {
+      await fixture.repos.schedules.create({
+        id: slot,
+        botId: bot.id,
+        instruction: `Slot ${slot}.`,
+        days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+        time: "03:00",
+        timeZone: "UTC",
+        enabled: true,
+        nextRunAt: null,
+        lastRunAt: null,
+        lastOutcome: null,
+        useComputer: false,
+        freshStart: true,
+        effort: "medium",
+        slot,
+        createdAt: now(),
+        updatedAt: now(),
+      });
+    }
+    const { runId } = await enqueueUserMessage(fixture.deps, {
+      bot,
+      text: `Slot ${slot}.`,
+      clientNonce: `sched:${slot}:${nonce}`,
+      scheduleId: slot,
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+    return runId;
+  }
+
+  it("gives a scheduled CMO root run the propose tools and the digest, and never a card", async () => {
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (_executeTool, _signal, request) {
+      requests.push(request);
+      yield { type: "done", text: "ok" };
+    });
+    const fixture = await setup(runtime, null, { jobs: createRecordingQueue() });
+    const bot = await cmoBot(fixture);
+    await fireSlot(fixture, bot, "social", "1");
+    const [scheduled] = requests;
+    const names = scheduled?.tools.map((tool) => tool.name) ?? [];
+    expect(names).toEqual(expect.arrayContaining(["propose_post", "propose_article"]));
+    expect(names).not.toContain("present_marketing");
+    expect(scheduled?.system).toContain("propose_post for each post");
+    expect(scheduled?.prompt).toBe(
+      `${SCHEDULED_PROMPT_PREFIX}Slot social.\n\nSince your last run:\n- X: due, up to 3 today.\n- LinkedIn: due, up to 1 today.`,
+    );
+    // An attended run shows cards instead; a sub task neither.
+    const attended = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: bot.id,
+      text: "Hello.",
+      clientNonce: "a1",
+    });
+    fixture.executor.start(attended.runId, { marketingCards: true });
+    await fixture.executor.wait(attended.runId);
+    expect(requests[1]?.tools.map((tool) => tool.name)).not.toContain("propose_post");
+    expect(requests[1]?.tools.map((tool) => tool.name)).toContain("present_marketing");
+    expect(requests[1]?.prompt).toBe("Hello.");
+    const session = await createBotSession(
+      { repos: fixture.repos, now, locks: fixture.deps.locks },
+      { userId: "user-1", botId: bot.id },
+    );
+    const child = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: session.id,
+      text: "Hello.",
+      clientNonce: "s1",
+    });
+    fixture.executor.start(child.runId);
+    await fixture.executor.wait(child.runId);
+    expect(requests[2]?.tools.map((tool) => tool.name)).not.toContain("propose_post");
+    // The Measure slot proposes nothing, so it reads no digest.
+    await fireSlot(fixture, bot, "measure", "1");
+    expect(requests[3]?.prompt).toBe(`${SCHEDULED_PROMPT_PREFIX}Slot measure.`);
+  });
+
+  it("counts an owner's own schedule's proposals in the owner's day, the CMO slots' zone", async () => {
+    const body = "Tide tables you can read at a glance.";
+    const results: AgentToolResult[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      if (request.prompt.startsWith(SCHEDULED_PROMPT_PREFIX)) {
+        yield* callTool(executeTool, results, "propose_post", {
+          channel: "x",
+          kind: "post",
+          title: "Launch note",
+          body,
+        });
+      }
+      yield { type: "done", text: "ok" };
+    });
+    const fixture = await setup(runtime, null, { jobs: createRecordingQueue() });
+    const bot = await cmoBot(fixture);
+    const schedule = (id: string, over: Partial<Schedule>): Schedule => ({
+      id,
+      botId: bot.id,
+      instruction: `Run ${id}.`,
+      days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+      time: "03:00",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastOutcome: null,
+      useComputer: false,
+      freshStart: true,
+      effort: "medium",
+      createdAt: now(),
+      updatedAt: now(),
+      ...over,
+    });
+    await fixture.repos.schedules.create(
+      schedule("social", { slot: "social", timeZone: "America/New_York" }),
+    );
+    // The owner's own schedule, in UTC: no slot, so no zone of its own for the limits.
+    await fixture.repos.schedules.create(schedule("weekly", {}));
+    const { runId } = await enqueueUserMessage(fixture.deps, {
+      bot,
+      text: "Run weekly.",
+      clientNonce: "sched:weekly:1",
+      scheduleId: "weekly",
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+    expect(results.map((result) => result.isError ?? false)).toEqual([false]);
+    // 03:04 UTC on 2 January is still 1 January in New York: the owner's day keys the row.
+    const id = marketingItemId(bot.id, "propose:x:2026-01-01", marketingBodyHash(body));
+    expect(await fixture.repos.marketingItems.findById(id)).toMatchObject({ channel: "x", body });
+  });
+
+  it("refuses a card whose figure the brief's claims do not back", async () => {
+    const results: AgentToolResult[] = [];
+    const card = {
+      type: "publish" as const,
+      objective: "Announce the tide tables",
+      items: [
+        {
+          id: "p1",
+          kind: "post" as const,
+          channel: "x" as const,
+          title: "Launch note",
+          body: "Covers 70% of harbours.",
+          path: "handoff" as const,
+        },
+      ],
+    };
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      yield* callTool(executeTool, results, "present_marketing", { intro: "The note.", card });
+      yield { type: "done", text: "" };
+    });
+    const fixture = await setup(runtime, null);
+    const bot = await cmoBot(fixture);
+    const team = await fixture.repos.teams.findByOwnerId("user-1");
+    const pages = await fixture.repos.pages.listBySpace(team!.id, bot.templateSpaceId!);
+    const brief = pages.find((page) => page.title === CMO_PAGE_TITLES.brief)!;
+    await fixture.repos.pages.update(
+      {
+        ...brief,
+        body: "## Summary\n\nExample Co: tide tables.\n\n## Supported claims and sources\n\n- 40 harbours covered (owner)\n",
+        revision: 2,
+      },
+      1,
+    );
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: bot.id,
+      text: "Draft the note.",
+      clientNonce: "f1",
+    });
+    fixture.executor.start(runId, { marketingCards: true });
+    await fixture.executor.wait(runId);
+    expect(results.map((result) => [result.isError ?? false, toolResultText(result)])).toEqual([
+      [
+        true,
+        `Fix the copy, then present the card again:\n- p1: "70%" is not among the brief's facts; cite one or drop it.`,
+      ],
+    ]);
+  });
+
+  it("sends a flagged proposal back once with the critic's reasons, then lets the same copy in", async () => {
+    const reviews: CriticInput[] = [];
+    const critic: Critic = {
+      async review(input) {
+        reviews.push(input);
+        return { verdict: "flag", reasons: ["p1: reads like an ad"] };
+      },
+    };
+    const results: AgentToolResult[] = [];
+    const post = {
+      channel: "x",
+      kind: "post",
+      title: "Launch note",
+      body: "Tide tables you can read at a glance.",
+    };
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      if (request.prompt.startsWith(SCHEDULED_PROMPT_PREFIX)) {
+        yield* callTool(executeTool, results, "propose_post", post);
+        yield* callTool(executeTool, results, "propose_post", post);
+        // Lint runs before the critic, every time.
+        yield* callTool(executeTool, results, "propose_post", {
+          ...post,
+          body: "Built with Hush.",
+        });
+      }
+      yield { type: "done", text: "ok" };
+    });
+    const fixture = await setup(runtime, null, { critic, jobs: createRecordingQueue() });
+    const bot = await cmoBot(fixture);
+    await fireSlot(fixture, bot, "social", "1");
+    expect(results.map((result) => [result.isError ?? false, toolResultText(result)])).toEqual([
+      [
+        true,
+        "The critic flagged this copy. Fix what it names and propose again, or propose the same copy again to send it as is:\n- p1: reads like an ad",
+      ],
+      [false, expect.stringMatching(/^Ready for your owner to post: [0-9a-f]{64}\.$/)],
+      [
+        true,
+        "Fix the copy, then propose it again:\n- p1: names Hush outside quotes; the owner's product is the subject.",
+      ],
+    ]);
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toMatchObject({
+      objective: "Launch note",
+      items: [{ id: "p1", channel: "x", body: "Tide tables you can read at a glance." }],
+    });
+    const items = await fixture.repos.marketingItems.listByBot(bot.id);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ status: "waiting", path: "handoff", channel: "x" });
+    // The critic's words reach the model only.
+    expect(JSON.stringify(await fixture.repos.events.listSince(bot.id, 0))).not.toContain(
+      "reads like an ad",
+    );
+  });
+});
+
+describe("run executor — the research workflow", () => {
+  const ORIGIN = "https://example.com";
+  const SITE = `${ORIGIN}/`;
+  const sitePage = (title: string, body: string, links: readonly string[] = []) =>
+    `<html><head><title>${title}</title><script>var secret = "never stored";</script></head><body><h1>${title}</h1><p>${body}</p>${links
+      .map((href) => `<a href="${href}">${href}</a>`)
+      .join("")}</body></html>`;
+  const sitemap = (urls: readonly string[]) =>
+    `<urlset>${urls.map((url) => `<url><loc>${url}</loc></url>`).join("")}</urlset>`;
+  const LONG_TITLE = `Pricing · ${"p".repeat(100)}`;
+  function siteRoutes() {
+    return {
+      [SITE]: sitePage("Home", "Plans from nine dollars.", ["/about", "/blog/one"]),
+      [`${ORIGIN}/sitemap.xml`]: {
+        text: sitemap([`${ORIGIN}/pricing?plan=team`, `${ORIGIN}/docs`, `${ORIGIN}/logo.png`]),
+        contentType: "application/xml",
+      },
+      [`${ORIGIN}/pricing`]: sitePage(LONG_TITLE, "Team plans."),
+      [`${ORIGIN}/about`]: sitePage("About", "A small team."),
+      [`${ORIGIN}/docs`]: { status: 404, text: "" },
+      [`${ORIGIN}/blog/one`]: sitePage("One", "First post."),
+    };
+  }
+  /** Routes `url` to a promise that never settles; everything else to `base`. */
+  const hanging = (base: FakeSafeFetch, url: string): SafeFetch => ({
+    fetchText: (target, options) =>
+      target === url ? new Promise(() => {}) : base.fetchText(target, options),
+  });
+
+  /** The CMO bot of bot-1's owner, introduced, with its template Space ready. */
+  async function cmoBot(fixture: Awaited<ReturnType<typeof setup>>): Promise<Bot> {
+    const bot = await createBot(
+      { repos: fixture.repos, now, locks: fixture.deps.locks },
+      { userId: "user-1", name: "CMO", templateId: "cmo", clientNonce: "cmo" },
+    );
+    await introduceBot(fixture.deps, bot);
+    return bot;
+  }
+
+  /** The CMO bot's Product brief page, as its kit made it. */
+  async function briefPageOf(fixture: Awaited<ReturnType<typeof setup>>, bot: Bot) {
+    const team = await fixture.repos.teams.findByOwnerId(bot.userId);
+    const pages = await fixture.repos.pages.listBySpace(team!.id, bot.templateSpaceId!);
+    return pages.find((page) => page.title === CMO_PAGE_TITLES.brief)!;
+  }
+
+  /** What a fresh kit's research run is told about its brief page. */
+  const newBrief = (page: { id: string; revision: number }) => ({
+    id: page.id,
+    revision: page.revision,
+    unset: true,
+    today: "2026-01-02",
+  });
+
+  /** Answers the introduction with the site and runs the research; resolves to the run id. */
+  async function research(
+    fixture: Awaited<ReturnType<typeof setup>>,
+    botId: string,
+    wait = true,
+  ): Promise<string> {
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId,
+      text: SITE,
+      site: SITE,
+      clientNonce: "cmo-site:intro-question",
+      answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [] },
+    });
+    fixture.executor.start(runId, { questions: true, marketingCards: true });
+    if (wait) await fixture.executor.wait(runId);
+    return runId;
+  }
+
+  const workflowOf = (blocks: MessageBlock[]) =>
+    blocks[0]?.kind === "workflow" ? blocks[0] : undefined;
+
+  /** The workflow blocks published live for `botId`, in order. */
+  const liveWorkflows = (fixture: Awaited<ReturnType<typeof setup>>, botId: string) =>
+    fixture.frames.flatMap((frame) =>
+      frame.kind === "live" &&
+      frame.botId === botId &&
+      frame.event.type === "block.updated" &&
+      frame.event.block.kind === "workflow"
+        ? [frame.event.block]
+        : [],
+    );
+
+  it("reads the site before the model, mirrors its tools, and keeps page text out of storage", async () => {
+    const fetch = createFakeSafeFetch(siteRoutes());
+    const requests: AgentRunRequest[] = [];
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (executeTool, _signal, request) {
+        requests.push(request);
+        yield* callTool(executeTool, results, "spaces_list", {});
+        yield* callTool(executeTool, results, "ask", {});
+        yield { type: "text", delta: "Brief drafted." };
+        yield { type: "step.finished" };
+        yield { type: "done", text: "Brief drafted." };
+      }),
+      null,
+      { fetch },
+    );
+    const cmo = await cmoBot(fixture);
+    // The owner has a workspace, so the kit is in place: the brief page still reads "Not set".
+    expect(cmo.templateSetup).toBe("ready");
+    const runId = await research(fixture, cmo.id);
+
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "done" });
+    const reply = (await fixture.repos.messages.listByBot(cmo.id)).at(-1)!;
+    expect(reply.runId).toBe(runId);
+    const workflow = workflowOf(reply.blocks)!;
+    expect(workflow).toEqual({
+      kind: "workflow",
+      id: expect.any(String),
+      title: "example.com",
+      status: "done",
+      durationMs: 0,
+      phases: [
+        {
+          ...WORKFLOW_SITE_PHASE,
+          status: "done",
+          durationMs: 0,
+          steps: [
+            {
+              id: "sitemap",
+              label: "Sitemap",
+              detail: "3 pages listed",
+              status: "done",
+              durationMs: 0,
+            },
+            { id: "page-1", label: "/", detail: "Home", status: "done", durationMs: 0 },
+            {
+              id: "page-2",
+              label: "/pricing",
+              detail: `Pricing - ${"p".repeat(69)}…`,
+              status: "done",
+              durationMs: 0,
+            },
+            { id: "page-3", label: "/about", detail: "About", status: "done", durationMs: 0 },
+            { id: "page-4", label: "/docs", status: "error", durationMs: 0 },
+            { id: "page-5", label: "/blog/one", detail: "One", status: "done", durationMs: 0 },
+          ],
+        },
+        {
+          ...WORKFLOW_BRIEF_PHASE,
+          status: "done",
+          durationMs: 0,
+          steps: [
+            { id: "tool-1", label: "Listing spaces", status: "done", durationMs: 1 },
+            { id: "tool-2", label: "Asking you", status: "error", durationMs: 1 },
+          ],
+        },
+      ],
+    });
+    expect(workflowSummary(workflow)).toBe("Read example.com · 4 pages · 0.0s");
+    expect(reply.blocks.slice(1)).toEqual([
+      toolBlock("spaces_list", 1),
+      toolBlock("ask", 1, "error"),
+      textBlock("Brief drafted."),
+    ]);
+    expect(MessageSchema.parse(wireMessage(reply))).toEqual(wireMessage(reply));
+
+    // The model's prompt: the instruction, then the pages as sections.
+    const [request] = requests;
+    expect(request?.prompt.startsWith(productResearchPrompt(SITE))).toBe(true);
+    expect(request?.prompt).toContain(
+      "\n\n## Site pages\n\n### / — Home\nHome\nPlans from nine dollars.",
+    );
+    expect(request?.prompt).toContain(`### /pricing — Pricing - ${"p".repeat(69)}…\nPricing`);
+    expect(request?.prompt).toContain("### /blog/one — One\nOne\nFirst post.");
+    expect(request?.prompt).not.toContain("never stored");
+    expect(request?.prompt).not.toContain("/docs");
+    // A fresh kit's brief is the placeholder, so the model is told to build one.
+    expect(request?.system).toContain("template is bound to product Space");
+    expect(request?.system).toContain("It is new: its pages are still templates.");
+    expect(request?.system).not.toContain("Read its Product brief, Campaign, and Results pages");
+    expect(request?.system).toContain("No product brief exists yet.");
+    expect(request?.system).not.toContain("The Product brief's summary");
+    // The stored message, the events and the live frames never carry page text.
+    const durable = JSON.stringify([
+      await fixture.repos.messages.listByBot(cmo.id),
+      await fixture.repos.events.listSince(cmo.id, 0),
+      fixture.frames,
+    ]);
+    for (const text of ["nine dollars", "Team plans", "First post", "never stored", "<html"]) {
+      expect(durable).not.toContain(text);
+    }
+    expect(durable).not.toContain("plan=team");
+
+    // On the wire: nothing live before run.started, then the workflow block first.
+    const sequence = fixture.frames.flatMap((frame) =>
+      frame.kind === "event" && frame.botId === cmo.id
+        ? [frame.event.type]
+        : frame.kind === "live" && frame.botId === cmo.id && frame.event.type === "block.updated"
+          ? [`live:${frame.event.block.kind}`]
+          : [],
+    );
+    const started = sequence.indexOf("run.started");
+    expect(started).toBeGreaterThan(-1);
+    expect(sequence.slice(0, started).some((type) => type.startsWith("live:"))).toBe(false);
+    expect(sequence[started + 1]).toBe("live:workflow");
+    const [first, second] = liveWorkflows(fixture, cmo.id);
+    expect(first).toEqual({
+      kind: "workflow",
+      id: workflow.id,
+      title: "example.com",
+      status: "running",
+      phases: [],
+    });
+    expect(second?.phases).toEqual([{ ...WORKFLOW_SITE_PHASE, status: "running", steps: [] }]);
+    expect(liveWorkflows(fixture, cmo.id).at(-1)).toEqual(workflow);
+  });
+
+  it("fails the workflow with the model's turn, keeping what it read", async () => {
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        yield { type: "error", message: "Model unavailable." };
+      }),
+      null,
+      { fetch: createFakeSafeFetch(siteRoutes()) },
+    );
+    const cmo = await cmoBot(fixture);
+    const runId = await research(fixture, cmo.id);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "failed",
+      error: "Model unavailable.",
+    });
+    const blocks = await latestReply(fixture.repos, cmo.id);
+    const workflow = workflowOf(blocks)!;
+    expect(workflow.status).toBe("failed");
+    expect(workflow.phases[0]).toMatchObject({ id: "site", status: "done" });
+    expect(workflow.phases[0]?.steps.filter((step) => step.status === "done")).toHaveLength(5);
+    expect(workflow.phases[1]).toEqual({
+      ...WORKFLOW_BRIEF_PHASE,
+      status: "failed",
+      durationMs: 0,
+      steps: [{ id: "tool-1", label: "Opening the site", status: "error", durationMs: 0 }],
+    });
+    expect(workflowSummary(workflow)).toBe("Stopped before the brief");
+    expect(blocks[1]).toEqual(toolBlock("shell", undefined, "stopped"));
+    expect(liveWorkflows(fixture, cmo.id).at(-1)).toEqual(workflow);
+  });
+
+  it("stops the workflow with the run", async () => {
+    const ready = deferred();
+    const finish = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* (_execute, signal) {
+        signal.addEventListener("abort", finish.resolve, { once: true });
+        yield { type: "text", delta: "Reading." };
+        ready.resolve();
+        await finish.promise;
+        yield { type: "done", text: "never used" };
+      }),
+      null,
+      { fetch: createFakeSafeFetch(siteRoutes()) },
+    );
+    const cmo = await cmoBot(fixture);
+    const runId = await research(fixture, cmo.id, false);
+    await ready.promise;
+    await fixture.executor.stop(cmo.id);
+    await fixture.executor.wait(runId);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "cancelled" });
+    const workflow = workflowOf(await latestReply(fixture.repos, cmo.id))!;
+    expect(workflow).toMatchObject({
+      status: "stopped",
+      durationMs: 0,
+      phases: [
+        { id: "site", status: "done" },
+        { id: "brief", status: "failed", steps: [] },
+      ],
+    });
+    expect(workflowSummary(workflow)).toBe("Stopped");
+  });
+
+  it("stops a crawl in flight when the owner stops the run, before any model call", async () => {
+    let calls = 0;
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        calls += 1;
+        yield { type: "done", text: "never" };
+      }),
+      null,
+      { fetch: hanging(createFakeSafeFetch(siteRoutes()), SITE) },
+    );
+    const cmo = await cmoBot(fixture);
+    const runId = await research(fixture, cmo.id, false);
+    while (
+      !liveWorkflows(fixture, cmo.id).some((block) =>
+        block.phases[0]?.steps.some((step) => step.label === "/" && step.status === "running"),
+      )
+    )
+      await sleep(1);
+    await fixture.executor.stop(cmo.id);
+    await fixture.executor.wait(runId);
+    expect(calls).toBe(0);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "cancelled" });
+    const workflow = workflowOf(await latestReply(fixture.repos, cmo.id))!;
+    expect(workflow).toEqual({
+      kind: "workflow",
+      id: expect.any(String),
+      title: "example.com",
+      status: "stopped",
+      durationMs: 0,
+      phases: [
+        {
+          ...WORKFLOW_SITE_PHASE,
+          status: "failed",
+          durationMs: 0,
+          steps: [
+            {
+              id: "sitemap",
+              label: "Sitemap",
+              detail: "3 pages listed",
+              status: "done",
+              durationMs: 0,
+            },
+            { id: "page-1", label: "/", status: "error", durationMs: 0 },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("still retries a model call that failed before any output", async () => {
+    let calls = 0;
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        calls += 1;
+        if (calls < 3) {
+          yield { type: "error", message: "rate limited", retryable: true };
+          return;
+        }
+        yield { type: "text", delta: "Third time lucky." };
+        yield { type: "done", text: "Third time lucky." };
+      }),
+      null,
+      { fetch: createFakeSafeFetch(siteRoutes()) },
+    );
+    const cmo = await cmoBot(fixture);
+    const runId = await research(fixture, cmo.id);
+    expect(calls).toBe(3);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "done" });
+    const blocks = await latestReply(fixture.repos, cmo.id);
+    expect(workflowOf(blocks)).toMatchObject({ status: "done" });
+    expect(blocks.slice(1)).toEqual([textBlock("Third time lucky.")]);
+    const retries = fixture.frames.filter(
+      (frame) =>
+        frame.kind === "live" &&
+        frame.botId === cmo.id &&
+        frame.event.type === "run.retry" &&
+        frame.event.runId === runId,
+    );
+    expect(retries).toHaveLength(2);
+  });
+
+  it("runs the Brief phase alone without a fetch, and no workflow for plain words", async () => {
+    const requests: AgentRunRequest[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (_execute, _signal, request) {
+        requests.push(request);
+        yield { type: "done", text: "ok" };
+      }),
+      null,
+    );
+    const cmo = await cmoBot(fixture);
+    await research(fixture, cmo.id);
+    const workflow = workflowOf(await latestReply(fixture.repos, cmo.id))!;
+    expect(workflow).toEqual({
+      kind: "workflow",
+      id: expect.any(String),
+      title: "example.com",
+      status: "done",
+      durationMs: 0,
+      phases: [{ ...WORKFLOW_BRIEF_PHASE, status: "done", durationMs: 0, steps: [] }],
+    });
+    expect(workflowSummary(workflow)).toBe("Read example.com · 0.0s");
+    // Nothing read, so the model may open the site itself; the brief page still rides along.
+    const brief = await briefPageOf(fixture, cmo);
+    expect(requests[0]?.prompt).toBe(researchPrompt(SITE, null, newBrief(brief)));
+    expect(requests[0]?.prompt).toContain(`Product brief (page ${brief.id}, revision 1)`);
+    expect(requests[0]?.prompt).not.toContain("browser");
+    // Later turns read the site message as the instruction, never the pages.
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: cmo.id,
+      text: "What next?",
+      clientNonce: "plain",
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+    expect(workflowOf(await latestReply(fixture.repos, cmo.id))).toBeUndefined();
+    expect(requests[1]?.prompt).toBe("What next?");
+    expect(requests[1]?.history.map((turn) => turn.text)).toContain(productResearchPrompt(SITE));
+  });
+
+  it("reads the site for a CMO bot whose template setup is still pending", async () => {
+    const requests: AgentRunRequest[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (_execute, _signal, request) {
+        requests.push(request);
+        yield { type: "done", text: "ok" };
+      }),
+      null,
+      { fetch: createFakeSafeFetch(siteRoutes()) },
+    );
+    // As the service creates it, but its kit was never set up: no Space, no brief page.
+    const pending: Bot = {
+      id: "cmo-pending",
+      userId: "user-1",
+      name: "CMO",
+      description: "",
+      character: "lens",
+      templateId: "cmo",
+      templateSpaceId: "space-never-made",
+      templateSetup: "pending",
+      createdAt: now(),
+    };
+    await fixture.repos.bots.create(pending);
+    await introduceBot(fixture.deps, pending);
+    const runId = await research(fixture, pending.id);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "done" });
+    const workflow = workflowOf(await latestReply(fixture.repos, pending.id))!;
+    expect(workflow.phases.map((phase) => [phase.id, phase.status])).toEqual([
+      [WORKFLOW_SITE_PHASE.id, "done"],
+      [WORKFLOW_BRIEF_PHASE.id, "done"],
+    ]);
+    expect(workflowSummary(workflow)).toBe("Read example.com · 4 pages · 0.0s");
+    // Readiness gates the Space, never the crawl: the pages still reach the model.
+    const [request] = requests;
+    expect(request?.prompt).toContain("## Site pages\n\n### / — Home");
+    expect(request?.system).toContain("Your product workspace is not available");
+    expect(request?.system).toContain("No product brief exists yet.");
+    // No Space, so no brief page to name.
+    expect(request?.prompt).not.toContain("Product brief (page");
+    expect(request?.prompt).not.toContain("Read the Product brief once");
+  });
+
+  it("tells the model the site could not be read when nothing came back", async () => {
+    const requests: AgentRunRequest[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (_execute, _signal, request) {
+        requests.push(request);
+        yield { type: "done", text: "ok" };
+      }),
+      null,
+      {
+        fetch: createFakeSafeFetch({
+          [SITE]: { error: new Error("boom") },
+          [`${ORIGIN}/sitemap.xml`]: { status: 404, text: "" },
+        }),
+      },
+    );
+    const cmo = await cmoBot(fixture);
+    await research(fixture, cmo.id);
+    const workflow = workflowOf(await latestReply(fixture.repos, cmo.id))!;
+    expect(workflow.phases[0]).toEqual({
+      ...WORKFLOW_SITE_PHASE,
+      status: "failed",
+      durationMs: 0,
+      steps: [
+        { id: "sitemap", label: "Sitemap", detail: "none found", status: "done", durationMs: 0 },
+        { id: "page-1", label: "/", status: "error", durationMs: 0 },
+      ],
+    });
+    expect(workflowSummary(workflow)).toBe("Couldn't read example.com · 0.0s");
+    const prompt = requests[0]?.prompt ?? "";
+    expect(prompt).toBe(researchPrompt(SITE, [], newBrief(await briefPageOf(fixture, cmo))));
+    expect(prompt.startsWith(`${productResearchPrompt(SITE)}\n\nThe Space is new:`)).toBe(true);
+    expect(prompt.endsWith(`\n\n${RESEARCH_UNREAD_NOTE}`)).toBe(true);
+    expect(prompt).not.toContain(RESEARCH_READ_NOTE);
+    expect(JSON.stringify(await fixture.repos.events.listSince(cmo.id, 0))).not.toContain("boom");
+  });
+
+  it("hands a new Space's brief page to the model and folds repeated calls into one step", async () => {
+    const requests: AgentRunRequest[] = [];
+    const results: AgentToolResult[] = [];
+    let pageId = "";
+    const fixture = await setup(
+      scriptedRuntime(async function* (executeTool, _signal, request) {
+        requests.push(request);
+        for (let read = 0; read < 3; read += 1) {
+          yield* callTool(executeTool, results, "page_read", { pageId });
+        }
+        yield* callTool(executeTool, results, "page_write", {
+          pageId,
+          revision: 1,
+          body: "## Summary\n\nA fictional planner for community gardens (/, 2026-01-02).",
+        });
+        yield* callTool(executeTool, results, "present_marketing", {
+          intro: "The brief from your site. Next: one launch post.",
+          card: {
+            type: "brief",
+            product: "Fictional garden planner",
+            audience: "Community gardens",
+            promise: "Plan weekly jobs",
+            facts: [{ claim: "Plans from nine dollars", evidence: "/ (2026-01-02)" }],
+            voice: "Clear",
+            constraints: [],
+            assumptions: [],
+          },
+        });
+        yield { type: "done", text: "" };
+      }),
+      null,
+      { fetch: createFakeSafeFetch(siteRoutes()) },
+    );
+    const cmo = await cmoBot(fixture);
+    const brief = await briefPageOf(fixture, cmo);
+    pageId = brief.id;
+    const runId = await research(fixture, cmo.id);
+
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "done" });
+    expect(results.map((result) => result.isError ?? false)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    const blocks = await latestReply(fixture.repos, cmo.id);
+    const workflow = workflowOf(blocks)!;
+    expect(workflow.phases[1]).toEqual({
+      ...WORKFLOW_BRIEF_PHASE,
+      status: "done",
+      durationMs: 0,
+      steps: [
+        { id: "tool-1", label: "Reading the Space", status: "done", count: 3, durationMs: 3 },
+        { id: "tool-2", label: "Writing the brief", status: "done", durationMs: 1 },
+        { id: "tool-3", label: "Preparing the review", status: "done", durationMs: 1 },
+      ],
+    });
+    // Every call is still its own tool block; only the workflow folds them.
+    expect(blocks.filter((block) => block.kind === "tool")).toHaveLength(5);
+    expect(blocks.at(-1)?.kind).toBe("marketing");
+    expect(liveWorkflows(fixture, cmo.id).at(-1)).toEqual(workflow);
+    const reply = (await fixture.repos.messages.listByBot(cmo.id)).at(-1)!;
+    expect(MessageSchema.parse(wireMessage(reply))).toEqual(wireMessage(reply));
+
+    // The prompt names the page and the revision a single write needs.
+    const prompt = requests[0]?.prompt ?? "";
+    expect(prompt).toContain(
+      `${RESEARCH_READ_NOTE}\n\nThe Space is new: Product brief (page ${brief.id}, revision 1)`,
+    );
+    expect(prompt).toContain(`one page_write to page ${brief.id} at revision 1`);
+    expect(prompt).toContain("today's date (2026-01-02)");
+    expect(prompt).toContain("don't open the site in your browser or shell");
+    expect(prompt.indexOf("The Space is new")).toBeLessThan(prompt.indexOf("## Site pages"));
+    expect((await fixture.repos.pages.findById(brief.teamId, brief.id))?.revision).toBe(2);
+  });
+
+  it("has a brief the owner already touched read first, and names no page to a run without review cards", async () => {
+    const requests: AgentRunRequest[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (_execute, _signal, request) {
+        requests.push(request);
+        yield { type: "done", text: "ok" };
+      }),
+      null,
+      { fetch: createFakeSafeFetch(siteRoutes()) },
+    );
+    const cmo = await cmoBot(fixture);
+    const brief = await briefPageOf(fixture, cmo);
+    // The owner's words under Voice; the summary is still the placeholder.
+    await fixture.repos.pages.update(
+      {
+        ...brief,
+        body: brief.body.replace(
+          "## Voice and constraints\n\nNot set.",
+          "## Voice and constraints\n\nNever mention fictional rivals.",
+        ),
+        revision: 2,
+      },
+      1,
+    );
+    await research(fixture, cmo.id);
+    // A single write without a read would lose that line: the brief is read once, then updated.
+    const [first] = requests;
+    expect(first?.prompt).toContain(
+      `${RESEARCH_READ_NOTE}\n\nRead the Product brief once (page ${brief.id}), update what the site changed while keeping the owner's edits, then present it.\n\n## Site pages`,
+    );
+    expect(first?.prompt).not.toContain("The Space is new");
+    expect(first?.prompt).not.toContain("revision 2");
+    expect(first?.system).toContain("Read its Product brief, Campaign, and Results pages");
+    expect(first?.system).not.toContain("It is new: its pages are still templates.");
+    expect(first?.system).toContain("No product brief exists yet.");
+
+    // No review card to present the brief on (the owner chose not to wait): no page, no plan.
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: cmo.id,
+      text: SITE,
+      site: SITE,
+      clientNonce: "cmo-site:again",
+    });
+    fixture.executor.start(runId, { questions: true, marketingCards: true, autoApprove: true });
+    await fixture.executor.wait(runId);
+    const second = requests[1]?.prompt ?? "";
+    expect(
+      second.startsWith(`${productResearchPrompt(SITE)}\n\n${RESEARCH_READ_NOTE}\n\n## Site pages`),
+    ).toBe(true);
+    expect(second).not.toContain(brief.id);
+    expect(second).not.toContain("present_marketing");
+  });
+});
+
+describe("run executor — autopilot and what stops a scheduled run", () => {
+  const SOCIAL = destinationId("conn-1", "account");
+  const MANDATE_SENTENCE =
+    "Posts and articles go out only through your proposals and cards: under your owner's autopilot after a wait they can stop, otherwise after their tap. Messaging, spending and schedules require their explicit instruction.";
+  const OWNER_SENTENCE =
+    "External publishing, messaging, spending, and schedules require the owner's explicit instruction.";
+
+  async function cmoBot(fixture: Awaited<ReturnType<typeof setup>>): Promise<Bot> {
+    const created = await createBot(
+      { repos: fixture.repos, now, locks: fixture.deps.locks },
+      { userId: "user-1", name: "CMO", templateId: "cmo", clientNonce: "cmo" },
+    );
+    const bot = (await fixture.repos.bots.findById(created.id)) ?? created;
+    await seedConnection(fixture.repos, createMemoryVault(), now(), { botId: bot.id });
+    return bot;
+  }
+
+  /** A live X mandate at the bot's one account, as Allow writes it. */
+  async function allowX(fixture: Awaited<ReturnType<typeof setup>>, bot: Bot): Promise<void> {
+    await fixture.repos.standingGrants.create({
+      id: "mandate-x",
+      botId: bot.id,
+      scope: "x_posts",
+      destinationId: SOCIAL,
+      cap: 2,
+      holdMinutes: 120,
+      minGapMinutes: 180,
+      feeCapMillicents: 500_000,
+      consentVersion: 1,
+      expiresAt: new Date(now().getTime() + 30 * 86_400_000),
+      createdAt: now(),
+      revokedAt: null,
+    });
+  }
+
+  /** A slot schedule of the bot's, fired once; resolves when its run is done. */
+  async function fireSlot(
+    fixture: Awaited<ReturnType<typeof setup>>,
+    bot: Bot,
+    slot: string,
+    nonce: string,
+  ): Promise<string> {
+    if (!(await fixture.repos.schedules.findById(bot.id, slot))) {
+      await fixture.repos.schedules.create({
+        id: slot,
+        botId: bot.id,
+        instruction: `Slot ${slot}.`,
+        days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+        time: "03:00",
+        timeZone: "UTC",
+        enabled: true,
+        nextRunAt: null,
+        lastRunAt: null,
+        lastOutcome: null,
+        useComputer: false,
+        freshStart: true,
+        effort: "medium",
+        slot,
+        createdAt: now(),
+        updatedAt: now(),
+      });
+    }
+    const { runId } = await enqueueUserMessage(fixture.deps, {
+      bot,
+      text: `Slot ${slot}.`,
+      clientNonce: `sched:${slot}:${nonce}`,
+      scheduleId: slot,
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+    return runId;
+  }
+
+  const record = () => {
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (_executeTool, _signal, request) {
+      requests.push(request);
+      yield { type: "done", text: "ok" };
+    });
+    return { requests, runtime };
+  };
+
+  it("says autopilot is on only under a live mandate, and who lets posts go out (X6)", async () => {
+    const before = record();
+    const plain = await setup(before.runtime, null, { jobs: createRecordingQueue() });
+    const plainBot = await cmoBot(plain);
+    await fireSlot(plain, plainBot, "social", "1");
+    expect(before.requests[0]?.system).toContain(OWNER_SENTENCE);
+    expect(before.requests[0]?.system).not.toContain("Autopilot is on");
+    expect(before.requests[0]?.system).toContain("until your owner taps Post or Publish");
+
+    const after = record();
+    const fixture = await setup(after.runtime, null, { jobs: createRecordingQueue() });
+    const bot = await cmoBot(fixture);
+    await allowX(fixture, bot);
+    await fireSlot(fixture, bot, "social", "1");
+    const scheduled = after.requests[0];
+    expect(scheduled?.system).toContain(MANDATE_SENTENCE);
+    expect(scheduled?.system).not.toContain(OWNER_SENTENCE);
+    expect(scheduled?.system).toContain(
+      "Autopilot is on for X (up to 2 a day): what you propose there goes out after a wait unless your owner stops it",
+    );
+    expect(scheduled?.prompt).toBe(
+      `${SCHEDULED_PROMPT_PREFIX}Slot social.\n\nSince your last run:\n- X: autopilot, 0 of 2 today, 0 queued; propose up to 2.\n- LinkedIn: due, up to 1 today.`,
+    );
+    // An attended reply under the same mandate: the same sentence, and no propose paragraph.
+    const attended = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: bot.id,
+      text: "Hello.",
+      clientNonce: "a1",
+    });
+    fixture.executor.start(attended.runId);
+    await fixture.executor.wait(attended.runId);
+    expect(after.requests[1]?.system).toContain(MANDATE_SENTENCE);
+    expect(after.requests[1]?.system).not.toContain("Autopilot is on");
+  });
+
+  it("names no autopilot while the view says it is paused, and the digest says why", async () => {
+    const { requests, runtime } = record();
+    const fixture = await setup(runtime, null, { jobs: createRecordingQueue() });
+    const bot = await cmoBot(fixture);
+    await allowX(fixture, bot);
+    const actual = await vi.mocked(autopilotView).getMockImplementation()!(
+      { repos: fixture.repos, now, locks: fixture.deps.locks },
+      { userId: "user-1", botId: bot.id },
+    );
+    vi.mocked(autopilotView).mockResolvedValueOnce({
+      ...actual,
+      rows: actual.rows.map((row) =>
+        row.scope === "x_posts" ? { ...row, state: "paused" as const } : row,
+      ),
+    });
+    await fireSlot(fixture, bot, "social", "1");
+    expect(requests[0]?.system).not.toContain("Autopilot is on");
+    expect(requests[0]?.system).toContain(MANDATE_SENTENCE);
+    expect(requests[0]?.prompt).toContain(
+      "- X: autopilot paused; proposals wait for your owner.\n- X: due, up to 3 today.",
+    );
+  });
+
+  it("re-gates held proposals at the start of a scheduled root run, before the digest", async () => {
+    const { requests, runtime } = record();
+    const fixture = await setup(runtime, null, { jobs: createRecordingQueue() });
+    const bot = await cmoBot(fixture);
+    await allowX(fixture, bot);
+    const post = (id: string, over: Partial<MarketingItem>): MarketingItem => {
+      const body = `Fictional post ${id} about reading the tides.`;
+      return {
+        id,
+        botId: bot.id,
+        kind: "post",
+        channel: "x",
+        status: "proposed",
+        path: "api",
+        destinationId: SOCIAL,
+        title: "Launch note",
+        body,
+        bodyHash: marketingBodyHash(body),
+        proposedHash: marketingBodyHash(body),
+        checks: [],
+        metrics: [],
+        version: 1,
+        createdAt: now(),
+        updatedAt: now(),
+        ...over,
+      };
+    };
+    // The owner sent one before; a first post the gate held now carries on by itself.
+    await fixture.repos.marketingItems.create(
+      post("earlier", {
+        status: "published",
+        approvedAt: new Date(now().getTime() - 86_400_000),
+        publishedAt: new Date(now().getTime() - 86_400_000),
+        remoteId: "1234567890",
+        createdAt: new Date(now().getTime() - 2 * 86_400_000),
+      }),
+    );
+    await fixture.repos.marketingItems.create(post("held", { needs: "first_post" }));
+    vi.mocked(regateReturned).mockClear();
+    // An attended run never re-gates.
+    const attended = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: bot.id,
+      text: "Hello.",
+      clientNonce: "a1",
+    });
+    fixture.executor.start(attended.runId);
+    await fixture.executor.wait(attended.runId);
+    expect(regateReturned).not.toHaveBeenCalled();
+    await fireSlot(fixture, bot, "social", "1");
+    expect(regateReturned).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(regateReturned).mock.calls[0]?.[1]).toBe(bot.id);
+    expect(await fixture.repos.marketingItems.findById("held")).toMatchObject({
+      status: "scheduled",
+      grantId: "mandate-x",
+    });
+    // The digest was built after: the item is queued, and counts among today's proposals.
+    expect(requests[1]?.prompt).toContain(
+      "- X: autopilot, 0 of 2 today, 1 queued; propose up to 1.",
+    );
+  });
+
+  it("counts a slot's proposals in the CMO's one zone, even when that slot was moved (R7)", async () => {
+    const body = "Tide tables you can read at a glance.";
+    const results: AgentToolResult[] = [];
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      requests.push(request);
+      yield* callTool(executeTool, results, "propose_post", {
+        channel: "x",
+        kind: "post",
+        title: "Launch note",
+        body,
+      });
+      yield { type: "done", text: "ok" };
+    });
+    const fixture = await setup(runtime, null, { jobs: createRecordingQueue() });
+    const bot = await cmoBot(fixture);
+    // The plan placed the slots in New York; the owner since moved Social's own clock to UTC.
+    await fixture.repos.schedules.create({
+      id: "measure",
+      botId: bot.id,
+      instruction: "Slot measure.",
+      days: ["mon"],
+      time: "09:00",
+      timeZone: "America/New_York",
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastOutcome: null,
+      useComputer: false,
+      freshStart: true,
+      effort: "medium",
+      slot: "measure",
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    // Proposed at 7 AM New York on 1 January: today there, yesterday in UTC.
+    const earlier = "Spring tides and your moorings.";
+    await fixture.repos.marketingItems.create({
+      id: "earlier",
+      botId: bot.id,
+      kind: "post",
+      channel: "x",
+      status: "proposed",
+      path: "api",
+      destinationId: SOCIAL,
+      title: "Earlier note",
+      body: earlier,
+      bodyHash: marketingBodyHash(earlier),
+      proposedHash: marketingBodyHash(earlier),
+      checks: [],
+      metrics: [],
+      version: 1,
+      createdAt: new Date("2026-01-01T12:00:00.000Z"),
+      updatedAt: new Date("2026-01-01T12:00:00.000Z"),
+    });
+    await fireSlot(fixture, bot, "social", "1");
+    expect(results.map((result) => result.isError ?? false)).toEqual([false]);
+    // 03:04 UTC on 2 January is still 1 January in New York: the CMO's day keys the row.
+    const id = marketingItemId(bot.id, "propose:x:2026-01-01", marketingBodyHash(body));
+    expect(await fixture.repos.marketingItems.findById(id)).toMatchObject({ channel: "x", body });
+    // The digest counted the same day: one proposed already today.
+    expect(requests[0]?.prompt).toContain("- X: due, up to 2 today.");
+  });
+
+  it("records a refused ask_owner as needing the owner, once the run is over", async () => {
+    const results: AgentToolResult[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      if (request.prompt.startsWith(SCHEDULED_PROMPT_PREFIX)) {
+        yield* callTool(executeTool, results, "ask_owner", { reason: "Sign in to the blog." });
+      }
+      yield { type: "done", text: "ok" };
+    });
+    const fixture = await setup(runtime, null);
+    const at = now();
+    await fixture.repos.schedules.create({
+      id: "schedule-1",
+      botId: "bot-1",
+      instruction: "Check the harbour.",
+      days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+      time: "03:00",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: new Date(at.getTime() - 60_000),
+      lastRunAt: null,
+      lastOutcome: null,
+      ...SCHEDULE_OPTION_DEFAULTS,
+      createdAt: at,
+      updatedAt: at,
+    });
+    // Fired as the scheduler fires it: "ran" is written as the run starts.
+    await fireDueSchedules({ ...fixture.deps, executor: fixture.executor });
+    const message = (await fixture.repos.messages.listByBot("bot-1")).find(
+      (candidate) => candidate.scheduleId === "schedule-1",
+    );
+    await fixture.executor.wait(message?.runId ?? "");
+    expect(results.map((result) => result.isError)).toEqual([true]);
+    expect((await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe(
+      "needs_owner",
+    );
+    // The owner's own reply never writes an outcome, whatever it meets.
+    const attended = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Go on.",
+      clientNonce: "a1",
+    });
+    await fixture.repos.schedules.setOutcome("schedule-1", "ran", now());
+    fixture.executor.start(attended.runId);
+    await fixture.executor.wait(attended.runId);
+    expect((await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe(
+      "ran",
+    );
+  });
+
+  it("records a human check met on the computer in a scheduled run", async () => {
+    const base = fakeComputer({ execs: [], actions: [] });
+    const computer: Computer = {
+      ...base,
+      async observe(options) {
+        return {
+          ...(await base.observe(options)),
+          handsOff: true,
+          challenge: { kind: "cloudflare" as const, origin: "https://example.test" },
+        };
+      },
+    };
+    const results: AgentToolResult[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      yield* callTool(executeTool, results, "computer_observe", {});
+      yield* callTool(executeTool, results, "ask_owner", {});
+      yield { type: "done", text: "ok" };
+    });
+    const fixture = await setup(runtime, fakeProvider(computer));
+    await fixture.repos.schedules.create({
+      id: "schedule-1",
+      botId: "bot-1",
+      instruction: "Check the harbour.",
+      days: ["mon"],
+      time: "09:00",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: now(),
+      lastOutcome: "ran",
+      ...SCHEDULE_OPTION_DEFAULTS,
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    const { runId } = await enqueueUserMessage(fixture.deps, {
+      bot: fixture.bot,
+      text: "Check the harbour.",
+      clientNonce: "sched:schedule-1:1",
+      scheduleId: "schedule-1",
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+    expect(toolResultText(results[0])).toContain(CHALLENGE_OBSERVE_NOTICE);
+    expect((await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe(
+      "human_check",
+    );
+  });
+
+  /** A scheduled run of bot-1 on a computer whose observe meets a human check, and its schedule. */
+  async function challengedRun(
+    script: (
+      executeTool: (name: string, input: unknown) => Promise<AgentToolResult>,
+      results: AgentToolResult[],
+    ) => AsyncGenerator<AgentRuntimeEvent>,
+    lastOutcome: Schedule["lastOutcome"],
+    challenge: boolean,
+  ) {
+    const base = fakeComputer({ execs: [], actions: [] });
+    const computer: Computer = {
+      ...base,
+      async observe(options) {
+        return {
+          ...(await base.observe(options)),
+          handsOff: true,
+          ...(challenge
+            ? { challenge: { kind: "cloudflare" as const, origin: "https://example.test" } }
+            : {}),
+        };
+      },
+    };
+    const results: AgentToolResult[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      yield* script(executeTool, results);
+      yield { type: "done", text: "ok" };
+    });
+    const fixture = await setup(runtime, fakeProvider(computer));
+    await fixture.repos.schedules.create({
+      id: "schedule-1",
+      botId: "bot-1",
+      instruction: "Check the harbour.",
+      days: ["mon"],
+      time: "09:00",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: now(),
+      lastOutcome,
+      ...SCHEDULE_OPTION_DEFAULTS,
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    const { runId } = await enqueueUserMessage(fixture.deps, {
+      bot: fixture.bot,
+      text: "Check the harbour.",
+      clientNonce: "sched:schedule-1:1",
+      scheduleId: "schedule-1",
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+    return {
+      results,
+      outcome: (await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome,
+    };
+  }
+
+  it("records a human check the computer met even when the run never asked its owner", async () => {
+    const { results, outcome } = await challengedRun(
+      async function* (executeTool, results) {
+        yield* callTool(executeTool, results, "computer_observe", {});
+      },
+      "ran",
+      true,
+    );
+    expect(toolResultText(results[0])).toContain(CHALLENGE_OBSERVE_NOTICE);
+    expect(outcome).toBe("human_check");
+  });
+
+  it("never lets needing the owner hide a human check met in the same occurrence", async () => {
+    // A sub task of this occurrence met the check and wrote it; the root then asked in vain.
+    const ask = async function* (
+      executeTool: (name: string, input: unknown) => Promise<AgentToolResult>,
+      results: AgentToolResult[],
+    ) {
+      yield* callTool(executeTool, results, "ask_owner", { reason: "Sign in to the blog." });
+    };
+    const held = await challengedRun(ask, "human_check", false);
+    expect(held.results.map((result) => result.isError)).toEqual([true]);
+    expect(held.outcome).toBe("human_check");
+    const plain = await challengedRun(ask, "ran", false);
+    expect(plain.outcome).toBe("needs_owner");
   });
 });

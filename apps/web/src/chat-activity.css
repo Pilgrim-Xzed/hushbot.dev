@@ -130,4 +130,9 @@
     background: none;
     -webkit-text-fill-color: currentColor;
   }
+  /* The mark's squares are painted backgrounds, which forced colors drop. */
+  .activity-mark i {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
 }

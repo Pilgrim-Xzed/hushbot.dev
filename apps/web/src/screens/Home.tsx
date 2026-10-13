@@ -1,8 +1,10 @@
 import type {
+  AppAnswer,
   Bot,
   ChatPreview,
   ComputerAppId,
   ComputerState,
+  MarketingAnswer,
   Me,
   QuestionBlock,
   SendMessageInput,
@@ -27,6 +29,7 @@ import { LocalComputerDialog, WorkspaceConnectionDialog } from "../AgentPanel";
 import { AgentResources } from "../AgentResources";
 import { BotStatusViewer } from "../BotStatusViewer";
 import { ChatTopbar } from "../ChatTopbar";
+import { cmoReady } from "../CmoSpaceEntry";
 import { CommandPalette } from "../CommandPalette";
 import { ComputerAccount } from "../ComputerAccount";
 import { ComputerResizeHandle, ComputerSidePanel } from "../ComputerPanel";
@@ -41,6 +44,8 @@ import {
   storySignature,
 } from "../lib/bot-status-story";
 import { isRunActive, OWNER_CONTROL } from "../lib/chat-state";
+import type { CmoView } from "../lib/cmo-space-view";
+import { createComposerSettings, replyOptions } from "../lib/composer-settings";
 import { COMPUTER_SHARE_DEFAULT, storedShare, storeShare } from "../lib/computer-share";
 import type { WhatsNew } from "../lib/desktop";
 import {
@@ -54,6 +59,7 @@ import {
 import { createTranslator } from "../lib/i18n";
 import { localComputerAllowed, subscribeLocalComputer } from "../lib/local-computer";
 import { localDeviceId, localDeviceLabel } from "../lib/local-device";
+import { checkCmoNotices } from "../lib/notify";
 import type { QuestionAnswer } from "../lib/question";
 import { answerMessage, messageText, openQuestion } from "../lib/question";
 import { rpc } from "../lib/rpc";
@@ -87,6 +93,8 @@ import { createWorkspaceCards } from "../lib/workspace-cards";
 import { createWorkspaceStore } from "../lib/workspace-store";
 import type { NewBot } from "../NewBotChat";
 import { NewBotChat } from "../NewBotChat";
+import { QuestionAnswerError, siteAddress } from "../QuestionCard";
+import type { SettingsSection } from "../SettingsView";
 import { SettingsView } from "../SettingsView";
 import { SpacesView } from "../SpacesView";
 import { TeamView } from "../TeamView";
@@ -115,8 +123,12 @@ const COUNT_ASKS: Record<keyof ViewCounts, (botId: string) => Promise<number>> =
 type AppConnection = {
   botId: string;
   appId: ComputerAppId;
+  blockId?: string;
   phase: "opening" | "ready" | "failed";
 };
+
+/** What the composer invites while the bot waits for the product's website, or its description. */
+const DESCRIBE_PRODUCT_PLACEHOLDER = "Describe your product…";
 
 type HomeProps = {
   /** The signed-in account: its team names the sidebar, its plan gates creating and sending. */
@@ -164,6 +176,9 @@ export function Home(rawProps: HomeProps) {
 
   // The bot whose status story is open full screen, if any.
   const [statusViewer, setStatusViewer] = createSignal<string | null>(null);
+  // Chat options open Settings on a section; leaving Settings forgets the request.
+  const [settingsRequest, setSettingsRequest] = createSignal<{ section: SettingsSection }>();
+  const [connectionsBotId, setConnectionsBotId] = createSignal<string>();
   const nav = createNavigation({
     initialArea: props.initialArea,
     initialCreating: props.initialCreating,
@@ -193,6 +208,19 @@ export function Home(rawProps: HomeProps) {
       { defer: true },
     ),
   );
+  createEffect(
+    on(area, (current) => {
+      if (current !== "settings") setSettingsRequest(undefined);
+    }),
+  );
+  const openConnections = (botId: string) => {
+    batch(() => {
+      setAgentPanelOpen(false);
+      setConnectionsBotId(botId);
+      setSettingsRequest({ section: "connections" });
+      setArea("settings");
+    });
+  };
 
   const [sessionCreating, setSessionCreating] = createSignal(false);
   const [sessionError, setSessionError] = createSignal<{
@@ -201,7 +229,9 @@ export function Home(rawProps: HomeProps) {
   } | null>(null);
   let sessionRequest = false;
   const sessionNonces = new Map<string, string>();
-  let focusNewSession: string | null = null;
+  // A chat opened by this screen's own creation takes focus once it loads: its
+  // transcript when the bot spoke first (a question is then one Tab away), else the composer.
+  let focusNewSession: { botId: string; transcript: boolean } | null = null;
   /**
    * Counts new-bot chats opened: each New bot is a fresh, empty one, and a slow
    * save only lands in the chat it came from.
@@ -251,6 +281,8 @@ export function Home(rawProps: HomeProps) {
   const [appRequest, setAppRequest] = createSignal(false);
   // Drafts stay local to this signed-in screen and are isolated by bot.
   const [drafts, setDrafts] = createStore<Record<string, string>>({});
+  // How each bot's replies run, chosen under its composer and remembered per device.
+  const composerSettings = createComposerSettings();
   // The one previews answer, for bots whose chats the store has not seen yet.
   const [seeded, setSeeded] = createSignal<Record<string, ChatPreview>>({});
   const [system, setSystem] = createSignal<SystemStatus | null>(null);
@@ -279,6 +311,14 @@ export function Home(rawProps: HomeProps) {
   // The shared library stays mounted after opening so unsaved edits survive navigation.
   const [spacesVisited, setSpacesVisited] = createSignal(props.initialArea === "spaces");
   const [spaceChanges, setSpaceChanges] = createSignal(0);
+  /** How many times each Space changed this session: a CMO's Library reads its Space again. */
+  const [spaceEpochs, setSpaceEpochs] = createSignal<Readonly<Record<string, number>>>({});
+  const spaceEpoch = (spaceId: string) => spaceEpochs()[spaceId] ?? 0;
+  const [spaceRequest, setSpaceRequest] = createSignal<{
+    spaceId: string;
+    pageId?: string;
+    view?: CmoView;
+  }>();
   createEffect(() => {
     if (area() === "spaces") setSpacesVisited(true);
   });
@@ -325,17 +365,40 @@ export function Home(rawProps: HomeProps) {
     },
   });
   const chat = session.chat;
+  /**
+   * How many times each root CMO's runs, its task sessions' included,
+   * completed this session: its ledger reads again on every bump.
+   */
+  const [ledgerEpochs, setLedgerEpochs] = createSignal<Readonly<Record<string, number>>>({});
+  const ledgerEpoch = (botId: string) => ledgerEpochs()[botId] ?? 0;
+  /** Root CMOs whose Space is ready: Spaces offers their marketing views. */
+  const cmoBots = createMemo(() =>
+    bots().filter((bot) => bot.templateId === "cmo" && !bot.parentBotId && cmoReady(bot)),
+  );
+  /** A run completed: a CMO's notices are checked, then its ledger reads again. */
+  const runCompleted = (botId: string) => {
+    void checkCmoNotices(botId, { bot: (id) => store.state.bots[id], openFeed });
+    const bot = store.state.bots[botId];
+    const root = bot?.parentBotId ? store.state.bots[bot.parentBotId] : bot;
+    if (root?.templateId === "cmo")
+      setLedgerEpochs((current) => ({ ...current, [root.id]: (current[root.id] ?? 0) + 1 }));
+  };
   // One stream for every bot the account owns; the store applies it per bot.
   const account = createAccountStream({
     store,
     onFrame: (frame) => {
       seqs.note(frame);
       if (frame.kind === "event" && frame.event.type === "space.changed") {
+        const { spaceId } = frame.event;
         setSpaceChanges((current) => current + 1);
+        setSpaceEpochs((current) => ({ ...current, [spaceId]: (current[spaceId] ?? 0) + 1 }));
       }
       // Switched on or off anywhere, perhaps for another Mac: this Mac re-reads its links.
       if (frame.kind === "event" && frame.event.type === "computer.egress") {
         void egressLink?.sync(frame.botId);
+      }
+      if (frame.kind === "event" && frame.event.type === "run.completed") {
+        runCompleted(frame.botId);
       }
     },
     onReconnected: () => session.resnapshot(),
@@ -797,6 +860,10 @@ export function Home(rawProps: HomeProps) {
     onCleanup(() => window.removeEventListener("keydown", onKeyDown));
   });
 
+  /** A send's approval, effort and model: only a model the server offers. */
+  const replySettings = (botId: string) =>
+    replyOptions(composerSettings.of(botId), system()?.models ?? []);
+
   /**
    * A new bot starts as an empty chat, saved by its first message: an
    * explored but unsent one costs no room on the plan.
@@ -854,6 +921,20 @@ export function Home(rawProps: HomeProps) {
       setNavigationOpen(false);
       closeComputer();
     });
+  };
+  /** A CMO's Feed, from its notification. */
+  const openFeed = (botId: string) => {
+    batch(() => {
+      setCreating(false);
+      setArea("bots");
+      retryIfFailed(botId);
+      setSelectedId(botId);
+      setAgentPanelOpen(false);
+      setNavigationOpen(false);
+      closeComputer();
+    });
+    // After the switch: switching bots resets the views to the chat.
+    setViews({ botId, stageView: "feed" });
   };
   const selectBot = (botId: string) => {
     batch(() => {
@@ -916,7 +997,7 @@ export function Home(rawProps: HomeProps) {
       sessionNonces.delete(parentId);
       store.apply([{ kind: "bot", bot }]);
       if (props.active && !creating() && area() === "bots" && selectedId() === selectedBefore) {
-        focusNewSession = bot.id;
+        focusNewSession = { botId: bot.id, transcript: false };
         openConversation(bot.id);
       }
     } catch (error) {
@@ -934,23 +1015,26 @@ export function Home(rawProps: HomeProps) {
     }
   };
   createEffect(() => {
-    if (!chat() || creating() || focusNewSession !== selectedId() || area() !== "bots") return;
+    const focus = focusNewSession;
+    if (!chat() || creating() || !focus || focus.botId !== selectedId() || area() !== "bots")
+      return;
     focusNewSession = null;
-    document.querySelector<HTMLTextAreaElement>(".message-composer-input")?.focus();
+    const transcript = focus.transcript ? document.querySelector<HTMLElement>(".thread") : null;
+    (transcript ?? document.querySelector<HTMLTextAreaElement>(".message-composer-input"))?.focus();
   });
 
-  const connectApp = async (botId: string, appId: ComputerAppId) => {
-    if (appRequest()) return;
+  const connectApp = async (botId: string, appId: ComputerAppId, blockId?: string) => {
+    if (appRequest()) return false;
     const bot = store.state.bots[botId];
-    if (!bot) return;
+    if (!bot) return false;
     setAppsOpen(false);
     if (locked()) {
       props.onPlans();
-      return;
+      return false;
     }
     batch(() => {
       setAppRequest(true);
-      setAppConnection({ botId, appId, phase: "opening" });
+      setAppConnection({ botId, appId, ...(blockId ? { blockId } : {}), phase: "opening" });
       setSelectedId(botId);
       setComputerSurface("own");
       setViews({ botId, stageView: "chat" });
@@ -959,11 +1043,14 @@ export function Home(rawProps: HomeProps) {
     });
     try {
       if (egressLink) await initializeEgress();
-      const result = await rpc.computer.openApp({ botId, appId });
+      const result = blockId
+        ? await rpc.computer.openRequestedApp({ botId, blockId })
+        : await rpc.computer.openApp({ botId, appId });
       // The server owns startup and takeover; only mirror its confirmed result.
       store.applyComputerStatus(botId, result.status, result.control);
       session.refreshComputer();
-      setAppConnection({ botId, appId, phase: "ready" });
+      setAppConnection({ botId, appId, ...(blockId ? { blockId } : {}), phase: "ready" });
+      return true;
     } catch (error) {
       // Launch may have partly succeeded. Keep the owner's control until they
       // explicitly return it, and reconcile the authoritative state for retry.
@@ -973,7 +1060,8 @@ export function Home(rawProps: HomeProps) {
         props.onRefreshMe();
         props.onPlans();
       }
-      setAppConnection({ botId, appId, phase: "failed" });
+      setAppConnection({ botId, appId, ...(blockId ? { blockId } : {}), phase: "failed" });
+      return false;
     } finally {
       setAppRequest(false);
     }
@@ -994,7 +1082,7 @@ export function Home(rawProps: HomeProps) {
     const generation = draftGeneration();
     if (egressLink) await initializeEgress();
     const { bot } = await rpc.bots
-      .create({ name: identity.name, character: identity.character, introduce: true })
+      .create({ ...identity, introduce: true })
       .catch((error: unknown) => {
         // The plan may have changed underneath this screen; ask again.
         if (subscriptionRefusal(error)) props.onRefreshMe();
@@ -1004,7 +1092,7 @@ export function Home(rawProps: HomeProps) {
       store.apply([{ kind: "bot", bot }]);
       // A slow save must not pull the owner away from wherever they went meanwhile.
       if (props.active && creating() && draftGeneration() === generation) {
-        focusNewSession = bot.id;
+        focusNewSession = { botId: bot.id, transcript: true };
         closeComputer();
         setSelectedId(bot.id);
         setViews({ botId: bot.id, stageView: "chat" });
@@ -1012,6 +1100,23 @@ export function Home(rawProps: HomeProps) {
         setRevealIntro(bot.id);
       }
     });
+  };
+
+  /** Opens a template bot's Space in Spaces: a page of it, or one of a CMO's marketing views. */
+  const openTemplateSpace = (spaceId: string, pageId?: string, view?: CmoView) => {
+    batch(() => {
+      setAgentPanelOpen(false);
+      setSpaceRequest({ spaceId, ...(pageId ? { pageId } : {}), ...(view ? { view } : {}) });
+      setSpaceChanges((value) => value + 1);
+      setArea("spaces");
+    });
+  };
+
+  const retryTemplateSetup = async (botId: string) => {
+    const { bot } = await rpc.bots.retryTemplateSetup({ botId });
+    store.apply([{ kind: "bot", bot }]);
+    setSpaceChanges((value) => value + 1);
+    return bot;
   };
 
   const renameBot = async (botId: string, name: string) => {
@@ -1069,9 +1174,19 @@ export function Home(rawProps: HomeProps) {
   /**
    * Sends the composer's draft, or words given directly: a voice reply, or an
    * answer from a question's card. Anything else the owner says answers the
-   * open question in their own words.
+   * open question in their own words; a website, where the bot asked for one,
+   * goes out as a site message and never as prose.
    */
-  const send = async (given?: { text: string; answering?: SendMessageInput["answering"] }) => {
+  const send = async (given?: {
+    text: string;
+    /** The website the message hands over; `text` is the same address. */
+    site?: string;
+    /** The question it answers; left out, the open one; null, none at all. */
+    answering?: SendMessageInput["answering"] | null;
+    marketingAnswer?: MarketingAnswer;
+    appAnswer?: AppAnswer;
+    clientNonce?: string;
+  }) => {
     const bot = selected();
     const current = chat();
     if (
@@ -1080,7 +1195,7 @@ export function Home(rawProps: HomeProps) {
         locked() ||
         !current ||
         chatFailed() ||
-        isRunActive(current) ||
+        (isRunActive(current) && !given.marketingAnswer && !given.appAnswer) ||
         !system()?.modelConnected)
     ) {
       throw new Error("Chat is not ready.");
@@ -1088,10 +1203,22 @@ export function Home(rawProps: HomeProps) {
     if (!bot || locked()) return;
     const botId = bot.id;
     const sent = given?.text ?? drafts[botId] ?? "";
-    const text = sent.trim();
-    if (!text) return;
+    const typed = sent.trim();
+    if (!typed) return;
     const open = current ? openQuestion(current) : undefined;
-    const answering = given?.answering ?? (open && { blockId: open.id, selected: [] });
+    // An address typed into the composer while the bot asks for one is handed over as such.
+    const site =
+      given?.site ??
+      (given === undefined && open?.field?.kind === "url"
+        ? (siteAddress(typed) ?? undefined)
+        : undefined);
+    // A website goes out only where a model can read it, from the composer as from the card.
+    if (site && !system()?.modelConnected) throw new Error("Chat is not ready.");
+    const text = site ?? typed;
+    const answering =
+      given?.marketingAnswer || given?.appAnswer || given?.answering === null
+        ? undefined
+        : (given?.answering ?? (open && { blockId: open.id, selected: [] }));
     // Clear before awaiting so a draft typed while the send is in flight is never wiped.
     if (given === undefined && (drafts[botId] ?? "") === sent) setDrafts(botId, "");
     try {
@@ -1099,9 +1226,15 @@ export function Home(rawProps: HomeProps) {
       const result = await rpc.chat.send({
         botId,
         text,
-        clientNonce: crypto.randomUUID(),
+        clientNonce: given?.clientNonce ?? crypto.randomUUID(),
+        ...(site ? { site } : {}),
         answering,
         questions: true,
+        marketingCards: true,
+        appRequests: true,
+        ...(given?.marketingAnswer ? { marketingAnswer: given.marketingAnswer } : {}),
+        ...(given?.appAnswer ? { appAnswer: given.appAnswer } : {}),
+        ...replySettings(botId),
       });
       // The accepted first message can name its sub task without another model call.
       if (result.bot) {
@@ -1129,7 +1262,8 @@ export function Home(rawProps: HomeProps) {
 
   /**
    * Answers a question from its card: the labels picked, then any words of the
-   * owner's own, are their message.
+   * owner's own, are their message. Words given to a website field are the
+   * site itself, sent as such.
    */
   const answerQuestion = async (messageId: string, blockId: string, answer: QuestionAnswer) => {
     if (locked()) {
@@ -1142,6 +1276,34 @@ export function Home(rawProps: HomeProps) {
         (item): item is QuestionBlock => item.kind === "question" && item.id === blockId,
       );
     if (!block) throw new Error("The question is gone.");
+    if (block.field?.kind === "url" && answer.selected.length === 0) {
+      const url = siteAddress(answer.text ?? "");
+      if (url === null) throw new QuestionAnswerError();
+      const botId = selectedId();
+      await send({
+        text: url,
+        site: url,
+        answering: { blockId, selected: [] },
+        // The same for every try, so a lost response replays the one send and settles the card.
+        clientNonce: `cmo-site:${messageId}`.slice(0, 64),
+      }).catch((error: unknown) => {
+        // The server refuses an address the bot may not read without naming
+        // it: the card asks for another rather than the same one again.
+        throw error instanceof ORPCError && error.code === "BAD_REQUEST"
+          ? new QuestionAnswerError()
+          : error;
+      });
+      // The card is answered; the conversation goes on from the composer,
+      // unless the owner went elsewhere while it was on its way.
+      const focused = document.activeElement;
+      if (
+        selectedId() === botId &&
+        (!focused || focused === document.body || focused.closest(".thread"))
+      ) {
+        document.querySelector<HTMLTextAreaElement>(".message-composer-input")?.focus();
+      }
+      return true;
+    }
     await send({
       text: answerMessage(block, answer),
       answering: { blockId, selected: answer.selected },
@@ -1149,9 +1311,101 @@ export function Home(rawProps: HomeProps) {
     return true;
   };
 
+  /**
+   * Hands the bot its owner's website once more, as a fresh send that answers
+   * no question. Like the card's site answer, it goes out only while a model
+   * is connected (`send` refuses it otherwise, and the card says so).
+   */
+  const retryResearch = async (url: string) => {
+    if (locked()) {
+      props.onPlans();
+      return;
+    }
+    await send({ text: url, site: url, answering: null });
+  };
+
+  /**
+   * The bot asked for the product's website: the composer offers the other way
+   * to answer while that question waits, and after the owner said they would
+   * describe it instead, until they have.
+   */
+  const composerPlaceholder = () => {
+    const messages = chat()?.messages ?? [];
+    let sent = 0;
+    for (let at = messages.length - 1; at >= 0 && sent <= 1; at -= 1) {
+      const message = messages[at]!;
+      if (message.role === "user") {
+        sent += 1;
+        continue;
+      }
+      const question = message.blocks.find(
+        (block): block is QuestionBlock => block.kind === "question" && block.field !== undefined,
+      );
+      if (!question) continue;
+      // Open with nothing sent since; or passed over for a description, and
+      // the pick is all the owner has sent since (the loop stops after two).
+      const waiting = question.answer ? question.answer.selected.length > 0 : sent === 0;
+      return waiting ? DESCRIBE_PRODUCT_PLACEHOLDER : undefined;
+    }
+    return undefined;
+  };
+
   const stop = () => {
     const bot = selected();
     if (bot) void rpc.chat.stop({ botId: bot.id }).catch(() => {});
+  };
+
+  const respondToMarketing = async (
+    messageId: string,
+    answer: MarketingAnswer,
+    clientNonce: string,
+  ) => {
+    if (locked()) {
+      props.onPlans();
+      return false;
+    }
+    const message = chat()?.messages.find((item) => item.id === messageId);
+    const block = message?.blocks.find(
+      (item) => item.kind === "marketing" && item.id === answer.blockId,
+    );
+    if (
+      message?.role !== "bot" ||
+      block?.kind !== "marketing" ||
+      block.version !== answer.version
+    ) {
+      throw new Error("This review is no longer current.");
+    }
+    await send({ text: "Respond to this marketing review.", marketingAnswer: answer, clientNonce });
+    return true;
+  };
+
+  const openRequestedApp = async (messageId: string, blockId: string) => {
+    const bot = selected();
+    if (!bot || locked()) {
+      if (locked()) props.onPlans();
+      return false;
+    }
+    const message = chat()?.messages.find((item) => item.id === messageId);
+    const block = message?.blocks.find((item) => item.kind === "app" && item.id === blockId);
+    if (message?.role !== "bot" || block?.kind !== "app" || block.response)
+      throw new Error("This app request is no longer current.");
+    const opened = await connectApp(bot.id, block.appId, block.id);
+    if (!opened) throw new Error("Couldn’t open the requested app.");
+    return true;
+  };
+
+  const respondToAppRequest = async (messageId: string, answer: AppAnswer, clientNonce: string) => {
+    if (locked()) {
+      props.onPlans();
+      return false;
+    }
+    const message = chat()?.messages.find((item) => item.id === messageId);
+    const block = message?.blocks.find((item) => item.kind === "app" && item.id === answer.blockId);
+    if (message?.role !== "bot" || block?.kind !== "app")
+      throw new Error("This app request is no longer current.");
+    await send({ text: "Respond to this app request.", appAnswer: answer, clientNonce });
+    setAppConnection((current) => (current?.blockId === answer.blockId ? null : current));
+    return true;
   };
 
   const pins = createMemo(() => new Set(pinnedBots()));
@@ -1319,6 +1573,7 @@ export function Home(rawProps: HomeProps) {
         area={area()}
         selectedId={creating() ? undefined : selectedId()}
         selected={creating() ? undefined : selected()}
+        feed={!creating() && (selectedParent() ?? selected())?.templateId === "cmo"}
         assistantSelected={
           area() === "bots" && !creating() && selectedParent()?.isWorkspaceAssistant === true
         }
@@ -1405,16 +1660,37 @@ export function Home(rawProps: HomeProps) {
                 {connection().phase === "opening"
                   ? "Opening on your computer…"
                   : connection().phase === "ready"
-                    ? "Sign in, then return control to your bot."
+                    ? connection().blockId
+                      ? "Sign in, then return to the request."
+                      : "Sign in, then return control to your bot."
                     : "Couldn’t open the app. Your computer may still be starting."}
               </span>
               <Show when={connection().phase === "failed"}>
                 <button
                   type="button"
                   class="text-btn"
-                  onClick={() => void connectApp(connection().botId, connection().appId)}
+                  onClick={() =>
+                    void connectApp(connection().botId, connection().appId, connection().blockId)
+                  }
                 >
                   Try again
+                </button>
+              </Show>
+              <Show when={connection().blockId && connection().phase !== "opening"}>
+                <button
+                  type="button"
+                  class="text-btn"
+                  onClick={() => {
+                    batch(() => {
+                      setCreating(false);
+                      setSelectedId(connection().botId);
+                      setArea("bots");
+                      setViews({ botId: connection().botId, stageView: "chat" });
+                      closeComputer();
+                    });
+                  }}
+                >
+                  Return to request
                 </button>
               </Show>
               <Show
@@ -1491,75 +1767,82 @@ export function Home(rawProps: HomeProps) {
                 </Keyed>
               }
             >
-              <Show when={selected()}>
-                {(bot) => (
-                  <ChatTopbar
-                    bot={bot()}
-                    parent={selectedParent()}
-                    chat={chat()}
-                    system={system()}
-                    stageView={stageView()}
-                    sessionCreating={sessionCreating()}
-                    optionsOpen={agentPanelOpen()}
-                    optionsId={chatOptionsId}
-                    hostAvailable={hostAvailable()}
-                    localLabel={localDeviceLabel()}
-                    locked={locked()}
-                    onParent={openConversation}
-                    onRename={renameBot}
-                    onCreateTask={() => void createTask()}
-                    onToggleOptions={() => setAgentPanelOpen((open) => !open)}
-                    onCloseOptions={() => setAgentPanelOpen(false)}
-                    onCall={() => setConnectionDialog("call")}
-                    onSlack={() => setConnectionDialog("slack")}
-                    onResources={() => {
-                      setAgentPanelOpen(false);
-                      setArea("mailbox");
-                    }}
-                    onComputer={showComputer}
-                    onOpenLocalComputer={() => {
-                      batch(() => {
-                        setComputerSurface("local");
-                        setAgentPanelOpen(false);
-                        showComputer();
-                      });
-                    }}
-                    onAllowLocal={() => {
-                      if (locked()) props.onPlans();
-                      else setLocalDialogOpen(true);
-                    }}
-                    onRevokeLocal={() => revokeLocal(bot().id)}
-                    onScreenError={() => session.refreshComputer()}
-                  />
-                )}
-              </Show>
-              <Show when={subTaskError()}>
-                {(error) => (
-                  <div class="sub-task-error" role="alert">
-                    <span>{error().message}</span>
-                    <button
-                      type="button"
-                      class="text-btn"
-                      disabled={sessionCreating()}
-                      onClick={() => void createTask()}
-                    >
-                      Try again
-                    </button>
-                    <button
-                      type="button"
-                      class="text-btn"
-                      aria-label="Dismiss sub task error"
-                      onClick={() => setSessionError(null)}
-                    >
-                      ×
-                    </button>
-                  </div>
-                )}
-              </Show>
               <WorkspaceStage
                 me={props.me}
                 bot={selected()}
                 parent={selectedParent()}
+                header={
+                  <>
+                    <Show when={selected()}>
+                      {(bot) => (
+                        <ChatTopbar
+                          bot={bot()}
+                          parent={selectedParent()}
+                          chat={chat()}
+                          system={system()}
+                          stageView={stageView()}
+                          sessionCreating={sessionCreating()}
+                          optionsOpen={agentPanelOpen()}
+                          optionsId={chatOptionsId}
+                          hostAvailable={hostAvailable()}
+                          localLabel={localDeviceLabel()}
+                          locked={locked()}
+                          onParent={openConversation}
+                          onRename={renameBot}
+                          onCreateTask={() => void createTask()}
+                          onToggleOptions={() => setAgentPanelOpen((open) => !open)}
+                          onCloseOptions={() => setAgentPanelOpen(false)}
+                          onCall={() => setConnectionDialog("call")}
+                          onSlack={() => setConnectionDialog("slack")}
+                          onResources={() => {
+                            setAgentPanelOpen(false);
+                            setArea("mailbox");
+                          }}
+                          onTemplateSpace={openTemplateSpace}
+                          onRetryTemplateSetup={retryTemplateSetup}
+                          onConnections={openConnections}
+                          onComputer={showComputer}
+                          onOpenLocalComputer={() => {
+                            batch(() => {
+                              setComputerSurface("local");
+                              setAgentPanelOpen(false);
+                              showComputer();
+                            });
+                          }}
+                          onAllowLocal={() => {
+                            if (locked()) props.onPlans();
+                            else setLocalDialogOpen(true);
+                          }}
+                          onRevokeLocal={() => revokeLocal(bot().id)}
+                          onScreenError={() => session.refreshComputer()}
+                        />
+                      )}
+                    </Show>
+                    <Show when={subTaskError()}>
+                      {(error) => (
+                        <div class="sub-task-error" role="alert">
+                          <span>{error().message}</span>
+                          <button
+                            type="button"
+                            class="text-btn"
+                            disabled={sessionCreating()}
+                            onClick={() => void createTask()}
+                          >
+                            Try again
+                          </button>
+                          <button
+                            type="button"
+                            class="text-btn"
+                            aria-label="Dismiss sub task error"
+                            onClick={() => setSessionError(null)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      )}
+                    </Show>
+                  </>
+                }
                 stageView={stageView()}
                 chat={chat()}
                 chatFailed={chatFailed()}
@@ -1567,7 +1850,10 @@ export function Home(rawProps: HomeProps) {
                 locked={locked()}
                 counts={counts()}
                 draftOf={(botId) => drafts[botId]}
-                onDraft={(botId, value) => setDrafts(botId, value)}
+                onDraft={setDrafts}
+                composerPlaceholder={composerPlaceholder()}
+                composerSettingsOf={composerSettings.of}
+                onComposerSettings={composerSettings.update}
                 voiceReply={voiceReply()}
                 companionBots={companionBots()}
                 previews={previews()}
@@ -1581,10 +1867,26 @@ export function Home(rawProps: HomeProps) {
                 onRefreshKitCounts={refreshKitCounts}
                 onShowView={showView}
                 onSpaces={() => setArea("spaces")}
+                onOpenPage={openTemplateSpace}
+                ledgerEpoch={ledgerEpoch}
+                onOpenConnections={openConnections}
+                onOpenComputer={() => {
+                  batch(() => {
+                    setComputerSurface("own");
+                    showComputer();
+                  });
+                }}
+                onRetryTemplateSetup={retryTemplateSetup}
+                onOpenReview={closeComputer}
+                reviewActive={props.active && area() === "bots" && !panelOpen()}
                 onRetryChat={() => setChatAttempt((attempt) => attempt + 1)}
                 onSend={() => send()}
                 onVoiceSend={(text) => send({ text })}
                 onAnswer={answerQuestion}
+                onMarketingResponse={respondToMarketing}
+                onOpenApp={openRequestedApp}
+                onAppResponse={respondToAppRequest}
+                onRetryResearch={retryResearch}
                 revealIntro={revealIntro()}
                 onIntroRevealed={() => setRevealIntro(undefined)}
                 onStop={stop}
@@ -1612,7 +1914,14 @@ export function Home(rawProps: HomeProps) {
               hidden={area() !== "spaces"}
               inert={area() !== "spaces" || undefined}
             >
-              <SpacesView changes={spaceChanges()} />
+              <SpacesView
+                changes={spaceChanges()}
+                openSpace={spaceRequest()}
+                cmoBots={cmoBots()}
+                modelConnected={system()?.modelConnected ?? true}
+                ledgerEpoch={ledgerEpoch}
+                spaceEpoch={spaceEpoch}
+              />
             </section>
           </Show>
           <Show when={area() === "mailbox"}>
@@ -1637,6 +1946,12 @@ export function Home(rawProps: HomeProps) {
               }
               version={desktopBridge()?.version}
               botCount={companionBots().length}
+              connections={{
+                bots: companionBots(),
+                botId: connectionsBotId() ?? (selectedParent() ?? selected())?.id,
+                providers: system()?.connections?.providers ?? [],
+              }}
+              sectionRequest={settingsRequest()}
               update={updater.state()}
               onCheckForUpdates={() => void updater.check()}
               onInstallUpdate={() => void updater.install()}

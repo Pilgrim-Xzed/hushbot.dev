@@ -1,4 +1,4 @@
-import type { QuestionBlock, TextBlock } from "./chat.js";
+import type { QuestionBlock, QuestionField, TextBlock } from "./chat.js";
 import type { Bot, BotCharacter } from "./domain.js";
 
 /** Fixed ids, so a client can tell a bot's introduction from the replies after it. */
@@ -22,10 +22,20 @@ const INTRO_CAPABILITIES =
  * client text: the server stores it as the bot's first message when the bot
  * is created, and its new chat opens on it.
  */
-export function botIntroduction(bot: Pick<Bot, "name" | "character">): {
+export function botIntroduction(bot: Pick<Bot, "name" | "character" | "templateId">): {
   text: string;
   question: Omit<QuestionBlock, "kind" | "id" | "answer">;
 } {
+  if (bot.templateId === "cmo") {
+    return {
+      text: `Hi, I'm ${bot.name}. Show me the product and I'll read the site, write our brief, and bring it to you for review.`,
+      question: {
+        question: "Your product's website?",
+        field: { kind: "url", placeholder: "yourproduct.com" },
+        options: [{ label: "I'll describe it instead", description: "No site, or it's private" }],
+      },
+    };
+  }
   return {
     text: `${INTRO_OPENERS[bot.character](bot.name)} ${INTRO_CAPABILITIES}`,
     question: {
@@ -54,7 +64,7 @@ export function botIntroduction(bot: Pick<Bot, "name" | "character">): {
 
 /** The introduction as the bot's first message: its greeting, then the open question. */
 export function introductionBlocks(
-  bot: Pick<Bot, "name" | "character">,
+  bot: Pick<Bot, "name" | "character" | "templateId">,
 ): [TextBlock, QuestionBlock] {
   const { text, question } = botIntroduction(bot);
   return [
@@ -77,14 +87,18 @@ export function answerText(
     .join(", ");
 }
 
+/** How a question's field reads as text, where the input would be. */
+const FIELD_TEXT: Record<QuestionField["kind"], string> = { url: "(a website address)" };
+
 /** A question as plain text, for the model's history and for copying. */
 export function questionText(
-  block: Pick<QuestionBlock, "question" | "options" | "recommended">,
+  block: Pick<QuestionBlock, "question" | "options" | "recommended" | "field">,
 ): string {
+  const field = block.field ? [FIELD_TEXT[block.field.kind]] : [];
   const options = block.options.map((option, index) => {
     const recommended = index === block.recommended ? " (recommended)" : "";
     const description = option.description ? ` — ${option.description}` : "";
     return `${index + 1}. ${option.label}${recommended}${description}`;
   });
-  return [block.question, ...options].join("\n");
+  return [block.question, ...field, ...options].join("\n");
 }

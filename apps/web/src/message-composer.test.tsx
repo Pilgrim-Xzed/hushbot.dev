@@ -2,6 +2,7 @@ import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
 import { fireEvent, screen } from "@solidjs/testing-library";
 import type { ComponentProps } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
+import { CMO_WORKFLOWS } from "./cmo-workflows";
 import { MessageComposer } from "./MessageComposer";
 import { flush, renderWithProps } from "./test-solid";
 
@@ -238,6 +239,15 @@ test("the unchanged draft resizes when its container narrows and ignores height-
   expect(disconnect).toHaveBeenCalledOnce();
 });
 
+test("the field invites a message to the bot, or whatever the caller asks for instead", () => {
+  const { input, setProps } = renderComposer({ value: "" });
+  expect(input.placeholder).toBe("Message Hush…");
+  setProps({ placeholder: "Describe your product…" });
+  expect(input.placeholder).toBe("Describe your product…");
+  setProps({ placeholder: undefined });
+  expect(input.placeholder).toBe("Message Hush…");
+});
+
 test("an empty composer offers add, record and voice; typing replaces voice with send", () => {
   const { setProps } = renderComposer({ value: "" });
   expect(screen.getByRole("button", { name: "Composer actions" })).toBeTruthy();
@@ -312,4 +322,109 @@ test("switching bots aborts the active dictation", async () => {
   await flush(2);
   unmount();
   expect(signal!.aborted).toBe(true);
+});
+
+function pickWorkflow(label: string) {
+  fireEvent.click(screen.getByRole("button", { name: "Composer actions" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Start work" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: label }));
+}
+
+test("a workflow is added after the owner's draft and focuses the field", () => {
+  const workflow = CMO_WORKFLOWS[0];
+  const { input, props, setProps } = renderComposer({
+    value: "Keep this note.\n",
+    workflows: CMO_WORKFLOWS,
+  });
+  pickWorkflow(workflow.label);
+  expect(props.onChange).toHaveBeenLastCalledWith(`Keep this note.\n\n${workflow.text}`);
+  expect(document.activeElement).toBe(input);
+
+  setProps({ value: "" });
+  pickWorkflow(workflow.label);
+  expect(props.onChange).toHaveBeenLastCalledWith(workflow.text);
+});
+
+test("a workflow that would pass the limit keeps the draft and says why", () => {
+  const draft = "x".repeat(MESSAGE_TEXT_MAX_LENGTH - 10);
+  const { props } = renderComposer({ value: draft, workflows: CMO_WORKFLOWS });
+  pickWorkflow(CMO_WORKFLOWS[0].label);
+  expect(props.onChange).not.toHaveBeenCalled();
+  expect(screen.getByRole("status").textContent).toContain(
+    "That won’t fit. Shorten your draft first.",
+  );
+});
+
+test("an attached file is added after the draft, and one that won’t fit keeps its own notice", async () => {
+  const attach = (text: string) =>
+    fireEvent.change(screen.getByLabelText("Attach text file", { selector: "input" }), {
+      target: { files: [new File([text], "note.txt", { type: "text/plain" })] },
+    });
+  const { props, setProps } = renderComposer({ value: "Keep this note.\n" });
+  attach("From a file.");
+  await vi.waitFor(() =>
+    expect(props.onChange).toHaveBeenLastCalledWith("Keep this note.\n\nFrom a file."),
+  );
+
+  setProps({ value: "x".repeat(MESSAGE_TEXT_MAX_LENGTH - 5) });
+  attach("From a file.");
+  await vi.waitFor(() =>
+    expect(screen.getByRole("status").textContent).toContain(
+      "That file won’t fit. Choose a shorter file or clear your draft.",
+    ),
+  );
+  expect(props.onChange).toHaveBeenCalledOnce();
+});
+
+const ROW_MODELS = [
+  { id: "test/default-model", name: "Default Model", contextWindow: 200_000 },
+  { id: "test/other-model", name: "Other Model", contextWindow: 100_000 },
+];
+
+test("the row under the field offers the reply choices beside any status", async () => {
+  const onSettings = vi.fn();
+  const onSend = vi.fn(async () => {
+    throw new Error("Refused in test");
+  });
+  const { setProps } = renderComposer({
+    onSend,
+    onPlans: vi.fn(),
+    settings: { effort: "medium", autoApprove: false },
+    onSettings,
+    models: ROW_MODELS,
+    contextTokens: 24_000,
+  });
+  const status = document.getElementById("composer-status");
+  const row = status?.parentElement;
+  expect(status?.getAttribute("aria-live")).toBe("polite");
+  expect(row?.hasAttribute("data-controls")).toBe(true);
+  expect(screen.getByRole("button", { name: "Approval: Ask first" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Model: Default Model" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Effort: Medium" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "12% of context used" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Effort: Medium" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "High" }));
+  expect(onSettings).toHaveBeenCalledExactlyOnceWith({ effort: "high" });
+
+  // A failed send says so first, and the choices stay.
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flush(2);
+  expect(status?.textContent).toBe("Something went wrong.");
+  expect(row?.firstElementChild).toBe(status);
+  expect(screen.getByRole("button", { name: "Approval: Ask first" })).toBeTruthy();
+
+  // A locked plan or a missing model leaves only its status and the way out.
+  setProps({ locked: true });
+  expect(status?.textContent).toBe("Subscribe to send messages.");
+  expect(screen.getByRole("button", { name: "See plans" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^Approval:/ })).toBeNull();
+  expect(row?.hasAttribute("data-controls")).toBe(false);
+  setProps({ locked: false, modelConnected: false });
+  fireEvent.input(screen.getByRole("textbox", { name: "Message Hush" }), {
+    target: { value: "Keep this note too." },
+  });
+  expect(status?.textContent).toBe("No model connected");
+  expect(screen.queryByRole("button", { name: /^Effort:/ })).toBeNull();
+  expect(screen.queryByRole("img", { name: /context/ })).toBeNull();
 });

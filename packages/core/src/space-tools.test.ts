@@ -1,9 +1,11 @@
 import { PAGE_DEPTH_MAX, SPACES_PER_WORKSPACE_MAX } from "@hush/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentToolResult } from "./agent.js";
+import { cmoPageId, cmoSectionId } from "./cmo-structure.js";
 import { createBotEvents } from "./events.js";
 import { createBotLocks } from "./locks.js";
 import { createMemoryRepos } from "./memory.js";
+import { createBot } from "./services.js";
 import type { SpaceToolRun } from "./space-tools.js";
 import {
   executeSpaceTool,
@@ -12,6 +14,7 @@ import {
   spaceToolDefs,
 } from "./space-tools.js";
 import { addPage, addSpace } from "./spaces.js";
+import { seedEntitlement } from "./test-support.js";
 
 async function setup() {
   // A millisecond per reading, so spaces list in the order they were made.
@@ -328,5 +331,209 @@ describe("shared workspace tools", () => {
     expect(results.filter((result) => !result.isError)).toHaveLength(SPACES_PER_WORKSPACE_MAX);
     expect(results.filter((result) => result.isError)).toHaveLength(2);
     expect(await repos.spaces.listByTeamId("team-1")).toHaveLength(SPACES_PER_WORKSPACE_MAX);
+  });
+});
+
+describe("space tools in a product Space", () => {
+  async function product() {
+    const repos = createMemoryRepos();
+    const { teamId } = await seedEntitlement(repos, "owner");
+    const now = () => new Date("2026-10-12T08:00:00.000Z");
+    const locks = createBotLocks();
+    const events = createBotEvents(repos.events, repos.bots);
+    const deps = { repos, events, now, locks };
+    const cmo = await createBot(deps, {
+      userId: "owner",
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "example-cmo",
+    });
+    const spaceId = cmo.templateSpaceId!;
+    const plain = await createBot(deps, { userId: "owner", name: "Helper" });
+    const run: SpaceToolRun = {
+      botId: cmo.id,
+      runId: "run-1",
+      writes: 0,
+      templateSpaceId: spaceId,
+    };
+    const helper: SpaceToolRun = { botId: plain.id, runId: "run-2", writes: 0 };
+    const call = (name: string, input: unknown, as: SpaceToolRun = run) => {
+      if (!isSpaceToolName(name)) throw new Error(`not a space tool: ${name}`);
+      return executeSpaceTool(deps, as, name, input);
+    };
+    const pageOf = async (id: string) => (await repos.pages.findById(teamId, id))!;
+    return { repos, deps, teamId, cmo, spaceId, run, helper, call, pageOf };
+  }
+
+  const NOT_IN_SECTIONS =
+    "New pages go inside your product Space's sections. Give under: media, campaign, social, communities, search, geo, fixes, creators, competitors or experiments.";
+
+  it("creates a template run's pages only inside a fixed page that holds them", async () => {
+    const f = await product();
+    const media = cmoPageId(f.spaceId, "media");
+    for (const input of [
+      { title: "Loose" },
+      { title: "Under the brief", parentId: cmoPageId(f.spaceId, "brief") },
+      { title: "In a section", parentId: cmoSectionId(f.spaceId, "content") },
+    ]) {
+      const refused = await f.call("page_write", { ...input, body: "Example." });
+      expect(refused).toMatchObject({ isError: true });
+      expect(textOf(refused)).toBe(NOT_IN_SECTIONS);
+    }
+    const article = await f.call("page_write", {
+      under: "media",
+      title: "Articles/Example guide",
+      body: "Example.",
+    });
+    expect(textOf(article)).toMatch(/^Created page \S+ under Media\.$/);
+    const articleId = createdId(article);
+    expect((await f.pageOf(articleId)).parentId).toBe(media);
+    // A page inside a holding page may hold pages too; under must name the one it is in.
+    const part = await f.call("page_write", {
+      parentId: articleId,
+      title: "Part two",
+      body: "Example.",
+    });
+    expect(textOf(part)).toMatch(/^Created page \S+ under Media\.$/);
+    expect((await f.pageOf(createdId(part))).parentId).toBe(articleId);
+    expect(
+      textOf(
+        await f.call("page_write", {
+          under: "campaign",
+          parentId: articleId,
+          title: "Mixed up",
+          body: "Example.",
+        }),
+      ),
+    ).toBe(NOT_IN_SECTIONS);
+    const plan = await f.call("page_write", {
+      spaceId: f.spaceId,
+      under: "campaign",
+      title: "Example plan",
+      body: "Example.",
+    });
+    expect(textOf(plan)).toMatch(/^Created page \S+ under Campaign\.$/);
+    expect(
+      textOf(
+        await f.call("page_write", {
+          spaceId: "another-space",
+          under: "media",
+          title: "Elsewhere",
+          body: "Example.",
+        }),
+      ),
+    ).toBe("Space not found.");
+  });
+
+  it("keeps fixed titles and section text, while bodies stay writable", async () => {
+    const f = await product();
+    const voice = await f.pageOf(cmoPageId(f.spaceId, "voice"));
+    const renamed = await f.call("page_write", {
+      pageId: voice.id,
+      title: "Tone",
+      body: "Example voice.",
+      revision: voice.revision,
+    });
+    expect(renamed).toMatchObject({ isError: true });
+    expect(textOf(renamed)).toBe("That page's title is fixed. Leave title out.");
+    const saved = await f.call("page_write", {
+      pageId: voice.id,
+      title: "Voice",
+      body: "Example voice.",
+      revision: voice.revision,
+    });
+    expect(saved.isError).not.toBe(true);
+    expect(await f.pageOf(voice.id)).toMatchObject({ title: "Voice", body: "Example voice." });
+    const strategy = await f.pageOf(cmoSectionId(f.spaceId, "strategy"));
+    for (const run of [f.run, f.helper]) {
+      const refused = await f.call(
+        "page_write",
+        { pageId: strategy.id, body: "Example.", revision: strategy.revision },
+        run,
+      );
+      expect(textOf(refused)).toBe("Sections only hold pages. Write in one of their pages.");
+    }
+    // Another bot is held to the same rules in the product Space.
+    expect(
+      textOf(
+        await f.call("page_write", { pageId: voice.id, title: "Tone", body: "Example." }, f.helper),
+      ),
+    ).toBe("That page's title is fixed. Leave title out.");
+  });
+
+  it("says a title is fixed when only the write itself finds the rename", async () => {
+    const f = await product();
+    const voice = await f.pageOf(cmoPageId(f.spaceId, "voice"));
+    // The tool's own read is stale (a title the page no longer has), so only the
+    // write under the lock sees the rename; its refusal still reads as fixed.
+    vi.spyOn(f.repos.pages, "findById").mockResolvedValueOnce({ ...voice, title: "Tone" });
+    const refused = await f.call("page_write", {
+      pageId: voice.id,
+      title: "Tone",
+      body: "Example voice.",
+      revision: voice.revision,
+    });
+    expect(refused).toMatchObject({ isError: true });
+    expect(textOf(refused)).toBe("That page's title is fixed. Leave title out.");
+    expect(await f.pageOf(voice.id)).toMatchObject({ title: "Voice", revision: voice.revision });
+  });
+
+  it("holds any bot to the sections in a product Space, and under to product Spaces", async () => {
+    const f = await product();
+    const loose = await f.call(
+      "page_write",
+      { spaceId: f.spaceId, title: "Loose", body: "Example." },
+      f.helper,
+    );
+    expect(textOf(loose)).toBe(NOT_IN_SECTIONS);
+    const filed = await f.call(
+      "page_write",
+      { spaceId: f.spaceId, under: "experiments", title: "Example bet", body: "Example." },
+      f.helper,
+    );
+    expect(textOf(filed)).toMatch(/^Created page \S+ under Experiments\.$/);
+    const notes = await addSpace(f.deps, f.teamId, "Notes");
+    expect(
+      textOf(
+        await f.call(
+          "page_write",
+          { spaceId: notes.id, under: "media", title: "Example", body: "Example." },
+          f.helper,
+        ),
+      ),
+    ).toBe("under is only for a product Space.");
+    const ordinary = await f.call(
+      "page_write",
+      { spaceId: notes.id, title: "Example", body: "Example." },
+      f.helper,
+    );
+    expect(textOf(ordinary)).toBe(`Created page ${createdId(ordinary)} in space ${notes.id}.`);
+  });
+
+  it("creates a missing Experiments page before the write that needs it", async () => {
+    const f = await product();
+    const experiments = cmoPageId(f.spaceId, "experiments");
+    await f.repos.pages.deleteMany(f.teamId, [experiments]);
+    const written = await f.call("page_write", {
+      under: "experiments",
+      title: "Example bet",
+      body: "Example.",
+    });
+    expect(textOf(written)).toMatch(/^Created page \S+ under Experiments\.$/);
+    expect((await f.pageOf(experiments)).parentId).toBe(cmoSectionId(f.spaceId, "measure"));
+    expect((await f.pageOf(createdId(written))).parentId).toBe(experiments);
+  });
+
+  it("tags sections and fixed pages in the outline", async () => {
+    const f = await product();
+    const listed = textOf(await f.call("spaces_list", {}));
+    expect(listed).toContain(`  - Strategy (id ${cmoSectionId(f.spaceId, "strategy")}) — section`);
+    expect(listed).toContain(`    - Product brief (id ${cmoPageId(f.spaceId, "brief")}) [brief]`);
+    expect(listed).toContain(
+      `    - Media (id ${cmoPageId(f.spaceId, "media")}) [media, holds pages]`,
+    );
+    expect(listed).toContain(
+      `    - Experiments (id ${cmoPageId(f.spaceId, "experiments")}) [experiments, holds pages]`,
+    );
   });
 });

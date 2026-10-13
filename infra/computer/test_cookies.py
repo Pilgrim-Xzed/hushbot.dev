@@ -130,6 +130,34 @@ class KeyTest(unittest.TestCase):
         )
         self.assertEqual(values(indexed), {"ok": "1"})
 
+    def test_cloudflare_device_cookies_never_enter_the_bridge(self):
+        indexed = index_cookies(
+            [
+                cookie("cf_clearance", "1"),
+                cookie("__cf_bm", "1"),
+                cookie("_cf_bm", "1"),
+                cookie("cf_chl_rc_m", "1"),
+                cookie("cf_chl_3", "1"),
+                cookie("sid", "1"),
+                # Names that merely begin with cf are an ordinary site's own.
+                cookie("cfz_session", "1"),
+            ]
+        )
+        self.assertEqual(values(indexed), {"sid": "1", "cfz_session": "1"})
+        # Dropped on the way in from a browser too, so no snapshot ever holds one.
+        self.assertEqual(index_cookies([from_extension(extension_cookie("cf_clearance", "x"))]), {})
+
+    def test_a_clearance_stays_on_the_screen_that_earned_it(self):
+        machine = Machine()
+        machine.jars["a"] = jar(cookie("sid", "1"), cookie("cf_clearance", "device-a"))
+        machine.jars["b"] = jar(cookie("__cf_bm", "device-b"))
+        plans = machine.tick()
+        self.assertEqual(values(machine.shared), {"sid": "1"})
+        self.assertEqual(names(plans["b"].set), ["sid"])
+        # Neither browser is asked to give one up or take one on.
+        self.assertEqual(plans["a"], Plan([], []))
+        self.assertEqual(plans["b"].delete, [])
+
     def test_expiry_compares_to_the_second(self):
         drifted = cookie("sid", "1", expires=LATER + 0.000001)
         self.assertEqual(fingerprint(cookie("sid", "1")), fingerprint(drifted))

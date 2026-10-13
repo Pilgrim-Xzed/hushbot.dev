@@ -1,4 +1,4 @@
-import type { Me, Rule } from "@hush/contracts";
+import type { Bot, Me, Rule } from "@hush/contracts";
 import {
   findPlan,
   PLAN_CURRENCY,
@@ -8,7 +8,7 @@ import {
   termPrice,
 } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { initAccent, setAccentPreference } from "./lib/accent";
 import { setAutoUpdatePreference } from "./lib/auto-update";
@@ -25,7 +25,8 @@ import { ThemeToggle } from "./ThemeToggle";
 import { renderWithProps } from "./test-solid";
 
 const rules = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), delete: vi.fn() }));
-vi.mock("./lib/rpc", () => ({ rpc: { rules } }));
+const connections = vi.hoisted(() => ({ list: vi.fn() }));
+vi.mock("./lib/rpc", () => ({ rpc: { rules, connections } }));
 
 const ME: Me = {
   userId: "test-account-id",
@@ -72,7 +73,7 @@ function removeBridge() {
   delete (window as { hushDesktop?: unknown }).hushDesktop;
 }
 
-type Tab = "General" | "Appearance" | "Rules" | "Account" | "Subscription";
+type Tab = "General" | "Appearance" | "Rules" | "Connections" | "Account" | "Subscription";
 
 /** Opens a tab and scopes queries to its panel. */
 function open(tab: Tab) {
@@ -103,6 +104,7 @@ beforeEach(() => {
     }),
   );
   rules.delete.mockResolvedValue({ ok: true });
+  connections.list.mockResolvedValue({ connections: [], destinations: [] });
   setThemePreference("system");
   initTheme();
   setAccentPreference("violet");
@@ -658,7 +660,7 @@ test("plan pricing and allowances come from the catalog for the purchased term",
   expect(subscription.getAllByText(price(termPrice(plan, "month") ?? 0))).toHaveLength(2);
   expect(subscription.getAllByText(`/ ${TERM_DAYS.month} days`)).toHaveLength(PLANS.length + 1);
   expect(subscription.getAllByText(`Up to ${plan.maxBots} bots`)).toHaveLength(2);
-  expect(subscription.getByText("Confidential")).toBeTruthy();
+  expect(subscription.getByText("Chat and scheduled tasks")).toBeTruthy();
   expect(subscription.getByText("No automatic renewal")).toBeTruthy();
   expect(subscription.getByText("Current catalog price")).toBeTruthy();
   setProps({ me: { ...ME, subscription: { ...ME.subscription, term: "year" } } });
@@ -671,12 +673,12 @@ test("plan pricing and allowances come from the catalog for the purchased term",
   expect(subscription.getAllByText(price(termPrice(plan, "month") ?? 0))).toHaveLength(1);
 });
 
-test("Restricted access includes Confidential without invented usage", () => {
+test("Restricted access lists what it includes without invented usage", () => {
   if (!ME.subscription) throw new Error("Fixture requires a subscription");
   renderSettings({ ...ME, subscription: { ...ME.subscription, planId: "restricted" } });
   const subscription = open("Subscription");
   expect(subscription.getAllByText("Up to 1 bot")).toHaveLength(2);
-  expect(subscription.getByText("Confidential")).toBeTruthy();
+  expect(subscription.getByText("Chat and scheduled tasks")).toBeTruthy();
   expect(subscription.queryByRole("progressbar")).toBeNull();
   expect(subscription.queryByRole("button", { name: /cancel|payment|invoice/i })).toBeNull();
 });
@@ -1005,4 +1007,80 @@ test("what's new lists at most five plain-text lines for the installed version",
   expect(notes.getByText("<b>Three</b>").querySelector("b")).toBeNull();
   setProps({ whatsNew: null });
   expect(screen.queryByRole("region", { name: /What’s new in/ })).toBeNull();
+});
+
+const CMO: Bot = {
+  id: "test-cmo",
+  name: "CMO",
+  description: "Runs marketing.",
+  character: "hush",
+  templateId: "cmo",
+  createdAt: "2026-01-01T00:00:00.000Z",
+};
+const ARCHIVE: Bot = {
+  id: "test-archive",
+  name: "Archive",
+  description: "Keeps useful notes.",
+  character: "lens",
+  createdAt: "2026-01-02T00:00:00.000Z",
+};
+
+test("the Connections tab exists only where the host names the bots, and lists the server's providers", async () => {
+  renderSettings();
+  expect(screen.queryByRole("button", { name: "Connections" })).toBeNull();
+  cleanup();
+  renderSettings(ME, { connections: { bots: [CMO], providers: ["x", "fake"] } });
+  const navigation = within(screen.getByRole("navigation", { name: "Settings sections" }));
+  expect(navigation.getAllByRole("button").map((button) => button.textContent)).toEqual([
+    "General",
+    "Appearance",
+    "Rules",
+    "Connections",
+    "Account",
+    "Subscription",
+  ]);
+  const panel = open("Connections");
+  expect(panel.getByText("Accounts and sites a bot publishes to and measures.")).toBeTruthy();
+  // One bot needs no picker.
+  expect(panel.queryByRole("combobox")).toBeNull();
+  const available = within(await panel.findByRole("region", { name: "Available" }));
+  expect(available.getAllByRole("listitem").map((item) => item.getAttribute("aria-label"))).toEqual(
+    ["X", "Fake"],
+  );
+  expect(connections.list).toHaveBeenCalledExactlyOnceWith({ botId: CMO.id });
+});
+
+test("with several bots, a picker chooses whose connections show, starting from the host's", async () => {
+  renderSettings(ME, {
+    connections: { bots: [ARCHIVE, CMO], botId: CMO.id, providers: ["x"] },
+  });
+  const panel = open("Connections");
+  const picker = panel.getByRole<HTMLSelectElement>("combobox", { name: "Bot" });
+  expect(picker.value).toBe(CMO.id);
+  await waitFor(() => expect(connections.list).toHaveBeenCalledExactlyOnceWith({ botId: CMO.id }));
+  fireEvent.change(picker, { target: { value: ARCHIVE.id } });
+  await waitFor(() => expect(connections.list).toHaveBeenCalledTimes(2));
+  expect(connections.list).toHaveBeenLastCalledWith({ botId: ARCHIVE.id });
+});
+
+test("a section request opens Connections at once, and again when a new one arrives", () => {
+  const { setProps } = renderSettings(ME, {
+    connections: { bots: [], providers: [] },
+    sectionRequest: { section: "connections" },
+  });
+  const navigation = within(screen.getByRole("navigation", { name: "Settings sections" }));
+  expect(navigation.getByRole("button", { name: "Connections" }).getAttribute("aria-current")).toBe(
+    "page",
+  );
+  expect(
+    within(screen.getByRole("region", { name: "Connections" })).getByText("Create a bot first."),
+  ).toBeTruthy();
+  fireEvent.click(navigation.getByRole("button", { name: "General" }));
+  expect(navigation.getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe(
+    "page",
+  );
+  setProps({ sectionRequest: { section: "connections" } });
+  expect(navigation.getByRole("button", { name: "Connections" }).getAttribute("aria-current")).toBe(
+    "page",
+  );
 });
