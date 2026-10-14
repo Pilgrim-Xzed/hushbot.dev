@@ -287,10 +287,11 @@ test("beside a document the header and its error row end at the chat's edge, and
   expect(pane.contains(header())).toBe(false);
   const actions = within(header()).getByRole("group", { name: "Bot actions" });
   expect(chatColumn().contains(actions)).toBe(true);
-  expect(within(header()).getByRole("button", { name: "Sub task" })).toBeTruthy();
+  expect(within(header()).queryByRole("button", { name: "Sub task" })).toBeNull();
 
   // A failed sub task says so under the header, in the chat column too.
-  fireEvent.click(within(header()).getByRole("button", { name: "Sub task" }));
+  fireEvent.click(screen.getByRole("button", { name: "Composer actions" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Sub task" }));
   await flush(6);
   const error = await screen.findByRole("alert");
   expect(error.classList.contains("sub-task-error")).toBe(true);
@@ -413,7 +414,7 @@ test("other views keep the header in place and never show a pane; leaving the ch
   await openChat(1100);
   openDocument();
   const topbar = header();
-  const views = within(screen.getByRole("navigation", { name: "Bot views" }));
+  const views = within(screen.getByRole("navigation", { name: "Workspace tools" }));
 
   fireEvent.click(views.getByRole("button", { name: /^Schedule/ }));
   await flush(4);
@@ -505,9 +506,11 @@ test("the computer and a document take turns beside the chat, the header in the 
   openDocument();
   const topbar = header();
   const show = await waitFor(() => {
-    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Show computer" });
-    expect(button.disabled).toBe(false);
-    return button;
+    const button = screen
+      .getAllByRole<HTMLButtonElement>("button", { name: /’s computer$/ })
+      .find((dp) => dp.hasAttribute("aria-description"));
+    expect(button?.getAttribute("aria-pressed")).toBe("false");
+    return button as HTMLButtonElement;
   });
   fireEvent.click(show);
   await flush(4);

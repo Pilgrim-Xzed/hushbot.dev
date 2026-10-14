@@ -249,7 +249,7 @@ test("wallpaper belongs to chats and is absent from Schedule, Skills and the ove
   await openHome();
   const wallpaper = () => screen.getByRole("main").querySelector(".chat-wallpaper");
   expect(wallpaper()).not.toBeNull();
-  const views = within(screen.getByRole("navigation", { name: "Bot views" }));
+  const views = within(screen.getByRole("navigation", { name: "Workspace tools" }));
   fireEvent.click(await views.findByRole("button", { name: "Schedule 0" }));
   expect(wallpaper()).toBeNull();
   chooseBot(BOT);
@@ -328,7 +328,8 @@ test.each([
     fireEvent.click(composer.getByRole("button", { name: "See plans" }));
     expect(onPlans).toHaveBeenCalledOnce();
 
-    fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Chat options" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open computer" }));
     const panel = within(screen.getByRole("complementary", { name: "Computer" }));
     const start = await panel.findByRole<HTMLButtonElement>("button", { name: "Start" });
     expect(start.disabled).toBe(true);

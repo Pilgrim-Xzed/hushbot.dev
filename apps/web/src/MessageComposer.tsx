@@ -37,6 +37,8 @@ type MessageComposerProps = {
   onStop: () => void;
   onSkills?: () => void;
   onConnectApps?: () => void;
+  onSubTask?: () => void;
+  subTaskBusy?: boolean;
   /** Ready-made requests offered under Start work in the add menu. */
   workflows?: readonly ComposerWorkflow[];
   onVoiceSend?: (text: string) => Promise<void>;
@@ -209,6 +211,8 @@ export function MessageComposer(rawProps: MessageComposerProps) {
           disabled={busy() || dictating() || checkingMic()}
           onSkills={props.onSkills}
           onConnectApps={props.onConnectApps}
+          onSubTask={props.onSubTask}
+          subTaskBusy={props.subTaskBusy}
           workflows={props.workflows}
           onError={setNotice}
           onText={(text, source) => {

@@ -382,14 +382,14 @@ export function Home(rawProps: HomeProps) {
   const [connectionDialog, setConnectionDialog] = createSignal<"call" | "slack" | null>(null);
   // A hidden or minimized window reads nothing: replies that land there stay unread.
   const visible = createDocumentVisibility();
-  // Closing the panel lands keyboard focus back on the chip.
-  let computerChip: HTMLButtonElement | undefined;
-  let focusComputerChip = false;
+  // Closing the panel lands keyboard focus back on the bot's dp, which opens it.
+  let focusComputerDp = false;
   createEffect(
     on([panelOpen, area], ([open, current]) => {
-      if (current !== "bots" || open || !focusComputerChip) return;
-      focusComputerChip = false;
-      computerChip?.focus();
+      if (current !== "bots" || open || !focusComputerDp) return;
+      focusComputerDp = false;
+      const botId = selectedParent()?.id;
+      (botId ? statusDp[botId] : null)?.focus();
     }),
   );
 
@@ -928,7 +928,7 @@ export function Home(rawProps: HomeProps) {
   const closeComputer = () => {
     setComputerExpanded(false);
     // Restore focus after the chat becomes visible again from expanded mode.
-    focusComputerChip = panelOpen();
+    focusComputerDp = panelOpen();
     setPanelOpen(false);
   };
   const showComputer = () => {
@@ -1053,7 +1053,9 @@ export function Home(rawProps: HomeProps) {
       return;
     focusNewSession = null;
     const transcript = focus.transcript ? document.querySelector<HTMLElement>(".thread") : null;
-    (transcript ?? document.querySelector<HTMLTextAreaElement>(".message-composer-input"))?.focus();
+    // Focus moves for the keyboard, but the ring is for the owner tabbing in.
+    if (transcript) transcript.focus({ focusVisible: false });
+    else document.querySelector<HTMLTextAreaElement>(".message-composer-input")?.focus();
   });
 
   const connectApp = async (botId: string, appId: ComputerAppId, blockId?: string) => {
@@ -1732,10 +1734,6 @@ export function Home(rawProps: HomeProps) {
                   ? t("area.mailbox")
                   : undefined
         }
-        computerState={creating() ? null : computerState()}
-        computerButtonRef={(element) => {
-          computerChip = element;
-        }}
         computerOpen={area() === "bots" && panelOpen()}
         computerExpanded={computerExpanded()}
         onToggleExpanded={() => setComputerExpanded((expanded) => !expanded)}
@@ -1745,8 +1743,6 @@ export function Home(rawProps: HomeProps) {
             ? setNavigationOpen((open) => !open)
             : setSidebarCollapsed((collapsed) => !collapsed)
         }
-        onShowComputer={showComputer}
-        onCloseComputer={closeComputer}
         onPreviousBot={
           selectedIndex() > 0
             ? () => {
@@ -1807,11 +1803,27 @@ export function Home(rawProps: HomeProps) {
         onSearch={() => setCommandOpen(true)}
         onOpenConversation={openConversation}
         onSelectBot={selectBot}
+        computer={
+          !creating() && selectedParent()
+            ? {
+                botId: selectedParent()?.id ?? "",
+                state: computerState(),
+                open: area() === "bots" && panelOpen(),
+              }
+            : null
+        }
         onOpenComputer={(botId) => {
+          // The open chat (or its task) already shows this bot's computer: the dp toggles it.
+          const current = !creating() && area() === "bots" && selectedParent()?.id === botId;
+          if (current && panelOpen()) {
+            closeComputer();
+            return;
+          }
+          const chatId = current ? (selectedId() ?? botId) : botId;
           batch(() => {
             setCreating(false);
-            setSelectedId(botId);
-            setViews({ botId, stageView: "chat" });
+            setSelectedId(chatId);
+            setViews({ botId: chatId, stageView: "chat" });
             setComputerSurface("own");
             setNavigationOpen(false);
             showComputer();
@@ -2006,8 +2018,6 @@ export function Home(rawProps: HomeProps) {
                           parent={selectedParent()}
                           chat={chat()}
                           system={system()}
-                          stageView={stageView()}
-                          sessionCreating={sessionCreating()}
                           optionsOpen={agentPanelOpen()}
                           optionsId={chatOptionsId}
                           hostAvailable={hostAvailable()}
@@ -2015,7 +2025,6 @@ export function Home(rawProps: HomeProps) {
                           locked={locked()}
                           onParent={openConversation}
                           onRename={renameBot}
-                          onCreateTask={() => void createTask()}
                           onToggleOptions={() => setAgentPanelOpen((open) => !open)}
                           onCloseOptions={() => setAgentPanelOpen(false)}
                           onCall={() => setConnectionDialog("call")}
@@ -2129,6 +2138,8 @@ export function Home(rawProps: HomeProps) {
                 revealIntro={revealIntro()}
                 onIntroRevealed={() => setRevealIntro(undefined)}
                 onStop={stop}
+                onSubTask={selectedParent() ? () => void createTask() : undefined}
+                subTaskBusy={sessionCreating()}
                 onSkills={() => {
                   showView("skills");
                   setAgentPanelOpen(false);

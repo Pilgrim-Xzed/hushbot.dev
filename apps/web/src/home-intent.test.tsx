@@ -196,7 +196,8 @@ test("a link closes the new bot's chat and the status viewer on its way to the c
 
   expect(await screen.findByRole("heading", { name: FIELD.name })).toBeTruthy();
   expect(screen.queryByRole("textbox", { name: "Bot name" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: `${ARCHIVE.name}’s status` }));
+  fireEvent.click(screen.getByRole("button", { name: `Options for ${ARCHIVE.name}` }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "View status" }));
   expect(screen.getByRole("dialog", { name: `${ARCHIVE.name}’s status` })).toBeTruthy();
 
   await sendHash(`#view=chat&bot=${ARCHIVE.id}`);
@@ -227,7 +228,7 @@ test("a chat link selects a bot that needs you without opening or taking over it
 test("a chat link brings a bot open on its Schedule back to the chat", async () => {
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   expect(await screen.findByRole("heading", { name: ARCHIVE.name })).toBeTruthy();
-  const views = within(screen.getByRole("navigation", { name: "Bot views" }));
+  const views = within(screen.getByRole("navigation", { name: "Workspace tools" }));
   fireEvent.click(await views.findByRole("button", { name: "Schedule 0" }));
   expect(screen.getByRole("heading", { name: "Schedule" })).toBeTruthy();
 

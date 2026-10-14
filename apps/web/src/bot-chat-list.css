@@ -34,6 +34,7 @@
   border-block-start: 0;
 }
 .side-rail-tool {
+  position: relative;
   display: grid;
   place-items: center;
   inline-size: 44px;
@@ -58,6 +59,24 @@
   color: var(--ink);
   background: transparent;
   border-color: transparent;
+}
+.side-rail-tool:disabled:not(.side-rail-assistant) {
+  opacity: 0.45;
+}
+/* A muted numeral, never the accent unread badge. */
+.side-rail-count {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 2px;
+  min-inline-size: 16px;
+  padding-inline: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--chrome);
+  color: var(--ink-muted);
+  font-size: 10px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 .side-rail-icon {
   display: grid;
@@ -139,7 +158,6 @@
   gap: 8px;
   margin: 12px 0 0;
   padding: 0 0 12px;
-  border-block-start: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
 }
 /* New bot floats at the list's bottom-right corner, the way a messenger
    starts a new chat. It ends the list, so the last row scrolls clear of it. */

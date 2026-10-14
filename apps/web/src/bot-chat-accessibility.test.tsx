@@ -53,6 +53,7 @@ const renderRow = (props: Partial<Parameters<typeof BotChatItem>[0]> = {}) =>
         unread={3}
         onSelect={() => {}}
         onOpenStatus={() => {}}
+        onOpenComputer={() => {}}
         {...props}
       />
     </nav>
@@ -66,7 +67,7 @@ test("bot rows keep a stable name and describe the latest message and unread cou
   });
   expect(within(button).getByText("Fresh findings.")).toBeTruthy();
   expect(within(button).getByText("3").getAttribute("aria-label")).toBe("3 unread");
-  expect(screen.getByRole("button", { name: "Scout’s status" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Scout’s computer" })).toBeTruthy();
 });
 
 test("drafts and running state are exposed without changing the bot name", () => {

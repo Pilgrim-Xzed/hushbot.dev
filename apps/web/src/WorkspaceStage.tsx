@@ -105,6 +105,9 @@ type WorkspaceStageProps = {
   onStop: () => void;
   onSkills: () => void;
   onConnectApps: () => void;
+  /** Opens a separate chat with the bot (or its parent). */
+  onSubTask?: () => void;
+  subTaskBusy?: boolean;
   onOpenBot: (botId: string) => void;
   onCreateBot: () => void;
 };
@@ -399,6 +402,8 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                         reply={props.voiceReply}
                         onSkills={() => props.onSkills()}
                         onConnectApps={() => props.onConnectApps()}
+                        onSubTask={props.onSubTask}
+                        subTaskBusy={props.subTaskBusy}
                         settings={props.composerSettingsOf(botId)}
                         onSettings={(patch) => props.onComposerSettings(botId, patch)}
                         models={props.system?.models ?? []}

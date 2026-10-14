@@ -1,8 +1,7 @@
-import type { Bot, ChatPreview, LiveRun } from "@hush/contracts";
+import type { Bot, ChatPreview, ComputerState, LiveRun } from "@hush/contracts";
 import { For, Show } from "solid-js";
 import { BotChatItem } from "./BotChatItem";
 import { BotSessionList, taskIsRunning } from "./BotSessions";
-import { BotViewTabs } from "./BotViewTabs";
 import { ConnectAppsButton } from "./ConnectApps";
 import type { StoryItem } from "./lib/bot-status-story";
 import { storySignature } from "./lib/bot-status-story";
@@ -52,6 +51,8 @@ type WorkspaceSidebarProps = {
   onOpenConversation: (botId: string) => void;
   onSelectBot: (botId: string) => void;
   onOpenComputer: (botId: string) => void;
+  /** The open chat's computer, shown on its bot's dp. */
+  computer: { botId: string; state: ComputerState | null; open: boolean } | null;
   onTogglePin: (botId: string) => void;
   onOpenStatus: (botId: string) => void;
   dpRef: (botId: string, element: HTMLButtonElement | null) => void;
@@ -92,11 +93,19 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
     <aside class="sidebar" data-open={props.navigationOpen || undefined}>
       <WorkspaceRail
         area={props.area}
+        view={props.selected ? props.stageView : undefined}
+        feed={props.feed}
+        schedules={
+          props.selected && props.counts?.botId === props.selected.id
+            ? props.counts.schedules
+            : undefined
+        }
         assistantSelected={props.assistantSelected}
         assistantOpening={props.assistantOpening}
         onAssistant={() => props.onAssistant()}
         onHome={() => props.onHome()}
         onArea={(next) => props.onArea(next)}
+        onView={(view) => props.onView(view)}
       />
       <div class="side-panel">
         <WorkspaceAssistant
@@ -132,42 +141,25 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
           <kbd>{navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl"}</kbd>
           <kbd>K</kbd>
         </button>
-        <BotViewTabs
-          view={props.area === "bots" && props.selected ? props.stageView : undefined}
-          counts={
-            props.selected && props.counts?.botId === props.selected.id ? props.counts : undefined
-          }
-          botName={props.selected?.name}
-          feed={props.feed}
-          spacesActive={props.area === "spaces"}
-          onMailbox={() => props.onArea("mailbox")}
-          mailboxActive={props.area === "mailbox"}
-          onSpaces={() => props.onArea("spaces")}
-          disabled={!props.selected}
-          onView={(view) => props.onView(view)}
-        />
         <nav class="nav" aria-label="Bots">
           <Show when={props.orderedBots.length > 0}>
             <div class="nav-group">
               <For each={props.orderedBots}>
                 {(bot, index) => (
                   <>
-                    <Show
-                      when={
-                        index() === 0 ||
-                        props.pins.has(bot.id) !==
-                          props.pins.has(props.orderedBots[index() - 1]?.id ?? "")
-                      }
-                    >
-                      <h2 class="side-bot-group-title">
-                        {props.pins.has(bot.id) ? "Pinned" : "Bots"}
-                      </h2>
+                    <Show when={props.pins.has(bot.id) && index() === 0}>
+                      <h2 class="side-bot-group-title">Pinned</h2>
                     </Show>
                     <BotChatItem
                       bot={bot}
                       pinned={props.pins.has(bot.id)}
                       onTogglePin={() => togglePin(bot.id)}
                       onOpenComputer={() => props.onOpenComputer(bot.id)}
+                      computer={
+                        props.computer?.botId === bot.id
+                          ? { state: props.computer.state, open: props.computer.open }
+                          : undefined
+                      }
                       selected={props.area === "bots" && bot.id === props.selectedId}
                       preview={props.previews[bot.id]}
                       live={props.liveOf(bot.id)}

@@ -36,6 +36,7 @@ const renderRow = (props: Partial<Parameters<typeof BotChatItem>[0]> = {}) =>
       unread={3}
       onSelect={() => {}}
       onOpenStatus={() => {}}
+      onOpenComputer={() => {}}
       {...props}
     />
   ));
@@ -48,16 +49,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("the portrait still opens status and the chat retains its accessible preview and unread count", () => {
+test("the portrait carries the open chat's computer state and whether its pane shows", () => {
+  renderRow({ computer: { state: "running", open: true } });
+  const portrait = screen.getByRole("button", { name: "Scout’s computer" });
+  expect(portrait.getAttribute("aria-description")).toBe("Running");
+  expect(portrait.getAttribute("aria-pressed")).toBe("true");
+  expect(portrait.title).toBe("Hide computer · Running");
+});
+
+test("the portrait opens the computer and the chat retains its accessible preview and unread count", () => {
   const onSelect = vi.fn();
-  const onOpenStatus = vi.fn();
-  renderRow({ onSelect, onOpenStatus });
+  const onOpenComputer = vi.fn();
+  renderRow({ onSelect, onOpenComputer });
   const chat = screen.getByRole("button", {
     name: "Scout",
     description: /Your report is ready\. 3 unread/,
   });
-  fireEvent.click(screen.getByRole("button", { name: "Scout’s status" }));
-  expect(onOpenStatus).toHaveBeenCalledOnce();
+  const portrait = screen.getByRole("button", { name: "Scout’s computer" });
+  expect(portrait.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(portrait);
+  expect(onOpenComputer).toHaveBeenCalledOnce();
   expect(onSelect).not.toHaveBeenCalled();
   fireEvent.click(chat);
   expect(onSelect).toHaveBeenCalledOnce();
@@ -133,7 +144,7 @@ test("the menu pins without selecting the chat and returns focus to its trigger"
 });
 
 test("keyboard and right click open the menu, and keyboard navigation wraps and restores focus", () => {
-  renderRow({ onTogglePin: vi.fn(), onMarkUnread: vi.fn(), onOpenComputer: vi.fn() });
+  renderRow({ onTogglePin: vi.fn(), onMarkUnread: vi.fn() });
   const chat = screen.getByRole("button", { name: "Scout" });
   chat.focus();
   fireEvent.keyDown(chat, { key: "F10", shiftKey: true });
@@ -189,8 +200,8 @@ test("the menu stays inside viewport edges and closes on an outside press or vie
 
 test("only supported actions appear and each optional action calls its existing callback", () => {
   const onMarkUnread = vi.fn();
-  const onOpenComputer = vi.fn();
-  renderRow({ onMarkUnread, onOpenComputer });
+  const onOpenStatus = vi.fn();
+  renderRow({ onMarkUnread, onOpenStatus });
   openMenu();
   expect(screen.queryByRole("menuitem", { name: "Pin" })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: /Rename|Delete|Move|Hide/ })).toBeNull();
@@ -198,8 +209,8 @@ test("only supported actions appear and each optional action calls its existing 
   expect(onMarkUnread).toHaveBeenCalledOnce();
   expect(screen.queryByRole("menu")).toBeNull();
   openMenu();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Open computer" }));
-  expect(onOpenComputer).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("menuitem", { name: "View status" }));
+  expect(onOpenStatus).toHaveBeenCalledOnce();
   expect(screen.queryByRole("menu")).toBeNull();
 });
 

@@ -1,6 +1,5 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
 import { For, Show } from "solid-js";
-import { headerName } from "./lib/bot-identity";
 import { awaitsAnswer } from "./lib/question";
 
 export function taskIsRunning(preview: ChatPreview | undefined): boolean {
@@ -64,7 +63,7 @@ export function BotSessionBreadcrumb(props: { parent: Bot; session: Bot; onParen
   return (
     <Show
       when={props.session.parentBotId}
-      fallback={<span title={props.parent.name}>{headerName(props.parent.name)}</span>}
+      fallback={<span title={props.parent.name}>{props.parent.name}</span>}
     >
       <span class="bot-session-breadcrumb">
         <button
@@ -78,34 +77,8 @@ export function BotSessionBreadcrumb(props: { parent: Bot; session: Bot; onParen
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <path d="m6 4 4 4-4 4" />
         </svg>
-        <span title={props.session.name}>{headerName(props.session.name)}</span>
+        <span title={props.session.name}>{props.session.name}</span>
       </span>
     </Show>
-  );
-}
-
-export function SubTaskButton(props: { busy: boolean; onCreate: () => void }) {
-  return (
-    <button
-      type="button"
-      class="bot-session-add"
-      onClick={() => props.onCreate()}
-      disabled={props.busy}
-      aria-busy={props.busy}
-      aria-label="Sub task"
-      title="Open a separate chat for this bot"
-    >
-      <Show
-        when={props.busy}
-        fallback={
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M10 4v12M4 10h12" />
-          </svg>
-        }
-      >
-        <span class="task-state-dot" data-running aria-hidden="true" />
-      </Show>
-      <span>{props.busy ? "Opening…" : "Sub task"}</span>
-    </button>
   );
 }

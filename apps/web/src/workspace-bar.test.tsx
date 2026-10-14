@@ -11,8 +11,6 @@ function bar(update: UpdateState | null, onInstallUpdate = vi.fn()) {
     computerOpen: false,
     sidebarCollapsed: false,
     onToggleSidebar: vi.fn(),
-    onShowComputer: vi.fn(),
-    onCloseComputer: vi.fn(),
     update,
     onInstallUpdate,
   });
@@ -78,7 +76,8 @@ test("the bar reads in the chosen language, and the document declares it", () =>
   expect(screen.getByRole("button", { name: "上一个机器人" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "下一个机器人" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "隐藏侧栏" }).title).toBe("隐藏侧栏");
-  expect(screen.getByRole("button", { name: "显示电脑" }).title).toMatch(/^显示电脑 · /);
+  // The computer opens from the bot's dp in the sidebar, never from the bar.
+  expect(screen.queryByRole("button", { name: /电脑/ })).toBeNull();
   expect(screen.getByRole("navigation", { name: "工作区导航" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Restart to update" })).toBeNull();
   view.setProps({ update: { status: "installing" } });
@@ -86,7 +85,7 @@ test("the bar reads in the chosen language, and the document declares it", () =>
   view.setProps({ botName: undefined, sidebarCollapsed: true, computerOpen: true });
   expect(screen.getByText("工作区")).toBeTruthy();
   expect(screen.getByRole("button", { name: "显示侧栏" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "隐藏电脑" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /电脑/ })).toBeNull();
 
   setLanguagePreference("en");
   expect(document.documentElement.lang).toBe("en");

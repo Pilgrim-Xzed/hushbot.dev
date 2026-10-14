@@ -5,6 +5,13 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
+## 0.6.1
+
+- Schedule, Feed, Spaces and Mailbox now sit in the left rail beside Home and Teams.
+- Click a bot's picture to open its computer; click it again to close it.
+- Sub task is in the + menu under the message box.
+- Chat headers show the bot's whole name.
+
 ## 0.6.0
 
 - Your bots now work side by side on one shared computer, each on its own screen. One bot's long task no longer makes the others wait.

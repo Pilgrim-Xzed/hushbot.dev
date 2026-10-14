@@ -11,6 +11,9 @@ type ComposerAddMenuProps = {
   onText: (text: string, source: "file" | "workflow") => void;
   onSkills?: () => void;
   onConnectApps?: () => void;
+  /** Opens a separate chat with the same bot. */
+  onSubTask?: () => void;
+  subTaskBusy?: boolean;
   onError: (message: string) => void;
 };
 
@@ -195,6 +198,24 @@ export function ComposerAddMenu(props: ComposerAddMenuProps) {
                 <svg class="composer-menu-chevron" viewBox="0 0 24 24" aria-hidden="true">
                   <path d="m9 6 6 6-6 6" />
                 </svg>
+              </button>
+            </Show>
+            <Show when={props.onSubTask}>
+              <button
+                type="button"
+                role="menuitem"
+                tabindex={-1}
+                class="composer-menu-item"
+                disabled={props.subTaskBusy}
+                onClick={() => {
+                  close();
+                  props.onSubTask?.();
+                }}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 3v11a4 4 0 0 0 4 4h9m-3-3 3 3-3 3" />
+                </svg>
+                {props.subTaskBusy ? "Opening…" : "Sub task"}
               </button>
             </Show>
             <button

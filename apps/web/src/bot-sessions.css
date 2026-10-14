@@ -116,42 +116,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bot-session-add {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-block-size: 30px;
-  padding: 6px 9px;
-  border: 0;
-  border-radius: 8px;
-  color: var(--ink-muted);
-  background: transparent;
-  font: inherit;
-  font-size: 11px;
-  white-space: nowrap;
-  cursor: pointer;
-  flex-shrink: 0;
-  margin-inline-start: auto;
-}
-.bot-session-add svg {
-  inline-size: 13px;
-  block-size: 13px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-}
-.bot-session-add:hover {
-  color: var(--ink);
-  background: var(--primary-soft);
-}
-.bot-session-add:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
 .bot-session-row:focus-visible,
-.bot-session-breadcrumb button:focus-visible,
-.bot-session-add:focus-visible {
+.bot-session-breadcrumb button:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
@@ -185,9 +151,6 @@
 @media (max-width: 760px) {
   .bot-session-list .bot-session-row {
     min-block-size: 36px;
-  }
-  .bot-session-add {
-    padding-inline: 5px;
   }
   .bot-session-breadcrumb {
     gap: 4px;

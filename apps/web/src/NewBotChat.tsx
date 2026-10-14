@@ -11,7 +11,7 @@ import {
 import { createSignal, For, onMount, Show, untrack } from "solid-js";
 import { ChatMascot } from "./ChatMascot";
 import { ChatWallpaper } from "./ChatWallpaper";
-import { botArt, CHARACTER_LABELS, CHARACTER_TRAITS, headerName } from "./lib/bot-identity";
+import { botArt, CHARACTER_LABELS, CHARACTER_TRAITS } from "./lib/bot-identity";
 import type { QuestionAnswer } from "./lib/question";
 import { Keyed } from "./lib/solid";
 import { botsLine, subscriptionRefusal } from "./lib/subscription";
@@ -154,9 +154,7 @@ export function NewBotChat(props: NewBotChatProps) {
         <div class="agent-heading">
           <img src={botArt({ character: character() })} alt="" />
           <span class="agent-heading-copy">
-            <h2 aria-label={name().trim() || "New bot"}>
-              {name().trim() ? headerName(name().trim()) : "New bot"}
-            </h2>
+            <h2 aria-label={name().trim() || "New bot"}>{name().trim() || "New bot"}</h2>
           </span>
         </div>
       </header>

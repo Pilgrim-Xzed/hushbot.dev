@@ -1,4 +1,4 @@
-import type { Bot, ChatPreview, LiveRun } from "@hush/contracts";
+import type { Bot, ChatPreview, ComputerState, LiveRun } from "@hush/contracts";
 import {
   createEffect,
   createMemo,
@@ -16,6 +16,7 @@ import { Portal } from "solid-js/web";
 import { botArt } from "./lib/bot-identity";
 import type { StoryItem } from "./lib/bot-status-story";
 import { formatUnread } from "./lib/chat-seen";
+import { computerStateLabel } from "./lib/computer-labels";
 import type { MessageReceipt } from "./lib/message-receipt";
 import { getMessageReceipt } from "./lib/message-receipt";
 import { messageSummary } from "./lib/question";
@@ -39,14 +40,17 @@ type BotChatItemProps = {
   /** Messages that arrived since this device last saw the chat. */
   unread: number;
   onSelect: () => void;
-  /** The dp was tapped: open the status viewer, not the chat. */
+  /** The row menu's View status: open the status viewer, not the chat. */
   onOpenStatus: () => void;
-  /** Focus returns to the dp button when the status viewer closes. */
+  /** Focus returns to the dp button when the status viewer or computer closes. */
   dpRef?: (element: HTMLButtonElement | null) => void;
   pinned?: boolean;
   onTogglePin?: () => void;
   onMarkUnread?: () => void;
-  onOpenComputer?: () => void;
+  /** The dp was tapped: open (or close) the bot's computer beside its chat. */
+  onOpenComputer: () => void;
+  /** The open chat's computer: its last reported state, and whether its pane shows. */
+  computer?: { state: ComputerState | null; open: boolean };
   activeTasks?: number;
 };
 
@@ -152,9 +156,17 @@ export function BotChatItem(rawProps: BotChatItemProps) {
         ref={(element) => props.dpRef?.(element)}
         type="button"
         class="bot-chat-dp"
-        aria-label={`${props.bot.name}’s status`}
+        aria-label={`${props.bot.name}’s computer`}
+        aria-description={props.computer ? computerStateLabel(props.computer.state) : undefined}
+        aria-pressed={props.computer?.open ?? false}
+        title={
+          props.computer
+            ? `${props.computer.open ? "Hide" : "Show"} computer · ${computerStateLabel(props.computer.state)}`
+            : "Show computer"
+        }
+        data-state={props.computer?.state ?? undefined}
         data-unseen={props.statusUnseen || undefined}
-        onClick={() => props.onOpenStatus()}
+        onClick={() => props.onOpenComputer()}
       >
         <span class="bot-chat-avatar">
           <img src={botArt(props.bot)} alt="" />
@@ -240,7 +252,7 @@ export function BotChatItem(rawProps: BotChatItemProps) {
               onClose={closeMenu}
               onTogglePin={props.onTogglePin}
               onMarkUnread={props.onMarkUnread}
-              onOpenComputer={props.onOpenComputer}
+              onOpenStatus={props.onOpenStatus}
             />
           </Portal>
         )}
@@ -249,7 +261,7 @@ export function BotChatItem(rawProps: BotChatItemProps) {
   );
 }
 
-type MenuGlyphKind = "pin" | "unread" | "computer" | "copy";
+type MenuGlyphKind = "pin" | "unread" | "status" | "copy";
 
 function MenuGlyph(props: { kind: MenuGlyphKind }) {
   return (
@@ -269,9 +281,9 @@ function MenuGlyph(props: { kind: MenuGlyphKind }) {
           <path d="M20 11v7a2 2 0 0 1-2 2H6l-4 2V6a2 2 0 0 1 2-2h9" />
           <circle cx="19" cy="5" r="3" />
         </Match>
-        <Match when={props.kind === "computer"}>
-          <rect x="3" y="4" width="18" height="12" rx="1" />
-          <path d="M8 21h8m-4-5v5" />
+        <Match when={props.kind === "status"}>
+          <path d="M12 3a9 9 0 1 1-6.4 2.6" />
+          <circle cx="12" cy="12" r="4" />
         </Match>
       </Switch>
     </svg>
@@ -287,7 +299,7 @@ type BotChatMenuProps = {
   onClose: (restoreFocus?: boolean) => void;
   onTogglePin?: () => void;
   onMarkUnread?: () => void;
-  onOpenComputer?: () => void;
+  onOpenStatus: () => void;
 };
 
 function BotChatMenu(props: BotChatMenuProps) {
@@ -399,20 +411,16 @@ function BotChatMenu(props: BotChatMenuProps) {
           <span>Mark as unread</span>
         </button>
       </Show>
-      <Show when={props.onOpenComputer}>
-        <button
-          type="button"
-          role="menuitem"
-          tabindex={-1}
-          onClick={() => select(props.onOpenComputer)}
-        >
-          <MenuGlyph kind="computer" />
-          <span>Open computer</span>
-        </button>
-      </Show>
-      <Show when={props.onTogglePin || props.onMarkUnread || props.onOpenComputer}>
-        <hr />
-      </Show>
+      <button
+        type="button"
+        role="menuitem"
+        tabindex={-1}
+        onClick={() => select(props.onOpenStatus)}
+      >
+        <MenuGlyph kind="status" />
+        <span>View status</span>
+      </button>
+      <hr />
       <button type="button" role="menuitem" tabindex={-1} onClick={() => void copyId()}>
         <MenuGlyph kind="copy" />
         <span>{copyStatus() === "copied" ? "Copied" : "Copy conversation ID"}</span>

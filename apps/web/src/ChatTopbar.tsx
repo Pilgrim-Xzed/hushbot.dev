@@ -2,10 +2,9 @@ import type { Bot, SystemStatus } from "@hush/contracts";
 import { BOT_NAME_MAX_LENGTH } from "@hush/contracts";
 import { createEffect, createSignal, on, Show } from "solid-js";
 import { AgentPanel } from "./AgentPanel";
-import { BotSessionBreadcrumb, SubTaskButton } from "./BotSessions";
-import { botArt, headerName } from "./lib/bot-identity";
+import { BotSessionBreadcrumb } from "./BotSessions";
+import { botArt } from "./lib/bot-identity";
 import { Keyed } from "./lib/solid";
-import type { StageView } from "./lib/types";
 import type { BotChat } from "./lib/workspace-store";
 
 type ChatTopbarProps = {
@@ -14,8 +13,6 @@ type ChatTopbarProps = {
   parent: Bot | undefined;
   chat: BotChat | null;
   system: SystemStatus | null;
-  stageView: StageView;
-  sessionCreating: boolean;
   optionsOpen: boolean;
   optionsId: string;
   hostAvailable: boolean;
@@ -24,7 +21,6 @@ type ChatTopbarProps = {
   onParent: (parentId: string) => void;
   /** Saves a new name for that bot; rejects when it could not be saved. */
   onRename: (botId: string, name: string) => Promise<void>;
-  onCreateTask: () => void;
   onToggleOptions: () => void;
   onCloseOptions: () => void;
   onCall: () => void;
@@ -61,7 +57,7 @@ export function ChatTopbar(props: ChatTopbarProps) {
       <div class="agent-heading">
         <img src={botArt(props.bot)} alt="" />
         <span class="agent-heading-copy">
-          {/* Names show cut short here; the heading carries them whole. */}
+          {/* Names show whole, and the heading cuts them only when the room runs out. */}
           <h2
             aria-label={
               props.bot.parentBotId ? `${props.parent?.name} / ${props.bot.name}` : props.bot.name
@@ -73,7 +69,7 @@ export function ChatTopbar(props: ChatTopbarProps) {
                 // The workspace assistant is Hush everywhere, so its name stays put.
                 <Show
                   when={!props.bot.isWorkspaceAssistant}
-                  fallback={<span title={props.bot.name}>{headerName(props.bot.name)}</span>}
+                  fallback={<span title={props.bot.name}>{props.bot.name}</span>}
                 >
                   <Keyed by={() => props.bot.id}>
                     {(botId) => (
@@ -111,9 +107,6 @@ export function ChatTopbar(props: ChatTopbarProps) {
         </span>
       </div>
       <div class="bot-session-header-actions">
-        <Show when={props.parent && props.stageView === "chat"}>
-          <SubTaskButton busy={props.sessionCreating} onCreate={() => props.onCreateTask()} />
-        </Show>
         <fieldset class="workspace-topbar-actions agent-menu-anchor" aria-label="Bot actions">
           <button
             type="button"
@@ -224,7 +217,7 @@ function BotTitle(props: {
           title={`Rename ${props.name}`}
           onClick={start}
         >
-          {headerName(props.name)}
+          {props.name}
         </button>
       }
     >

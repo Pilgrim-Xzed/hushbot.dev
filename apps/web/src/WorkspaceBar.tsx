@@ -1,6 +1,4 @@
-import type { ComputerState } from "@hush/contracts";
 import { Match, mergeProps, Show, Switch } from "solid-js";
-import { computerStateLabel } from "./lib/computer-labels";
 import type { UpdateState } from "./lib/desktop";
 import { createTranslator } from "./lib/i18n";
 
@@ -8,14 +6,10 @@ type WorkspaceBarProps = {
   botName: string | undefined;
   contextLabel?: string;
   computerOpen: boolean;
-  computerState?: ComputerState | null;
   computerExpanded?: boolean;
-  computerButtonRef?: (element: HTMLButtonElement) => void;
   onToggleExpanded?: () => void;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
-  onShowComputer: () => void;
-  onCloseComputer: () => void;
   onPreviousBot?: () => void;
   onNextBot?: () => void;
   /** The desktop updater's state; null (or absent) outside the desktop app. */
@@ -30,7 +24,6 @@ export function WorkspaceBar(rawProps: WorkspaceBarProps) {
   const sidebarLabel = () => (props.sidebarCollapsed ? t("bar.showSidebar") : t("bar.hideSidebar"));
   const expandLabel = () =>
     props.computerExpanded ? t("bar.restoreComputer") : t("bar.expandComputer");
-  const computerLabel = () => (props.computerOpen ? t("bar.hideComputer") : t("bar.showComputer"));
   const context = () => props.contextLabel ?? props.botName ?? t("bar.workspace");
   return (
     <header
@@ -131,23 +124,6 @@ export function WorkspaceBar(rawProps: WorkspaceBarProps) {
             </svg>
           </button>
         </Show>
-        <button
-          ref={(element) => props.computerButtonRef?.(element)}
-          type="button"
-          class="workspace-bar-icon"
-          aria-label={computerLabel()}
-          aria-description={computerStateLabel(props.computerState ?? null)}
-          data-state={props.computerState ?? undefined}
-          title={`${computerLabel()} · ${computerStateLabel(props.computerState ?? null)}`}
-          aria-pressed={props.computerOpen}
-          disabled={!props.botName && !props.computerOpen}
-          onClick={() => (props.computerOpen ? props.onCloseComputer() : props.onShowComputer())}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="13" rx="2" />
-            <path d="M9 21h6m-3-4v4" />
-          </svg>
-        </button>
       </div>
     </header>
   );

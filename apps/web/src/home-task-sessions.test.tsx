@@ -153,9 +153,9 @@ test("switches isolated histories and drafts without opening the computer or sto
   expect((await conversation(INSTAGRAM)).getByText(`History for ${INSTAGRAM.id}`)).toBeTruthy();
   expect(screen.queryByRole("log", { name: `Conversation with ${ROOT.name}` })).toBeNull();
   const crumb = screen.getByRole("heading", { name: "Scout / Instagram" });
-  // The breadcrumb keeps the header short; the whole name is on hover and in the heading.
+  // The breadcrumb shows the whole name; CSS cuts it only when the header runs out of room.
   const task = crumb.querySelector(".bot-session-breadcrumb > span");
-  expect(task?.textContent).toBe("Insta…");
+  expect(task?.textContent).toBe("Instagram");
   expect(task?.getAttribute("title")).toBe("Instagram");
   fireEvent.input(screen.getByRole("textbox", { name: "Message Instagram" }), {
     target: { value: "Instagram draft" },
@@ -175,10 +175,16 @@ test("switches isolated histories and drafts without opening the computer or sto
   expect(screen.queryByRole("complementary", { name: /computer/i })).toBeNull();
 });
 
+/** Sub task lives in the composer's + menu. */
+async function openSubTask() {
+  fireEvent.click(await screen.findByRole("button", { name: "Composer actions" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Sub task" }));
+}
+
 test("Sub task opens a blank conversation directly and only starts on explicit send", async () => {
   rpc.bots.list.mockResolvedValue({ bots: [ROOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Sub task" }));
+  await openSubTask();
   expect(screen.queryByRole("dialog")).toBeNull();
   await waitFor(() =>
     expect(rpc.bots.createSession).toHaveBeenCalledExactlyOnceWith({
@@ -224,7 +230,7 @@ test("a child opens a root sub task and retries a failed creation with the same 
   render(() => <Home {...HOME_PROPS} initialBotId={INSTAGRAM.id} onSignOut={() => {}} />);
   const composer = await screen.findByRole("textbox", { name: "Message Instagram" });
   fireEvent.input(composer, { target: { value: "Keep this Instagram draft" } });
-  fireEvent.click(screen.getByRole("button", { name: "Sub task" }));
+  await openSubTask();
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(rpc.bots.createSession).toHaveBeenCalledExactlyOnceWith({
     botId: ROOT.id,
@@ -261,9 +267,11 @@ test("a slow session creation cannot steal focus or stop a concurrent task", asy
       }),
   );
   render(() => <Home {...HOME_PROPS} initialBotId={INSTAGRAM.id} onSignOut={() => {}} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Sub task" }));
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Sub task" }).disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Sub task" }));
+  await openSubTask();
+  fireEvent.click(screen.getByRole("button", { name: "Composer actions" }));
+  const opening = screen.getByRole<HTMLButtonElement>("menuitem", { name: "Opening…" });
+  expect(opening.disabled).toBe(true);
+  fireEvent.click(opening);
   fireEvent.click(screen.getByRole("button", { name: "Facebook task" }));
   finish({ bot: BLANK });
   await settle();
@@ -276,7 +284,7 @@ test("a slow session creation cannot steal focus or stop a concurrent task", asy
 test("failed first send retains the existing blank session and restores its message for retry", async () => {
   rpc.chat.send.mockRejectedValueOnce(new Error("offline"));
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Sub task" }));
+  await openSubTask();
   const composer = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: "Message Sub task",
   });
@@ -409,17 +417,27 @@ test("Mailbox sits below Spaces and the bot account stays in the manually opened
   });
   render(() => <Home {...HOME_PROPS} initialBotId={INSTAGRAM.id} onSignOut={() => {}} />);
   await screen.findByRole("heading", { name: "Scout / Instagram" });
-  const navigation = within(screen.getByRole("navigation", { name: "Bot views" }));
+  const navigation = within(screen.getByRole("navigation", { name: "Workspace tools" }));
   await navigation.findByRole("button", { name: "Schedule 0" });
-  const labels = navigation.getAllByRole("button").map((button) => button.textContent);
-  expect(labels).toEqual(["Schedule 0", "Spaces", "Mailbox"]);
+  const labels = navigation
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label"));
+  expect(labels).toEqual([
+    "Hush workspace assistant",
+    "Home",
+    "Teams",
+    "Schedule 0",
+    "Spaces",
+    "Mailbox",
+    "Settings",
+  ]);
   expect(screen.queryByRole("region", { name: "Scout account" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Open workspace cards" })).toBeNull();
   fireEvent.click(navigation.getByRole("button", { name: "Mailbox" }));
   await screen.findByText("AgentMail needs to be configured for this workspace.");
   expect(rpc.agentMail.get).toHaveBeenCalledExactlyOnceWith();
   fireEvent.click(screen.getByRole("button", { name: "Instagram task" }));
-  fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
+  fireEvent.click(screen.getByRole("button", { name: `${ROOT.name}’s computer` }));
   const account = await screen.findByRole("region", { name: "Scout account" });
   expect(within(account).getByText("Card balance")).toBeTruthy();
   expect(within(account).getAllByText("$64.00")).toHaveLength(2);

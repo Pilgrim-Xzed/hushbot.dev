@@ -188,10 +188,25 @@ async function openSkills() {
   fireEvent.click(skill);
 }
 
+/** The open chat's dp, which shows and hides its computer and reads its state. */
+function computerDp(): HTMLButtonElement {
+  const dp = screen
+    .getAllByRole<HTMLButtonElement>("button", { name: /’s computer$/ })
+    .find((button) => button.hasAttribute("aria-description"));
+  if (!dp) throw new Error("No dp carries the open chat's computer");
+  return dp;
+}
+
 function computerToggle(state: string): HTMLElement {
-  const toggle = screen.getByRole("button", { name: /^(Show|Hide) computer$/ });
+  const toggle = computerDp();
   expect(toggle.getAttribute("aria-description")).toBe(state);
   return toggle;
+}
+
+/** The status viewer opens from the row's menu; the dp opens the computer. */
+function viewStatus(botName: string) {
+  fireEvent.click(screen.getByRole("button", { name: `Options for ${botName}` }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "View status" }));
 }
 
 async function findComputerToggle(state: string): Promise<HTMLElement> {
@@ -201,8 +216,8 @@ async function findComputerToggle(state: string): Promise<HTMLElement> {
 /** Opening the computer is always an explicit owner action. */
 async function openComputer() {
   const button = await waitFor(() => {
-    const toggle = screen.getByRole<HTMLButtonElement>("button", { name: "Show computer" });
-    expect(toggle.disabled).toBe(false);
+    const toggle = computerDp();
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
     return toggle;
   });
   fireEvent.click(button);
@@ -790,7 +805,7 @@ test("a failed chat snapshot permits drafting but blocks sending until Try again
   expect(await screen.findByText("Couldn’t load this chat.")).toBeTruthy();
   // The stage reports the failure; the header only names the bot.
   const heading = chatIdentity();
-  expect(heading.textContent).toBe("Archi…");
+  expect(heading.textContent).toBe("Archive");
   const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
@@ -809,7 +824,7 @@ test("a failed chat snapshot permits drafting but blocks sending until Try again
   await waitFor(() => expect(send.disabled).toBe(false));
   expect(input.value).toBe("Draft while reconnecting");
   expect(screen.queryByText("Couldn’t load this chat.")).toBeNull();
-  expect(heading.textContent).toBe("Archi…");
+  expect(heading.textContent).toBe("Archive");
   expect(chat.get).toHaveBeenCalledTimes(2);
 });
 
@@ -1448,7 +1463,7 @@ test("a starting computer's status is re-read every 3s, only while the tab is vi
     await flushAsyncWork();
     expect(computer.status).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
+    fireEvent.click(computerDp());
     fireEvent.click(screen.getByText("Startup details"));
     // A provider that reports no steps boots behind a moving bar.
     expect(screen.getByRole("progressbar", { name: "Starting…" })).toBeTruthy();
@@ -1932,19 +1947,15 @@ test("the workspace bar toggles the computer and switches bots while preserving 
     target: { value: firstDraft },
   });
 
-  fireEvent.click(screen.getByRole("button", { name: "Hide computer" }));
+  fireEvent.click(computerDp());
   expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
   // Any close path lands keyboard focus on the chip.
   expect(document.activeElement).toBe(computerToggle("Running"));
-  expect(screen.getByRole("button", { name: "Show computer" }).getAttribute("aria-pressed")).toBe(
-    "false",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
+  expect(computerDp().getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(computerDp());
   expect(screen.getByRole("complementary", { name: "Computer" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Hide computer" }).getAttribute("aria-pressed")).toBe(
-    "true",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Hide computer" }));
+  expect(computerDp().getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(computerDp());
   expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Close computer tab" })).toBeNull();
 
@@ -2885,7 +2896,8 @@ test("every bot carries a playful status and the viewer's mood card swaps it for
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
-  fireEvent.click(await screen.findByRole("button", { name: `${EXISTING_BOT.name}’s status` }));
+  await screen.findByRole("button", { name: `${EXISTING_BOT.name}’s computer` });
+  viewStatus(EXISTING_BOT.name);
   const viewer = screen.getByRole("dialog", { name: `${EXISTING_BOT.name}’s status` });
   const quip = () => viewer.querySelector(".bot-status-quip")?.textContent ?? "";
   const lines: readonly string[] = BOT_STATUS_LINES;
@@ -2900,16 +2912,16 @@ test("every bot carries a playful status and the viewer's mood card swaps it for
   expect(screen.getByRole("dialog", { name: `${EXISTING_BOT.name}’s status` })).toBeTruthy();
 });
 
-test("the dp opens the status viewer and the ring reads seen once it closes", async () => {
+test("View status opens the status viewer and the ring reads seen once it closes", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
-  const dp = await screen.findByRole("button", { name: `${EXISTING_BOT.name}’s status` });
+  const dp = await screen.findByRole("button", { name: `${EXISTING_BOT.name}’s computer` });
   // Never viewed on this device: the ring is armed.
   expect(dp.getAttribute("data-unseen")).toBe("true");
   expect(screen.queryByRole("dialog", { name: `${EXISTING_BOT.name}’s status` })).toBeNull();
 
-  fireEvent.click(dp);
+  viewStatus(EXISTING_BOT.name);
   const viewer = screen.getByRole("dialog", { name: `${EXISTING_BOT.name}’s status` });
   fireEvent.click(within(viewer).getByRole("button", { name: "Close status" }));
 
@@ -2956,10 +2968,10 @@ test("a background bot's reply arrives on the stream with its badge and ring, wi
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const savedItem = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
   expect(await savedItem.findByText("Say hello")).toBeTruthy();
-  const dp = screen.getByRole("button", { name: `${SAVED_BOT.name}’s status` });
+  const dp = screen.getByRole("button", { name: `${SAVED_BOT.name}’s computer` });
 
   // View the story now, so only a real change re-arms the ring.
-  fireEvent.click(dp);
+  viewStatus(SAVED_BOT.name);
   fireEvent.click(screen.getByRole("button", { name: "Close status" }));
   expect(dp.getAttribute("data-unseen")).toBeNull();
 
@@ -3518,7 +3530,7 @@ const SAMPLE_SPACE: Space = {
 };
 const OTHER_SPACE: Space = { ...SAMPLE_SPACE, id: "test-other-space", name: "Trips" };
 
-test("Search sits above Schedule, Spaces and Mailbox, and the bot list ends in New bot, with Skills absent from the chat header", async () => {
+test("Schedule, Spaces and Mailbox live in the rail, Search sits above the bot list, and the list ends in New bot, with Skills absent from the chat header", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
@@ -3532,13 +3544,13 @@ test("Search sits above Schedule, Spaces and Mailbox, and the bot list ends in N
   expect(navigation.queryByRole("button", { name: /^Schedule/ })).toBeNull();
   expect(navigation.queryByRole("button", { name: /^Spaces/ })).toBeNull();
   expect(navigation.queryByRole("button", { name: /^Skills/ })).toBeNull();
-  const viewNavigation = screen.getByRole("navigation", { name: "Bot views" });
+  const viewNavigation = screen.getByRole("navigation", { name: "Workspace tools" });
   expect(screen.getByRole("navigation", { name: "Bots" }).contains(viewNavigation)).toBe(false);
   const botList = screen.getByRole("navigation", { name: "Bots" });
-  expect(viewNavigation.closest(".side-panel")?.contains(botList)).toBe(true);
-  expect(screen.getByRole("button", { name: "Search workspace" }).nextElementSibling).toBe(
-    viewNavigation,
-  );
+  expect(viewNavigation.closest(".side-panel")).toBeNull();
+  expect(screen.getByRole("button", { name: "Search workspace" }).nextElementSibling).toBe(botList);
+  // No group heading or divider above an unpinned list.
+  expect(within(botList).queryByRole("heading")).toBeNull();
   // New bot floats at the end of the bot list, like a messenger's compose button.
   const newBot = within(botList).getByRole("button", { name: "New bot" });
   expect(newBot.nextElementSibling).toBeNull();
@@ -3559,14 +3571,18 @@ test("Search sits above Schedule, Spaces and Mailbox, and the bot list ends in N
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label")),
   ).toEqual(["Chat options"]);
-  expect(views.getAllByRole("button").map((view) => view.textContent)).toEqual([
+  expect(views.getAllByRole("button").map((view) => view.getAttribute("aria-label"))).toEqual([
+    "Hush workspace assistant",
+    "Home",
+    "Teams",
     "Schedule 0",
     "Spaces",
     "Mailbox",
+    "Settings",
   ]);
-  // Counts are muted numerals, never the accent unread badge.
+  // Counts are muted numerals, never the accent unread badge; a zero stays unseen.
   expect(viewNavigation.querySelector(".bot-chat-unread")).toBeNull();
-  expect(views.getAllByText("0")).toHaveLength(1);
+  expect(views.queryByText("0")).toBeNull();
   // Unselected rows are simple destinations too.
   const saved = navigation.getByRole("button", { name: SAVED_BOT.name });
   expect(saved.getAttribute("aria-expanded")).toBeNull();
@@ -3591,7 +3607,7 @@ test("Search sits above Schedule, Spaces and Mailbox, and the bot list ends in N
   expect(saved.getAttribute("aria-expanded")).toBeNull();
   expect(existing.getAttribute("aria-expanded")).toBeNull();
   expect(navigation.queryByRole("button", { name: "Chat" })).toBeNull();
-  expect(screen.getAllByRole("navigation", { name: "Bot views" })).toHaveLength(1);
+  expect(screen.getAllByRole("navigation", { name: "Workspace tools" })).toHaveLength(1);
   expect(screen.getByRole("textbox", { name: `Message ${SAVED_BOT.name}` })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "Schedule" })).toBeNull();
   await waitFor(() => expect(chat.get).toHaveBeenCalledTimes(2));
@@ -3617,7 +3633,7 @@ test("sidebar views open Schedule and Spaces, and selecting a bot restores its c
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  const views = within(await screen.findByRole("navigation", { name: "Workspace tools" }));
   const draft = "A draft that waits for the chat.";
   fireEvent.input(await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` }), {
     target: { value: draft },
@@ -3677,7 +3693,7 @@ test("the views count schedules once known, and drop answers for a bot no longer
   );
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  const views = within(await screen.findByRole("navigation", { name: "Workspace tools" }));
   await waitFor(() => expect(held[EXISTING_BOT.id]).toHaveLength(1));
 
   // No count while one is loading: never a guessed zero.
@@ -3710,7 +3726,7 @@ test("an open view reports its own count, and an answer asked before it never ov
     )
     .mockResolvedValue({ schedules: [SAMPLE_SCHEDULE] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
-  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  const views = within(await screen.findByRole("navigation", { name: "Workspace tools" }));
   await waitFor(() => expect(held).toHaveLength(1));
 
   fireEvent.click(views.getByRole("button", { name: "Schedule" }));
@@ -3734,7 +3750,7 @@ test("workspace Spaces loads lazily and refreshes when a bot changes a page", as
   expect(spaces.list).not.toHaveBeenCalled();
 
   fireEvent.click(
-    within(screen.getByRole("navigation", { name: "Bot views" })).getByRole("button", {
+    within(screen.getByRole("navigation", { name: "Workspace tools" })).getByRole("button", {
       name: "Spaces",
     }),
   );
@@ -3758,7 +3774,7 @@ test("on a narrow screen bot and sidebar view selections close the drawer", asyn
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  const views = within(await screen.findByRole("navigation", { name: "Workspace tools" }));
   await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
   const listOpen = () => screen.queryByRole("button", { name: "Close bot list" }) !== null;
   const openList = () => fireEvent.click(screen.getByRole("button", { name: "Show sidebar" }));
@@ -3787,18 +3803,14 @@ test("on a narrow screen bot and sidebar view selections close the drawer", asyn
   expect(screen.getByRole("textbox", { name: `Message ${SAVED_BOT.name}` })).toBeTruthy();
 
   // Sidebar actions remain available when the computer fills the workspace.
-  fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
-  expect(screen.getByRole("button", { name: "Hide computer" }).getAttribute("aria-pressed")).toBe(
-    "true",
-  );
-  expect(screen.getByRole("navigation", { name: "Bot views" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Hide computer" }));
+  fireEvent.click(computerDp());
+  expect(computerDp().getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("navigation", { name: "Workspace tools" })).toBeTruthy();
+  fireEvent.click(computerDp());
   expect(listOpen()).toBe(false);
-  expect(screen.getByRole("button", { name: "Show computer" }).getAttribute("aria-pressed")).toBe(
-    "false",
-  );
+  expect(computerDp().getAttribute("aria-pressed")).toBe("false");
   expect(screen.getByRole("textbox", { name: `Message ${SAVED_BOT.name}` })).toBeTruthy();
-  const restoredViews = within(screen.getByRole("navigation", { name: "Bot views" }));
+  const restoredViews = within(screen.getByRole("navigation", { name: "Workspace tools" }));
   expect(restoredViews.queryByRole("button", { name: "Chat" })).toBeNull();
   openList();
   fireEvent.click(restoredViews.getByRole("button", { name: "Schedule 0" }));
@@ -3842,7 +3854,7 @@ test("without a plan, every bot's Schedule requires a subscription", async () =>
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   render(() => <Home {...HOME_PROPS} me={UNPLANNED_ME} onPlans={onPlans} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  const views = within(await screen.findByRole("navigation", { name: "Workspace tools" }));
 
   fireEvent.click(await views.findByRole("button", { name: "Schedule 0" }));
   expect(await screen.findByText("No tasks yet.")).toBeTruthy();
@@ -3876,7 +3888,7 @@ test("Skills opens from the composer without a header badge and returns to the s
   );
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  const views = within(await screen.findByRole("navigation", { name: "Workspace tools" }));
   await waitFor(() => expect(held[EXISTING_BOT.id]).toHaveLength(1));
   // The header stays minimal before and after skills load.
   expect(botActions().queryByRole("button", { name: "Skills" })).toBeNull();
@@ -3982,7 +3994,7 @@ test("enabling SEO autopilot refreshes the sidebar schedule count without leavin
     return { binding };
   });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
-  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  const views = within(await screen.findByRole("navigation", { name: "Workspace tools" }));
   expect(await views.findByRole("button", { name: "Schedule 0" })).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "SEO fixes" }));
   const dialog = within(await screen.findByRole("dialog", { name: "SEO fixes" }));
@@ -3999,7 +4011,7 @@ test("enabling SEO autopilot refreshes the sidebar schedule count without leavin
 test("a skill's starter kit counts its task and space at once, and See tasks opens Schedule", async () => {
   bots.list.mockResolvedValue({ bots: [SAVED_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
-  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  const views = within(await screen.findByRole("navigation", { name: "Workspace tools" }));
   await openSkills();
   expect(await views.findByRole("button", { name: "Schedule 0" })).toBeTruthy();
   const stage = within(screen.getByRole("main"));
@@ -4072,7 +4084,7 @@ test("See pages opens the shared Spaces library and refreshes task counts", asyn
   fireEvent.click(status.getByRole("button", { name: "See pages" }));
   expect(await screen.findByRole("heading", { level: 1, name: "Spaces" })).toBeTruthy();
   expect(
-    within(screen.getByRole("navigation", { name: "Bot views" }))
+    within(screen.getByRole("navigation", { name: "Workspace tools" }))
       .getByRole("button", { name: "Spaces" })
       .getAttribute("aria-current"),
   ).toBe("page");
@@ -4517,7 +4529,7 @@ test.each(["Teams", "Settings", "Spaces"])(
     await screen.findByRole("application", { name: "Desktop" });
     const navigation = within(
       screen.getByRole("navigation", {
-        name: area === "Spaces" ? "Bot views" : "Workspace tools",
+        name: "Workspace tools",
       }),
     );
     fireEvent.click(navigation.getByRole("button", { name: area }));
@@ -4535,7 +4547,7 @@ test.each(["Teams", "Settings", "Spaces"])(
     expect(requests.length).toBeGreaterThan(0);
     expect(requests.every(([, init]) => init?.signal?.aborted)).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
+    fireEvent.click(computerDp());
     expect(await screen.findByRole("button", { name: "Take over" })).toBeTruthy();
     expect(screen.queryByRole("application", { name: "Desktop" })).toBeNull();
     expect(computer.takeOver).toHaveBeenCalledOnce();
@@ -4598,7 +4610,7 @@ test.each(["Teams", "Settings", "Spaces", "inactive"])(
       fireEvent.click(
         within(
           screen.getByRole("navigation", {
-            name: destination === "Spaces" ? "Bot views" : "Workspace tools",
+            name: "Workspace tools",
           }),
         ).getByRole("button", {
           name: destination,
@@ -4614,13 +4626,13 @@ test.each(["Teams", "Settings", "Spaces", "inactive"])(
     expect(computer.input).not.toHaveBeenCalled();
 
     if (destination === "inactive") view.setProps({ active: true });
-    else fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
+    else fireEvent.click(computerDp());
     expect(await screen.findByRole("button", { name: "Take over" })).toBeTruthy();
     expect(screen.queryByRole("application", { name: "Desktop" })).toBeNull();
   },
 );
 
-test("the app rail starts with Hush, followed by Home, Teams and Settings", async () => {
+test("the app rail starts with Hush, followed by Home, Teams, the workspace pages and Settings", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
@@ -4629,10 +4641,13 @@ test("the app rail starts with Hush, followed by Home, Teams and Settings", asyn
     "Hush workspace assistant",
     "Home",
     "Teams",
+    "Schedule",
+    "Spaces",
+    "Mailbox",
     "Settings",
   ]);
   expect(
-    within(screen.getByRole("navigation", { name: "Bot views" })).getByRole("button", {
+    within(screen.getByRole("navigation", { name: "Workspace tools" })).getByRole("button", {
       name: /Spaces/,
     }),
   ).toBeTruthy();
@@ -4644,7 +4659,7 @@ test("Spaces is available with no bots and stays mounted when chats or settings 
   spaces.list.mockResolvedValue({ spaces: [SAMPLE_SPACE] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await screen.findByRole("heading", { name: HOME_PROPS.me.team?.name });
-  const sidebar = within(screen.getByRole("navigation", { name: "Bot views" }));
+  const sidebar = within(screen.getByRole("navigation", { name: "Workspace tools" }));
   expect(sidebar.getByRole<HTMLButtonElement>("button", { name: "Schedule" }).disabled).toBe(true);
   const spacesButton = sidebar.getByRole<HTMLButtonElement>("button", { name: "Spaces" });
   expect(spacesButton.disabled).toBe(false);
@@ -4661,7 +4676,7 @@ test("Spaces is available with no bots and stays mounted when chats or settings 
   expect(screen.queryByRole("combobox", { name: "Space" })).toBeNull();
   expect(library.isConnected).toBe(true);
   fireEvent.click(
-    within(screen.getByRole("navigation", { name: "Bot views" })).getByRole("button", {
+    within(screen.getByRole("navigation", { name: "Workspace tools" })).getByRole("button", {
       name: "Spaces",
     }),
   );
@@ -4683,7 +4698,7 @@ async function openLocalComputerForPolling() {
   });
   const view = render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await flushAsyncWork();
-  fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
+  fireEvent.click(computerDp());
   fireEvent.click(screen.getByRole("tab", { name: "This computer" }));
   await flushAsyncWork();
   return view;
@@ -4825,7 +4840,7 @@ test("a fast local grant is read after the delayed chat snapshot so its tab is a
   await settle();
   await flushAsyncWork();
   expect(computer.status).toHaveBeenCalledWith({ botId: EXISTING_BOT.id, surface: "local" });
-  fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
+  fireEvent.click(computerDp());
   expect(screen.getByRole("tab", { name: "This computer" })).toBeTruthy();
 });
 
@@ -4863,7 +4878,7 @@ test("a local grant from a previous bot cannot appear after switching chats", as
   expect(computer.status).toHaveBeenCalledWith({ botId: SAVED_BOT.id, surface: "local" });
   finishGrant?.(LOCAL_STATUS);
   await settle();
-  fireEvent.click(screen.getByRole("button", { name: "Show computer" }));
+  fireEvent.click(computerDp());
   expect(screen.queryByRole("tab", { name: "This computer" })).toBeNull();
   expect(screen.getByRole("textbox", { name: `Message ${SAVED_BOT.name}` })).toBeTruthy();
 });
@@ -5417,6 +5432,8 @@ test("a sub-task uses the workspace routing and can change the shared default", 
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, task] });
   render(() => <Home {...HOME_PROPS} initialBotId={task.id} onSignOut={() => {}} />);
   await openComputer();
+  // The parent's dp shows the shared computer without leaving the task.
+  expect(screen.getByRole("heading", { name: `${EXISTING_BOT.name} / Task` })).toBeTruthy();
   expect(screen.queryByText("Through your Mac")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   await screen.findByRole("region", { name: "General" });
@@ -5592,13 +5609,17 @@ test("a CMO's sidebar offers Feed, which opens its ledger on the stage", async (
   });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  const views = within(await screen.findByRole("navigation", { name: "Workspace tools" }));
   await views.findByRole("button", { name: "Schedule 0" });
-  expect(views.getAllByRole("button").map((view) => view.textContent)).toEqual([
+  expect(views.getAllByRole("button").map((view) => view.getAttribute("aria-label"))).toEqual([
+    "Hush workspace assistant",
+    "Home",
+    "Teams",
     "Schedule 0",
     "Feed",
     "Spaces",
     "Mailbox",
+    "Settings",
   ]);
 
   fireEvent.click(views.getByRole("button", { name: "Feed" }));
@@ -5632,7 +5653,7 @@ test("the Feed's Autopilot card opens Connections, and the computer where a run 
     blocked: [{ slot: "content", outcome: "human_check", at: new Date().toISOString() }],
   });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
-  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  const views = within(await screen.findByRole("navigation", { name: "Workspace tools" }));
   fireEvent.click(await views.findByRole("button", { name: "Feed" }));
   fireEvent.click(await screen.findByRole("button", { name: "Feed controls" }));
   const card = within(await screen.findByRole("region", { name: /^Autopilot/ }));
@@ -6121,7 +6142,7 @@ test("Spaces offers a ready CMO's Library, which reads again when its Space chan
   });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   fireEvent.click(
-    within(await screen.findByRole("navigation", { name: "Bot views" })).getByRole("button", {
+    within(await screen.findByRole("navigation", { name: "Workspace tools" })).getByRole("button", {
       name: "Spaces",
     }),
   );
