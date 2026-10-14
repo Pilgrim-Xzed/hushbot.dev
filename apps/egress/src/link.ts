@@ -80,7 +80,13 @@ export function createFrameReader(): FrameReader {
   let length = 0;
   const peek = (n: number): Buffer => {
     const first = chunks[0] ?? EMPTY;
-    return first.length >= n ? first.subarray(0, n) : Buffer.concat(chunks, n);
+    if (first.length >= n) return first.subarray(0, n);
+    // Join what has arrived into one chunk, so later peeks read it directly instead of
+    // walking every pending chunk again (quadratic when the wire arrives in tiny pieces).
+    const joined = Buffer.concat(chunks);
+    chunks.length = 0;
+    chunks.push(joined);
+    return joined.subarray(0, n);
   };
   const skip = (n: number): void => {
     length -= n;
