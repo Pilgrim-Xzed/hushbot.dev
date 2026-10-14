@@ -392,7 +392,7 @@ test("task chat opens shared agent resources from Connect apps and chat options"
   expect(rpc.computer.start).not.toHaveBeenCalled();
 });
 
-test("Mailbox sits below Spaces and the bot account stays in the manually opened computer panel", async () => {
+test("Mailbox lives in the rail and the computer panel carries no account", async () => {
   rpc.agentCards.status.mockResolvedValue({
     available: true,
     mode: "production",
@@ -438,14 +438,10 @@ test("Mailbox sits below Spaces and the bot account stays in the manually opened
   expect(rpc.agentMail.get).toHaveBeenCalledExactlyOnceWith();
   fireEvent.click(screen.getByRole("button", { name: "Instagram task" }));
   fireEvent.click(screen.getByRole("button", { name: `${ROOT.name}’s computer` }));
-  const account = await screen.findByRole("region", { name: "Scout account" });
-  expect(within(account).getByText("Card balance")).toBeTruthy();
-  expect(within(account).getAllByText("$64.00")).toHaveLength(2);
-  fireEvent.click(within(account).getByRole("button", { name: "Manage cards" }));
-  expect(await screen.findByRole("dialog", { name: "Cards" })).toBeTruthy();
-  expect(screen.queryByRole("combobox", { name: "Resources for bot" })).toBeNull();
-  expect(rpc.agentCards.status).toHaveBeenCalledOnce();
-  expect(rpc.agentCards.list).toHaveBeenCalledOnce();
+  const panel = within(await screen.findByRole("complementary", { name: "Computer" }));
+  expect(panel.queryByRole("region", { name: "Scout account" })).toBeNull();
+  expect(panel.queryByText("$64.00")).toBeNull();
+  expect(panel.queryByRole("button", { name: /Mailbox/ })).toBeNull();
 });
 
 test("workspace Mailbox remains available without any bots", async () => {

@@ -373,8 +373,8 @@ test("a starting computer shows its boot: the bar, the step and its timer, the s
   });
 
   expect(screen.getByText("Starting your computer")).toBeTruthy();
-  expect(screen.getByText("Startup details").closest("details")?.open).toBe(false);
-  fireEvent.click(screen.getByText("Startup details"));
+  expect(screen.getByText("Startup").closest("details")?.open).toBe(false);
+  fireEvent.click(screen.getByText("Startup"));
   const bar = screen.getByRole("progressbar", { name: "Pulling computer image" });
   expect(bar.getAttribute("aria-valuemin")).toBe("0");
   expect(bar.getAttribute("aria-valuemax")).toBe("100");
@@ -438,7 +438,7 @@ test("the boot timer never runs negative on a device clock behind the server", (
   render(() => (
     <Harness state="starting" progress={bootAt(0, BOOT_STARTED_AT)} callbacks={handlers()} />
   ));
-  fireEvent.click(screen.getByText("Startup details"));
+  fireEvent.click(screen.getByText("Startup"));
   expect(screen.getByText("0:00")).toBeTruthy();
   expect(
     screen.getByRole("progressbar", { name: "Reserving a machine" }).getAttribute("aria-valuenow"),
@@ -447,7 +447,7 @@ test("the boot timer never runs negative on a device clock behind the server", (
 
 test("a provider that reports no steps gets a moving bar and the state word alone", () => {
   render(() => <Harness state="starting" callbacks={handlers()} />);
-  fireEvent.click(screen.getByText("Startup details"));
+  fireEvent.click(screen.getByText("Startup"));
   const bar = screen.getByRole("progressbar", { name: "Starting…" });
   expect(bar.getAttribute("data-indeterminate")).toBe("true");
   expect(bar.hasAttribute("aria-valuenow")).toBe(false);
@@ -1096,75 +1096,6 @@ test("a closed panel renders nothing and reopens as the control state says", () 
   expect(screen.queryByRole("application", { name: "Desktop" })).toBeNull();
 });
 
-test("the resize handle grows the computer with the keyboard and resets on double-click", () => {
-  const onShare = vi.fn();
-  const onShareCommit = vi.fn();
-  const onResizing = vi.fn();
-  render(() => (
-    <div style={{ position: "relative" }}>
-      <ComputerResizeHandle
-        share={60}
-        onShare={onShare}
-        onShareCommit={onShareCommit}
-        onResizing={onResizing}
-      />
-    </div>
-  ));
-  const handle = screen.getByRole("separator", { name: "Resize computer" });
-  expect(handle.getAttribute("aria-valuenow")).toBe("60");
-  fireEvent.keyDown(handle, { key: "ArrowLeft" });
-  expect(onShare).toHaveBeenLastCalledWith(62);
-  expect(onShareCommit).toHaveBeenLastCalledWith(62);
-  fireEvent.keyDown(handle, { key: "ArrowRight" });
-  expect(onShare).toHaveBeenLastCalledWith(58);
-  expect(onShareCommit).toHaveBeenLastCalledWith(58);
-  fireEvent.doubleClick(handle);
-  expect(onShare).toHaveBeenLastCalledWith(COMPUTER_SHARE_DEFAULT);
-  expect(onShareCommit).toHaveBeenLastCalledWith(COMPUTER_SHARE_DEFAULT);
-  expect(onResizing).not.toHaveBeenCalled();
-});
-
-test("the resize handle clamps to the chat's floor and persists only when a gesture ends", () => {
-  const onShare = vi.fn();
-  const onShareCommit = vi.fn();
-  const onResizing = vi.fn();
-  const { container } = render(() => (
-    <div style={{ position: "relative" }}>
-      <ComputerResizeHandle
-        share={60}
-        onShare={onShare}
-        onShareCommit={onShareCommit}
-        onResizing={onResizing}
-      />
-    </div>
-  ));
-  const workspace = container.firstElementChild as HTMLElement;
-  // An 800px workspace keeps 420px of chat: the share caps at 48.
-  workspace.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600 }) as DOMRect;
-  const handle = screen.getByRole("separator", { name: "Resize computer" });
-  handle.setPointerCapture = vi.fn();
-  handle.releasePointerCapture = vi.fn();
-
-  fireEvent.keyDown(handle, { key: "ArrowLeft" });
-  expect(onShare).toHaveBeenLastCalledWith(48);
-  expect(onShareCommit).toHaveBeenLastCalledWith(48);
-
-  fireEvent.pointerDown(handle, { button: 0, pointerId: 1 });
-  expect(onResizing).toHaveBeenLastCalledWith(true);
-  fireEvent.pointerMove(handle, { clientX: 0, pointerId: 1 });
-  expect(onShare).toHaveBeenLastCalledWith(48);
-  // Dragging never persists; only the pointer-up commits the rendered share.
-  expect(onShareCommit).toHaveBeenCalledTimes(1);
-  fireEvent.pointerUp(handle, { pointerId: 1 });
-  expect(onResizing).toHaveBeenLastCalledWith(false);
-  expect(onShareCommit).toHaveBeenCalledTimes(2);
-  expect(onShareCommit).toHaveBeenLastCalledWith(60);
-
-  fireEvent.doubleClick(handle);
-  expect(onShare).toHaveBeenLastCalledWith(COMPUTER_SHARE_DEFAULT);
-  expect(onShareCommit).toHaveBeenLastCalledWith(COMPUTER_SHARE_DEFAULT);
-});
-
 test("owner hover forwards the latest position at a bounded rate and ignores pressed-button moves", async () => {
   vi.useFakeTimers();
   const callbacks = handlers();
@@ -1402,4 +1333,106 @@ test("shows why the hold ended under the bot's control bar", () => {
   view.setProps({ control: OWNER_CONTROL });
   expect(screen.queryByText("Sign-in ended after an hour away.")).toBeNull();
   expect(barText()).toBe("You have control");
+});
+
+test("the Computer card names what the bot is doing and strips its latest actions, newest last", async () => {
+  const { setProps, container } = renderWithProps(ComputerSidePanel, {
+    botId: "test-bot",
+    botName: "Archive",
+    state: "running",
+    control: BOT_CONTROL,
+    pointer: null,
+    open: true,
+    runActive: true,
+    ...handlers(),
+  });
+  await settle();
+  const head = container.querySelector<HTMLElement>(".computer-side-head");
+  expect(head?.querySelector(".computer-side-state")?.textContent).toBe("Running");
+  const now = () => container.querySelector(".desk-now");
+  const ticks = () =>
+    [...container.querySelectorAll(".desk-activity i[data-kind]")].map((tick) =>
+      tick.getAttribute("data-kind"),
+    );
+  expect(now()?.textContent).toBe("Working");
+  expect(ticks()).toEqual([]);
+  setProps({ pointer: { x: 1, y: 1, kind: "move", seq: 1 } });
+  setProps({ pointer: { x: 2, y: 2, kind: "click", seq: 2 } });
+  expect(ticks()).toEqual(["move", "click"]);
+  expect(now()?.textContent).toBe("Clicking");
+  expect(now()?.hasAttribute("data-live")).toBe(true);
+  setProps({ runActive: false });
+  expect(now()?.textContent).toBe("Idle");
+  expect(now()?.hasAttribute("data-live")).toBe(false);
+  // The strip is decoration; the card's meta says it in words.
+  expect(container.querySelector(".desk-activity")?.getAttribute("aria-hidden")).toBe("true");
+});
+
+test("the resize handle grows the computer with the keyboard and resets on double-click", () => {
+  const onShare = vi.fn();
+  const onShareCommit = vi.fn();
+  const onResizing = vi.fn();
+  render(() => (
+    <div style={{ position: "relative" }}>
+      <ComputerResizeHandle
+        share={60}
+        onShare={onShare}
+        onShareCommit={onShareCommit}
+        onResizing={onResizing}
+      />
+    </div>
+  ));
+  const handle = screen.getByRole("separator", { name: "Resize computer" });
+  expect(handle.getAttribute("aria-valuenow")).toBe("60");
+  fireEvent.keyDown(handle, { key: "ArrowLeft" });
+  expect(onShare).toHaveBeenLastCalledWith(62);
+  expect(onShareCommit).toHaveBeenLastCalledWith(62);
+  fireEvent.keyDown(handle, { key: "ArrowRight" });
+  expect(onShare).toHaveBeenLastCalledWith(58);
+  expect(onShareCommit).toHaveBeenLastCalledWith(58);
+  fireEvent.doubleClick(handle);
+  expect(onShare).toHaveBeenLastCalledWith(COMPUTER_SHARE_DEFAULT);
+  expect(onShareCommit).toHaveBeenLastCalledWith(COMPUTER_SHARE_DEFAULT);
+  expect(onResizing).not.toHaveBeenCalled();
+});
+
+test("the resize handle clamps to the chat's floor and persists only when a gesture ends", () => {
+  const onShare = vi.fn();
+  const onShareCommit = vi.fn();
+  const onResizing = vi.fn();
+  const { container } = render(() => (
+    <div style={{ position: "relative" }}>
+      <ComputerResizeHandle
+        share={60}
+        onShare={onShare}
+        onShareCommit={onShareCommit}
+        onResizing={onResizing}
+      />
+    </div>
+  ));
+  const workspace = container.firstElementChild as HTMLElement;
+  // An 800px workspace keeps 420px of chat: the share caps at 48.
+  workspace.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600 }) as DOMRect;
+  const handle = screen.getByRole("separator", { name: "Resize computer" });
+  handle.setPointerCapture = vi.fn();
+  handle.releasePointerCapture = vi.fn();
+
+  fireEvent.keyDown(handle, { key: "ArrowLeft" });
+  expect(onShare).toHaveBeenLastCalledWith(48);
+  expect(onShareCommit).toHaveBeenLastCalledWith(48);
+
+  fireEvent.pointerDown(handle, { button: 0, pointerId: 1 });
+  expect(onResizing).toHaveBeenLastCalledWith(true);
+  fireEvent.pointerMove(handle, { clientX: 0, pointerId: 1 });
+  expect(onShare).toHaveBeenLastCalledWith(48);
+  // Dragging never persists; only the pointer-up commits the rendered share.
+  expect(onShareCommit).toHaveBeenCalledTimes(1);
+  fireEvent.pointerUp(handle, { pointerId: 1 });
+  expect(onResizing).toHaveBeenLastCalledWith(false);
+  expect(onShareCommit).toHaveBeenCalledTimes(2);
+  expect(onShareCommit).toHaveBeenLastCalledWith(60);
+
+  fireEvent.doubleClick(handle);
+  expect(onShare).toHaveBeenLastCalledWith(COMPUTER_SHARE_DEFAULT);
+  expect(onShareCommit).toHaveBeenLastCalledWith(COMPUTER_SHARE_DEFAULT);
 });

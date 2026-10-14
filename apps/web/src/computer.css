@@ -98,46 +98,10 @@ button.computer-chip:hover {
   min-block-size: 0;
 }
 
-.computer-tabs {
-  display: flex;
-  padding: 0 16px 8px;
-  gap: 4px;
-  background: var(--surface);
-}
-
-.computer-tab {
-  border: 1px solid transparent;
-  color: var(--muted);
-  font-weight: 500;
-  max-inline-size: 50%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition:
-    color var(--duration),
-    background var(--duration),
-    scale var(--duration) var(--ease-out);
-  background: transparent;
-  padding: 6px 10px;
-  border-radius: var(--radius-pill);
-  font-size: 11px;
-}
-
-.computer-tab:hover {
-  color: var(--ink);
-}
-
-.computer-tab[data-active="true"] {
-  color: var(--ink);
-  border-color: var(--line);
-  border-block-end-color: var(--line);
-  background: var(--canvas);
-}
-
 .computer-side-head {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 8px;
   min-block-size: 44px;
   flex-shrink: 0;
@@ -224,36 +188,6 @@ button.computer-chip:hover {
 .computer-preview-loading {
   inline-size: min(112px, 60%);
   margin-block-start: 10px;
-}
-
-.computer-boot-details {
-  flex-shrink: 0;
-  border-block-end: 1px solid var(--line);
-}
-
-.computer-boot-details summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 0 12px;
-  list-style: none;
-  cursor: pointer;
-  color: var(--ink-muted);
-  font-size: 11px;
-}
-
-.computer-boot-details summary::-webkit-details-marker {
-  display: none;
-}
-
-.computer-details-chevron {
-  inline-size: 14px;
-  block-size: 14px;
-}
-
-.computer-boot-details[open] .computer-details-chevron {
-  transform: rotate(180deg);
 }
 
 /* Boot: a thin bar, the step in progress with its timer, the steps checked off. */
@@ -352,7 +286,7 @@ button.computer-chip:hover {
   background: var(--surface);
   container-type: inline-size;
   justify-content: flex-start;
-  gap: 12px;
+  gap: 10px;
 }
 
 /* Size containment lets the frame fit both axes: as wide as the stage allows,

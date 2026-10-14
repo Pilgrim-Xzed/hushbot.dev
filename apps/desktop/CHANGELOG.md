@@ -5,6 +5,11 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
+## 0.6.2
+
+- The computer pane now shows just the screen, with your bot's state and what it's doing (clicking, typing, idle) at the top.
+- Cards and Mailbox left the computer pane: find cards under Connect apps, and Mailbox in the left rail.
+
 ## 0.6.1
 
 - Schedule, Feed, Spaces and Mailbox now sit in the left rail beside Home and Teams.
