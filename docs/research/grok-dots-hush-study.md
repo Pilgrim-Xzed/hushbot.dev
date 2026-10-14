@@ -1546,6 +1546,12 @@ M = 1–2 weeks, L = 3–5 weeks, XL = a quarter. Every item must keep the AGENT
 
 #### W2-14 Computer controls
 
+- **Status (2026-10-14, branch `settings-computer`):** done, E2B only. Three owner-only RPCs
+  (`computer.restart`, `computer.signOutAll`, `computer.reset` with a typed `reset`), each
+  taking the exclusive owner key only for the hold, desktop and busy checks, the one short
+  step and `control.reset`; boots run outside the key. Restart and sign-out are in-VM routes
+  (`POST /v1/restart`, `POST /v1/signout`); reset is a provider kill and a fresh boot. The
+  design is `docs/research/settings-computer-design.md`.
 - **What:** Settings → Computer gets three actions, none callable from bot tools:
   - Restart desktop (keeps files).
   - Sign out of all sites (clears profiles, the jar and tombstones).

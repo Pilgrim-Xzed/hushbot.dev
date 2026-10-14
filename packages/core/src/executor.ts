@@ -721,6 +721,17 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
                 observedGeneration.own = -1;
                 observedGeneration.local = -1;
               }
+              // A machine any process announced off or starting (a restart,
+              // a reset, an idle stop) shows nothing the bot has seen; a bot
+              // that has looked at nothing yet has no view to lose.
+              if (
+                event.type === "computer.status" &&
+                event.surface === "own" &&
+                event.status.state !== "running" &&
+                sessions.own.observed
+              ) {
+                observedGeneration.own = -1;
+              }
             }
             const before = new Set(imageBlocks.map((image) => image.id));
             try {

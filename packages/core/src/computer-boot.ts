@@ -53,6 +53,20 @@ export interface ComputerBoots {
   touch(botId: string, target: BotComputer): void;
   /** A run uses the machine until the returned release is called. */
   hold(botId: string, target: BotComputer): () => void;
+  /**
+   * Restarts the desktop of a running machine in place, after any boot or
+   * stop in flight: "starting" then "running" or "error" are announced to
+   * every bot named, and a start that arrives meanwhile joins it. Rejects
+   * on a computer that cannot restart its desktop.
+   */
+  restart(botIds: readonly string[], target: BotComputer): Promise<void>;
+  /**
+   * Destroys the machine, after any boot or stop in flight, and boots a
+   * fresh one: "off" is announced to every bot named, then the boot's
+   * transitions. Resolves once the machine is gone, with the fresh boot
+   * still in flight for `start` to join; its failure surfaces there.
+   */
+  destroy(botIds: readonly string[], target: BotComputer): Promise<void>;
   /** Stops each known-running machine idle for the window; never throws. */
   sweep(): Promise<void>;
 }
@@ -230,20 +244,77 @@ export function createComputerBoots(options: ComputerBootsOptions): ComputerBoot
     }, IDLE_SWEEP_MS);
   }
 
+  /**
+   * Installs the record `start` joins and `sweep` steps around, taking over
+   * from any boot in flight (whose own cleanup then leaves this one alone).
+   */
+  const claim = (machineId: string): { current: Boot | undefined; record: Boot } => {
+    const current = boots.get(machineId);
+    const record: Boot = { promise: Promise.resolve(), progress: undefined, observed: false };
+    boots.set(machineId, record);
+    return { current, record };
+  };
+
+  const cleared = (machineId: string, record: Boot) => (): void => {
+    if (boots.get(machineId) === record) boots.delete(machineId);
+  };
+
   const start = (botId: string, { machineId, computer }: BotComputer): Promise<void> => {
     join(botId, machineId);
     const current = boots.get(machineId);
     if (current) return current.promise;
-    const record: Boot = { promise: Promise.resolve(), progress: undefined, observed: false };
-    boots.set(machineId, record);
-    record.promise = boot(botId, machineId, computer, record).finally(() => {
-      if (boots.get(machineId) === record) boots.delete(machineId);
-    });
+    const { record } = claim(machineId);
+    record.promise = boot(botId, machineId, computer, record).finally(cleared(machineId, record));
     return record.promise;
+  };
+
+  const restart = (botIds: readonly string[], { machineId, computer }: BotComputer) => {
+    for (const botId of botIds) join(botId, machineId);
+    const { current, record } = claim(machineId);
+    record.promise = (async () => {
+      await current?.promise.catch(() => {});
+      await stopping.get(machineId);
+      if (!computer.restartDesktop) throw new Error("This computer cannot restart its desktop.");
+      await announce(machineId, { state: "starting" });
+      try {
+        await computer.restartDesktop();
+      } catch (error) {
+        await announce(machineId, { state: "error" });
+        throw error;
+      }
+      markUsed(machineId, computer);
+      await announce(machineId, { state: "running" });
+    })().finally(cleared(machineId, record));
+    return record.promise;
+  };
+
+  const destroy = (botIds: readonly string[], { machineId, computer }: BotComputer) => {
+    const leader = botIds[0];
+    if (leader === undefined) return Promise.reject(new Error("No bot named for the reset."));
+    for (const botId of botIds) join(botId, machineId);
+    const { current, record } = claim(machineId);
+    const destroyed = (async () => {
+      await current?.promise.catch(() => {});
+      await stopping.get(machineId);
+      if (!computer.destroy) throw new Error("This computer cannot be reset.");
+      await computer.destroy();
+      const use = uses.get(machineId);
+      uses.delete(machineId);
+      // An idle stop just waited out has told everyone already.
+      if (use?.running) await announce(machineId, { state: "off" });
+    })();
+    // The fresh boot's failure is for whoever starts the machine next.
+    record.promise = destroyed
+      .then(() => boot(leader, machineId, computer, record))
+      .finally(cleared(machineId, record));
+    record.promise.catch(() => {});
+    return destroyed;
   };
 
   return {
     start,
+    restart,
+    destroy,
 
     inFlight(botId, machineId) {
       join(botId, machineId);

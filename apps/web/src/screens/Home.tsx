@@ -2183,6 +2183,7 @@ export function Home(rawProps: HomeProps) {
               onPlans={() => props.onPlans()}
               onSignOut={() => props.onSignOut()}
               hostAvailable={hostOffered()}
+              cloudComputer={(system()?.computers.cloud ?? "none") !== "none"}
               egress={egressLink && egressOffered() ? egressLink.state() : null}
               egressDefault={workspaceEgress()}
               onEgressChange={

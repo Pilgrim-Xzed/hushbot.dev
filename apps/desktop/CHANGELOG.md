@@ -5,6 +5,11 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
+## 0.7.0
+
+- Settings → Bots’ computer: restart the desktop, sign out of every site, or reset the computer to a fresh machine. Reset asks you to type the word, because files and sign-ins on the computer are lost.
+- These wait while a bot's desktop is in use or a private sign-in is open, and a reset waits for your bots to finish.
+
 ## 0.6.1
 
 - Schedule, Feed, Spaces and Mailbox now sit in the left rail beside Home and Teams.

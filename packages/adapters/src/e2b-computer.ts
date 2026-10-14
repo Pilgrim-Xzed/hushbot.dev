@@ -110,6 +110,8 @@ export interface E2bSandboxApi {
   }): Promise<E2bSandboxHandle>;
   /** Connects to a sandbox, resuming it when paused. */
   connect(sandboxId: string, options: { timeoutMs: number }): Promise<E2bSandboxHandle>;
+  /** Destroys a sandbox and its files for good, paused or running, without resuming it. */
+  kill(sandboxId: string): Promise<void>;
   /** The sandbox whose metadata matches every given pair, if any. */
   findByMetadata(
     metadata: Record<string, string>,
@@ -124,6 +126,9 @@ const START_COMMAND = "/opt/hush/start.sh";
 const TRAFFIC_TOKEN_HEADER = "e2b-traffic-access-token";
 const HEALTH_TIMEOUT_MS = 90_000;
 const HEALTH_POLL_INTERVAL_MS = 500;
+// A desktop restart or sign-out quits every browser and retires every screen
+// in the machine: well above the control server's worst case.
+const MAINTENANCE_REQUEST_TIMEOUT_MS = 90_000;
 // A sandbox found running may still be booting its desktop (another API
 // process created it a moment ago); give it this long before starting the
 // desktop again, so two desktops never race for the display and the port.
@@ -250,6 +255,16 @@ function createSdkSandboxApi(options: E2bComputerProviderOptions): E2bSandboxApi
         return handleFor(await sdk.Sandbox.connect(sandboxId, { ...connection, timeoutMs }));
       } catch (error) {
         throw sdkFailure(sdk, error, "connect");
+      }
+    },
+
+    async kill(sandboxId) {
+      const sdk = await import("e2b");
+      try {
+        // The static call: a paused sandbox dies as it is, never resumed first.
+        await sdk.Sandbox.kill(sandboxId, connection);
+      } catch (error) {
+        throw sdkFailure(sdk, error, "kill");
       }
     },
 
@@ -581,6 +596,44 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
             : await vendor(() => sandboxApi.connect(row.sandboxId, { timeoutMs }));
         if (handle.trafficAccessToken) learned.add(handle.trafficAccessToken);
         await vendor(() => handle.pause());
+      },
+
+      async restartDesktop(): Promise<void> {
+        await controlRequest(
+          LooseResponseSchema,
+          "/v1/restart",
+          {},
+          {
+            timeoutMs: MAINTENANCE_REQUEST_TIMEOUT_MS,
+            maxBytes: MAX_RESPONSE_BYTES,
+          },
+        );
+      },
+
+      async signOut(): Promise<void> {
+        await controlRequest(
+          LooseResponseSchema,
+          "/v1/signout",
+          {},
+          {
+            timeoutMs: MAINTENANCE_REQUEST_TIMEOUT_MS,
+            maxBytes: MAX_RESPONSE_BYTES,
+          },
+        );
+      },
+
+      /**
+       * Kills the sandbox, paused or running, without resuming it; the next
+       * ensureRunning creates a fresh one. The cached handle and the egress
+       * login go first, so a racing request re-derives the sandbox instead of
+       * reaching the dead one.
+       */
+      async destroy(): Promise<void> {
+        sandboxes.delete(machineId);
+        egressed.forget(machineId);
+        const row = await findSandbox();
+        if (!row) return;
+        await vendor(() => sandboxApi.kill(row.sandboxId));
       },
 
       async exec(command, execOptions): Promise<ExecResult> {

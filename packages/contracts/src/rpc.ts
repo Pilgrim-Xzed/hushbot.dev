@@ -1,4 +1,3 @@
-import { CodingConfigureInputSchema, CodingDigestSchema, CodingModeSchema, CodingRepositorySchema, CodingRespondInputSchema, CodingStartInputSchema, CodingTaskInputSchema, CodingTaskSchema, CodingVersionInputSchema, CodingWorkspaceSchema } from "./coding.js";
 import { eventIterator, oc } from "@orpc/contract";
 import * as z from "zod";
 import { agentCardsContract } from "./agent-cards.js";
@@ -22,6 +21,18 @@ import {
   StreamFrameSchema,
   SystemStatusSchema,
 } from "./chat.js";
+import {
+  CodingConfigureInputSchema,
+  CodingDigestSchema,
+  CodingModeSchema,
+  CodingRepositorySchema,
+  CodingRespondInputSchema,
+  CodingStartInputSchema,
+  CodingTaskInputSchema,
+  CodingTaskSchema,
+  CodingVersionInputSchema,
+  CodingWorkspaceSchema,
+} from "./coding.js";
 import { OpenComputerAppInput } from "./computer-apps.js";
 import { connectionsContract, grantsContract } from "./connections.js";
 import {
@@ -117,6 +128,20 @@ export const subscriptionErrors = {
     message: "Subscription required",
     data: z.object({ reason: SubscriptionRequiredReasonSchema }),
   },
+};
+
+/** The word the owner types to reset the bots' computer; the same in every language. */
+export const COMPUTER_RESET_WORD = "reset";
+
+/**
+ * Typed errors for the owner's computer maintenance: the shared machine is
+ * left alone while a private sign-in stands, while a bot's desktop is held
+ * by its owner or waits for them, or (reset only) while a bot works.
+ */
+export const computerMaintenanceErrors = {
+  PRIVATE_SIGN_IN: { status: 409, message: "Private sign-in in progress" },
+  DESKTOP_IN_USE: { status: 409, message: "A bot's desktop is in use" },
+  COMPUTER_BUSY: { status: 409, message: "A bot is running" },
 };
 
 /** Caps a write can hit; "depth" is how deep pages nest, "rules" is per account. */
@@ -308,6 +333,24 @@ export const appContract = {
     /** The owner's own desktop input; accepted only while they hold control. */
     input: oc.input(ComputerInputInput).output(ok),
     /**
+     * The owner's shared machine, never one bot's. Restart brings every
+     * screen's desktop back with files and sign-ins kept; sign-out quits
+     * every browser and forgets every sign-in, files kept; reset replaces
+     * the machine, files and sign-ins lost, and needs the typed word.
+     */
+    restart: oc
+      .errors({ ...subscriptionErrors, ...computerMaintenanceErrors })
+      .input(z.object({}))
+      .output(z.object({ status: ComputerStatusSchema })),
+    signOutAll: oc
+      .errors({ ...subscriptionErrors, ...computerMaintenanceErrors })
+      .input(z.object({}))
+      .output(z.object({ status: ComputerStatusSchema })),
+    reset: oc
+      .errors({ ...subscriptionErrors, ...computerMaintenanceErrors })
+      .input(z.object({ confirm: z.literal(COMPUTER_RESET_WORD) }))
+      .output(z.object({ status: ComputerStatusSchema })),
+    /**
      * Grant this bot access to the owner's own machine. `deviceId` is an opaque,
      * device-generated id — never a hostname. Revocable and immediate.
      */
@@ -453,12 +496,16 @@ export const appContract = {
   coding: {
     get: oc.input(botTarget).output(CodingWorkspaceSchema),
     task: oc.input(CodingTaskInputSchema).output(z.object({ task: CodingTaskSchema })),
-    repositories: oc.input(botTarget.extend({ connectionId: Id, mode: CodingModeSchema })).output(z.object({ repositories: z.array(CodingRepositorySchema).max(1000) })),
+    repositories: oc
+      .input(botTarget.extend({ connectionId: Id, mode: CodingModeSchema }))
+      .output(z.object({ repositories: z.array(CodingRepositorySchema).max(1000) })),
     configure: oc.input(CodingConfigureInputSchema).output(CodingWorkspaceSchema),
     start: oc.input(CodingStartInputSchema).output(z.object({ task: CodingTaskSchema })),
     cancel: oc.input(CodingVersionInputSchema).output(z.object({ task: CodingTaskSchema })),
     respond: oc.input(CodingRespondInputSchema).output(z.object({ task: CodingTaskSchema })),
-    openPr: oc.input(CodingVersionInputSchema.extend({ patchDigest: CodingDigestSchema })).output(z.object({ task: CodingTaskSchema })),
+    openPr: oc
+      .input(CodingVersionInputSchema.extend({ patchDigest: CodingDigestSchema }))
+      .output(z.object({ task: CodingTaskSchema })),
   },
   seo: {
     get: oc.input(botTarget).output(SeoWorkspaceSchema),

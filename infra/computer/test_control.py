@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -829,6 +830,245 @@ def _post(path, body):
     handler.handle_one_request()
     status = int(handler.wfile.getvalue().split(b" ", 2)[1])
     return status, handler.wfile.getvalue().split(b"\r\n\r\n", 1)[1]
+
+
+class MaintenanceTests(unittest.TestCase):
+    """POST /v1/restart and /v1/signout: every screen's desktop, or every
+    browser's sign-ins, on the whole machine, with the home's files
+    untouched. Browsers, desktop programs and displays are intercepted; the
+    home is a temporary directory laid out like a machine with one named
+    screen that has browsed."""
+
+    # A chrome.cookies Cookie as the extension reports it.
+    COOKIE = {
+        "name": "session", "value": "synthetic", "domain": ".example.test", "hostOnly": False,
+        "path": "/", "secure": True, "httpOnly": True, "sameSite": "lax", "session": False,
+        "expirationDate": 4_102_444_800, "storeId": "0",
+    }
+    # Every browser quits, the profiles still there to be written; one that
+    # outlasts the grace is killed.
+    QUIT = [("stop browsers", [4242, 4243], True), ("kill", 4243, control.signal.SIGKILL, True)]
+    DEFAULT_START = [("spawn", None, program) for program in ("xvfb", "openbox", "picom", "tint2")]
+
+    def setUp(self):
+        self.events = []
+        pids = itertools.count(80_000)
+
+        def spawn(screen, program, argv):
+            self.events.append(("spawn", screen.id, program))
+            proc = SimpleNamespace(pid=next(pids), returncode=None)
+            screen._procs.append(proc)
+            return proc
+
+        for name, value in (
+            ("_spawn", spawn),
+            ("_wait_ready", lambda _screen: True),
+            ("_run", lambda _screen, _argv: None),
+        ):
+            patcher = patch.object(control.Screen, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.home = Path(home.name)
+        self.profile = self.home / ".config" / "chromium"
+        self.keep = self.home / "Downloads" / "keep.txt"
+        for relative in (
+            ".config/chromium/Default/Cookies",
+            ".config/chromium-screens/bot-a/Default/Cookies",
+            ".cache/chromium/x",
+            "Downloads/keep.txt",
+        ):
+            file = self.home / relative
+            file.parent.mkdir(parents=True)
+            file.write_text("synthetic")
+        self.screens = control.Screens()
+        self.addCleanup(self.screens.release)
+        for name, value in (
+            ("COMPOSITOR_SETTLE_SEC", 0),
+            ("DESKTOP_STOP_GRACE_SEC", 0),
+            ("HOME", str(self.home)),
+            ("SCREENS", self.screens),
+            ("EGRESS", Mock()),
+            ("_signal_group", Mock()),
+            ("_clear_display", lambda number: self.events.append(("clear", number))),
+            ("_screen_browser_pids", lambda _screen_id: []),
+            ("_browser_pids", lambda: [4242, 4243]),
+            # Each stop and kill records whether the profiles are still there.
+            ("_stop_browsers", lambda pids: self.events.append(("stop browsers", pids, self.profile.is_dir()))),
+            # 4243 outlasts the grace.
+            ("_alive", lambda pid: pid == 4243),
+        ):
+            patcher = patch.object(control, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        kill = patch.object(
+            control.os, "kill",
+            side_effect=lambda pid, sig: self.events.append(("kill", pid, sig, self.profile.is_dir())),
+        )
+        kill.start()
+        self.addCleanup(kill.stop)
+
+    def start(self, *screen_ids):
+        """The default screen and these named ones up, as after their first
+        requests, with the events of their starts dropped."""
+        self.screens.default.ensure_started()
+        for screen_id in screen_ids:
+            self.screens.get(screen_id)
+        self.screens.release()
+        self.events.clear()
+
+    def test_signout_quits_browsers_before_removing_every_profile_and_keeps_files(self):
+        self.assertEqual(_post("/v1/signout", {}), (200, b'{"ok":true}'))
+        self.assertEqual(self.events, self.QUIT)
+        for name in control.BROWSER_PROFILE_DIRS:
+            self.assertFalse((self.home / name).exists(), name)
+        self.assertTrue((self.home / ".config").is_dir())
+        self.assertEqual(self.keep.read_text(), "synthetic")
+
+    def test_signout_with_only_the_default_screen_removes_its_profile_and_leaves_downloads(self):
+        shutil.rmtree(self.home / ".config" / "chromium-screens")
+        shutil.rmtree(self.home / ".cache")
+        self.assertEqual(_post("/v1/signout", {}), (200, b'{"ok":true}'))
+        self.assertFalse(self.profile.exists())
+        self.assertEqual(sorted(entry.name for entry in self.home.iterdir()), [".config", "Downloads"])
+        self.assertEqual(self.keep.read_text(), "synthetic")
+
+    def test_signout_clears_the_bridge(self):
+        peer = SimpleNamespace(
+            id=1, usable=True,
+            call=lambda op, cookies=None, timeout=None: [self.COOKIE] if op == "getAll" else None,
+        )
+        bridge = control.CookieBridge(lambda: [peer])
+        bridge.tick()
+        self.assertTrue(bridge._shared)
+        self.assertIn(1, bridge._peers)
+        with patch.object(control, "BRIDGE", bridge):
+            self.assertEqual(_post("/v1/signout", {}), (200, b'{"ok":true}'))
+        self.assertEqual((bridge._shared, bridge._tombstones, bridge._peers), ({}, {}, {}))
+
+    def test_signout_leaves_a_planted_link_alone(self):
+        # A link at the top is left alone; one inside a profile tree is
+        # unlinked, never followed: Downloads survives both.
+        shutil.rmtree(self.profile)
+        self.profile.symlink_to(self.home / "Downloads")
+        (self.home / ".config" / "chromium-screens" / "bot-b").symlink_to(self.home / "Downloads")
+        self.assertEqual(_post("/v1/signout", {}), (200, b'{"ok":true}'))
+        self.assertTrue(self.profile.is_symlink())
+        self.assertEqual(self.keep.read_text(), "synthetic")
+        self.assertFalse((self.home / ".config" / "chromium-screens").exists())
+        self.assertFalse((self.home / ".cache" / "chromium").exists())
+
+    def test_restart_retires_every_named_screen_then_restarts_the_default(self):
+        self.start("bot-a", "bot-b")
+        self.assertEqual(_post("/v1/restart", {}), (200, b'{"ok":true}'))
+        # Browsers quit before any desktop; the named screens go down in
+        # parallel (in either order); then the default screen comes back.
+        self.assertEqual(self.events[:2], self.QUIT)
+        self.assertEqual(
+            sorted(self.events[2:6], key=repr),
+            sorted([("stop browsers", [], True), ("clear", 2), ("stop browsers", [], True), ("clear", 3)], key=repr),
+        )
+        self.assertEqual(self.events[6:], [("clear", 1), *self.DEFAULT_START])
+        self.assertEqual((self.screens._named, self.screens._retiring), ({}, set()))
+        self.assertIsNotNone(self.screens.default._xvfb)
+        # Files and profiles (the sign-ins) stay.
+        self.assertTrue((self.home / ".config" / "chromium-screens" / "bot-a" / "Default" / "Cookies").is_file())
+        self.assertEqual(self.keep.read_text(), "synthetic")
+        # A named screen comes back on its next request, on a free display.
+        self.assertEqual(self.screens.get("bot-a").display, ":2")
+
+    def test_restart_takes_a_leased_screen_down_and_release_still_works(self):
+        self.start()
+        watching, done = threading.Event(), threading.Event()
+        leased = []
+
+        def stream():
+            leased.append(self.screens.get("bot-a"))
+            watching.set()
+            done.wait(5)
+            self.screens.release()
+
+        viewer = threading.Thread(target=stream)
+        viewer.start()
+        self.addCleanup(viewer.join)
+        self.addCleanup(done.set)
+        self.assertTrue(watching.wait(5))
+        self.events.clear()
+        self.assertEqual(_post("/v1/restart", {}), (200, b'{"ok":true}'))
+        self.assertIn(("clear", 2), self.events)
+        self.assertIsNone(self.screens.find("bot-a"))
+        self.assertIsNone(leased[0]._xvfb)
+        done.set()
+        viewer.join()
+        self.assertEqual(leased[0].leases, 0)
+        self.assertEqual(self.screens.get("bot-a").display, ":2")
+
+    def test_restart_does_not_hold_the_lock_while_screens_retire(self):
+        self.start("bot-a", "bot-b")
+        # Both named retires are held in their threads until released.
+        gate, release = threading.Barrier(3, timeout=5), threading.Event()
+
+        def retire(screen):
+            if screen.id is not None:
+                gate.wait()
+                release.wait(5)
+            self.events.append(("retire", screen.id))
+
+        with patch.object(control.Screen, "retire", retire):
+            restart = threading.Thread(target=self.screens.restart)
+            restart.start()
+            self.addCleanup(restart.join)
+            self.addCleanup(release.set)
+            gate.wait()
+            self.assertEqual(self.screens._retiring, {2, 3})
+            arrived = []
+            requester = threading.Thread(target=lambda: arrived.append(self.screens.get("bot-new")))
+            requester.start()
+            requester.join(5)
+            # The lock was free while the screens retired, and the new screen
+            # took no display still going down.
+            self.assertFalse(requester.is_alive())
+            self.assertEqual(arrived[0].display, ":4")
+            self.assertEqual(self.screens.find("bot-new"), arrived[0])
+            release.set()
+            restart.join(5)
+        self.assertFalse(restart.is_alive())
+        self.assertEqual(self.screens._retiring, set())
+        self.assertEqual(
+            sorted((event for event in self.events if event[0] == "retire"), key=repr),
+            [("retire", "bot-a"), ("retire", "bot-b"), ("retire", None)],
+        )
+        self.assertEqual(self.screens.get("bot-a").display, ":2")
+
+    def test_restart_refuses_to_start_a_screen_it_retired_meanwhile(self):
+        self.start()
+        # A request took the screen (get, under the lock) but has not started
+        # it yet when the restart swaps it out and retires it.
+        with self.screens._lock:
+            taken = self.screens._add("bot-a")
+        self.assertEqual(_post("/v1/restart", {}), (200, b'{"ok":true}'))
+        with self.assertRaises(control.ScreenError):
+            taken.ensure_started()
+        # Nothing of it runs on :2, which the next request gets afresh.
+        self.assertIsNone(taken._xvfb)
+        self.assertNotIn(("spawn", "bot-a", "xvfb"), self.events)
+        fresh = self.screens.get("bot-a")
+        self.assertIsNot(fresh, taken)
+        self.assertEqual(fresh.display, ":2")
+        self.assertIsNotNone(fresh._xvfb)
+
+    def test_restart_and_signout_need_the_token(self):
+        for path in ("/v1/restart", "/v1/signout"):
+            with self.subTest(path=path):
+                handler = object.__new__(control.Handler)
+                handler.rfile = io.BytesIO(b"POST %s HTTP/1.0\r\nContent-Length: 2\r\n\r\n{}" % path.encode())
+                handler.wfile = io.BytesIO()
+                handler.client_address = ("127.0.0.1", 0)
+                handler.handle_one_request()
+                self.assertEqual(handler.wfile.getvalue().split(b" ", 2)[1], b"401")
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.profile.is_dir())
 
 
 class HandsOffTests(unittest.TestCase):

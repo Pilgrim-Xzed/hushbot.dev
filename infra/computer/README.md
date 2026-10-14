@@ -9,7 +9,7 @@ is for; `infra/e2b/README.md` and `infra/daytona/README.md` say how to serve it.
 | --- | --- |
 | `Dockerfile` | Two stages: a builder renders the wallpaper and dock icons; the runtime image carries the desktop, Chromium and the tools below. |
 | `start.sh` | Boots the display, the window manager and `control.py` under tini. |
-| `control.py` | The control server: screens, observe and act, shell, files, the stream, egress login. |
+| `control.py` | The control server: screens, observe and act, shell, files, the stream, egress login, restart and sign-out. |
 | `browser.py`, `cookies.py`, `cookie-host.py` | Chromium per screen, and the hush extension's native host that carries sign-ins between screens. |
 | `egress.py` | The browser egress client: on from boot with `HUSH_EGRESS=1`, otherwise after the API's login. |
 | `desktop/` | Wallpaper, icons, dock, GTK, fontconfig, Chromium policy and the extension. |
@@ -24,6 +24,17 @@ browser reports a human check (the owner's takeover, `holder:"owner"`, passes); 
 profile directories are closed to the file routes; an unattended `/v1/shell` gets no display.
 It is a guard against a run's mistakes, not a boundary against the model: the shell shares
 uid 1000 with the displays, the bridge socket and the profiles.
+
+It also carries the lifecycle routes behind Settings → Bots’ computer: `POST /v1/restart`
+takes every screen's desktop down and brings the default one back (a named screen returns on
+its next request), and `POST /v1/signout` quits every browser, removes every Chromium profile
+and empties the cookie bridge; neither touches the home's files. Like the gate, these routes
+guard against a run's mistakes, not against the model: a bot's shell shares uid 1000, can
+read the control token and could reach either route on loopback, as it could already do the
+same by hand (`pkill chromium`, `rm -rf ~/.config/chromium*`, `pkill Xvfb`). They add
+orderliness, not capability, and that stands until bot shells run under a second uid. Reset
+computer, the only destructive action, is provider-side (the machine is destroyed and created
+afresh) and unreachable from inside.
 
 Which machines have it:
 

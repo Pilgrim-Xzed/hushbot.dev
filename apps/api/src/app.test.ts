@@ -23,6 +23,7 @@ import {
   CMO_PRIOR_KIT_BODIES,
   CMO_ROLES,
   CMO_SECTIONS,
+  COMPUTER_RESET_WORD,
   findBotTemplate,
   findSkill,
   INTRO_QUESTION_BLOCK_ID,
@@ -3619,6 +3620,504 @@ describe("computer idle stop", () => {
     expect(vi.getTimerCount()).toBe(0);
     createHarness({ computerIdleMs: 0, signInSweepMs: IDLE_SWEEP_MS });
     expect(vi.getTimerCount()).toBe(1);
+  });
+});
+
+describe("computer maintenance", () => {
+  const WRONG_WORD = "RESET" as typeof COMPUTER_RESET_WORD;
+  /** A bot that looks, waits at `held`, then acts, looks and acts again; results by order. */
+  function lookThenActRuntime(held: Promise<void>, results: AgentToolResult[]): AgentRuntime {
+    return {
+      inference: "standard",
+      async *run({ executeTool }) {
+        const act = { actions: [{ type: "click", x: 10, y: 20 }] };
+        results.push(await executeTool("computer_observe", {}));
+        await held;
+        results.push(await executeTool("computer_act", act));
+        results.push(await executeTool("computer_observe", {}));
+        results.push(await executeTool("computer_act", act));
+        yield { type: "done", text: "Done." };
+      },
+    };
+  }
+  /** One shell call per reply, its command the message text; results kept under that text. */
+  function shellRuntime(results: Map<string, AgentToolResult>): AgentRuntime {
+    return {
+      inference: "standard",
+      async *run({ prompt, executeTool }) {
+        yield { type: "tool.called", name: "shell" };
+        const result = await executeTool("shell", { command: prompt });
+        results.set(prompt, result);
+        yield {
+          type: "tool.completed",
+          name: "shell",
+          outcome: result.isError ? "error" : "ok",
+          durationMs: 0,
+        };
+        yield { type: "done", text: "Done." };
+      },
+    };
+  }
+  /** A bot that asks for its owner and finishes once they hand the desktop back. */
+  const askingRuntime: AgentRuntime = {
+    inference: "standard",
+    async *run({ executeTool }) {
+      const result = await executeTool("ask_owner", { reason: "Sign in to the store." });
+      yield { type: "done", text: result.isError ? "Not signed in." : "Signed in." };
+    },
+  };
+  /** The fake provider with the shell `hold` blocked on the machine until `held` opens. */
+  function execGatedProvider(entered: () => void, held: Promise<void>, onExit: () => void) {
+    const inner = createFakeComputerProvider();
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        const computer = inner.computer(screen);
+        return {
+          ...computer,
+          async exec(command, options) {
+            if (command === "hold") {
+              entered();
+              await held;
+              onExit();
+            }
+            return computer.exec(command, options);
+          },
+        } satisfies Computer;
+      },
+    };
+    return { provider, inner };
+  }
+  /** The fake provider with its desktop restart blocked until `held` opens. */
+  function restartGatedProvider(entered: () => void, held: Promise<void>) {
+    const inner = createFakeComputerProvider();
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        const computer = inner.computer(screen);
+        return {
+          ...computer,
+          async restartDesktop() {
+            entered();
+            await held;
+            await computer.restartDesktop?.();
+          },
+        } satisfies Computer;
+      },
+    };
+    return { provider, inner };
+  }
+  /** How many computer.status events each bot's stream holds now. */
+  async function statusCounts(repos: Repos, bots: readonly { id: string }[]) {
+    const counts = new Map<string, number>();
+    for (const bot of bots) counts.set(bot.id, (await computerStatuses(repos, bot.id)).length);
+    return counts;
+  }
+  const RESET = { confirm: COMPUTER_RESET_WORD } as const;
+  /** Each route in turn; a refusal is asserted before the next is called. */
+  const all = (client: AppClient) => [
+    () => client.computer.restart({}),
+    () => client.computer.signOutAll({}),
+    () => client.computer.reset(RESET),
+  ];
+
+  it("restarts the desktop for every bot of the owner, keeping its files", async () => {
+    const computers = createFakeComputerProvider();
+    const { client, repos } = createHarness({ computers });
+    await signIn(client);
+    const { bot: scout } = await client.bots.create({ name: "Scout" });
+    const { bot: lens } = await client.bots.create({ name: "Lens" });
+    await untilComputer(client, scout.id, "running");
+    await untilComputer(client, lens.id, "running");
+    const machine = computers.inspect(await machineOf(client));
+    machine.files.set("notes/plan.txt", NOTE);
+    const before = await statusCounts(repos, [scout, lens]);
+
+    expect(await client.computer.restart({})).toEqual({ status: { state: "running" } });
+    expect(machine).toMatchObject({ state: "running", restarts: 1, signOuts: 0, generation: 1 });
+    expect(machine.files.get("notes/plan.txt")).toBe(NOTE);
+    expect(machine.boots).toHaveLength(1);
+    // The restart's own transitions, on every bot's stream, after whatever its boot left.
+    for (const bot of [scout, lens]) {
+      expect((await computerStatuses(repos, bot.id)).slice(before.get(bot.id))).toEqual([
+        { state: "starting" },
+        { state: "running" },
+      ]);
+    }
+    expect((await client.computer.status({ botId: lens.id })).status).toEqual({ state: "running" });
+  });
+
+  it("boots a machine that is off before signing out, then keeps its files", async () => {
+    const computers = createFakeComputerProvider();
+    const { client, repos } = createHarness({ computers });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+    const machine = computers.inspect(await machineOf(client));
+    machine.files.set("notes/plan.txt", NOTE);
+    machine.state = "off";
+
+    expect(await client.computer.signOutAll({})).toEqual({ status: { state: "running" } });
+    expect(machine).toMatchObject({ state: "running", signOuts: 1, restarts: 0, generation: 1 });
+    expect(machine.boots).toHaveLength(2);
+    expect(machine.files.get("notes/plan.txt")).toBe(NOTE);
+    // The boot's own transitions; a sign-out announces nothing of its own.
+    expect(await computerStatuses(repos, bot.id)).toEqual([
+      { state: "starting" },
+      { state: "running" },
+      { state: "starting" },
+      { state: "running" },
+    ]);
+  });
+
+  it("never holds the owner key through the boot a restart needs", async () => {
+    const held = gate();
+    const { provider, inner, calls } = createGatedProvider((call) =>
+      call === 1 ? Promise.resolve() : held.opened,
+    );
+    const { client } = createHarness({ computers: provider });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+    const machine = inner.inspect(await machineOf(client));
+    machine.state = "off";
+
+    const restart = client.computer.restart({});
+    await vi.waitFor(() => expect(calls.ensureRunning).toBe(2));
+    // The owner's routes take the shared key: one answers while the boot is held.
+    expect(await client.computer.returnControl({ botId: bot.id })).toEqual({
+      control: BOT_CONTROL,
+    });
+    expect(machine.restarts).toBe(0);
+
+    held.open();
+    expect(await restart).toEqual({ status: { state: "running" } });
+    expect(machine).toMatchObject({ state: "running", restarts: 1 });
+    expect(machine.boots).toHaveLength(2);
+  });
+
+  it("resets to a fresh machine only with the typed word, announcing off then a new boot", async () => {
+    const computers = createFakeComputerProvider();
+    const { client, repos } = createHarness({ computers });
+    await signIn(client);
+    const { bot: scout } = await client.bots.create({ name: "Scout" });
+    const { bot: lens } = await client.bots.create({ name: "Lens" });
+    await untilComputer(client, scout.id, "running");
+    await untilComputer(client, lens.id, "running");
+    const machine = computers.inspect(await machineOf(client));
+    machine.files.set("notes/plan.txt", NOTE);
+    const before = await statusCounts(repos, [scout, lens]);
+
+    // The wrong word fails at the contract: no lock, no provider call, no event.
+    await expect(client.computer.reset({ confirm: WRONG_WORD })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    expect(machine.generation).toBe(1);
+    expect(machine.files.get("notes/plan.txt")).toBe(NOTE);
+    expect(await statusCounts(repos, [scout, lens])).toEqual(before);
+
+    expect(await client.computer.reset(RESET)).toEqual({ status: { state: "running" } });
+    expect(machine).toMatchObject({ state: "running", generation: 2, restarts: 0, signOuts: 0 });
+    expect(machine.files.size).toBe(0);
+    expect(machine.boots).toHaveLength(1);
+    // Exactly one off, then the fresh boot, on every bot's stream.
+    for (const bot of [scout, lens]) {
+      expect((await computerStatuses(repos, bot.id)).slice(before.get(bot.id))).toEqual([
+        { state: "off" },
+        { state: "starting" },
+        { state: "running" },
+      ]);
+    }
+    // Known running again without asking the provider.
+    expect((await client.computer.status({ botId: lens.id })).status).toEqual({ state: "running" });
+  });
+
+  it("waits out a boot in flight before a reset without holding the owner key", async () => {
+    const held = gate();
+    const { provider, inner, calls } = createGatedProvider((call) =>
+      call === 2 ? held.opened : Promise.resolve(),
+    );
+    const { client, repos } = createHarness({ computers: provider });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+    const machine = inner.inspect(await machineOf(client));
+    machine.state = "off";
+    const before = await statusCounts(repos, [bot]);
+    const start = client.computer.start({ botId: bot.id });
+    await vi.waitFor(() => expect(calls.ensureRunning).toBe(2));
+
+    const reset = client.computer.reset(RESET);
+    // The owner's routes take the shared key: one answers while the boot is held.
+    expect(await client.computer.returnControl({ botId: bot.id })).toEqual({
+      control: BOT_CONTROL,
+    });
+    expect(machine.generation).toBe(1);
+
+    held.open();
+    expect(await start).toEqual({ status: { state: "running" } });
+    expect(await reset).toEqual({ status: { state: "running" } });
+    expect(machine).toMatchObject({ state: "running", generation: 2 });
+    expect(calls.ensureRunning).toBe(3);
+    expect((await computerStatuses(repos, bot.id)).slice(before.get(bot.id))).toEqual([
+      { state: "starting" },
+      { state: "running" },
+      { state: "off" },
+      { state: "starting" },
+      { state: "running" },
+    ]);
+  });
+
+  it("refuses restart, sign-out and reset while a private sign-in stands", async () => {
+    const computers = createFakeComputerProvider();
+    const { client } = createHarness({ computers });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+    const machine = computers.inspect(await machineOf(client));
+
+    const opened = await client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    const signInId = opened.control.signIn?.id ?? "";
+    for (const call of all(client)) {
+      await expect(call()).rejects.toMatchObject({ code: "PRIVATE_SIGN_IN", status: 409 });
+    }
+    expect(machine).toMatchObject({ restarts: 0, signOuts: 0, generation: 1 });
+    // The hold is untouched by the refusals.
+    expect((await client.computer.status({ botId: bot.id })).control).toEqual(opened.control);
+
+    await client.computer.finishSignIn({ botId: bot.id, signInId });
+    expect(await client.computer.restart({})).toEqual({ status: { state: "running" } });
+    expect(await client.computer.signOutAll({})).toEqual({ status: { state: "running" } });
+    expect(await client.computer.reset(RESET)).toEqual({ status: { state: "running" } });
+    expect(machine).toMatchObject({ restarts: 1, signOuts: 1, generation: 2 });
+  });
+
+  it("refuses all three while the owner holds any bot's screen, and while a bot waits in ask_owner", async () => {
+    const computers = createFakeComputerProvider();
+    const { client } = createHarness({ computers, runtime: askingRuntime, model: "scripted" });
+    await signIn(client);
+    const { bot: scout } = await client.bots.create({ name: "Scout" });
+    const { bot: lens } = await client.bots.create({ name: "Lens" });
+    await untilComputer(client, scout.id, "running");
+    await untilComputer(client, lens.id, "running");
+    const machine = computers.inspect(await machineOf(client));
+
+    // Lens's screen is the owner's: the machine Scout shares is left alone.
+    await client.computer.takeOver({ botId: lens.id });
+    for (const call of all(client)) {
+      await expect(call()).rejects.toMatchObject({ code: "DESKTOP_IN_USE", status: 409 });
+    }
+    expect((await client.computer.status({ botId: lens.id })).control).toEqual({
+      holder: "owner",
+      request: null,
+    });
+    await client.computer.returnControl({ botId: lens.id });
+
+    // Scout waits for its owner: the request stays pending, never answered by a refusal.
+    await client.chat.send({ botId: scout.id, text: "Buy the book.", clientNonce: "nonce-1" });
+    const request = async () => (await client.computer.status({ botId: scout.id })).control.request;
+    await vi.waitFor(async () => expect(await request()).not.toBeNull());
+    for (const call of all(client)) {
+      await expect(call()).rejects.toMatchObject({ code: "DESKTOP_IN_USE", status: 409 });
+    }
+    expect(await request()).toEqual({ reason: "Sign in to the store." });
+    expect((await client.chat.get({ botId: scout.id })).run?.status).toBe("running");
+    expect(machine).toMatchObject({ restarts: 0, signOuts: 0, generation: 1 });
+
+    await client.computer.takeOver({ botId: scout.id });
+    await client.computer.returnControl({ botId: scout.id });
+    expect((await consumeRun(client, scout.id)).at(-1)?.type).toBe("run.completed");
+    expect((await client.chat.get({ botId: scout.id })).messages.at(-1)?.blocks).toContainEqual(
+      expect.objectContaining({ kind: "text", text: "Signed in." }),
+    );
+    expect(await client.computer.restart({})).toEqual({ status: { state: "running" } });
+    expect(machine.restarts).toBe(1);
+  });
+
+  it("leaves a bot that asks for its owner during the restart waiting for them", async () => {
+    const ready = gate();
+    const ask = gate();
+    const entered = gate();
+    const held = gate();
+    // One computer call first, so the ask joins no boot and lands mid-step.
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run({ executeTool }) {
+        await executeTool("shell", { command: "echo ready" });
+        ready.open();
+        await ask.opened;
+        const result = await executeTool("ask_owner", { reason: "Sign in to the store." });
+        yield { type: "done", text: result.isError ? "Not signed in." : "Signed in." };
+      },
+    };
+    const { provider, inner } = restartGatedProvider(entered.open, held.opened);
+    const { client } = createHarness({ computers: provider, runtime, model: "scripted" });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await client.chat.send({ botId: bot.id, text: "Buy the book.", clientNonce: "nonce-1" });
+    await ready.opened;
+    const machine = inner.inspect(await machineOf(client));
+    const request = async () => (await client.computer.status({ botId: bot.id })).control.request;
+
+    const restart = client.computer.restart({});
+    await entered.opened;
+    ask.open();
+    await vi.waitFor(async () => expect(await request()).not.toBeNull());
+
+    held.open();
+    expect(await restart).toEqual({ status: { state: "running" } });
+    expect(machine.restarts).toBe(1);
+    // The restart's hand-back is not an answer: the owner still has to step in.
+    expect(await request()).toEqual({ reason: "Sign in to the store." });
+    expect((await client.chat.get({ botId: bot.id })).run?.status).toBe("running");
+
+    await client.computer.takeOver({ botId: bot.id });
+    await client.computer.returnControl({ botId: bot.id });
+    expect((await consumeRun(client, bot.id)).at(-1)?.type).toBe("run.completed");
+    expect((await client.chat.get({ botId: bot.id })).messages.at(-1)?.blocks).toContainEqual(
+      expect.objectContaining({ kind: "text", text: "Signed in." }),
+    );
+  });
+
+  it("refuses a reset, and only a reset, while a bot works", async () => {
+    const working = gate();
+    const done = gate();
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run({ executeTool }) {
+        await executeTool("shell", { command: "echo ready" });
+        working.open();
+        await done.opened;
+        yield { type: "done", text: "Done." };
+      },
+    };
+    const computers = createFakeComputerProvider();
+    const { client } = createHarness({ computers, runtime, model: "scripted" });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await client.chat.send({ botId: bot.id, text: "Work a while.", clientNonce: "nonce-1" });
+    await working.opened;
+    const machine = computers.inspect(await machineOf(client));
+
+    await expect(client.computer.reset(RESET)).rejects.toMatchObject({
+      code: "COMPUTER_BUSY",
+      status: 409,
+    });
+    expect(machine.generation).toBe(1);
+    expect(await client.computer.restart({})).toEqual({ status: { state: "running" } });
+    expect(await client.computer.signOutAll({})).toEqual({ status: { state: "running" } });
+    expect(machine).toMatchObject({ restarts: 1, signOuts: 1, generation: 1 });
+
+    done.open();
+    expect((await consumeRun(client, bot.id)).at(-1)?.type).toBe("run.completed");
+    expect(await client.computer.reset(RESET)).toEqual({ status: { state: "running" } });
+    expect(machine.generation).toBe(2);
+  });
+
+  it("drains a bot's computer call before restarting", async () => {
+    const entered = gate();
+    const held = gate();
+    const results = new Map<string, AgentToolResult>();
+    const restartsAtExit: number[] = [];
+    let machine: ReturnType<typeof inner.inspect> | undefined;
+    const { provider, inner } = execGatedProvider(entered.open, held.opened, () => {
+      restartsAtExit.push(machine?.restarts ?? -1);
+    });
+    const { client } = createHarness({
+      computers: provider,
+      runtime: shellRuntime(results),
+      model: "scripted",
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, bot.id, "running");
+    machine = inner.inspect(await machineOf(client));
+
+    await client.chat.send({ botId: bot.id, text: "hold", clientNonce: "nonce-hold" });
+    await entered.opened;
+    const restart = client.computer.restart({});
+    // A read round trip later the restart still waits on the shell's shared hold.
+    expect((await client.computer.status({ botId: bot.id })).status).toEqual({ state: "running" });
+    expect(machine).toMatchObject({ restarts: 0, boots: [{}] });
+    expect(results.has("hold")).toBe(false);
+
+    held.open();
+    expect(await restart).toEqual({ status: { state: "running" } });
+    expect(machine.restarts).toBe(1);
+    expect(restartsAtExit).toEqual([0]);
+    expect((await consumeRun(client, bot.id)).at(-1)?.type).toBe("run.completed");
+    // The shell's own result reached the bot, not "the desktop changed".
+    expect(results.get("hold")).toMatchObject({
+      parts: [{ type: "text", text: expect.stringContaining("exit code: 0") }],
+    });
+    expect(results.get("hold")?.isError).toBeFalsy();
+  });
+
+  it("answers NOT_FOUND without a computer backend or without bots", async () => {
+    const offline = createHarness();
+    await signIn(offline.client);
+    await offline.client.bots.create({ name: "Scout" });
+    for (const call of all(offline.client)) {
+      await expect(call()).rejects.toMatchObject({ code: "NOT_FOUND" });
+    }
+
+    const botless = createHarness({ computers: createFakeComputerProvider() });
+    await signIn(botless.client);
+    for (const call of all(botless.client)) {
+      await expect(call()).rejects.toMatchObject({ code: "NOT_FOUND" });
+    }
+  });
+
+  it("tells another API process's bot to look again after a restart", async () => {
+    const held = gate();
+    const results: AgentToolResult[] = [];
+    const repos = createMemoryRepos();
+    const computers = createFakeComputerProvider();
+    const owner = createHarness({ repos, computers });
+    await signIn(owner.client);
+    const { bot: scout } = await owner.client.bots.create({ name: "Scout" });
+    const { bot: lens } = await owner.client.bots.create({ name: "Lens" });
+    await untilComputer(owner.client, scout.id, "running");
+    await untilComputer(owner.client, lens.id, "running");
+    const machine = computers.inspect(await machineOf(owner.client));
+
+    // Lens works in a second API process over the same repositories and machine.
+    const other = createHarness({
+      repos,
+      computers,
+      runtime: lookThenActRuntime(held.opened, results),
+      model: "scripted",
+    });
+    other.jar.cookie = owner.jar.cookie;
+    await other.client.chat.send({ botId: lens.id, text: "Click.", clientNonce: "nonce-1" });
+    await vi.waitFor(() => expect(results).toHaveLength(1));
+    expect(results[0]?.isError).toBeFalsy();
+    const before = await statusCounts(repos, [lens]);
+
+    // Its run keeps a reset off (COMPUTER_BUSY, read from the shared repositories);
+    // a restart drains this process's key and reaches the other bot through its stream.
+    await expect(owner.client.computer.reset(RESET)).rejects.toMatchObject({
+      code: "COMPUTER_BUSY",
+    });
+    expect(await owner.client.computer.restart({})).toEqual({ status: { state: "running" } });
+    expect(machine).toMatchObject({ state: "running", restarts: 1, generation: 1 });
+    expect((await computerStatuses(repos, lens.id)).slice(before.get(lens.id))).toEqual([
+      { state: "starting" },
+      { state: "running" },
+    ]);
+
+    held.open();
+    expect((await consumeRun(other.client, lens.id)).at(-1)?.type).toBe("run.completed");
+    expect(results).toHaveLength(4);
+    expect(results[1]?.isError).toBe(true);
+    expect(results[1]?.parts[0]).toMatchObject({
+      text: expect.stringContaining("Observe the screen before acting"),
+    });
+    expect(results[2]?.isError).toBeFalsy();
+    expect(results[3]?.isError).toBeFalsy();
+    // The machine was found running: no boot from the other process.
+    expect(machine.boots).toHaveLength(1);
+    expect(machine.actions).toHaveLength(1);
   });
 });
 

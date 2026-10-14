@@ -27,6 +27,12 @@ export interface FakeComputerInspection extends FakeScreenInspection {
   files: Map<string, string>;
   /** ensureRunning calls so far, and whether each one listened for progress. */
   boots: { onProgress: boolean }[];
+  /** Desktop restarts so far; files and profiles stayed through each. */
+  restarts: number;
+  /** Sign-outs so far; files stayed through each. */
+  signOuts: number;
+  /** Which machine this is: one higher after every destroy. */
+  generation: number;
   /** Each screen's own share of execs, actions and streams; null is the default screen. */
   screens: Map<string | null, FakeScreenInspection>;
 }
@@ -144,6 +150,21 @@ function createFakeComputer(
     async refreshEgress() {
       // A fake machine has no egress to hand over.
     },
+    async restartDesktop() {
+      assertRunning();
+      record.restarts += 1;
+    },
+    async signOut() {
+      assertRunning();
+      record.signOuts += 1;
+    },
+    async destroy() {
+      // Machine and home gone; the next ensureRunning is a fresh machine's first boot.
+      record.files.clear();
+      record.boots.length = 0;
+      record.state = "off";
+      record.generation += 1;
+    },
     async exec(command) {
       assertRunning();
       record.execs.push(command);
@@ -215,6 +236,9 @@ export function createFakeComputerProvider(): FakeComputerProvider {
         actions: [],
         streams: 0,
         boots: [],
+        restarts: 0,
+        signOuts: 0,
+        generation: 1,
         screens: new Map(),
       };
       records.set(machineId, record);

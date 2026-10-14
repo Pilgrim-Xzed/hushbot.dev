@@ -1,5 +1,5 @@
 import type { BootProgress, BotEvent, ComputerState, ComputerStatus } from "@hush/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { BotComputer, Computer, EnsureRunningOptions } from "./computer.js";
 import { isComputerGone } from "./computer.js";
 import type { ComputerBootsOptions } from "./computer-boot.js";
@@ -16,7 +16,14 @@ const START = Date.parse("2026-01-02T03:04:05.000Z");
 
 interface TestComputer extends Computer {
   state: ComputerState;
-  calls: { status: number; ensureRunning: number; stop: number };
+  calls: {
+    status: number;
+    ensureRunning: number;
+    stop: number;
+    restartDesktop: number;
+    signOut: number;
+    destroy: number;
+  };
 }
 
 /** Only the lifecycle methods matter here; everything else is unused. */
@@ -24,6 +31,8 @@ function testComputer(
   overrides: {
     ensureRunning?: (options?: EnsureRunningOptions) => Promise<void>;
     stop?: () => Promise<void>;
+    restartDesktop?: () => Promise<void>;
+    destroy?: () => Promise<void>;
   } = {},
 ): TestComputer {
   const unused = async (): Promise<never> => {
@@ -31,7 +40,7 @@ function testComputer(
   };
   const computer: TestComputer = {
     state: "off",
-    calls: { status: 0, ensureRunning: 0, stop: 0 },
+    calls: { status: 0, ensureRunning: 0, stop: 0, restartDesktop: 0, signOut: 0, destroy: 0 },
     async status() {
       computer.calls.status += 1;
       return computer.state;
@@ -46,6 +55,18 @@ function testComputer(
       await overrides.stop?.();
       computer.state = "off";
     },
+    async restartDesktop() {
+      computer.calls.restartDesktop += 1;
+      await overrides.restartDesktop?.();
+    },
+    async signOut() {
+      computer.calls.signOut += 1;
+    },
+    async destroy() {
+      computer.calls.destroy += 1;
+      await overrides.destroy?.();
+      computer.state = "off";
+    },
     exec: unused,
     observe: unused,
     stream: unused,
@@ -55,6 +76,12 @@ function testComputer(
     listFiles: unused,
   };
   return computer;
+}
+
+/** A computer that cannot be restarted or reset, as the owner's own machine is. */
+function withoutMaintenance(computer: TestComputer): Computer {
+  const { restartDesktop: _restart, signOut: _signOut, destroy: _destroy, ...bare } = computer;
+  return bare;
 }
 
 /** The computer as the boot registry sees it: a screen on the named machine. */
@@ -727,6 +754,210 @@ describe("shared machines", () => {
       event.type === "computer.status" ? [event.status.state] : [],
     );
     expect(statuses).toEqual(["starting", "running"]);
+  });
+});
+
+describe("computer maintenance", () => {
+  const IDLE_MS = 30 * 60_000;
+  const STARTING = { state: "starting" } as const;
+  const RUNNING = { state: "running" } as const;
+  const OFF = { state: "off" } as const;
+
+  it("restarts a running machine in place, announcing starting then running to every bot named", async () => {
+    const { boots, statuses } = setup();
+    const machine = testComputer();
+    await boots.start(BOT, target(machine));
+
+    await boots.restart([BOT, OTHER], target(machine));
+
+    expect(machine.calls.restartDesktop).toBe(1);
+    expect(machine.calls.ensureRunning).toBe(1);
+    expect(machine.calls.stop).toBe(0);
+    expect(await statuses(BOT)).toEqual([STARTING, RUNNING, STARTING, RUNNING]);
+    // The second bot was never started here; it hears the restart all the same.
+    expect(await statuses(OTHER)).toEqual([STARTING, RUNNING]);
+    expect(boots.inFlight(BOT, MACHINE)).toBeUndefined();
+  });
+
+  it("announces error and rethrows when the desktop restart fails", async () => {
+    const { boots, statuses } = setup();
+    let fail = true;
+    const machine = testComputer({
+      async restartDesktop() {
+        if (fail) throw new Error("The desktop never came back.");
+      },
+    });
+    await boots.start(BOT, target(machine));
+
+    await expect(boots.restart([BOT], target(machine))).rejects.toThrow(
+      "The desktop never came back.",
+    );
+    expect(await statuses()).toEqual([STARTING, RUNNING, STARTING, { state: "error" }]);
+    expect(boots.inFlight(BOT, MACHINE)).toBeUndefined();
+
+    fail = false;
+    await boots.restart([BOT], target(machine));
+    expect(machine.calls.restartDesktop).toBe(2);
+    expect((await statuses()).at(-1)).toEqual(RUNNING);
+  });
+
+  it("destroys a machine, announces off, and boots it fresh, once per bot", async () => {
+    const { boots, statuses } = setup();
+    const held = gate();
+    const machine = testComputer({
+      async ensureRunning() {
+        // Only the fresh boot is held; the first goes straight through.
+        if (machine.calls.ensureRunning === 2) await held.opened;
+      },
+    });
+    await boots.start(BOT, target(machine));
+
+    await boots.destroy([BOT, OTHER], target(machine));
+    expect(machine.calls.destroy).toBe(1);
+    expect(machine.state).toBe("off");
+    // The fresh boot is in flight: a bot reading its status sees "starting".
+    expect(boots.inFlight(OTHER, MACHINE)).toEqual({});
+    await vi.waitFor(() => expect(machine.calls.ensureRunning).toBe(2));
+    expect(await statuses(OTHER)).toEqual([OFF, STARTING]);
+
+    // A later start joins that boot and boots nothing of its own.
+    const joined = boots.start(OTHER, target(screenOn(machine)));
+    held.open();
+    await joined;
+    expect(machine.calls.ensureRunning).toBe(2);
+    expect(machine.state).toBe("running");
+    expect(await statuses(BOT)).toEqual([STARTING, RUNNING, OFF, STARTING, RUNNING]);
+    expect(await statuses(OTHER)).toEqual([OFF, STARTING, RUNNING]);
+    expect(boots.inFlight(BOT, MACHINE)).toBeUndefined();
+  });
+
+  it("a start that arrives during a destroy or restart joins it and boots nothing of its own", async () => {
+    const { boots, statuses } = setup();
+    const restarting = gate();
+    const destroying = gate();
+    const machine = testComputer({
+      restartDesktop: () => restarting.opened,
+      destroy: () => destroying.opened,
+    });
+    await boots.start(BOT, target(machine));
+
+    const restart = boots.restart([BOT], target(machine));
+    const duringRestart = boots.start(OTHER, target(screenOn(machine)));
+    restarting.open();
+    await Promise.all([restart, duringRestart]);
+    expect(machine.calls.ensureRunning).toBe(1);
+    expect(machine.calls.restartDesktop).toBe(1);
+    // A start of its own would have asked the provider whether the machine runs.
+    expect(machine.calls.status).toBe(1);
+    expect(await statuses(OTHER)).toEqual([STARTING, RUNNING]);
+
+    const destroy = boots.destroy([BOT], target(machine));
+    const duringDestroy = boots.start(OTHER, target(screenOn(machine)));
+    destroying.open();
+    await Promise.all([destroy, duringDestroy]);
+    expect(machine.calls.destroy).toBe(1);
+    expect(machine.calls.ensureRunning).toBe(2);
+    // Only the fresh boot looked; the joined start did not.
+    expect(machine.calls.status).toBe(2);
+    expect(machine.state).toBe("running");
+    expect(await statuses(OTHER)).toEqual([STARTING, RUNNING, OFF, STARTING, RUNNING]);
+    expect(boots.inFlight(BOT, MACHINE)).toBeUndefined();
+  });
+
+  it("never idle-stops a machine while it is restarting or being destroyed", async () => {
+    const { boots, clock } = setup({ idleMs: IDLE_MS });
+    const restarting = gate();
+    const destroying = gate();
+    const booting = gate();
+    const machine = testComputer({
+      restartDesktop: () => restarting.opened,
+      destroy: () => destroying.opened,
+      async ensureRunning() {
+        if (machine.calls.ensureRunning === 2) await booting.opened;
+      },
+    });
+    await boots.start(BOT, target(machine));
+
+    clock.ms += IDLE_MS * 2;
+    const restart = boots.restart([BOT], target(machine));
+    await boots.sweep();
+    expect(machine.calls.stop).toBe(0);
+    restarting.open();
+    await restart;
+
+    const destroy = boots.destroy([BOT], target(machine));
+    await boots.sweep();
+    expect(machine.calls.stop).toBe(0);
+    destroying.open();
+    await destroy;
+    // The fresh boot is still in flight: nothing to stop yet either.
+    await vi.waitFor(() => expect(machine.calls.ensureRunning).toBe(2));
+    await boots.sweep();
+    expect(machine.calls.stop).toBe(0);
+    booting.open();
+    await boots.start(BOT, target(machine));
+
+    // The fresh machine is tracked: idle for the window, it is stopped.
+    clock.ms += IDLE_MS;
+    await boots.sweep();
+    expect(machine.calls.stop).toBe(1);
+  });
+
+  it("waits out an idle stop in flight before destroying, and tracks the fresh machine", async () => {
+    const { boots, clock, statuses } = setup({ idleMs: IDLE_MS });
+    const stopping = gate();
+    const order: string[] = [];
+    const machine = testComputer({
+      async stop() {
+        await stopping.opened;
+        order.push("stopped");
+      },
+      async destroy() {
+        order.push("destroyed");
+      },
+    });
+    await boots.start(BOT, target(machine));
+
+    clock.ms += IDLE_MS;
+    const sweep = boots.sweep();
+    const destroy = boots.destroy([BOT], target(machine));
+    stopping.open();
+    await Promise.all([sweep, destroy]);
+    expect(order).toEqual(["stopped", "destroyed"]);
+    expect(machine.calls.destroy).toBe(1);
+
+    await boots.start(BOT, target(machine));
+    expect(machine.calls.ensureRunning).toBe(2);
+    // Exactly one "off": the stop's; the destroy of a machine already off adds none.
+    expect(await statuses()).toEqual([STARTING, RUNNING, OFF, STARTING, RUNNING]);
+
+    clock.ms += IDLE_MS;
+    await boots.sweep();
+    expect(machine.calls.stop).toBe(2);
+    expect((await statuses()).at(-1)).toEqual(OFF);
+  });
+
+  it("refuses restart and destroy on a computer without them", async () => {
+    const { boots, statuses } = setup();
+    const machine = testComputer();
+    const bare = withoutMaintenance(machine);
+    await boots.start(BOT, target(bare));
+
+    await expect(boots.restart([BOT], target(bare))).rejects.toThrow(
+      "This computer cannot restart its desktop.",
+    );
+    await expect(boots.destroy([BOT], target(bare))).rejects.toThrow(
+      "This computer cannot be reset.",
+    );
+    await expect(boots.destroy([], target(machine))).rejects.toThrow("No bot named");
+
+    expect(machine.calls.restartDesktop).toBe(0);
+    expect(machine.calls.destroy).toBe(0);
+    expect(await statuses()).toEqual([STARTING, RUNNING]);
+    expect(boots.inFlight(BOT, MACHINE)).toBeUndefined();
+    // The machine is still tracked and usable: a start finds it running.
+    await boots.start(BOT, target(bare));
+    expect(machine.calls.ensureRunning).toBe(1);
   });
 });
 

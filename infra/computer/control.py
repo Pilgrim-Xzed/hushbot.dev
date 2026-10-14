@@ -41,6 +41,7 @@ import os
 import queue
 import secrets
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -201,6 +202,13 @@ SCREEN_ENV_KEYS = ("DISPLAY", "XAUTHORITY", "HUSH_SCREEN")
 # --password-store=basic), which no file route reads, writes or lists. A guard
 # against a bot's mistake, not a boundary: the shell shares the uid (README).
 PROFILE_DIR = HOME + "/.config/chromium"
+# What a sign-out removes, relative to the home: the default screen's profile,
+# every named screen's (90-hush puts one under chromium-screens/<id>) and
+# Chromium's cache. Whole profiles, not cookie databases: localStorage and
+# IndexedDB keep many sites signed in, and the layout varies by version.
+BROWSER_PROFILE_DIRS = (".config/chromium", ".config/chromium-screens", ".cache/chromium")
+# A restart and a sign-out act on the whole machine; they never overlap.
+MAINTENANCE = threading.Lock()
 
 
 class RequestError(Exception):
@@ -361,6 +369,18 @@ def _stop_browsers(pids):
         time.sleep(0.05)
 
 
+def _quit_browsers(pids):
+    """Ask browsers to quit (profiles written), then kill whatever outlasts
+    the grace, so none keeps running."""
+    _stop_browsers(pids)
+    for pid in pids:
+        if _alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
 def _await_children(pids, grace):
     """Whether every one of these children is reaped within grace seconds."""
     deadline = time.monotonic() + grace
@@ -421,6 +441,9 @@ class Screen:
         # both under its lock.
         self.leases = 0
         self.last_used = 0.0
+        # Taken down by a restart: never starts again, so no request that got
+        # it just before holds a display Screens has since handed out.
+        self.retired = False
 
     def log_path(self, program):
         suffix = "" if self.id is None else f"-{self.number}"
@@ -430,6 +453,8 @@ class Screen:
         """Bring the desktop up unless its display is running. Concurrent
         callers wait for one start; a display that died starts again."""
         with self._start_lock:
+            if self.retired:
+                raise ScreenError("screen retired")
             if self._xvfb is not None and self._xvfb.returncode is None:
                 return
             if self._replaces is not None:
@@ -556,6 +581,8 @@ class Screens:
         self._clock = clock
         # The named screens the current request thread has leased.
         self._held = threading.local()
+        # Display numbers whose screens are going down (restart).
+        self._retiring = set()
 
     def get(self, screen_id):
         """The screen a request names, started on first use."""
@@ -589,7 +616,8 @@ class Screens:
         """A new screen on a free display; with none free, on the display of
         the least recently used idle screen, which it retires before it
         starts. Called under the lock."""
-        taken = {screen.number for screen in self._named.values()}
+        # Never a display whose X server is still being stopped.
+        taken = {screen.number for screen in self._named.values()} | self._retiring
         numbers = range(DEFAULT_DISPLAY + 1, DEFAULT_DISPLAY + 1 + MAX_SCREENS)
         number = next((n for n in numbers if n not in taken), None)
         retired = None
@@ -618,6 +646,33 @@ class Screens:
     def all(self):
         with self._lock:
             return [self.default, *self._named.values()]
+
+    def restart(self):
+        """Every desktop down and the default one back: browsers quit first
+        (profiles written), every named screen retires, in parallel, then the
+        default screen restarts. Named screens come back on their next
+        request, on a display that is free by then (_retiring). The lock is
+        held only for the swaps, never through a retire, so requests on
+        other screens and new screens never wait on one."""
+        with self._lock:
+            named, self._named = list(self._named.values()), {}
+            self._retiring.update(screen.number for screen in named)
+        _quit_browsers(_browser_pids())
+        threads = [threading.Thread(target=self._retire_one, args=(screen,)) for screen in named]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.default.retire()
+        self.default.ensure_started()
+
+    def _retire_one(self, screen):
+        screen.retired = True
+        try:
+            screen.retire()
+        finally:
+            with self._lock:
+                self._retiring.discard(screen.number)
 
 
 def parse_screen_id(value):
@@ -1298,14 +1353,7 @@ def turn_egress_on():
             return
         EGRESS.start()
         _raise_egress_flag()
-        pids = _browser_pids()
-        _stop_browsers(pids)
-        for pid in pids:
-            if _alive(pid):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
+        _quit_browsers(_browser_pids())
         EGRESS_ON.set()
         threading.Thread(target=_watch_egress_flag, daemon=True).start()
 
@@ -1368,9 +1416,34 @@ def handle_egress_routes(body):
     return {"ok": True}
 
 
+def handle_restart(_body):
+    """Every screen's desktop down and the default's back up, as the owner's
+    Restart desktop: the home's files and the browser profiles (sign-ins)
+    stay."""
+    with MAINTENANCE:
+        SCREENS.restart()
+    return {"ok": True}
+
+
+def handle_signout(_body):
+    """Every browser quits, every browser profile goes and the bridge forgets
+    the shared sign-ins, as the owner's Sign out of all sites: the home's
+    files stay, and so do the screens. The next browser starts on a clean
+    profile and joins an empty bridge."""
+    with MAINTENANCE:
+        _quit_browsers(_browser_pids())
+        BRIDGE.clear()
+        for name in BROWSER_PROFILE_DIRS:
+            # rmtree refuses a symlinked top (a planted link is left alone
+            # under ignore_errors) and walks the inside by descriptor.
+            shutil.rmtree(os.path.join(HOME, name), ignore_errors=True)
+    return {"ok": True}
+
+
 # /v1/shell, /v1/observe and /v1/act act on the body's "screen"; the file
 # routes on the machine's shared home; /v1/egress on every screen's browser,
-# and /v1/egress/routes on the screens it names.
+# and /v1/egress/routes on the screens it names. /v1/restart and /v1/signout
+# act on the whole machine; neither touches the home's files.
 POST_ROUTES = {
     "/v1/shell": handle_shell,
     "/v1/observe": handle_observe,
@@ -1380,6 +1453,8 @@ POST_ROUTES = {
     "/v1/fs/list": handle_fs_list,
     "/v1/egress": handle_egress,
     "/v1/egress/routes": handle_egress_routes,
+    "/v1/restart": handle_restart,
+    "/v1/signout": handle_signout,
 }
 
 

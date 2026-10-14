@@ -2137,6 +2137,99 @@ describe("run executor", () => {
     ]);
   });
 
+  it("stops an in-flight act batch when a restart resets its control", async () => {
+    const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
+    const base = fakeComputer(log);
+    const ref: ControlRef = {};
+    const computer: Computer = {
+      ...base,
+      async act(actions) {
+        await base.act(actions);
+        // The owner restarts the desktop right after the first action: the
+        // maintenance route resets every bot's control once the step is done.
+        if (log.actions.length === 1) await ref.control?.reset("bot-1", "own");
+      },
+    };
+    const results: AgentToolResult[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      await executeTool("computer_observe", {});
+      results.push(
+        await executeTool("computer_act", {
+          actions: [
+            { type: "click", x: 10, y: 20 },
+            { type: "click", x: 30, y: 40 },
+            { type: "key", keys: "Return" },
+          ],
+        }),
+      );
+      yield { type: "done", text: "ok" };
+    });
+    const { executor, deps, control } = await setup(runtime, fakeProvider(computer), { ref });
+    const { runId } = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "go",
+      clientNonce: "n1",
+    });
+    executor.start(runId);
+    await executor.wait(runId);
+
+    expect(results[0]?.isError).toBe(true);
+    expect(toolResultText(results[0])).toBe(
+      "Your owner used the desktop. Observe the screen before continuing.",
+    );
+    // Only the first action reached the desktop, scaled from screenshot pixels.
+    expect(log.actions).toEqual([[{ type: "click", x: 20, y: 40, button: "left", double: false }]]);
+    // The bot keeps its desktop; it only has to look again.
+    expect(control.snapshot("bot-1")).toEqual({ holder: "bot", request: null });
+    expect((await deps.repos.runs.findById(runId))?.status).toBe("done");
+  });
+
+  it("refuses an act after another process announced the machine off until the bot observes again", async () => {
+    const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
+    const computer = fakeComputer(log);
+    const results: AgentToolResult[] = [];
+    const act = { actions: [{ type: "click", x: 10, y: 20 }] };
+    let stream: BotEvents | undefined;
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      await executeTool("computer_observe", {});
+      // Another API process reset or idle-stopped the machine: only its
+      // announcement on the bot's stream reaches this process.
+      await stream?.append("bot-1", (seq) => ({
+        type: "computer.status",
+        seq,
+        surface: "own",
+        status: { state: "off" },
+      }));
+      results.push(await executeTool("computer_act", act));
+      await executeTool("computer_observe", {});
+      results.push(await executeTool("computer_act", act));
+      yield { type: "done", text: "ok" };
+    });
+    const { executor, deps, events } = await setup(runtime, fakeProvider(computer));
+    stream = events;
+    const { runId } = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "go",
+      clientNonce: "n1",
+    });
+    executor.start(runId);
+    await executor.wait(runId);
+
+    expect(results[0]?.isError).toBe(true);
+    expect(toolResultText(results[0])).toContain("Observe the screen before acting");
+    expect(results[1]?.isError).toBeFalsy();
+    // Only the act after the fresh look reached the desktop.
+    expect(log.actions).toEqual([[{ type: "click", x: 20, y: 40, button: "left", double: false }]]);
+  });
+
+  it("offers the model the same seven computer tools, none of them the owner's maintenance", () => {
+    const names = computerToolDefs({ local: false }).map((tool) => tool.name);
+    expect(names).toHaveLength(7);
+    expect(names).not.toContain(expect.stringMatching(/restart|sign|reset|destroy/i));
+  });
+
   it("lets the bot ask its owner and resumes once the desktop comes back", async () => {
     const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
     const computer = fakeComputer(log);
