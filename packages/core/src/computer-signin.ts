@@ -28,9 +28,22 @@ export interface ComputerSignInDeps {
   now: () => Date;
 }
 
-/** Shared by every bot, task, surface and API process for this owner. */
+/**
+ * One key per owner across every bot, task, surface and API process: computer
+ * work takes its shared side, so bots run in parallel on their own screens;
+ * starting or finishing a private sign-in takes its exclusive side.
+ */
 export function computerOwnerLock(userId: string): string {
   return `computer-owner:${userId}`;
+}
+
+/** The shared side: bot work and owner routes run alongside each other; a sign-in drains them. */
+export function withSharedComputerLock<T>(
+  locks: BotLocks,
+  userId: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  return locks.withLock(computerOwnerLock(userId), work, { mode: "shared" });
 }
 
 export function wireComputerSignIn(hold: ComputerSignIn): ComputerSignInState {
@@ -49,13 +62,13 @@ export async function withComputerAccess<T>(
   userId: string,
   work: () => Promise<T>,
 ): Promise<T> {
-  return deps.locks.withLock(computerOwnerLock(userId), async () => {
+  return withSharedComputerLock(deps.locks, userId, async () => {
     if (await deps.repos.computerSignIns.findByUserId(userId)) {
       throw new ComputerSignInRequiredError();
     }
     const result = await work();
-    // The shared lock normally makes this impossible. Re-check before any
-    // observation or file content can leave this boundary nonetheless.
+    // Begin's exclusive side drains and bars this shared side in every
+    // process. Re-check anyway before any observation or file content leaves.
     if (await deps.repos.computerSignIns.findByUserId(userId)) {
       throw new ComputerSignInRequiredError();
     }
@@ -63,7 +76,11 @@ export async function withComputerAccess<T>(
   });
 }
 
-/** The optional owner navigation drains behind prior bot operations under the same lock. */
+/**
+ * Exclusive: waits for every bot's in-flight computer work to finish, then
+ * bars new work until the hold ends. The optional owner navigation runs
+ * behind that drain.
+ */
 export async function beginComputerSignIn(
   deps: ComputerSignInDeps,
   input: { userId: string; botId: string; appId: ComputerAppId; requestBlockId?: string },

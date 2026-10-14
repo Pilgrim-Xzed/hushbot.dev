@@ -119,6 +119,7 @@ import { siteSnapshotJob } from "./jobs/site-snapshot.js";
 import type { LiveRuns } from "./live-runs.js";
 import { isLocalGrantActive } from "./local-grant.js";
 import type { BotLocks } from "./locks.js";
+import { createBotLocks } from "./locks.js";
 import { executeMailTool, isMailToolName, mailToolDefs } from "./mail-tools.js";
 import { activeStandingGrants, brandFromMessages } from "./marketing-items.js";
 import { isMarketingToolName, marketingToolDefs, normalizeMarketing } from "./marketing-tool.js";
@@ -280,6 +281,10 @@ interface ActiveRun {
 
 export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
   const active = new Map<string, ActiveRun>();
+  // One computer task per bot at a time, as one screen takes one driver. A
+  // bot's run lives in this one process (`active`), so an in-process lock is
+  // the whole truth; the owner's key in `deps.locks` spans processes.
+  const computerTurns = createBotLocks();
   const finishedByRun = new Map<string, Promise<void>>();
   /** Sub tasks each run delegated and still waits on, by run id, so stops cascade. */
   const children = new Map<string, Set<string>>();
@@ -702,25 +707,29 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     ): Promise<AgentToolResult> => {
       let addedImages: typeof imageBlocks = [];
       try {
-        return await withComputerAccess(deps, bot.userId, async () => {
-          // A private hold may have begun and ended in other API processes
-          // between tools. Its persisted event invalidates old screenshots even
-          // after the live hold row is gone; read only the new event suffix.
-          const events = await deps.events.listSince(botId, computerEventSeq);
-          for (const event of events) {
-            computerEventSeq = Math.max(computerEventSeq, event.seq);
-            if (event.type === "computer.control" && event.control.signIn) {
-              observedGeneration.own = -1;
-              observedGeneration.local = -1;
+        // One computer task per bot at a time, inside the owner's shared key:
+        // other bots' tasks run alongside; a private sign-in drains them all.
+        return await computerTurns.withLock(botId, () =>
+          withComputerAccess(deps, bot.userId, async () => {
+            // A private hold may have begun and ended in other API processes
+            // between tools. Its persisted event invalidates old screenshots even
+            // after the live hold row is gone; read only the new event suffix.
+            const events = await deps.events.listSince(botId, computerEventSeq);
+            for (const event of events) {
+              computerEventSeq = Math.max(computerEventSeq, event.seq);
+              if (event.type === "computer.control" && event.control.signIn) {
+                observedGeneration.own = -1;
+                observedGeneration.local = -1;
+              }
             }
-          }
-          const before = new Set(imageBlocks.map((image) => image.id));
-          try {
-            return await work();
-          } finally {
-            addedImages = imageBlocks.filter((image) => !before.has(image.id));
-          }
-        });
+            const before = new Set(imageBlocks.map((image) => image.id));
+            try {
+              return await work();
+            } finally {
+              addedImages = imageBlocks.filter((image) => !before.has(image.id));
+            }
+          }),
+        );
       } catch (error) {
         // A failed durable post-check rejects the whole observation, including
         // an explicit screenshot provisionally attached inside the operation.
@@ -752,10 +761,15 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         if (!parsed.success) return invalid(parsed.error);
         reason = parsed.data.reason;
       }
-      const unbooted = await computerAccess(
-        async () => (await bootFailure(target)) ?? { parts: [] },
-      );
-      if (unbooted.isError) return unbooted;
+      // The boot runs outside the lock; asking observes nothing, so one hold
+      // check after it stands in for the access boundary.
+      const unbooted = await bootFailure(target);
+      if (unbooted) return unbooted;
+      if (
+        (await effectiveComputerControl(deps, { userId: bot.userId, botId, surface: "own" })).signIn
+      ) {
+        return failure(PRIVATE_SIGN_IN_NOTICE);
+      }
       try {
         const outcome = await deps.control.requestOwner(
           botId,
@@ -1204,20 +1218,25 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         return failure(PRIVATE_SIGN_IN_NOTICE);
       }
       if (surface === "local") {
+        if (!localComputer) return failure("Your owner's computer isn't connected.");
+        // Non-blocking, unlike the bot's own desktop: the bot drives the
+        // owner's machine only during the window they handed it that surface.
+        if (deps.control.snapshot(botId, "local").holder !== "bot") {
+          return failure(
+            "You don't have control of your owner's computer. Ask them in chat to hand it to you.",
+          );
+        }
+        const generation = deps.control.generation(botId, "local");
+        // The start runs outside the lock, like the bot's own boot.
+        try {
+          await requireEntitlement(deps, bot.userId, { kind: "start_computer" });
+          await localComputer.ensureRunning();
+        } catch (error) {
+          return failure(errorText(error));
+        }
         return computerAccess(async () => {
-          if (!localComputer) return failure("Your owner's computer isn't connected.");
-          // Non-blocking, unlike the bot's own desktop: the bot drives the
-          // owner's machine only during the window they handed it that surface.
-          if (deps.control.snapshot(botId, "local").holder !== "bot") {
-            return failure(
-              "You don't have control of your owner's computer. Ask them in chat to hand it to you.",
-            );
-          }
-          const generation = deps.control.generation(botId, "local");
+          if (!desktopCurrent("local", generation)) return desktopChanged();
           try {
-            await requireEntitlement(deps, bot.userId, { kind: "start_computer" });
-            await localComputer.ensureRunning();
-            if (!desktopCurrent("local", generation)) return desktopChanged();
             if (
               name === "computer_act" &&
               observedGeneration.local !== deps.control.generation(botId, "local")
@@ -1250,10 +1269,13 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         return signal.aborted ? stopped() : failure(PRIVATE_SIGN_IN_NOTICE);
       }
       if (name === ASK_OWNER_TOOL) return askOwner(own, input);
+      // The boot runs outside the lock: a cold machine delays no other bot and
+      // no owner action. A hold that begins meanwhile is caught by the access
+      // check, a takeover by the generation.
+      const generation = deps.control.generation(botId, "own");
+      const unbooted = await bootFailure(own);
+      if (unbooted) return unbooted;
       return computerAccess(async () => {
-        const generation = deps.control.generation(botId, "own");
-        const unbooted = await bootFailure(own);
-        if (unbooted) return unbooted;
         if (!desktopCurrent("own", generation)) return desktopChanged();
         try {
           if (

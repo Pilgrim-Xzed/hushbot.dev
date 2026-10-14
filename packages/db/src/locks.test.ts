@@ -1,7 +1,21 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import type { LockClient, LockPool } from "./locks.js";
-import { createDatabaseLocks } from "./locks.js";
+import { createDatabaseLocks, createPostgresLocks } from "./locks.js";
+
+const pg = vi.hoisted(() => ({ pools: [] as { max?: number }[] }));
+vi.mock("pg", () => ({
+  Pool: class {
+    constructor(options: { max?: number }) {
+      pg.pools.push(options);
+    }
+    on() {}
+    async end() {}
+  },
+}));
+
+const EXCLUSIVE = "SELECT pg_advisory_xact_lock($1::bigint)";
+const SHARED = "SELECT pg_advisory_xact_lock_shared($1::bigint)";
 
 function deferred() {
   let resolve = () => {};
@@ -11,10 +25,48 @@ function deferred() {
   return { promise, resolve };
 }
 
+/** Drains every pending microtask so work a lock wrongly let through has shown up in the log. */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 /** A deterministic advisory-lock server shared by independent pool clients. */
 function database() {
-  const holders = new Map<string, Client>();
-  const waiters = new Set<() => void>();
+  type Mode = "exclusive" | "shared";
+  interface KeyState {
+    exclusive: Client | null;
+    shared: Set<Client>;
+    /** Arrival order: the head is granted while it fits, so a waiting exclusive bars later shared requests. */
+    waiters: { client: Client; mode: Mode; resume: () => void }[];
+  }
+  const keys = new Map<string, KeyState>();
+  const stateFor = (key: string): KeyState => {
+    let state = keys.get(key);
+    if (!state) {
+      state = { exclusive: null, shared: new Set(), waiters: [] };
+      keys.set(key, state);
+    }
+    return state;
+  };
+  const holds = (state: KeyState, client: Client) =>
+    state.exclusive === client || state.shared.has(client);
+  const admits = (state: KeyState, client: Client, mode: Mode) => {
+    // The same session is granted a key it already holds in any mode.
+    if (holds(state, client)) return true;
+    if (mode === "shared") return state.exclusive === null;
+    return state.exclusive === null && state.shared.size === 0;
+  };
+  const grant = (state: KeyState, client: Client, mode: Mode) => {
+    if (mode === "shared") state.shared.add(client);
+    else state.exclusive = client;
+  };
+  const wake = (state: KeyState) => {
+    let head = state.waiters[0];
+    while (head && admits(state, head.client, head.mode)) {
+      state.waiters.shift();
+      grant(state, head.client, head.mode);
+      head.resume();
+      head = state.waiters[0];
+    }
+  };
   class Client extends EventEmitter implements LockClient {
     statements: { sql: string; values?: string[] }[] = [];
     destroyed = false;
@@ -23,16 +75,19 @@ function database() {
       this.statements.push({ sql, values });
       if (sql.startsWith("SELECT")) {
         if (this.failAcquire) throw new Error("driver detail: fixture-private-value");
-        const key = values?.[0] ?? "";
-        while (holders.has(key) && holders.get(key) !== this) {
-          await new Promise<void>((resolve) => waiters.add(resolve));
+        const mode: Mode = sql.includes("_shared") ? "shared" : "exclusive";
+        const state = stateFor(values?.[0] ?? "");
+        if (holds(state, this) || (state.waiters.length === 0 && admits(state, this, mode))) {
+          grant(state, this, mode);
+        } else {
+          await new Promise<void>((resume) => state.waiters.push({ client: this, mode, resume }));
         }
-        holders.set(key, this);
       } else if (sql === "COMMIT" || sql === "ROLLBACK") {
-        for (const [key, owner] of holders) if (owner === this) holders.delete(key);
-        const ready = [...waiters];
-        waiters.clear();
-        for (const resume of ready) resume();
+        for (const state of keys.values()) {
+          if (state.exclusive === this) state.exclusive = null;
+          state.shared.delete(this);
+          wake(state);
+        }
       }
     }
     release(destroy?: boolean) {
@@ -192,5 +247,239 @@ describe("database locks", () => {
     ).rejects.toThrow(/^Database lock unavailable$/);
     expect(publish).not.toHaveBeenCalled();
     expect(db.clients[0]?.destroyed).toBe(true);
+  });
+
+  it("takes the shared side with its own statement and the digest only", async () => {
+    const db = database();
+    const locks = createDatabaseLocks(db.pool);
+    await locks.withLock("computer-owner:fixture", async () => "observed", { mode: "shared" });
+    await locks.withLock("computer-owner:fixture", async () => "signed in");
+    const statements = db.clients.flatMap((client) => client.statements);
+    expect(statements.map(({ sql }) => sql)).toEqual([
+      "BEGIN",
+      SHARED,
+      "COMMIT",
+      "BEGIN",
+      EXCLUSIVE,
+      "COMMIT",
+    ]);
+    const digests = statements
+      .filter(({ sql }) => sql.startsWith("SELECT"))
+      .map(({ values }) => values);
+    expect(digests).toEqual([
+      [expect.stringMatching(/^-?\d+$/)],
+      [expect.stringMatching(/^-?\d+$/)],
+    ]);
+    expect(digests[0]).toEqual(digests[1]);
+    expect(JSON.stringify(statements)).not.toContain("fixture");
+  });
+
+  it("lets two processes hold a key shared while a third's exclusive waits for both", async () => {
+    const db = database();
+    const api = createDatabaseLocks(db.pool);
+    const worker = createDatabaseLocks(db.pool);
+    const owner = createDatabaseLocks(db.pool);
+    const oneEntered = deferred();
+    const twoEntered = deferred();
+    const oneFinish = deferred();
+    const twoFinish = deferred();
+    const order: string[] = [];
+    const one = api.withLock(
+      "computer-owner:fixture",
+      async () => {
+        order.push("one");
+        oneEntered.resolve();
+        await oneFinish.promise;
+        order.push("one done");
+      },
+      { mode: "shared" },
+    );
+    const two = worker.withLock(
+      "computer-owner:fixture",
+      async () => {
+        order.push("two");
+        twoEntered.resolve();
+        await twoFinish.promise;
+        order.push("two done");
+      },
+      { mode: "shared" },
+    );
+    await Promise.all([oneEntered.promise, twoEntered.promise]);
+    expect(order).toEqual(["one", "two"]);
+    const signIn = owner.withLock("computer-owner:fixture", async () => order.push("sign-in"));
+    await vi.waitFor(() => expect(db.clients[2]?.statements.at(-1)?.sql).toBe(EXCLUSIVE));
+    oneFinish.resolve();
+    await one;
+    expect(order).toEqual(["one", "two", "one done"]);
+    expect(db.clients[2]?.statements.at(-1)?.sql).toBe(EXCLUSIVE);
+    twoFinish.resolve();
+    await Promise.all([two, signIn]);
+    expect(order).toEqual(["one", "two", "one done", "two done", "sign-in"]);
+    expect(db.clients.map((client) => client.statements.at(-1)?.sql)).toEqual([
+      "COMMIT",
+      "COMMIT",
+      "COMMIT",
+    ]);
+  });
+
+  it("queues a shared request behind an exclusive already waiting", async () => {
+    const db = database();
+    const api = createDatabaseLocks(db.pool);
+    const owner = createDatabaseLocks(db.pool);
+    const worker = createDatabaseLocks(db.pool);
+    const entered = deferred();
+    const finish = deferred();
+    const order: string[] = [];
+    const first = api.withLock(
+      "computer-owner:fixture",
+      async () => {
+        order.push("s1");
+        entered.resolve();
+        await finish.promise;
+      },
+      { mode: "shared" },
+    );
+    await entered.promise;
+    const barrier = owner.withLock("computer-owner:fixture", async () => order.push("x"));
+    await vi.waitFor(() => expect(db.clients[1]?.statements.at(-1)?.sql).toBe(EXCLUSIVE));
+    const late = worker.withLock("computer-owner:fixture", async () => order.push("s2"), {
+      mode: "shared",
+    });
+    await vi.waitFor(() => expect(db.clients[2]?.statements.at(-1)?.sql).toBe(SHARED));
+    expect(order).toEqual(["s1"]);
+    finish.resolve();
+    await Promise.all([first, barrier, late]);
+    expect(order).toEqual(["s1", "x", "s2"]);
+  });
+
+  it("nests a shared key inside an exclusive transaction on the one connection", async () => {
+    const db = database();
+    const locks = createDatabaseLocks(db.pool);
+    const value = await locks.withLock("ledger:bot", () =>
+      locks.withLock("computer-owner:fixture", async () => "observed", { mode: "shared" }),
+    );
+    expect(value).toBe("observed");
+    expect(db.clients).toHaveLength(1);
+    expect(db.clients[0]?.statements.map(({ sql }) => sql)).toEqual([
+      "BEGIN",
+      EXCLUSIVE,
+      SHARED,
+      "COMMIT",
+    ]);
+  });
+
+  it("overlaps nested shared work on one key while nested exclusive work serializes", async () => {
+    const db = database();
+    const locks = createDatabaseLocks(db.pool);
+    const order: string[] = [];
+    await locks.withLock("ledger:bot", async () => {
+      const sharedEntered = deferred();
+      const sharedFinish = deferred();
+      const first = locks.withLock(
+        "computer-owner:fixture",
+        async () => {
+          order.push("first");
+          sharedEntered.resolve();
+          await sharedFinish.promise;
+          order.push("first done");
+        },
+        { mode: "shared" },
+      );
+      await sharedEntered.promise;
+      const second = locks.withLock("computer-owner:fixture", async () => order.push("second"), {
+        mode: "shared",
+      });
+      await vi.waitFor(() => expect(order).toEqual(["first", "second"]));
+      sharedFinish.resolve();
+      await Promise.all([first, second]);
+
+      const exclusiveEntered = deferred();
+      const exclusiveFinish = deferred();
+      const third = locks.withLock("autopilot:bot", async () => {
+        order.push("third");
+        exclusiveEntered.resolve();
+        await exclusiveFinish.promise;
+        order.push("third done");
+      });
+      await exclusiveEntered.promise;
+      const fourth = locks.withLock("autopilot:bot", async () => order.push("fourth"));
+      await settle();
+      expect(order).toEqual(["first", "second", "first done", "third"]);
+      expect(db.clients[0]?.statements.filter(({ sql }) => sql === EXCLUSIVE)).toHaveLength(2);
+      exclusiveFinish.resolve();
+      await Promise.all([third, fourth]);
+    });
+    expect(order).toEqual(["first", "second", "first done", "third", "third done", "fourth"]);
+    expect(db.clients).toHaveLength(1);
+    expect(db.clients[0]?.statements.map(({ sql }) => sql)).toEqual([
+      "BEGIN",
+      EXCLUSIVE,
+      SHARED,
+      SHARED,
+      EXCLUSIVE,
+      EXCLUSIVE,
+      "COMMIT",
+    ]);
+  });
+
+  it("does not accept a shared holder's success after losing its lock connection", async () => {
+    const db = database();
+    const locks = createDatabaseLocks(db.pool);
+    await expect(
+      locks.withLock(
+        "computer-owner:fixture",
+        async () => {
+          db.clients[0]?.emit("error", new Error("fixture-private-value"));
+          return "not a confirmed observation";
+        },
+        { mode: "shared" },
+      ),
+    ).rejects.toThrow(/^Database lock unavailable$/);
+    expect(db.clients[0]?.statements.map(({ sql }) => sql)).toEqual(["BEGIN", SHARED, "ROLLBACK"]);
+    expect(db.clients[0]?.destroyed).toBe(true);
+  });
+
+  it("refuses an exclusive upgrade of a key the transaction holds shared before any SQL", async () => {
+    const db = database();
+    const locks = createDatabaseLocks(db.pool);
+    const work = vi.fn();
+    await expect(
+      locks.withLock(
+        "computer-owner:fixture",
+        () => locks.withLock("computer-owner:fixture", work),
+        { mode: "shared" },
+      ),
+    ).rejects.toThrow(/^Lock upgrade inside a transaction$/);
+    expect(work).not.toHaveBeenCalled();
+    expect(db.clients[0]?.statements.map(({ sql }) => sql)).toEqual(["BEGIN", SHARED, "ROLLBACK"]);
+    expect(db.clients[0]?.destroyed).toBe(false);
+  });
+
+  it("keeps the strongest mode so a shared nested under an exclusive is no later upgrade", async () => {
+    const db = database();
+    const locks = createDatabaseLocks(db.pool);
+    const order: string[] = [];
+    await locks.withLock("computer-owner:fixture", async () => {
+      await locks.withLock("computer-owner:fixture", async () => order.push("observed"), {
+        mode: "shared",
+      });
+      await locks.withLock("computer-owner:fixture", async () => order.push("signed in"));
+    });
+    expect(order).toEqual(["observed", "signed in"]);
+    expect(db.clients).toHaveLength(1);
+    expect(db.clients[0]?.statements.map(({ sql }) => sql)).toEqual([
+      "BEGIN",
+      EXCLUSIVE,
+      SHARED,
+      EXCLUSIVE,
+      "COMMIT",
+    ]);
+  });
+
+  it("sizes the lock pool per process, four connections unless asked for more", async () => {
+    const api = createPostgresLocks("postgres://fixture-private-value", { max: 8 });
+    const worker = createPostgresLocks("postgres://fixture-private-value");
+    expect(pg.pools.map(({ max }) => max)).toEqual([8, 4]);
+    await Promise.all([api.close(), worker.close()]);
   });
 });

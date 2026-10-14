@@ -57,7 +57,6 @@ import {
   ComputerSignInRequiredError,
   claimForRunNow,
   cmoKeyOf,
-  computerOwnerLock,
   confirmBackup,
   createBot,
   createBotSession,
@@ -168,6 +167,7 @@ import {
   wireMessage,
   wireRule,
   wireRun,
+  withSharedComputerLock,
 } from "@hush/core";
 import type { Router } from "@orpc/server";
 import { implement, ORPCError } from "@orpc/server";
@@ -1013,7 +1013,7 @@ export function createRouter({
       ),
       takeOver: authed.computer.takeOver.handler(async ({ context, input }) => {
         const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
-        return locks.withLock(computerOwnerLock(context.user.id), async () => {
+        return withSharedComputerLock(locks, context.user.id, async () => {
           const state = await effectiveComputerControl(
             { repos, control },
             { userId: context.user.id, botId: bot.id, surface: input.surface },
@@ -1031,7 +1031,7 @@ export function createRouter({
       }),
       returnControl: authed.computer.returnControl.handler(async ({ context, input }) => {
         const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
-        return locks.withLock(computerOwnerLock(context.user.id), async () => {
+        return withSharedComputerLock(locks, context.user.id, async () => {
           if (await repos.computerSignIns.findByUserId(context.user.id)) {
             throw new ORPCError("CONFLICT");
           }
@@ -1058,7 +1058,7 @@ export function createRouter({
       }),
       input: authed.computer.input.handler(async ({ context, input }) => {
         const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
-        return locks.withLock(computerOwnerLock(context.user.id), async () => {
+        return withSharedComputerLock(locks, context.user.id, async () => {
           const surface = input.surface;
           const state = await effectiveComputerControl(
             { repos, control },

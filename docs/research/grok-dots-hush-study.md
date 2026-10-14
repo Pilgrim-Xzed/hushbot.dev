@@ -950,6 +950,15 @@ M = 1–2 weeks, L = 3–5 weeks, XL = a quarter. Every item must keep the AGENT
   Return and input routes take the shared side. Only starting or finishing a private sign-in
   takes the exclusive side. Boots run outside the lock, with a hold check before and after.
   One computer task per bot, as in Grok.
+- **Status (2026-10-14, branch `shared-computer`):** done. `BotLocks.withLock` takes an
+  optional `{ mode: "shared" | "exclusive" }`; in memory it is a strict-FIFO, writer-preferring
+  reader/writer lock that refuses same-key reentry, in Postgres the shared side is
+  `pg_advisory_xact_lock_shared` on the same key with a synchronous refusal of a shared →
+  exclusive upgrade. `withSharedComputerLock` names the shared side for bot work and the three
+  owner routes; begin/finish keep the exclusive side, so a sign-in still drains every bot.
+  "One computer task per bot" is an in-process per-bot lock inside the executor. The API's
+  lock pool grows to 8 connections (the worker stays at 4) and Cloud SQL gets
+  `client_connection_check_interval = 10 s` so a dead sign-in start cannot hold the key.
 - **Files:**
   - `packages/core/src/computer-signin.ts:31-64`
   - `packages/core/src/locks.ts`

@@ -58,6 +58,14 @@ resource "google_sql_database_instance" "pg" {
       query_insights_enabled = false
     }
 
+    # A backend waiting on an advisory lock notices a client that died within
+    # ten seconds, so a sign-in start whose process died cannot hold an
+    # owner's computer key for a whole bot operation.
+    database_flags {
+      name  = "client_connection_check_interval"
+      value = "10000"
+    }
+
     user_labels = local.labels
   }
 

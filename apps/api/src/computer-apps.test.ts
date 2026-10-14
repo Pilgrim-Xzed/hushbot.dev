@@ -1,8 +1,23 @@
 import { createFakeComputerProvider, createFakeHostComputerProvider } from "@hush/adapters";
 import type { appContract, ComputerAppId } from "@hush/contracts";
 import { BOT_CONTROL, COMPUTER_APPS } from "@hush/contracts";
-import type { Computer, ComputerProvider, Repos, ScreenRef } from "@hush/core";
-import { botScreen, createMemoryRepos } from "@hush/core";
+import type {
+  AgentRuntime,
+  AgentToolResult,
+  BotLocks,
+  Computer,
+  ComputerProvider,
+  LockMode,
+  Repos,
+  ScreenRef,
+} from "@hush/core";
+import {
+  botScreen,
+  computerOwnerLock,
+  createBotLocks,
+  createMemoryRepos,
+  PRIVATE_SIGN_IN_NOTICE,
+} from "@hush/core";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { ContractRouterClient } from "@orpc/contract";
@@ -41,7 +56,13 @@ function gate() {
 }
 
 function harness(
-  options: { available?: boolean; beforeBoot?: () => Promise<void>; exec?: Computer["exec"] } = {},
+  options: {
+    available?: boolean;
+    beforeBoot?: () => Promise<void>;
+    exec?: Computer["exec"];
+    runtime?: AgentRuntime;
+    computerIdleMs?: number;
+  } = {},
 ) {
   const repos = createMemoryRepos();
   const fake = createFakeComputerProvider();
@@ -61,16 +82,20 @@ function harness(
         },
         async exec(command, options) {
           trace.push({ step: "exec", screen });
-          const events = await repos.events.listSince("test-bot", 0);
-          expect(
-            events.findLast(
-              (event) => event.type === "computer.control" && event.surface === "own",
-            ),
-          ).toMatchObject({
-            type: "computer.control",
-            surface: "own",
-            control: OWNER_CONTROL,
-          });
+          // An app launches only once the owner holds that screen; a bot's
+          // own shell runs on its own desktop.
+          if (COMPUTER_APPS.some((app) => computerAppCommand(app.id) === command)) {
+            const events = await repos.events.listSince("test-bot", 0);
+            expect(
+              events.findLast(
+                (event) => event.type === "computer.control" && event.surface === "own",
+              ),
+            ).toMatchObject({
+              type: "computer.control",
+              surface: "own",
+              control: OWNER_CONTROL,
+            });
+          }
           return optionsForHarness.exec
             ? optionsForHarness.exec(command, options)
             : computer.exec(command, options);
@@ -79,14 +104,25 @@ function harness(
     },
   };
   const optionsForHarness = options;
+  // Every lock request, in order, so a test can tell a queued one from a granted one.
+  const lockRequests: { key: string; mode: LockMode }[] = [];
+  const inner = createBotLocks();
+  const locks: BotLocks = {
+    withLock(key, work, lockOptions) {
+      lockRequests.push({ key, mode: lockOptions?.mode ?? "exclusive" });
+      return inner.withLock(key, work, lockOptions);
+    },
+  };
   const buildApp = () =>
     createApp({
       repos,
+      locks,
       now: () => NOW,
       secureCookies: false,
+      ...(options.runtime ? { runtime: options.runtime } : {}),
       computers: options.available === false ? null : provider,
       localComputers: host,
-      computerIdleMs: 0,
+      computerIdleMs: options.computerIdleMs ?? 0,
       scheduleTickMs: 0,
     });
   let app = buildApp();
@@ -114,6 +150,7 @@ function harness(
     fake,
     host,
     trace,
+    lockRequests,
     client,
     setup,
     restart: () => {
@@ -541,5 +578,160 @@ describe("durable private sign-in", () => {
       h.client.computer.input({ botId: "second-bot", actions: [{ type: "key", keys: "ESC" }] }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
     expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(opened.control);
+  });
+});
+
+/** One shell call per reply, its command the message text, its result kept under that text. */
+function shellRuntime(results: Map<string, AgentToolResult>): AgentRuntime {
+  return {
+    inference: "standard",
+    async *run({ prompt, executeTool }) {
+      yield { type: "step.finished" };
+      yield { type: "tool.called", name: "shell" };
+      const result = await executeTool("shell", { command: prompt });
+      results.set(prompt, result);
+      yield {
+        type: "tool.completed",
+        name: "shell",
+        outcome: result.isError ? "error" : "ok",
+        durationMs: 0,
+      };
+      yield { type: "step.finished" };
+      yield { type: "done", text: "Done." };
+    },
+  };
+}
+
+const DESKTOP_CHANGED = "Your owner used the desktop. Observe the screen before continuing.";
+
+/**
+ * Bot A's shell `hold` blocks on the machine until released, so the owner's
+ * routes and other bots can be exercised in the middle of it; every other
+ * command, an app launch included, exits at once.
+ */
+function parallelHarness() {
+  const results = new Map<string, AgentToolResult>();
+  const entered = gate();
+  const held = gate();
+  // The held shell's end and the hold row's creation, in the order they happened.
+  const order: string[] = [];
+  const h = harness({
+    runtime: shellRuntime(results),
+    computerIdleMs: 60_000,
+    exec: async (command) => {
+      if (command === "hold") {
+        entered.release();
+        await held.waiting;
+        order.push("shell:hold:done");
+      }
+      return { exitCode: 0, stdout: command, stderr: "" };
+    },
+  });
+  const createHold = h.repos.computerSignIns.create.bind(h.repos.computerSignIns);
+  vi.spyOn(h.repos.computerSignIns, "create").mockImplementation(async (hold) => {
+    order.push("hold:created");
+    return createHold(hold);
+  });
+  const send = (botId: string, command: string) =>
+    h.client.chat.send({ botId, text: command, clientNonce: `${botId}:${command}` });
+  const settled = (botId: string) =>
+    vi.waitFor(async () =>
+      expect((await h.repos.runs.findLatestByBot(botId))?.status).toBe("done"),
+    );
+  return { ...h, results, entered, held, order, send, settled };
+}
+
+describe("bots in parallel on the shared computer", () => {
+  it("serves the owner's takeOver and input on bot B while bot A's shell runs", async () => {
+    const h = parallelHarness();
+    const { bot, screen } = await h.setup();
+    await h.repos.bots.create({ ...bot, id: "second-bot" });
+    await h.send(bot.id, "hold");
+    await h.entered.waiting;
+    expect((await h.client.computer.takeOver({ botId: "second-bot" })).control).toEqual(
+      OWNER_CONTROL,
+    );
+    expect(
+      await h.client.computer.input({
+        botId: "second-bot",
+        actions: [{ type: "key", keys: "ESC" }],
+      }),
+    ).toEqual({ ok: true });
+    // Both answered with A's shell still running: nothing came back from it yet.
+    expect(h.results.has("hold")).toBe(false);
+    expect((await h.repos.runs.findLatestByBot(bot.id))?.status).toBe("running");
+    expect(h.fake.inspect(screen.machineId).screens.get("second-bot")?.actions).toEqual([
+      [{ type: "key", keys: "ESC" }],
+    ]);
+    h.held.release();
+    await h.settled(bot.id);
+    expect(h.results.get("hold")).toEqual({
+      parts: [{ type: "text", text: "exit code: 0\nstdout:\nhold" }],
+    });
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(BOT_CONTROL);
+  });
+
+  it("lets the owner take and return bot A's desktop while its shell runs, which then fails as changed", async () => {
+    const h = parallelHarness();
+    const { bot } = await h.setup();
+    await h.send(bot.id, "hold");
+    await h.entered.waiting;
+    expect((await h.client.computer.takeOver({ botId: bot.id })).control).toEqual(OWNER_CONTROL);
+    expect((await h.client.computer.returnControl({ botId: bot.id })).control).toEqual(BOT_CONTROL);
+    expect(h.results.has("hold")).toBe(false);
+    h.held.release();
+    await h.settled(bot.id);
+    expect(h.results.get("hold")).toEqual({
+      parts: [{ type: "text", text: DESKTOP_CHANGED }],
+      isError: true,
+    });
+  });
+
+  it("starts a private sign-in only after bot A's shell ends, and bars bot B until it is finished", async () => {
+    const h = parallelHarness();
+    const { bot } = await h.setup();
+    await h.repos.bots.create({ ...bot, id: "second-bot" });
+    await h.send(bot.id, "hold");
+    await h.entered.waiting;
+    const ownerKey = computerOwnerLock(bot.userId);
+    const pending = h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    // The sign-in's exclusive request is queued behind A's shared hold: no
+    // hold row, no launch, A's shell still running.
+    await vi.waitFor(() =>
+      expect(h.lockRequests).toContainEqual({ key: ownerKey, mode: "exclusive" }),
+    );
+    expect(await h.repos.computerSignIns.findByUserId(bot.userId)).toBeNull();
+    expect(h.trace.filter((entry) => entry.step === "exec")).toHaveLength(1);
+    expect(h.results.has("hold")).toBe(false);
+    h.held.release();
+    const opened = await pending;
+    // The drain, by order rather than by a glance mid-flight: the hold row
+    // exists only once A's shell has returned.
+    expect(h.order).toEqual(["shell:hold:done", "hold:created"]);
+    expect(opened.control).toMatchObject({
+      ...OWNER_CONTROL,
+      signIn: { botId: bot.id, appId: "gmail" },
+    });
+    await h.settled(bot.id);
+    expect(h.results.get("hold")).toEqual({
+      parts: [{ type: "text", text: "exit code: 0\nstdout:\nhold" }],
+    });
+    // The hold bars every bot's computer work until the owner ends it.
+    await h.send("second-bot", "echo blocked");
+    await h.settled("second-bot");
+    expect(h.results.get("echo blocked")).toEqual({
+      parts: [{ type: "text", text: PRIVATE_SIGN_IN_NOTICE }],
+      isError: true,
+    });
+    expect(h.trace.filter((entry) => entry.step === "exec")).toHaveLength(2);
+    expect(
+      (await h.client.computer.finishSignIn({ botId: bot.id, signInId: opened.control.signIn!.id }))
+        .control,
+    ).toEqual(BOT_CONTROL);
+    await h.send("second-bot", "echo free");
+    await h.settled("second-bot");
+    expect(h.results.get("echo free")).toEqual({
+      parts: [{ type: "text", text: "exit code: 0\nstdout:\necho free" }],
+    });
   });
 });

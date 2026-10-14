@@ -40,6 +40,7 @@ import type { ComputerBoots } from "./computer-boot.js";
 import { createComputerBoots } from "./computer-boot.js";
 import type { ComputerControl } from "./computer-control.js";
 import { createComputerControl } from "./computer-control.js";
+import { beginComputerSignIn, PRIVATE_SIGN_IN_NOTICE } from "./computer-signin.js";
 import {
   CHALLENGE_ACT_REFUSAL,
   CHALLENGE_OBSERVE_NOTICE,
@@ -1193,6 +1194,39 @@ function toolResultText(result: AgentToolResult | undefined): string {
     .join("\n");
 }
 
+/**
+ * A boot registry whose boots wait: `entered` resolves once a boot has been
+ * asked for, and no boot proceeds until `proceed` is resolved.
+ */
+function heldBoots() {
+  const entered = deferred();
+  const proceed = deferred();
+  const boots = ({ events, control }: { events: BotEvents; control: ComputerControl }) => {
+    const registry = createComputerBoots({ events, control });
+    return {
+      ...registry,
+      async start(botId, target) {
+        entered.resolve();
+        await proceed.promise;
+        return registry.start(botId, target);
+      },
+    } satisfies ComputerBoots;
+  };
+  return { boots, entered, proceed };
+}
+
+/** Starts a private sign-in for bot-1's owner and waits for its durable hold row. */
+async function beginSignIn(fixture: Awaited<ReturnType<typeof setup>>): Promise<void> {
+  const begun = beginComputerSignIn(
+    { ...fixture.deps, control: fixture.control },
+    { userId: "user-1", botId: "bot-1", appId: "linkedin" },
+  );
+  await vi.waitFor(async () =>
+    expect(await fixture.repos.computerSignIns.findByUserId("user-1")).not.toBeNull(),
+  );
+  await begun;
+}
+
 describe("run executor", () => {
   it("refuses a queued container run whose subscription expires before execution", async () => {
     let modelCalls = 0;
@@ -1690,10 +1724,9 @@ describe("run executor", () => {
     // The second bot's run asks for the machine while the first bot's boot is in flight.
     const second = await send("bot-2");
     executor.start(second.runId);
-    // Computer operations now drain under the owner-wide private sign-in lock.
-    // The second run queues behind this boot, then reuses the same machine.
-    await sleep(1);
-    expect(starts).toHaveLength(1);
+    // Boots run outside the owner lock: the second run asks the registry while
+    // the first boot is in flight, joins it, and reuses the same machine.
+    await vi.waitFor(() => expect(starts).toHaveLength(2));
     open();
     await Promise.all([executor.wait(first.runId), executor.wait(second.runId)]);
 
@@ -1719,6 +1752,261 @@ describe("run executor", () => {
     // The second bot reuses the running shared machine.
     expect(await statuses("bot-2")).toEqual(["running"]);
     for (const runId of [first.runId, second.runId]) {
+      expect((await repos.runs.findById(runId))?.status).toBe("done");
+    }
+  });
+
+  it("runs two bots' shell commands of one owner at the same time", async () => {
+    const machines = machineProvider();
+    const machineId = sharedMachineId("user-1");
+    const entered = new Set<string>();
+    const proceed = deferred();
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        const computer = machines.provider.computer(screen);
+        return {
+          ...computer,
+          async exec(command) {
+            entered.add(String(screen.screenId));
+            await proceed.promise;
+            return computer.exec(command);
+          },
+        };
+      },
+    };
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      await executeTool("shell", { command: "ls" });
+      yield { type: "done", text: "ok" };
+    });
+    const { repos, bot, executor, deps } = await setup(runtime, provider);
+    await seedOtherBot(repos, bot);
+    const runIds: string[] = [];
+    for (const botId of ["bot-1", "bot-2"]) {
+      const { runId } = await sendMessage(deps, {
+        userId: "user-1",
+        botId,
+        text: "go",
+        clientNonce: "n1",
+      });
+      executor.start(runId);
+      runIds.push(runId);
+    }
+
+    // Both commands are in flight before either has returned.
+    await vi.waitFor(() => expect([...entered].sort()).toEqual(["bot-1", "bot-2"]));
+    proceed.resolve();
+    await Promise.all(runIds.map((runId) => executor.wait(runId)));
+    expect(
+      [...machines.execs].sort((a, b) => String(a.screenId).localeCompare(String(b.screenId))),
+    ).toEqual([
+      { machineId, screenId: "bot-1", command: "ls" },
+      { machineId, screenId: "bot-2", command: "ls" },
+    ]);
+    for (const runId of runIds) {
+      expect((await repos.runs.findById(runId))?.status).toBe("done");
+    }
+  });
+
+  it("boots outside the owner lock: a sign-in begun during the boot refuses the tool", async () => {
+    const held = heldBoots();
+    const computer = sharedComputer();
+    computer.observe = vi.fn(computer.observe);
+    const images = imageStore();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield* callTool(execute, results, "computer_observe", { share: true });
+        yield { type: "done", text: "No look." };
+      }),
+      fakeProvider(computer),
+      { images, boots: held.boots },
+    );
+    const runId = await startTestRun(fixture);
+    await held.entered.promise;
+    // The boot holds no lock: the owner's private sign-in begins meanwhile.
+    await beginSignIn(fixture);
+    held.proceed.resolve();
+    await fixture.executor.wait(runId);
+
+    expect(results[0]?.isError).toBe(true);
+    expect(toolResultText(results[0])).toContain(PRIVATE_SIGN_IN_NOTICE);
+    expect(computer.observe).not.toHaveBeenCalled();
+    expect(images.put).not.toHaveBeenCalled();
+    expect(
+      (await fixture.repos.messages.listByBot("bot-1"))
+        .flatMap((message) => message.blocks)
+        .some((block) => block.kind === "image"),
+    ).toBe(false);
+    expect((await fixture.repos.runs.findById(runId))?.status).toBe("done");
+  });
+
+  it("boots outside the owner lock: a scheduled run meeting a sign-in after its boot needs the owner", async () => {
+    const held = heldBoots();
+    const computer = sharedComputer();
+    computer.observe = vi.fn(computer.observe);
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield* callTool(execute, results, "computer_observe", {});
+        yield { type: "done", text: "No look." };
+      }),
+      fakeProvider(computer),
+      { boots: held.boots },
+    );
+    const at = now();
+    await fixture.repos.schedules.create({
+      id: "schedule-1",
+      botId: "bot-1",
+      instruction: "Check the harbour.",
+      days: ["mon"],
+      time: "09:00",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastOutcome: null,
+      ...SCHEDULE_OPTION_DEFAULTS,
+      createdAt: at,
+      updatedAt: at,
+    });
+    const { runId } = await enqueueUserMessage(fixture.deps, {
+      bot: fixture.bot,
+      text: "Check the harbour.",
+      clientNonce: "sched:schedule-1:1",
+      scheduleId: "schedule-1",
+    });
+    fixture.executor.start(runId);
+    await held.entered.promise;
+    // The hold row was absent before the boot; it appears while the boot runs.
+    await beginSignIn(fixture);
+    held.proceed.resolve();
+    await fixture.executor.wait(runId);
+
+    expect(results.map((result) => result.isError)).toEqual([true]);
+    expect(toolResultText(results[0])).toContain(PRIVATE_SIGN_IN_NOTICE);
+    expect(computer.observe).not.toHaveBeenCalled();
+    expect((await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe(
+      "needs_owner",
+    );
+    expect((await fixture.repos.runs.findById(runId))?.status).toBe("done");
+  });
+
+  it("boots outside the owner lock: a takeover during the boot fails the tool", async () => {
+    const held = heldBoots();
+    const computer = sharedComputer();
+    computer.observe = vi.fn(computer.observe);
+    const images = imageStore();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield* callTool(execute, results, "computer_observe", { share: true });
+        yield { type: "done", text: "No look." };
+      }),
+      fakeProvider(computer),
+      { images, boots: held.boots },
+    );
+    const runId = await startTestRun(fixture);
+    await held.entered.promise;
+    await fixture.control.takeOver("bot-1");
+    await fixture.control.returnControl("bot-1");
+    held.proceed.resolve();
+    await fixture.executor.wait(runId);
+
+    expect(results[0]?.isError).toBe(true);
+    expect(toolResultText(results[0])).toBe(
+      "Your owner used the desktop. Observe the screen before continuing.",
+    );
+    expect(computer.observe).not.toHaveBeenCalled();
+    expect(images.put).not.toHaveBeenCalled();
+  });
+
+  it("asks the owner only after a boot outside the lock, and not once a sign-in holds", async () => {
+    const held = heldBoots();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield* callTool(execute, results, "ask_owner", { reason: "Sign in to the mail account." });
+        yield { type: "done", text: "No ask." };
+      }),
+      fakeProvider(fakeComputer({ execs: [], actions: [] })),
+      { boots: held.boots },
+    );
+    const requestOwner = vi.spyOn(fixture.control, "requestOwner");
+    const runId = await startTestRun(fixture);
+    await held.entered.promise;
+    await beginSignIn(fixture);
+    held.proceed.resolve();
+    await fixture.executor.wait(runId);
+
+    expect(requestOwner).not.toHaveBeenCalled();
+    expect(results[0]?.isError).toBe(true);
+    expect(toolResultText(results[0])).toBe(PRIVATE_SIGN_IN_NOTICE);
+    expect((await fixture.repos.runs.findById(runId))?.status).toBe("done");
+  });
+
+  it("runs one computer task per bot at a time, while other bots' tasks overlap", async () => {
+    const machines = machineProvider();
+    const looks: { screen: string; release: () => void }[] = [];
+    const screens = () => looks.map((look) => look.screen);
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        const computer = machines.provider.computer(screen);
+        return {
+          ...computer,
+          async observe() {
+            const gate = deferred();
+            looks.push({ screen: String(screen.screenId), release: gate.resolve });
+            await gate.promise;
+            return computer.observe();
+          },
+        };
+      },
+    };
+    const results: AgentToolResult[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      // Two looks issued at once: the second must wait for the first's result.
+      const first = executeTool("computer_observe", {});
+      const second = executeTool("computer_observe", {});
+      results.push(...(await Promise.all([first, second])));
+      yield { type: "done", text: "ok" };
+    });
+    const { repos, bot, executor, deps } = await setup(runtime, provider);
+    await seedOtherBot(repos, bot);
+    const send = async (botId: string) => {
+      const { runId } = await sendMessage(deps, {
+        userId: "user-1",
+        botId,
+        text: "go",
+        clientNonce: "n1",
+      });
+      executor.start(runId);
+      return runId;
+    };
+    const first = await send("bot-1");
+    const second = await send("bot-2");
+
+    // Each bot's first look is in flight; neither bot's second has started.
+    await vi.waitFor(() => expect(screens().sort()).toEqual(["bot-1", "bot-2"]));
+    const bot1First = looks.findIndex((look) => look.screen === "bot-1");
+    const bot2First = looks.findIndex((look) => look.screen === "bot-2");
+    looks[bot2First]?.release();
+    await vi.waitFor(() => expect(screens()).toHaveLength(3));
+    expect(screens()[2]).toBe("bot-2");
+    looks[2]?.release();
+    await executor.wait(second);
+    // Bot 2 finished both looks while bot 1's first still runs: its second has not started.
+    expect(screens().filter((screen) => screen === "bot-1")).toEqual(["bot-1"]);
+    looks[bot1First]?.release();
+    await vi.waitFor(() => expect(screens()).toHaveLength(4));
+    expect(screens()[3]).toBe("bot-1");
+    looks[3]?.release();
+    await executor.wait(first);
+
+    expect(results).toHaveLength(4);
+    expect(results.every((result) => !result.isError)).toBe(true);
+    for (const runId of [first, second]) {
       expect((await repos.runs.findById(runId))?.status).toBe("done");
     }
   });

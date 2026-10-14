@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { createComputerControl } from "./computer-control.js";
+import type { ComputerSignInDeps } from "./computer-signin.js";
 import {
   beginComputerSignIn,
   ComputerSignInRequiredError,
   effectiveComputerControl,
   finishComputerSignIn,
   withComputerAccess,
+  withSharedComputerLock,
 } from "./computer-signin.js";
 import { createBotEvents } from "./events.js";
 import { createBotLocks } from "./locks.js";
@@ -48,6 +50,34 @@ const start = {
   appId: "linkedin" as const,
   requestBlockId: "request",
 };
+
+/** Computer work for one bot that stays inside the shared section until `end`. */
+function blockedAccess(
+  deps: Pick<ComputerSignInDeps, "repos" | "locks">,
+  userId: string,
+  botId: string,
+) {
+  let end!: () => void;
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const result = withComputerAccess(deps, userId, async () => {
+    enter();
+    await new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    return botId;
+  });
+  return { entered, end: () => end(), result };
+}
+
+/**
+ * Every pending promise chain has run to completion (the memory repos and
+ * control never wait on I/O); whatever is still pending is queued on a lock
+ * or a deferred. One microtask tick cannot tell those apart.
+ */
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe("durable private computer sign-in", () => {
   it("drains an in-flight operation before showing private sign-in and blocks every owner bot", async () => {
@@ -214,5 +244,117 @@ describe("durable private computer sign-in", () => {
     const rejected = expect(waiting).rejects.toThrow("Private sign-in");
     await beginComputerSignIn(deps, start);
     await rejected;
+  });
+
+  it("runs two owner bots' computer work at the same time", async () => {
+    const deps = await setup();
+    const one = blockedAccess(deps, "owner", "one");
+    const two = blockedAccess(deps, "owner", "two");
+    await Promise.all([one.entered, two.entered]);
+    one.end();
+    two.end();
+    expect(await Promise.all([one.result, two.result])).toEqual(["one", "two"]);
+  });
+
+  it("drains every in-flight bot before the private screen opens", async () => {
+    const deps = await setup();
+    const one = blockedAccess(deps, "owner", "one");
+    const two = blockedAccess(deps, "owner", "two");
+    await Promise.all([one.entered, two.entered]);
+    let ready = false;
+    const opening = beginComputerSignIn(deps, start, async () => {
+      ready = true;
+    });
+    one.end();
+    expect(await one.result).toBe("one");
+    await settled();
+    expect(ready).toBe(false);
+    expect(await deps.repos.computerSignIns.findByUserId("owner")).toBeNull();
+    two.end();
+    expect(await two.result).toBe("two");
+    const hold = await opening;
+    expect(ready).toBe(true);
+    for (const botId of ["one", "two"]) {
+      for (const surface of ["own", "local"] as const) {
+        expect(
+          await effectiveComputerControl(deps, { userId: "owner", botId, surface }),
+        ).toMatchObject({ holder: "owner", signIn: { id: hold.id } });
+      }
+    }
+  });
+
+  it("refuses work requested behind a queued sign-in while another owner keeps working", async () => {
+    const deps = await setup();
+    const running = blockedAccess(deps, "owner", "one");
+    await running.entered;
+    const opening = beginComputerSignIn(deps, start);
+    let accessed = false;
+    const refusal = expect(
+      withComputerAccess(deps, "owner", async () => {
+        accessed = true;
+      }),
+    ).rejects.toBeInstanceOf(ComputerSignInRequiredError);
+    expect(await withComputerAccess(deps, "other", async () => "allowed")).toBe("allowed");
+    await settled();
+    expect(accessed).toBe(false);
+    running.end();
+    expect(await running.result).toBe("one");
+    await opening;
+    await refusal;
+    expect(accessed).toBe(false);
+  });
+
+  it("lets an owner route share the computer with a bot's in-flight work", async () => {
+    const deps = await setup();
+    const running = blockedAccess(deps, "owner", "one");
+    await running.entered;
+    expect(await withSharedComputerLock(deps.locks, "owner", async () => "owner route")).toBe(
+      "owner route",
+    );
+    running.end();
+    expect(await running.result).toBe("one");
+  });
+
+  it("finish waits for an in-flight owner route, then lets queued work through", async () => {
+    const deps = await setup();
+    const hold = await beginComputerSignIn(deps, start);
+    const log: string[] = [];
+    let endRoute!: () => void;
+    let enterRoute!: () => void;
+    const routeEntered = new Promise<void>((resolve) => {
+      enterRoute = resolve;
+    });
+    const route = withSharedComputerLock(deps.locks, "owner", async () => {
+      log.push("route entered");
+      enterRoute();
+      await new Promise<void>((resolve) => {
+        endRoute = resolve;
+      });
+      log.push("route ended");
+    });
+    await routeEntered;
+    let finished = false;
+    const finishing = finishComputerSignIn(deps, { ...start, signInId: hold.id }).then((result) => {
+      finished = true;
+      return result;
+    });
+    const access = withComputerAccess(deps, "owner", async () => {
+      log.push("access");
+      return "allowed";
+    });
+    await settled();
+    expect(finished).toBe(false);
+    expect(log).toEqual(["route entered"]);
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.id).toBe(hold.id);
+    endRoute();
+    await route;
+    expect(await finishing).toBe(true);
+    expect(await access).toBe("allowed");
+    expect(log).toEqual(["route entered", "route ended", "access"]);
+    expect(await deps.repos.computerSignIns.findByUserId("owner")).toBeNull();
+    expect(await effectiveComputerControl(deps, { userId: "owner", botId: "one" })).toEqual({
+      holder: "bot",
+      request: null,
+    });
   });
 });

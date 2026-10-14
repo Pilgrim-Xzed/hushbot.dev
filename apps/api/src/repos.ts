@@ -6,7 +6,8 @@ export async function resolveLocks(env: NodeJS.ProcessEnv): Promise<BotLocks> {
   if (env.HUSH_REPOS !== "prisma") return createBotLocks();
   if (!env.DATABASE_URL) throw new Error("HUSH_REPOS=prisma requires DATABASE_URL");
   const { createPostgresLocks } = await import("@hush/db");
-  return createPostgresLocks(env.DATABASE_URL);
+  // Bots hold the computer key shared while they work, one connection each.
+  return createPostgresLocks(env.DATABASE_URL, { max: 8 });
 }
 
 export async function resolveRepos(env: NodeJS.ProcessEnv): Promise<Repos> {
