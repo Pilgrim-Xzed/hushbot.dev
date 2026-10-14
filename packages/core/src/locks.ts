@@ -1,5 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-
 export type LockMode = "exclusive" | "shared";
 
 export interface LockOptions {
@@ -17,10 +15,11 @@ export interface LockOptions {
  * holder granted before it and bars every request made after it until it
  * has finished, so an exclusive section drains and barriers the shared ones.
  *
- * Never reentrant: a section must not request its own key again, in any
- * mode; doing so throws instead of hanging. Lock order across keys: a bot id,
- * then `computer-owner:<userId>`, then nothing. Never hold a key through a
- * boot, a provider wait or an owner wait.
+ * A request for a key made inside that key's own section queues behind it,
+ * so a section may start such work and let it run after it ends, but must
+ * never await it. Lock order across keys: a bot id, then
+ * `computer-owner:<userId>`, then nothing. Never hold a key through a boot,
+ * a provider wait or an owner wait.
  */
 export interface BotLocks {
   withLock<T>(key: string, work: () => Promise<T>, options?: LockOptions): Promise<T>;
@@ -37,14 +36,8 @@ interface KeyState {
   queue: Waiter[];
 }
 
-interface HeldKey {
-  key: string;
-  active: boolean;
-}
-
 export function createBotLocks(): BotLocks {
   const keys = new Map<string, KeyState>();
-  const held = new AsyncLocalStorage<HeldKey[]>();
   const stateFor = (key: string): KeyState => {
     let state = keys.get(key);
     if (!state) {
@@ -74,20 +67,12 @@ export function createBotLocks(): BotLocks {
   return {
     async withLock(key, work, options) {
       const mode = options?.mode ?? "exclusive";
-      const chain = held.getStore() ?? [];
-      // Fails where a promise chain would hang and Postgres would upgrade.
-      if (chain.some((entry) => entry.active && entry.key === key)) {
-        throw new Error("Lock requested inside its own section");
-      }
       const state = stateFor(key);
       if (state.queue.length === 0 && admits(state, mode)) take(state, mode);
       else await new Promise<void>((grant) => state.queue.push({ mode, grant }));
-      const entry: HeldKey = { key, active: true };
       try {
-        return await held.run([...chain, entry], work);
+        return await work();
       } finally {
-        // A context carried into a detached promise is harmless once inactive.
-        entry.active = false;
         if (mode === "shared") state.readers -= 1;
         else state.writer = false;
         dispatch(key, state);

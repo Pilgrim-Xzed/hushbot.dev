@@ -1201,6 +1201,7 @@ describe("appContract", () => {
       "items",
       "feed",
       "autopilot",
+      "coding",
       "seo",
       "marketingSpace",
       "connections",
@@ -1406,6 +1407,7 @@ describe("reply blocks and live events", () => {
       "computer.control",
       "computer.action",
       "space.changed",
+      "coding.changed",
       "computer.egress",
     ]);
     expect(

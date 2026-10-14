@@ -205,25 +205,36 @@ describe("bot locks", () => {
     await expect(a).resolves.toBe("a");
   });
 
-  it("rejects a request for the key of its own section in every mode instead of hanging", async () => {
+  it("queues a request for the key of its own section until that section has ended", async () => {
+    // A section may start same-key work and let it run after it ends, as an
+    // autopilot slot does when the owner pauses mid-way; it must not await it.
     const locks = createBotLocks();
     const combinations: [LockMode, LockMode][] = [
-      ["shared", "exclusive"],
       ["exclusive", "exclusive"],
-      ["shared", "shared"],
+      ["shared", "exclusive"],
+      ["exclusive", "shared"],
     ];
     for (const [outer, inner] of combinations) {
-      const work = vi.fn(async () => "never");
-      await expect(
-        locks.withLock("owner", () => locks.withLock("owner", work, { mode: inner }), {
-          mode: outer,
-        }),
-      ).rejects.toThrow(/^Lock requested inside its own section$/);
-      expect(work).not.toHaveBeenCalled();
-      // The outer section released on its way out.
-      await expect(locks.withLock("owner", async () => "free", exclusive)).resolves.toBe("free");
+      const order: string[] = [];
+      let nested: Promise<string> | undefined;
+      await locks.withLock(
+        "owner",
+        async () => {
+          order.push("outer in");
+          nested = locks.withLock("owner", section(order, "inner", Promise.resolve()), {
+            mode: inner,
+          });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          // Still waiting for the outer section, not granted and not refused.
+          expect(order).toEqual(["outer in"]);
+          order.push("outer out");
+        },
+        { mode: outer },
+      );
+      await expect(nested).resolves.toBe("inner");
+      expect(order).toEqual(["outer in", "outer out", "inner in", "inner out"]);
     }
-    // Other keys are still allowed inside a section.
+    // Other keys are granted inside a section at once.
     await expect(
       locks.withLock("bot", () => locks.withLock("owner", async () => "nested", shared), exclusive),
     ).resolves.toBe("nested");

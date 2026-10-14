@@ -1851,7 +1851,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           ...questionToolDefs({ enabled: asking }),
           ...marketingToolDefs({ enabled: marketing, autopilotSetup }),
           ...seoToolDefs({ enabled: seo, present: seoPresent }),
-          ...(!bot.parentBotId && !seoScheduled ? codingToolDefs() : []),
+          ...(deps.codingRunner && !bot.parentBotId && !seoScheduled ? codingToolDefs() : []),
           ...appRequestToolDefs({ enabled: appRequests }),
           ...(ownComputer || localComputer
             ? computerToolDefs({ local: localComputer !== null })
