@@ -1,14 +1,21 @@
+import type { ComputerActionInput } from "@hush/contracts";
+import { COMPUTER_INPUT_MAX_ACTIONS } from "@hush/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   accumulateWheel,
+  BATCH_SECONDS_MAX,
+  batchSeconds,
   createHoverThrottle,
   desktopToPointer,
   HOVER_INTERVAL_MS,
   isReleaseChord,
   keyEventToAction,
+  pasteActions,
   pointerToClick,
   pointerToDesktop,
   pushAction,
+  TYPE_MAX,
+  takeBatch,
 } from "./computer-input";
 
 const natural = { width: 1280, height: 800 };
@@ -260,5 +267,61 @@ describe("createHoverThrottle", () => {
     hover.push({ x: 3, y: 4 });
     expect(queue.at(-1)).toEqual({ type: "move", x: 3, y: 4 });
     hover.cancel();
+  });
+});
+
+describe("paste", () => {
+  const longType = (): ComputerActionInput => ({ type: "type", text: "x".repeat(TYPE_MAX) });
+
+  it("cuts a paste at 1,000 code points without splitting a surrogate pair", () => {
+    expect(TYPE_MAX).toBe(1000);
+    const emoji = "😀".repeat(1000);
+    expect(pasteActions(`${emoji}a`)).toEqual([
+      { type: "type", text: emoji },
+      { type: "type", text: "a" },
+    ]);
+    expect(
+      pasteActions("x".repeat(2500)).map((action) =>
+        action.type === "type" ? action.text.length : null,
+      ),
+    ).toEqual([1000, 1000, 500]);
+    expect(pasteActions("")).toEqual([]);
+  });
+
+  it("merges typed text only up to TYPE_MAX", () => {
+    const queue: ComputerActionInput[] = [];
+    pushAction(queue, { type: "type", text: "a".repeat(600) });
+    pushAction(queue, { type: "type", text: "b".repeat(400) });
+    expect(queue).toEqual([{ type: "type", text: "a".repeat(600) + "b".repeat(400) }]);
+    pushAction(queue, { type: "type", text: "c" });
+    expect(queue).toHaveLength(2);
+    for (const action of pasteActions("d".repeat(2500))) pushAction(queue, action);
+    expect(queue.map((action) => (action.type === "type" ? action.text.length : null))).toEqual([
+      1000, 1, 1000, 1000, 500,
+    ]);
+  });
+
+  it("takes at most 16 actions and stops before 48 seconds, always at least one", () => {
+    expect(BATCH_SECONDS_MAX).toBe(48);
+    expect(batchSeconds([longType()])).toBeCloseTo(12.2);
+    expect(
+      batchSeconds([
+        { type: "key", keys: "Return" },
+        { type: "wait", ms: 500 },
+      ]),
+    ).toBeCloseTo(0.7);
+    const queue = [longType(), longType(), longType(), longType()];
+    expect(takeBatch(queue)).toHaveLength(3);
+    expect(takeBatch(queue)).toHaveLength(1);
+    expect(queue).toHaveLength(0);
+    expect(takeBatch([longType()])).toHaveLength(1);
+    const click = (at: number): ComputerActionInput => ({ type: "click", x: at, y: at });
+    const clicks = Array.from({ length: COMPUTER_INPUT_MAX_ACTIONS }, (_, at) => click(at));
+    expect(takeBatch(clicks)).toHaveLength(COMPUTER_INPUT_MAX_ACTIONS);
+    expect(clicks).toHaveLength(0);
+    const many = Array.from({ length: COMPUTER_INPUT_MAX_ACTIONS + 4 }, (_, at) => click(at));
+    expect(takeBatch(many)).toHaveLength(COMPUTER_INPUT_MAX_ACTIONS);
+    expect(many).toHaveLength(4);
+    expect(takeBatch([])).toEqual([]);
   });
 });

@@ -232,14 +232,14 @@ describe("skill library", () => {
       '5. Propose at most 3 posts a day with propose_post: channel "x", kind "post". A body over 280 becomes a thread at paragraph breaks, at most 6 posts. Never repeat a body you proposed.',
     );
     expect(playbook("x")).toContain(
-      "- Each post goes out after your owner’s tap or, through a supported API autopilot, after a wait they can stop.",
+      "- Each post goes out after your owner’s tap or, under their autopilot, after a wait they can stop. Never post, reply, like or follow from the browser.",
     );
     expect(playbook("x")).not.toContain("Nothing goes out until your owner taps Post");
     expect(playbook("linkedin")).toContain(
       '5. Propose at most 1 post a day with propose_post: channel "linkedin", kind "post", 600 to 1,300 characters.',
     );
     expect(playbook("linkedin")).toContain(
-      "- Nothing goes out until your owner authorizes the exact publish card.",
+      "- Nothing goes out until your owner taps Post. Never post, comment, react or message from the browser.",
     );
     expect(playbook("articles")).toContain(
       "5. When the page is saved: under a drafts grant call publish_draft; otherwise call propose_article with the page. If the page changes before your owner publishes, the proposal follows it.",
@@ -255,31 +255,25 @@ describe("skill library", () => {
     }
   });
 
-  it("scopes computer-first posting to exact approved attended posts", () => {
+  it("never offers browser posting in any playbook", () => {
     const cmo = findSkill("product_marketing")?.playbook ?? "";
-    expect(cmo).toContain('kind "post" and path "browser"');
-    expect(cmo).toContain("Read the authorized item with `item_get`");
-    expect(cmo).toContain(
-      "An uncertain send is a reason to inspect or stop, never to submit twice",
-    );
     expect(cmo).toContain(
       "No personal details, contact lists, event-level records or analytics/telemetry",
     );
-    for (const id of ["x", "linkedin"]) {
+    expect(cmo).not.toContain("Supported attended computer tasks");
+    for (const id of ["product_marketing", "x", "linkedin"]) {
       const playbook = findSkill(id)?.playbook ?? "";
-      expect(playbook).toContain('kind "post" and path "browser"');
-      expect(playbook).toContain("`item_get`");
-      expect(playbook).toContain("`item_update`");
-      expect(playbook).toContain("`request_app`");
-      expect(playbook).toContain("Scheduled and Auto approve runs");
+      expect(playbook, id).not.toContain('path "browser"');
+      expect(playbook, id).not.toContain("`item_get`");
     }
-    expect(findSkill("x")?.playbook).toContain("at most 280 weighted characters");
-    expect(findSkill("x")?.playbook).toContain("never silently split or rewrite approved copy");
-    expect(findSkill("linkedin")?.playbook).toContain(
-      "LinkedIn has no unattended publishing mandate",
+    expect(findSkill("x")?.playbook).toContain(
+      "Never post, reply, like or follow from the browser",
     );
     expect(findSkill("linkedin")?.playbook).toContain(
-      "never invent a receipt or promise unsupported formatting",
+      "Never post, comment, react or message from the browser",
+    );
+    expect(findSkill("linkedin")?.playbook).toContain(
+      "Nothing goes out until your owner taps Post",
     );
   });
 

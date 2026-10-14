@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { createFakeComputerProvider, createFakeHostComputerProvider } from "@hush/adapters";
 import type { appContract, ComputerAppId } from "@hush/contracts";
-import { BOT_CONTROL, COMPUTER_APPS } from "@hush/contracts";
+import { BOT_CONTROL, COMPUTER_APPS, isOpenableTarget, openTarget } from "@hush/contracts";
 import type {
   AgentRuntime,
   AgentToolResult,
@@ -8,6 +9,7 @@ import type {
   Computer,
   ComputerProvider,
   LockMode,
+  MarketingItem,
   Repos,
   ScreenRef,
 } from "@hush/core";
@@ -26,7 +28,7 @@ import type { ContractRouterClient } from "@orpc/contract";
 import type { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
-import { computerAppCommand } from "./computer-apps.js";
+import { browserLaunchCommand, computerAppCommand } from "./computer-apps.js";
 
 const NOW = new Date("2026-03-01T00:00:00.000Z");
 const OWNER_CONTROL = { holder: "owner", request: null } as const;
@@ -88,9 +90,9 @@ function harness(
         },
         async exec(command, options) {
           trace.push({ step: "exec", screen });
-          // An app launches only once the owner holds that screen; a bot's
-          // own shell runs on its own desktop.
-          if (COMPUTER_APPS.some((app) => computerAppCommand(app.id) === command)) {
+          // A browser (an app or a composer) launches only once the owner holds
+          // that screen; a bot's own shell runs on its own desktop.
+          if (command.includes('["chromium", "--new-window"')) {
             const events = await repos.events.listSince("test-bot", 0);
             expect(
               events.findLast(
@@ -508,6 +510,218 @@ describe("computer.openRequestedApp", () => {
     expect((await h.client.computer.status({ botId: "test-bot" })).control).toMatchObject(
       OWNER_CONTROL,
     );
+  });
+});
+
+/** The owner-approved copy; the X page carries it, so no response or log may. */
+const ITEM_BODY = "It's a fixture-gull-rock post (not a drill)!";
+
+/** A waiting X handoff on the seeded bot, the row the Feed's button opens. */
+function item(overrides: Partial<MarketingItem> = {}): MarketingItem {
+  return {
+    id: "handoff-x-post",
+    botId: "test-bot",
+    kind: "post",
+    channel: "x",
+    status: "waiting",
+    path: "handoff",
+    title: "Fixture beacon note",
+    body: ITEM_BODY,
+    bodyHash: createHash("sha256").update(ITEM_BODY).digest("hex"),
+    checks: [],
+    metrics: [],
+    version: 1,
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...overrides,
+  };
+}
+
+/** The python launcher as shipped; the catalog's commands must not drift from it. */
+const LAUNCHER = [
+  "import subprocess, sys",
+  "try:",
+  '    browser = subprocess.Popen(["chromium", "--new-window", sys.argv[1]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)',
+  "except OSError:",
+  "    sys.exit(127)",
+  "try:",
+  "    sys.exit(browser.wait(timeout=0.3))",
+  "except subprocess.TimeoutExpired:",
+  "    sys.exit(0)",
+].join("\n");
+
+describe("computer.openPost", () => {
+  const seeded = item();
+  const open = { botId: "test-bot", id: seeded.id, version: 1 };
+  const composer = () => browserLaunchCommand(openTarget(seeded)!.url, isOpenableTarget);
+
+  it("boots the bot's screen, takes plain control and opens exactly the server-built composer", async () => {
+    const h = harness();
+    const { bot, screen } = await h.setup();
+    await h.repos.marketingItems.create(item());
+    const ownerKey = computerOwnerLock(bot.userId);
+    const before = h.lockRequests.length;
+    expect(await h.client.computer.openPost(open)).toEqual({
+      status: { state: "running" },
+      control: OWNER_CONTROL,
+    });
+    expect(h.fake.inspect(screen.machineId).screens.get(bot.id)?.execs).toEqual([composer()]);
+    expect(composer()).toContain("https://x.com/intent/post?text=It%27s%20a%20fixture-gull-rock");
+    expect(h.trace.map((entry) => entry.step)).toEqual(["boot", "exec"]);
+    expect(h.trace.every((entry) => entry.screen.screenId === bot.id)).toBe(true);
+    expect(h.host.computer).not.toHaveBeenCalled();
+    expect(await h.repos.messages.listByBot(bot.id)).toEqual([]);
+    expect(await h.repos.runs.findLatestByBot(bot.id)).toBeNull();
+    expect(await h.repos.marketingItems.findById(seeded.id)).toEqual(seeded);
+    expect(await h.repos.computerSignIns.findByUserId(bot.userId)).toBeNull();
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(OWNER_CONTROL);
+    // The bot key, then the owner key's exclusive side, once, inside it.
+    const requests = h.lockRequests.slice(before);
+    const botAt = requests.findIndex((request) => request.key === bot.id);
+    expect(botAt).toBeGreaterThanOrEqual(0);
+    expect(requests.filter((request) => request.key === ownerKey)).toEqual([
+      { key: ownerKey, mode: "exclusive" },
+    ]);
+    expect(requests.findIndex((request) => request.key === ownerKey)).toBeGreaterThan(botAt);
+  });
+
+  it("refuses unauthenticated callers, foreign bots, rows with no composer, stale versions and client URLs before boot", async () => {
+    const h = harness();
+    await expect(h.client.computer.openPost(open)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await h.setup();
+    await h.repos.marketingItems.create(item());
+    await h.repos.marketingItems.create(
+      item({ id: "api-post", status: "proposed", path: "api", destinationId: "conn-1:target" }),
+    );
+    await h.repos.marketingItems.create(
+      item({
+        id: "cms-article",
+        channel: "cms",
+        kind: "article",
+        status: "authorized",
+        path: "browser",
+      }),
+    );
+    await h.repos.marketingItems.create(item({ id: "hn-post", channel: "hacker_news" }));
+    const other = connect(h.app);
+    await other.auth.onboard();
+    await expect(other.computer.openPost(open)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(h.client.computer.openPost({ ...open, id: "missing" })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    for (const id of ["api-post", "cms-article", "hn-post"]) {
+      await expect(h.client.computer.openPost({ ...open, id })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+    }
+    await expect(h.client.computer.openPost({ ...open, version: 2 })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await expect(
+      h.client.computer.openPost({ ...open, url: "https://example.test/" } as typeof open),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(h.trace).toEqual([]);
+    expect(
+      (await h.repos.events.listSince("test-bot", 0)).some(
+        (event) => event.type === "computer.control",
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses while a private sign-in stands and leaves the hold's control", async () => {
+    const h = harness();
+    const { bot } = await h.setup();
+    await h.repos.marketingItems.create(item());
+    const opened = await h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    await expect(h.client.computer.openPost(open)).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Finish private sign-in first.",
+    });
+    expect(h.trace.map((entry) => entry.step)).toEqual(["boot", "exec"]);
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(opened.control);
+    expect(await h.repos.marketingItems.findById(seeded.id)).toEqual(seeded);
+  });
+
+  it.each(["exit", "throw", "gone"] as const)(
+    "keeps owner control and hides browser/provider output and the post after %s failure",
+    async (failure) => {
+      const logs = [
+        vi.spyOn(console, "log"),
+        vi.spyOn(console, "warn"),
+        vi.spyOn(console, "error"),
+      ];
+      const h = harness({
+        exec: async () => {
+          if (failure === "throw") throw new Error("fixture-private-browser-detail");
+          if (failure === "gone")
+            throw new Error("Computer is off; fixture-private-browser-detail");
+          return {
+            exitCode: 1,
+            stdout: "fixture-private-browser-detail",
+            stderr: "fixture-private-browser-detail",
+          };
+        },
+      });
+      const { bot } = await h.setup();
+      await h.repos.marketingItems.create(item());
+      const error = await h.client.computer.openPost(open).catch((error: unknown) => error);
+      expect(error).toMatchObject({
+        code: failure === "gone" ? "CONFLICT" : "INTERNAL_SERVER_ERROR",
+      });
+      expect(String(error)).not.toContain("fixture-private-browser-detail");
+      expect(String(error)).not.toContain(ITEM_BODY);
+      // The page encodes the body; its unreserved words survive encoding.
+      expect(String(error)).not.toContain("fixture-gull-rock");
+      expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(OWNER_CONTROL);
+      for (const log of logs) expect(log).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["session", "item"] as const)(
+    "rechecks the %s after the takeover event is saved",
+    async (change) => {
+      const h = harness();
+      const { bot } = await h.setup();
+      await h.repos.marketingItems.create(item());
+      const append = h.repos.events.append.bind(h.repos.events);
+      vi.spyOn(h.repos.events, "append").mockImplementation(async (botId, build) => {
+        const event = await append(botId, build);
+        if (event.type === "computer.control") {
+          if (change === "session") await h.client.auth.logout();
+          else
+            await h.repos.marketingItems.update(
+              item({ body: "Edited since.", bodyHash: "0".repeat(64) }),
+            );
+        }
+        return event;
+      });
+      await expect(h.client.computer.openPost(open)).rejects.toMatchObject({
+        code: change === "session" ? "UNAUTHORIZED" : "CONFLICT",
+      });
+      expect(h.trace.map((entry) => entry.step)).toEqual(["boot"]);
+      expect(h.fake.inspect(botScreen(bot).machineId).screens.get(bot.id)?.execs ?? []).toEqual([]);
+    },
+  );
+
+  it("launches only allowlisted, shell-safe pages; the catalog's commands are unchanged", () => {
+    const unopenable = [
+      ["https://example.test/", isOpenableTarget],
+      ["http://x.com/intent/post?text=plain", isOpenableTarget],
+      ["https://x.com/intent/post?text=it's", isOpenableTarget],
+      ["https://x.com/intent/post?text=it's", () => true],
+      ["https://x.com/intent/post?text=a b", isOpenableTarget],
+      ["https://x.com/intent/post?text=$(id)", isOpenableTarget],
+    ] as const;
+    for (const [url, allowed] of unopenable) {
+      expect(() => browserLaunchCommand(url, allowed)).toThrow(/^Unopenable page$/);
+    }
+    expect(browserLaunchCommand("https://x.com/intent/post?text=It%27s", isOpenableTarget)).toBe(
+      `python3 -c '${LAUNCHER}' 'https://x.com/intent/post?text=It%27s'`,
+    );
+    for (const app of COMPUTER_APPS) {
+      expect(computerAppCommand(app.id)).toBe(`python3 -c '${LAUNCHER}' '${app.url}'`);
+    }
+    expect(() => computerAppCommand("unknown" as ComputerAppId)).toThrow(/^Unknown app$/);
   });
 });
 

@@ -14,6 +14,7 @@ import {
   HttpsUrlSchema,
   isAutopilotScope,
   isCardGrantScope,
+  isOwnerPostedChannel,
   isOwnSiteChannel,
   isUnpublishProvider,
   MARKETING_FEED_SHIPPED_MAX,
@@ -24,6 +25,7 @@ import {
   MARKETING_RUNS_CAP,
   MarketingNeedCodeSchema,
   marketingItemUrl,
+  openTarget,
   parseDestinationId,
   parseMarketingItemUrl,
   REDDIT_COMMUNITY,
@@ -322,9 +324,10 @@ export function marketingItemsFromResponse(input: {
       ...base(item.id),
       kind: item.kind,
       channel: item.channel,
+      // A social or mail item never leaves from the bot's browser: a stored card that still says so is the owner's handoff.
       ...(item.path === "api" && item.destinationId
         ? { status: "authorized" as const, path: "api" as const, destinationId: item.destinationId }
-        : item.path === "browser"
+        : item.path === "browser" && !isOwnerPostedChannel(item.channel)
           ? { status: "authorized" as const, path: "browser" as const }
           : { status: "waiting" as const, path: "handoff" as const }),
       title: item.title,
@@ -586,6 +589,24 @@ async function ownItem(
   if (!item || item.botId !== input.botId) throw new MarketingItemNotFoundError();
   if (item.version !== input.version) throw new MarketingItemConflictError();
   return item;
+}
+
+/**
+ * The composer page the owner posts a handoff item on, from the row alone.
+ * Throws BotNotFoundError, MarketingItemNotFoundError,
+ * MarketingItemConflictError (stale version) or MarketingItemTransitionError
+ * (not a waiting handoff, or no page fits).
+ */
+export async function marketingItemComposer(
+  deps: Pick<MarketingItemDeps, "repos">,
+  input: { userId: string; botId: string; id: string; version: number },
+): Promise<string> {
+  const item = await ownItem(deps, input);
+  if (item.status !== "waiting" || item.path !== "handoff")
+    throw new MarketingItemTransitionError();
+  const target = openTarget(item);
+  if (!target) throw new MarketingItemTransitionError();
+  return target.url;
 }
 
 /**

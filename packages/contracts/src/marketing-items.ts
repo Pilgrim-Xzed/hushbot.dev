@@ -43,7 +43,7 @@ export const MARKETING_ITEM_STATUSES = [
   "skipped",
   "removed",
 ] as const;
-/** How an item reaches its destination: an adapter, the bot's own browser, or the owner's hands. */
+/** How an item reaches its destination: an adapter, the bot's own browser (the owner's own site or CMS only), or the owner's hands. */
 export const MARKETING_ITEM_PATHS = ["api", "browser", "handoff"] as const;
 
 export const MarketingItemKindSchema = z.enum(MARKETING_ITEM_KINDS);
@@ -110,11 +110,20 @@ export function isOwnSiteChannel(channel: string): boolean {
   return OWN_SITE.has(channel);
 }
 
-/** Social channels have stricter posting and receipt rules than owned sites. */
+/** Social networks: their sites ban scripted posting, so items reach them by API or the owner's hands, never the bot's browser. */
 export const SOCIAL_CHANNELS = ["x", "linkedin", "reddit", "hacker_news"] as const;
 const SOCIAL: ReadonlySet<string> = new Set(SOCIAL_CHANNELS);
 export function isSocialChannel(channel: string): boolean {
   return SOCIAL.has(channel);
+}
+
+/**
+ * Channels the bot's browser never posts to: the social networks and mail. A
+ * publish item on one with path "browser" is refused at tool input and, from
+ * a stored card, becomes the owner's handoff.
+ */
+export function isOwnerPostedChannel(channel: string): boolean {
+  return isSocialChannel(channel) || channel === "mail";
 }
 
 /** A public subreddit as Reddit names it: "r/" and 2 to 21 letters, digits or underscores. */
@@ -237,6 +246,14 @@ export const MarkMarketingItemPostedInput = z.object({
   version: MarketingItemVersionSchema,
 });
 export type MarkMarketingItemPostedInput = z.input<typeof MarkMarketingItemPostedInput>;
+
+/** The owner opens a handoff item's composer on the bot's screen; the server builds the page. */
+export const OpenMarketingItemComposerInput = z.strictObject({
+  botId: Id,
+  id: Id,
+  version: MarketingItemVersionSchema,
+});
+export type OpenMarketingItemComposerInput = z.input<typeof OpenMarketingItemComposerInput>;
 
 /** "Not now": waiting or proposed → skipped. */
 export const DismissMarketingItemInput = z.object({

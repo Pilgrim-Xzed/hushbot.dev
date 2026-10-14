@@ -1,42 +1,16 @@
 import type { MarketingCard } from "@hush/contracts";
-import {
-  isSocialChannel,
-  LINKEDIN_POST_MAX_LENGTH,
-  MarketingCardSchema,
-  MarketingVersionSchema,
-  X_POST_WEIGHT_MAX,
-  xWeightedLength,
-} from "@hush/contracts";
+import { isOwnerPostedChannel, MarketingCardSchema, MarketingVersionSchema } from "@hush/contracts";
 import * as z from "zod";
 import type { AgentToolDef } from "./agent.js";
 import type { DraftLintBrand, DraftLintVoice } from "./draft-lint.js";
 import { lintMarketingCard } from "./draft-lint.js";
 
 /**
- * Browser posts require an attended CMO run and an exact owner-authorized
- * card. This does not extend unattended publishing or standing grants.
+ * Social networks ban scripted posting, so no item reaches one (or mail) from
+ * the bot's browser: refused at tool input, never in the stored card's schema.
  */
 export const SOCIAL_BROWSER_REFUSAL =
-  'Browser publishing is available only for one owner-authorized X or LinkedIn post in an attended CMO chat. Use "api" with a connected account, or "handoff", for other delivery paths.';
-
-/** Checks the same bounded post before presentation and after owner edits. */
-export function browserPostError(item: {
-  channel: string;
-  kind: string;
-  body: string;
-  scheduledFor?: unknown;
-}): string | null {
-  if (!isSocialChannel(item.channel) && item.channel !== "mail") return null;
-  if ((item.channel !== "x" && item.channel !== "linkedin") || item.kind !== "post")
-    return SOCIAL_BROWSER_REFUSAL;
-  if (item.scheduledFor !== undefined)
-    return "Browser posts go out in this chat after authorization; future browser scheduling is unavailable.";
-  if (item.channel === "x" && xWeightedLength(item.body) > X_POST_WEIGHT_MAX)
-    return "A browser X post must fit one post of 280 weighted characters. Shorten it; browser threading is unavailable.";
-  if (item.channel === "linkedin" && Array.from(item.body).length > LINKEDIN_POST_MAX_LENGTH)
-    return "A browser LinkedIn post must be at most 3000 characters.";
-  return null;
-}
+  'Social posts never go out from your browser. Use "api" with a connected account, or "handoff".';
 
 export const PRESENT_MARKETING_TOOL = "present_marketing";
 
@@ -95,13 +69,13 @@ export interface MarketingLintContext {
 
 /**
  * Bounded snapshots only; server-owned identity and responses never come from
- * model input. Browser social posts need the server's attended capability;
- * their copy is still linted before the owner sees it.
+ * model input. A publish card that sends a social or mail item through the
+ * bot's browser is refused; its copy is linted next: the model fixes what the
+ * reasons name and presents again.
  */
 export function normalizeMarketing(
   input: unknown,
   lint: MarketingLintContext = {},
-  options: { attendedBrowserPosts?: boolean } = {},
 ): NormalizedMarketing {
   if (
     typeof input === "object" &&
@@ -126,16 +100,12 @@ export function normalizeMarketing(
         : "Invalid marketing card. Check the card fields and their limits before presenting it.",
     };
   if (parsed.data.card.type === "publish") {
-    for (const item of parsed.data.card.items) {
-      if (item.path !== "browser") continue;
-      if (
-        (isSocialChannel(item.channel) || item.channel === "mail") &&
-        !options.attendedBrowserPosts
+    if (
+      parsed.data.card.items.some(
+        (item) => item.path === "browser" && isOwnerPostedChannel(item.channel),
       )
-        return { ok: false, error: SOCIAL_BROWSER_REFUSAL };
-      const error = browserPostError(item);
-      if (error) return { ok: false, error };
-    }
+    )
+      return { ok: false, error: SOCIAL_BROWSER_REFUSAL };
     const checked = lintMarketingCard(
       parsed.data.card,
       lint.voice ?? { neverSay: [] },

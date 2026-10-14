@@ -1,4 +1,4 @@
-import type { Bot, Limit, Page, PageSummary, Space } from "@hush/contracts";
+import type { Bot, Limit, MarketingItem, Page, PageSummary, Space } from "@hush/contracts";
 import {
   CMO_SECTIONS,
   LIMITS,
@@ -105,6 +105,8 @@ type SpacesViewProps = {
   ledgerEpoch?: ((botId: string) => number) | undefined;
   /** How many times a Space changed: its Library reads the Space again on a bump. */
   spaceEpoch?: ((spaceId: string) => number) | undefined;
+  /** Opens an item's composer on the bot's screen, where the workspace has a computer. */
+  onOpenPost?: ((item: MarketingItem) => Promise<void>) | undefined;
 };
 
 type SpacesLimit = Exclude<Limit, "schedules" | "rules">;
@@ -2151,6 +2153,7 @@ export function SpacesView(props: SpacesViewProps) {
                     const spaceId = pane().bot.templateSpaceId;
                     if (spaceId) void openPage(spaceId, pageId);
                   }}
+                  onOpenPost={props.onOpenPost}
                 />
               )}
             </Show>

@@ -13,6 +13,7 @@ import {
   CMO_SLOTS,
   channelSkill,
   connectionProviderLabel,
+  isOwnerPostedChannel,
   MARKETING_DRAFT_MAX_LENGTH,
   MARKETING_ITEM_BODY_MAX_LENGTH,
   MARKETING_NOTE_MAX_LENGTH,
@@ -79,7 +80,7 @@ const KIND_NAMES = {
   outreach: "Outreach",
   reply: "Reply",
 } as const;
-/** UI-only choice: preserving the proposed browser route sends no destination override. */
+/** UI-only choice: keeping the card's own-site browser route sends no destination override. */
 const BROWSER_DESTINATION = "__browser__";
 
 const FIX_KIND_NAMES: Record<MarketingFix["kind"], string> = {
@@ -446,6 +447,9 @@ export function MarketingCard(props: MarketingCardProps) {
   /** Where the card itself sends an item: its proposal, which only an "api" item carries. */
   const proposed = (item: MarketingPublishItem): string | null =>
     item.path === "api" ? (item.destinationId ?? null) : null;
+  /** The bot may work this item from its browser: the owner's own site or CMS, never a social post. */
+  const ownBrowser = (item: MarketingPublishItem) =>
+    item.path === "browser" && !isOwnerPostedChannel(item.channel);
   /**
    * Where an item goes now: the owner's pick, else the card's proposal while
    * it is connected. With the connections not known yet, the card's word
@@ -461,12 +465,14 @@ export function MarketingCard(props: MarketingCardProps) {
   /** A pick makes the path "api"; a proposal nobody can carry falls back to the owner's hands. */
   const pathOf = (item: MarketingPublishItem) =>
     !open()
-      ? item.path
+      ? item.path === "browser" && !ownBrowser(item)
+        ? "handoff"
+        : item.path
       : picks()[item.id] === null
         ? "handoff"
         : placed(item)
           ? "api"
-          : item.path === "api"
+          : item.path === "api" || (item.path === "browser" && !ownBrowser(item))
             ? "handoff"
             : item.path;
   /**
@@ -972,11 +978,7 @@ export function MarketingCard(props: MarketingCardProps) {
                               </p>
                             )}
                           </Show>
-                          <Show
-                            when={
-                              open() && (optionsFor(item).length > 0 || item.path === "browser")
-                            }
-                          >
+                          <Show when={open() && (optionsFor(item).length > 0 || ownBrowser(item))}>
                             <div class="marketing-item-destination">
                               <label class="marketing-destination-pick">
                                 <span>Send to</span>
@@ -998,7 +1000,7 @@ export function MarketingCard(props: MarketingCardProps) {
                                     });
                                   }}
                                 >
-                                  <Show when={item.path === "browser"}>
+                                  <Show when={ownBrowser(item)}>
                                     <option value={BROWSER_DESTINATION}>Bot’s browser</option>
                                   </Show>
                                   <option value="">You post it</option>
@@ -1032,8 +1034,7 @@ export function MarketingCard(props: MarketingCardProps) {
                           </Show>
                           <Show when={open() && pathOf(item) === "browser"}>
                             <p class="marketing-item-meta">
-                              Post this copy to {channelName(item.channel)} using the account you
-                              confirm in the bot’s browser.
+                              Publish this to {channelName(item.channel)} from the bot’s browser.
                             </p>
                           </Show>
                           <Show

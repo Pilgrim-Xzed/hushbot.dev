@@ -60,6 +60,7 @@ import {
   MarketingFeedSchema,
   MarketingItemSchema,
   MarkMarketingItemPostedInput,
+  OpenMarketingItemComposerInput,
   PostNowMarketingItemInput,
   RetryMarketingItemInput,
   StopMarketingItemInput,
@@ -317,6 +318,21 @@ export const appContract = {
     openRequestedApp: oc
       .errors(subscriptionErrors)
       .input(OpenRequestedAppInput)
+      .output(
+        z.object({
+          status: z.object({ state: z.literal("running") }),
+          control: ComputerControlSchema,
+        }),
+      ),
+    /**
+     * Opens a waiting handoff item's composer on the bot's own screen, held by
+     * its owner; the page is built from the ledger row, never from the client
+     * or the bot. BAD_REQUEST while a private sign-in stands or the item is not
+     * the owner's to post; CONFLICT on a stale version.
+     */
+    openPost: oc
+      .errors(subscriptionErrors)
+      .input(OpenMarketingItemComposerInput)
       .output(
         z.object({
           status: z.object({ state: z.literal("running") }),

@@ -15,7 +15,7 @@ import { executeItemTool } from "./item-tools.js";
 import { createLiveRuns } from "./live-runs.js";
 import { createBotLocks } from "./locks.js";
 import { marketingAnswerBlockId } from "./marketing-answer.js";
-import { marketingBodyHash } from "./marketing-items.js";
+import { marketingBodyHash, markMarketingItemPosted } from "./marketing-items.js";
 import { createMemoryRepos } from "./memory.js";
 import { seedEntitlement } from "./test-support.js";
 
@@ -113,7 +113,7 @@ describe("native marketing owner responses", () => {
     },
   };
 
-  it("carries the owner's exact browser authorization through the ledger and live receipt", async () => {
+  it("a stored browser card authorizes as the owner's handoff, which the bot can neither read nor receipt", async () => {
     const f = await setup(browserCard);
     expect(await f.repos.marketingItems.listByBot("bot")).toEqual([]);
     const body = "The owner's exact approved wording.\n\nOne LinkedIn post.";
@@ -128,8 +128,8 @@ describe("native marketing owner responses", () => {
     });
     const [item] = await f.repos.marketingItems.listByBot("bot");
     expect(item).toMatchObject({
-      status: "authorized",
-      path: "browser",
+      status: "waiting",
+      path: "handoff",
       body,
       bodyHash: marketingBodyHash(body),
       blockId: browserCard.id,
@@ -138,7 +138,7 @@ describe("native marketing owner responses", () => {
     expect(await f.repos.standingGrants.listByBot("bot")).toEqual([]);
     const bot = (await f.repos.bots.findById("bot"))!;
     const toolDeps = { ...f.deps, jobs: null };
-    const scope = { update: true, attendedBrowserPosts: true };
+    const scope = { update: true };
     const read = await executeItemTool(
       toolDeps,
       bot,
@@ -146,11 +146,7 @@ describe("native marketing owner responses", () => {
       { id: item!.id, version: 1 },
       scope,
     );
-    const text = read.parts[0];
-    expect(text?.type === "text" ? JSON.parse(text.text) : null).toMatchObject({
-      body,
-      version: 1,
-    });
+    expect(read.isError).toBe(true);
     const receipt = await executeItemTool(
       toolDeps,
       bot,
@@ -163,29 +159,24 @@ describe("native marketing owner responses", () => {
       },
       scope,
     );
-    expect(receipt.isError).toBeUndefined();
+    expect(receipt.isError).toBe(true);
+    expect(await f.repos.marketingItems.findById(item!.id)).toMatchObject({
+      status: "waiting",
+      version: 1,
+    });
+    // The owner's "I posted it" is the only receipt.
+    await markMarketingItemPosted(f.deps, {
+      userId: "owner",
+      botId: "bot",
+      id: item!.id,
+      url: "https://www.linkedin.com/feed/update/urn:li:share:1234567890/",
+      version: 1,
+    });
     expect(await f.repos.marketingItems.findById(item!.id)).toMatchObject({
       status: "published",
       body,
       remoteId: "urn:li:share:1234567890",
     });
-  });
-
-  it("rejects an owner edit exceeding the browser post bound before saving authority", async () => {
-    const f = await setup(browserCard);
-    await expect(
-      f.send({
-        marketingAnswer: {
-          blockId: browserCard.id,
-          version: 1,
-          action: "authorize",
-          selectedIds: ["linkedin-post"],
-          edits: [{ id: "linkedin-post", body: "x".repeat(3001) }],
-        },
-      }),
-    ).rejects.toBeInstanceOf(MarketingAnswerError);
-    expect(await f.repos.marketingItems.listByBot("bot")).toEqual([]);
-    expect((await f.storedCard()).response).toBeUndefined();
   });
 
   it.each([false, true])(
@@ -263,7 +254,7 @@ describe("native marketing owner responses", () => {
       expect(items).toHaveLength(completed ? 0 : 1);
       if (!completed) {
         const bot = (await f.repos.bots.findById("bot"))!;
-        const scope = { update: true, attendedBrowserPosts: true };
+        const scope = { update: true };
         const deps = { ...f.deps, jobs: null };
         expect(
           (await executeItemTool(deps, bot, "item_get", { id: items[0]!.id, version: 1 }, scope))
@@ -281,10 +272,12 @@ describe("native marketing owner responses", () => {
           ).isError,
         ).toBe(true);
       }
+      // Authorized afresh today, the same card's browser reply is the owner's handoff.
       const fresh = await setup(historical);
-      await expect(fresh.send({ marketingAnswer: decision })).rejects.toBeInstanceOf(
-        MarketingAnswerError,
-      );
+      expect(await fresh.send({ marketingAnswer: decision })).toMatchObject({ replayed: false });
+      expect(await fresh.repos.marketingItems.listByBot("bot")).toMatchObject([
+        { status: "waiting", path: "handoff", body: "Previously authorized copy." },
+      ]);
     },
   );
 

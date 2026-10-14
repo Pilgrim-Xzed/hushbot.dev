@@ -59,6 +59,8 @@ type CmoFeedProps = {
   onOpenComputer?: (() => void) | undefined;
   /** The existing See plans action, for runs a plan's end paused. */
   onOpenPlans?: (() => void) | undefined;
+  /** Opens an item's composer on the bot's screen, where the workspace has a computer. */
+  onOpenPost?: ((item: MarketingItem) => Promise<void>) | undefined;
 };
 
 /**
@@ -258,6 +260,7 @@ export function CmoFeed(props: CmoFeedProps) {
           compact
           hidden={!visible().has(item().id)}
           onRetain={(keep) => retain(itemId, keep)}
+          onOpenPost={props.onOpenPost}
         />
       </Show>
     );

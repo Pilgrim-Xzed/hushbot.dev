@@ -5,6 +5,12 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
+## 0.8.0
+
+- Post from the Feed on the bot's computer: Hush opens the composer, you paste and press Post.
+- Your bots' computer refuses their clicks and typing on X, LinkedIn and Reddit in every run; they still read there.
+- The Claude Code font option is gone; the Hush, macOS and Default fonts stay.
+
 ## 0.7.0
 
 - Settings → Bots’ computer: restart the desktop, sign out of every site, or reset the computer to a fresh machine. Reset asks you to type the word, because files and sign-ins on the computer are lost.

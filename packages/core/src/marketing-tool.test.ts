@@ -481,7 +481,7 @@ describe("publish card lint", () => {
       ok: false,
       error: SOCIAL_BROWSER_REFUSAL,
     });
-    for (const channel of ["x", "linkedin", "hacker_news"] as const) {
+    for (const channel of ["x", "linkedin", "hacker_news", "mail"] as const) {
       expect(
         normalizeMarketing({ intro: INTRO, card: withItem({ channel, path: "browser" }) }),
       ).toEqual({ ok: false, error: SOCIAL_BROWSER_REFUSAL });
@@ -504,47 +504,5 @@ describe("publish card lint", () => {
           .success,
       ).toBe(true);
     }
-  });
-
-  it("allows only bounded X or LinkedIn posts with the attended capability and keeps lint", () => {
-    const withItem = (over: Partial<(typeof publish.items)[number]>): MarketingCard => ({
-      ...publish,
-      items: [{ ...publish.items[0]!, body: "A fictional launch note.", path: "browser", ...over }],
-    });
-    const normalize = (over: Partial<(typeof publish.items)[number]>) =>
-      normalizeMarketing(
-        { intro: INTRO, card: withItem(over) },
-        {},
-        { attendedBrowserPosts: true },
-      );
-    expect(normalize({ channel: "x" })).toMatchObject({ ok: true });
-    expect(normalize({ channel: "linkedin" })).toMatchObject({ ok: true });
-    for (const channel of ["reddit", "hacker_news", "mail"] as const)
-      expect(normalize({ channel })).toEqual({ ok: false, error: SOCIAL_BROWSER_REFUSAL });
-    for (const kind of ["reply", "comment", "outreach", "article"] as const)
-      expect(normalize({ kind })).toEqual({ ok: false, error: SOCIAL_BROWSER_REFUSAL });
-    expect(normalize({ body: "x".repeat(281) })).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("280"),
-    });
-    expect(normalize({ body: "x".repeat(280) })).toMatchObject({ ok: true });
-    expect(normalize({ channel: "linkedin", body: "x".repeat(3001) })).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("3000"),
-    });
-    expect(normalize({ scheduledFor: "2026-10-20T10:00:00.000Z" })).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("future browser scheduling"),
-    });
-    expect(
-      normalizeMarketing(
-        { intro: INTRO, card: withItem({ body: "Up 40%." }) },
-        { facts: [] },
-        { attendedBrowserPosts: true },
-      ),
-    ).toMatchObject({ ok: false, error: expect.stringContaining("Fix the copy") });
-    expect(
-      normalizeMarketing({ intro: INTRO, card: withItem({}), attendedBrowserPosts: true }),
-    ).toEqual({ ok: false, error: SOCIAL_BROWSER_REFUSAL });
   });
 });

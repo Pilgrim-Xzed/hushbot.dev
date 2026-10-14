@@ -293,7 +293,8 @@ offered until their adapters land in Phase 3. Reddit, Hacker News, TikTok and In
 have nothing to connect. Every Reddit item is the owner's to post: the Feed shows it with
 the community and its self-promotion rule (copy that names the product must say the owner
 works on it, or lint sends it back), and copies it before opening the subreddit's submit
-page or the thread.
+page or the thread. From the bot's computer, "Open on the bot computer" opens the same page
+on the bot's screen and hands the owner control; the owner pastes and presses Post.
 Hacker News gets a checklist on the Communities page and never text to paste. The playbooks
 forbid posting, commenting, voting, liking or following from the bot's browser on X,
 LinkedIn, Reddit or Hacker News, since each bans scripting its site, and a publish item for

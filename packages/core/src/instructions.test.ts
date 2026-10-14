@@ -115,60 +115,49 @@ describe("agentInstructions template brief", () => {
   });
 });
 
-describe("agentInstructions attended computer publishing", () => {
+describe("agentInstructions never offers browser posting", () => {
   const template = { id: "cmo" as const, spaceId: "product-space" };
   const options = {
     computer: true,
     marketing: true,
     appRequests: true,
-    attendedBrowserPosts: true,
     template,
   };
+  const FIXED_SENTENCE = "never record a receipt for a post the owner makes";
 
-  it("uses the computer for an exact approved post and requires a real receipt", () => {
+  it("keeps social posts and mail with the owner, on their screen or a connected destination", () => {
     const system = agentInstructions(bot, options);
-    expect(system).toContain('kind "post" and path "browser"');
-    expect(system).toContain("read its exact body, channel and version with item_get");
-    expect(system).toContain("only this product's authorized browser item");
-    expect(system).toContain("record its real platform id with item_update");
-    expect(system).toContain("inspect for the existing post and stop rather than submit again");
-    expect(system).toContain("do not promise automatic threading, rich formatting, media uploads");
-    expect(system).toContain("only if that app is actually signed out or inaccessible");
-    expect(system).toContain("even if the owner liked a draft or chose Autopilot at creation");
+    expect(system).toContain(FIXED_SENTENCE);
+    expect(system).toContain("refuses your clicks and typing on X, LinkedIn and Reddit");
+    expect(system).not.toContain('path "browser"');
+    expect(system).not.toContain("item_get");
   });
 
-  it("does not make a connection prerequisite for a supported computer post", () => {
+  it("keeps a handoff for whatever no connected destination carries", () => {
     const system = agentInstructions(bot, {
       ...options,
       destinations: [{ id: "sample:account", name: "Sample account", channels: ["x"] }],
     });
-    expect(system).toContain("browser path needs no API connection");
-    expect(system).toContain("unless the owner chooses a connected delivery");
-    expect(system).not.toContain("Anything else stays a handoff the owner posts by hand");
+    expect(system).toContain("Anything else stays a handoff the owner posts by hand");
+    expect(system).not.toContain("browser path needs no API connection");
   });
 
-  it.each([
-    { scheduled: true },
-    { autoApprove: true },
-    { computer: false },
-    { attendedBrowserPosts: false },
-  ])("never offers the attended path when capability is unavailable (%o)", (override) => {
-    const system = agentInstructions(bot, { ...options, ...override });
-    expect(system).not.toContain("For attended X or LinkedIn posting, use your own computer first");
-    expect(system).toContain("Browser publishing requires an attended chat");
-    expect(system).toContain("LinkedIn has no unattended publishing mandate");
-    expect(system).toContain("Signing in does not enable LinkedIn autopublishing");
-    if (override.scheduled || override.autoApprove)
-      expect(system).toContain(
-        "never post, comment, vote, like, follow or message from the browser",
-      );
-  });
-
-  it("does not promise a sign-in tool the client cannot offer", () => {
-    const system = agentInstructions(bot, { ...options, appRequests: false });
-    expect(system).toContain("this client needs private sign-in before the task can continue");
-    expect(system).not.toContain("Request private sign-in with request_app only if");
-  });
+  it.each([{ scheduled: true }, { autoApprove: true }, { computer: false }])(
+    "never offers an attended path (%o)",
+    (override) => {
+      const system = agentInstructions(bot, { ...options, ...override });
+      expect(system).not.toContain("For attended X or LinkedIn posting");
+      expect(system).not.toContain("Browser publishing requires an attended chat");
+      expect(system).toContain("LinkedIn has no unattended publishing mandate");
+      // The fixed sentence is about the bot's computer: said only where it has one.
+      if (override.computer === false) expect(system).not.toContain(FIXED_SENTENCE);
+      else expect(system).toContain(FIXED_SENTENCE);
+      if (override.scheduled || override.autoApprove)
+        expect(system).toContain(
+          "never post, comment, vote, like, follow or message from the browser",
+        );
+    },
+  );
 });
 
 describe("agentInstructions scheduled sub tasks and granted drafts", () => {

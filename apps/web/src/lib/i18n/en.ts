@@ -65,11 +65,6 @@ export const en = {
     "Font applied for this session. This device couldn’t save your preference.",
   "settings.font.default": "Default",
   "settings.font.system": "System font",
-  "settings.font.claudeHint": "Font, color & spacing",
-  "settings.font.claudeReady": "Anthropic Sans & Mono · 14 px / 20 px · Loaded locally",
-  "settings.font.claudeLoading": "Loading local Claude fonts…",
-  "settings.font.claudeFallback":
-    "Claude fonts aren’t available here. Using Inter with matching sizes, colors and spacing.",
   "settings.appearance.textSize": "Text size",
   "settings.appearance.textSizeFailed":
     "Size applied for this session. This device couldn’t save your preference.",

@@ -1277,6 +1277,7 @@ describe("appContract", () => {
       "start",
       "openApp",
       "openRequestedApp",
+      "openPost",
       "takeOver",
       "returnControl",
       "finishSignIn",

@@ -17,6 +17,7 @@ import {
 import { createRecordingQueue, seedConnection } from "./jobs/test-support.js";
 import { createBotLocks } from "./locks.js";
 import { marketingBodyHash, marketingItemId } from "./marketing-items.js";
+import { SOCIAL_BROWSER_REFUSAL } from "./marketing-tool.js";
 import { createMemoryRepos } from "./memory.js";
 import type { PublishCard } from "./proposal-review.js";
 import { createMemoryVault } from "./secret-vault.js";
@@ -31,8 +32,8 @@ function item(overrides: Partial<MarketingItem> = {}): MarketingItem {
   return {
     id: "item-1",
     botId: "bot",
-    kind: "post",
-    channel: "x",
+    kind: "article",
+    channel: "cms",
     status: "authorized",
     path: "browser",
     title: "Launch note",
@@ -58,8 +59,7 @@ function setup(jobs: SiteSnapshotQueue | null = null) {
     name: "items_list" | "item_get" | "item_update" | "site_snapshot",
     input: unknown,
     update = true,
-    attendedBrowserPosts = true,
-  ) => executeItemTool(deps, bot, name, input, { update, attendedBrowserPosts });
+  ) => executeItemTool(deps, bot, name, input, { update });
   return { repos, deps, call };
 }
 
@@ -97,7 +97,7 @@ describe("item tools", () => {
       item({
         id: "b",
         status: "published",
-        remoteId: "1234567890",
+        url: "https://example.com/launch",
         createdAt: new Date(NOW.getTime() + 1000),
       }),
     );
@@ -105,8 +105,10 @@ describe("item tools", () => {
     const listed = textOf(await call("items_list", undefined));
     const lines = listed.split("\n");
     expect(lines[0]).toBe("id · version · kind · channel · status · path · title · where");
-    expect(lines[1]).toBe("b · v1 · post · x · published · browser · Launch note · 1234567890");
-    expect(lines[2]).toBe("a · v1 · post · x · waiting · handoff · Launch note · -");
+    expect(lines[1]).toBe(
+      "b · v1 · article · cms · published · browser · Launch note · https://example.com/launch",
+    );
+    expect(lines[2]).toBe("a · v1 · article · cms · waiting · handoff · Launch note · -");
     expect(listed).not.toContain("Fictional launch copy");
     expect(listed).not.toContain("elsewhere");
     expect(textOf(await call("items_list", { status: ["published"] }))).toContain("b · v1");
@@ -169,22 +171,24 @@ describe("item tools", () => {
     });
     const noId = await call("item_update", { id: "item-1", version: 1, status: "published" });
     expect(noId.isError).toBe(true);
-    expect(textOf(noId)).toContain("needs the destination's id in remoteId");
+    expect(textOf(noId)).toBe("A published site or cms item needs its url.");
+    // Neither social nor the owner's own site: it takes a remote id, never a url.
+    await repos.marketingItems.create(item({ id: "video", channel: "video", kind: "video" }));
     const badId = await call("item_update", {
-      id: "item-1",
+      id: "video",
       version: 1,
       status: "published",
       remoteId: "not-a-status-id",
     });
     expect(badId.isError).toBe(true);
-    const urlOnX = await call("item_update", {
-      id: "item-1",
+    const urlOnVideo = await call("item_update", {
+      id: "video",
       version: 1,
       status: "published",
       url: "https://example.com/",
     });
-    expect(textOf(urlOnX)).toBe("Only site and cms items take a url; give remoteId instead.");
-    expect(await repos.marketingItems.findById("item-1")).toMatchObject({
+    expect(textOf(urlOnVideo)).toBe("Only site and cms items take a url; give remoteId instead.");
+    expect(await repos.marketingItems.findById("video")).toMatchObject({
       status: "authorized",
       version: 1,
     });
@@ -192,12 +196,12 @@ describe("item tools", () => {
       id: "item-1",
       version: 1,
       status: "published",
-      remoteId: "1234567890",
+      url: "https://example.com/launch",
     });
     expect(textOf(posted)).toBe("Item item-1 is now published (version 2).");
     expect(await repos.marketingItems.findById("item-1")).toMatchObject({
       status: "published",
-      remoteId: "1234567890",
+      url: "https://example.com/launch",
       publishedAt: NOW,
       version: 2,
     });
@@ -214,6 +218,28 @@ describe("item tools", () => {
       status: "published",
       url: "https://example.com/pricing",
     });
+    // A social post or mail is the owner's to post: the bot records no receipt for it.
+    for (const channel of ["x", "linkedin", "reddit", "hacker_news", "mail"] as const) {
+      await repos.marketingItems.create(
+        item({ id: channel, channel, kind: channel === "mail" ? "outreach" : "post" }),
+      );
+      for (const status of ["published", "failed", "skipped"] as const) {
+        const refused = await call("item_update", {
+          id: channel,
+          version: 1,
+          status,
+          remoteId: "1234567890",
+        });
+        expect(refused, `${channel} ${status}`).toEqual({
+          parts: [{ type: "text", text: SOCIAL_BROWSER_REFUSAL }],
+          isError: true,
+        });
+      }
+      expect(await repos.marketingItems.findById(channel)).toMatchObject({
+        status: "authorized",
+        version: 1,
+      });
+    }
   });
 
   it("marks failures and skips, echoing the note without storing it", async () => {
@@ -249,8 +275,8 @@ describe("item tools", () => {
     expect(JSON.parse(textOf(await call("item_get", { id: approved.id, version: 1 })))).toEqual({
       id: approved.id,
       version: 1,
-      channel: "x",
-      kind: "post",
+      channel: "cms",
+      kind: "article",
       path: "browser",
       status: "authorized",
       title: approved.title,
@@ -261,51 +287,40 @@ describe("item tools", () => {
       ["handoff", { path: "handoff" }],
       ["api", { path: "api" }],
       ["waiting", { status: "waiting" }],
-      ["already-posted", { status: "published", remoteId: "1234567890" }],
+      ["already-posted", { status: "published", url: "https://example.com/launch" }],
       ["uncertain", { status: "delivering" }],
-      ["reply", { kind: "reply" }],
-      ["reddit", { channel: "reddit" }],
+      ["x", { channel: "x", kind: "post" }],
+      ["linkedin", { channel: "linkedin", kind: "post" }],
+      ["reddit", { channel: "reddit", kind: "reply" }],
+      ["mail", { channel: "mail", kind: "outreach" }],
     ] as const) {
       await repos.marketingItems.create(item({ id, ...over }));
       expect((await call("item_get", { id, version: 1 })).isError, id).toBe(true);
     }
+    expect(textOf(await call("item_get", { id: "x", version: 1 }))).toBe(SOCIAL_BROWSER_REFUSAL);
     expect((await call("item_get", { id: approved.id, version: 2 })).isError).toBe(true);
     expect((await call("item_get", { id: approved.id, version: 1 }, false)).isError).toBe(true);
-    expect((await call("item_get", { id: approved.id, version: 1 }, true, false)).isError).toBe(
-      true,
-    );
   });
 
-  it("refuses social receipts without attended authority and all receipts for owner handoffs", async () => {
+  it("refuses social receipts always and all receipts for owner handoffs", async () => {
     const { repos, call } = setup();
-    await repos.marketingItems.create(item());
+    await repos.marketingItems.create(item({ channel: "x", kind: "post" }));
     await repos.marketingItems.create(item({ id: "handoff", path: "handoff" }));
     await repos.marketingItems.create(item({ id: "foreign", botId: "other" }));
     for (const status of ["published", "failed", "skipped"] as const) {
       const receipt = { id: "item-1", version: 1, status, remoteId: "1234567890" };
-      expect((await call("item_update", receipt, true, false)).isError).toBe(true);
+      expect((await call("item_update", receipt)).isError).toBe(true);
       expect((await call("item_update", { ...receipt, id: "handoff" })).isError).toBe(true);
       expect((await call("item_update", { ...receipt, id: "foreign" })).isError).toBe(true);
     }
+    expect(await repos.marketingItems.findById("item-1")).toMatchObject({
+      status: "authorized",
+      version: 1,
+    });
     expect(await repos.marketingItems.findById("handoff")).toMatchObject({
       status: "authorized",
       version: 1,
     });
-  });
-
-  it("accepts an attended LinkedIn receipt only with a valid destination id", async () => {
-    const { repos, call } = setup();
-    await repos.marketingItems.create(item({ channel: "linkedin" }));
-    const receipt = { id: "item-1", version: 1, status: "published" };
-    expect(
-      (await call("item_update", { ...receipt, remoteId: "https://linkedin.com/" })).isError,
-    ).toBe(true);
-    expect(
-      (await call("item_update", { ...receipt, remoteId: "urn:li:share:1234567890" })).isError,
-    ).toBeUndefined();
-    expect(
-      (await call("item_update", { ...receipt, remoteId: "urn:li:share:1234567890" })).isError,
-    ).toBe(true);
   });
 
   it("queues a site snapshot for the bot when a queue runs", async () => {

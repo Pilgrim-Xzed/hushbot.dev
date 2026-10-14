@@ -84,7 +84,7 @@ describe("hush-appearance.js", () => {
     expect(preload({ dark: false }).theme).toBe("light");
   });
 
-  it("restores Claude Code before rendering without replacing the saved theme or accent", () => {
+  it("falls back to Hush for a saved Claude Code preference without replacing the saved theme or accent", () => {
     expect(
       preload({
         storage: {
@@ -94,7 +94,7 @@ describe("hush-appearance.js", () => {
         },
         dark: true,
       }),
-    ).toMatchObject({ typography: "claude-code", theme: "light", accent: "rose" });
+    ).toMatchObject({ typography: "hush", theme: "light", accent: "rose" });
   });
 
   it("follows the device's language when none is saved", () => {

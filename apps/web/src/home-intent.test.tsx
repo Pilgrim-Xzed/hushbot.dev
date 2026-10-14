@@ -4,6 +4,7 @@ import { ORPCError } from "@orpc/client";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Home } from "./screens/Home";
+import { FEED_NOW, WAITING_REDDIT_POST } from "./test-marketing";
 import { flush } from "./test-solid";
 import { createTestStream, delivered } from "./test-stream";
 import { HOME_PROPS } from "./test-support";
@@ -24,9 +25,15 @@ const computer = vi.hoisted(() => ({
   returnControl: vi.fn(),
   openApp: vi.fn(),
   openRequestedApp: vi.fn(),
+  openPost: vi.fn(),
   finishSignIn: vi.fn(),
 }));
 const system = vi.hoisted(() => ({ status: vi.fn() }));
+const feed = vi.hoisted(() => ({ get: vi.fn() }));
+const items = vi.hoisted(() => ({ markPosted: vi.fn(), dismiss: vi.fn() }));
+const grants = vi.hoisted(() => ({ list: vi.fn(), revoke: vi.fn() }));
+const connections = vi.hoisted(() => ({ list: vi.fn() }));
+const autopilot = vi.hoisted(() => ({ get: vi.fn() }));
 const schedules = vi.hoisted(() => ({
   list: vi.fn(),
   create: vi.fn(),
@@ -56,7 +63,22 @@ const skills = vi.hoisted(() => ({
   remove: vi.fn(),
 }));
 vi.mock("./lib/rpc", () => ({
-  rpc: { bots, chat, events, computer, system, schedules, spaces, pages, skills },
+  rpc: {
+    bots,
+    chat,
+    events,
+    computer,
+    system,
+    schedules,
+    spaces,
+    pages,
+    skills,
+    feed,
+    items,
+    grants,
+    connections,
+    autopilot,
+  },
 }));
 
 const NO_COMPUTERS: SystemStatus["computers"] = {
@@ -79,6 +101,16 @@ const FIELD: Bot = {
   character: "patch",
   createdAt: "2026-01-02T00:00:00.000Z",
 };
+/** The Feed fixtures' rows belong to this CMO; Social is one of its task sessions. */
+const CMO: Bot = {
+  ...ARCHIVE,
+  id: "test-cmo",
+  name: "CMO",
+  templateId: "cmo",
+  templateSetup: "ready",
+  templateSpaceId: "test-space",
+};
+const SOCIAL: Bot = { ...ARCHIVE, id: "test-cmo-task", name: "Social", parentBotId: CMO.id };
 
 const NEEDS_YOU: ChatPreview["control"] = { holder: "bot", request: { reason: "Sign in" } };
 
@@ -124,6 +156,11 @@ beforeEach(() => {
   pages.all.mockResolvedValue({ pages: [] });
   pages.search.mockResolvedValue({ pages: [] });
   skills.list.mockResolvedValue({ skills: [] });
+  feed.get.mockResolvedValue(structuredClone(FEED_NOW));
+  grants.list.mockResolvedValue({ grants: [] });
+  connections.list.mockResolvedValue({ connections: [], destinations: [] });
+  // An API from before autopilot.
+  autopilot.get.mockRejectedValue(new ORPCError("NOT_FOUND", { status: 404 }));
 });
 
 afterEach(() => {
@@ -379,6 +416,53 @@ test("Connect apps routes an unsubscribed account to plans before any computer a
   expect(onPlans).toHaveBeenCalledOnce();
   expect(computer.openApp).not.toHaveBeenCalled();
   expect(screen.queryByRole("dialog", { name: "Connect apps" })).toBeNull();
+});
+
+test("Open on the bot computer selects the item's bot and shows its screen", async () => {
+  bots.list.mockResolvedValue({ bots: [CMO, SOCIAL] });
+  chat.previews.mockResolvedValue({ previews: [preview(CMO.id), preview(SOCIAL.id)] });
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: { ...NO_COMPUTERS, cloud: "e2b" },
+  });
+  const control: ComputerControl = { holder: "owner", request: null };
+  computer.openPost.mockImplementation(async () => {
+    computer.status.mockResolvedValue({ status: { state: "running" }, control });
+    return { status: { state: "running" }, control };
+  });
+  render(() => <Home {...HOME_PROPS} initialBotId={SOCIAL.id} onSignOut={() => {}} />);
+  await screen.findByRole("heading", { name: `${CMO.name} / ${SOCIAL.name}` });
+  const views = within(await screen.findByRole("navigation", { name: "Workspace tools" }));
+  fireEvent.click(await views.findByRole("button", { name: "Feed" }));
+  const stage = within(screen.getByRole("main"));
+  /** The compact row opens on Review; after a remount it is compact again. */
+  const openOnComputer = async () => {
+    if (!stage.queryByRole("button", { name: "Open on the bot computer" })) {
+      fireEvent.click(
+        await stage.findByRole("button", { name: `Review ${WAITING_REDDIT_POST.title}` }),
+      );
+    }
+    return stage.getByRole("button", { name: "Open on the bot computer" });
+  };
+  fireEvent.click(await openOnComputer());
+  await settle();
+  expect(isSelected(CMO)).toBe(true);
+  expect(screen.getByRole("complementary", { name: "Computer" })).toBeTruthy();
+  expect(computer.openPost).toHaveBeenCalledExactlyOnceWith({
+    botId: CMO.id,
+    id: WAITING_REDDIT_POST.id,
+    version: WAITING_REDDIT_POST.version,
+  });
+  expect(computer.start).not.toHaveBeenCalled();
+  expect(computer.takeOver).not.toHaveBeenCalled();
+
+  // A standing private sign-in refuses the composer: the row says so, in fixed words.
+  computer.openPost.mockRejectedValue(new ORPCError("BAD_REQUEST"));
+  fireEvent.click(await openOnComputer());
+  expect(await stage.findByText("Finish private sign-in, then try again.")).toBeTruthy();
+  expect(computer.openPost).toHaveBeenCalledTimes(2);
+  expect(computer.start).not.toHaveBeenCalled();
 });
 
 test.each(["continue", "skip"] as const)(

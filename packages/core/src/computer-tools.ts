@@ -33,7 +33,7 @@ export const HUMAN_CHECK_HANDOFF_LIMIT = 2;
 export const HUMAN_CHECK_TIMEOUT = "Your owner did not take over. Stop this task.";
 /** The model's answer once the run's human-check handoffs are spent. */
 export const HUMAN_CHECK_EXHAUSTED = "This site keeps asking for human checks. Stop this task.";
-/** An unattended run's input the computer refused on its owner's account (ComputerHandsOffError). */
+/** The computer refused an input on its owner's account: any run on X, LinkedIn or Reddit, an unattended run on every gated site (ComputerHandsOffError). */
 export const HANDS_OFF_ACT_REFUSAL =
   "Your owner's accounts on this site are theirs to use: read and scroll, but don't click or type here. Go back or close the tab.";
 /** An unattended run's computer_act after it looked and its computer did not say it keeps hands off. */

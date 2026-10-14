@@ -34,7 +34,6 @@ describe("main preload", () => {
       updaterCheck: "desktop:updater-check",
       updaterInstall: "desktop:updater-install",
       whatsNew: "desktop:whats-new",
-      loadClaudeFonts: "desktop:load-claude-fonts",
       reportTheme: "desktop:report-theme",
       egressSubscribe: "desktop:egress-subscribe",
       egressUnsubscribe: "desktop:egress-unsubscribe",
@@ -77,7 +76,6 @@ describe("main preload", () => {
       "updater",
       "egress",
       "whatsNew",
-      "loadClaudeFonts",
       "reportTheme",
       "setTextSize",
       "setMascot",
@@ -97,18 +95,6 @@ describe("main preload", () => {
     for (const word of ["password", "fingerprint", "relay", "exp"]) {
       expect(code).not.toMatch(new RegExp(`\\b${word}\\b`));
     }
-  });
-
-  it("requests only the fixed font set without accepting renderer paths or arguments", () => {
-    expect(code).toContain("loadClaudeFonts: (): Promise<ClaudeFont[]>");
-    expect(code).toContain("ipcRenderer.invoke(CHANNELS.loadClaudeFonts).catch(() => [])");
-    const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
-    const start = main.indexOf("async function onLoadClaudeFonts(");
-    const handler = main.slice(start, main.indexOf("\n}", start));
-    expect(handler).toContain("if (!isMainSender(event) || args.length !== 0) return [];");
-    expect(handler).toContain("return loadClaudeFonts();");
-    expect(main).toContain("const loadClaudeFonts = createClaudeFontReader();");
-    expect(main).toContain("ipcMain.handle(BRIDGE_CHANNELS.loadClaudeFonts, onLoadClaudeFonts)");
   });
 
   it("attaches each state listener before asking main to subscribe", () => {

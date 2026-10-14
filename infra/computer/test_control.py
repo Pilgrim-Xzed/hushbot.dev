@@ -49,6 +49,11 @@ class InputLatencyTests(unittest.TestCase):
         self.patch = patch.object(control, "_xdotool")
         self.inject = self.patch.start()
         self.addCleanup(self.patch.stop)
+        # A bot's input asks the screen's browser for the site, watched or
+        # not (HandsOffTests); here the tab has none, so every input runs.
+        origin = patch.object(control.BRIDGE_SERVER, "active_origin", return_value=(True, None))
+        origin.start()
+        self.addCleanup(origin.stop)
 
     def test_click_moves_and_clicks_in_one_process(self):
         control.run_action({"type": "click", "x": 32, "y": 48}, self.env)
@@ -747,7 +752,10 @@ class ScreenCapacityTests(unittest.TestCase):
         )
         handler.wfile = io.BytesIO()
         handler.client_address = ("127.0.0.1", 0)
-        with patch.object(control, "SCREENS", self.screens):
+        # A bot's input asks the screen's browser for the site (HandsOffTests);
+        # here the tab has none, so the input reaches validation.
+        with patch.object(control, "SCREENS", self.screens), \
+             patch.object(control.BRIDGE_SERVER, "active_origin", return_value=(True, None)):
             handler.handle_one_request()
         return handler.wfile.getvalue().split(b" ", 2)[1]
 
@@ -1130,21 +1138,50 @@ class HandsOffTests(unittest.TestCase):
         return status, json.loads(reply)
 
     def test_clicking_typing_and_keys_on_the_owners_accounts_are_refused(self):
+        actions = (
+            self.CLICK,
+            {**self.CLICK, "button": "right", "double": True},
+            self.TYPE,
+            {"type": "key", "keys": "Return"},
+            {"type": "key", "keys": "ctrl+l"},
+            # Each key of the action must only leave or reload the page.
+            {"type": "key", "keys": "ctrl+t Return"},
+        )
         for origin in ("https://x.com", "https://www.reddit.com", "https://mail.google.com"):
-            for action in (
-                self.CLICK,
-                {**self.CLICK, "button": "right", "double": True},
-                self.TYPE,
-                {"type": "key", "keys": "Return"},
-                {"type": "key", "keys": "ctrl+l"},
-                # Each key of the action must only leave or reload the page.
-                {"type": "key", "keys": "ctrl+t Return"},
-            ):
+            for action in actions:
                 with self.subTest(origin=origin, action=action):
                     self.site(origin)
                     self.assertEqual(self.act([action]), (409, self.REFUSED))
+        # On the networks the owner posts on from this screen, a watched run
+        # is refused the same way.
+        for origin in (
+            "https://x.com",
+            "https://www.linkedin.com",
+            "https://www.reddit.com",
+            "https://twitter.com",
+        ):
+            for action in actions:
+                for unattended in (None, False):
+                    with self.subTest(origin=origin, action=action, unattended=unattended):
+                        self.site(origin)
+                        self.assertEqual(self.act([action], unattended), (409, self.REFUSED))
         self.inject.assert_not_called()
         self.assertEqual(set(self.asked), {"bot-one"})
+
+    def test_a_watched_run_keeps_the_rest_of_the_gated_sites(self):
+        # Mail, GitHub and the other gated sites take a watched run's clicks
+        # and typing as before. The browser is asked for the site each time:
+        # nothing else tells these from the posting networks.
+        for origin in ("https://mail.google.com", "https://github.com", "https://news.ycombinator.com"):
+            for unattended in (None, False):
+                with self.subTest(origin=origin, unattended=unattended):
+                    self.site(origin)
+                    self.assertEqual(
+                        self.act([self.CLICK, self.TYPE, {"type": "key", "keys": "Return"}], unattended),
+                        (200, {"ok": True}),
+                    )
+        self.assertEqual(self.inject.call_count, 18)
+        self.assertEqual(self.asked, ["bot-one"] * 18)
 
     def test_reading_and_leaving_still_work_there(self):
         self.site("https://x.com")
@@ -1229,6 +1266,33 @@ class HandsOffTests(unittest.TestCase):
                 self.assertFalse(control.hands_off_host(origin))
         self.assertEqual(len(control.HANDS_OFF_HOSTS), 38)
 
+    def test_owner_only_hosts_are_gated_hosts(self):
+        self.assertEqual(
+            control.OWNER_ONLY_HOSTS, {"x.com", "twitter.com", "linkedin.com", "reddit.com"}
+        )
+        self.assertLessEqual(control.OWNER_ONLY_HOSTS, control.HANDS_OFF_HOSTS)
+        # Subdomains and "www." count there as on the full list; the rest of
+        # the full list does not.
+        for origin in (
+            "https://www.linkedin.com",
+            "https://old.reddit.com",
+            "https://mobile.twitter.com",
+            "https://x.com:443",
+            # No host to judge: treated as theirs.
+            "https://:443",
+        ):
+            with self.subTest(origin=origin):
+                self.assertTrue(control.hands_off_host(origin, control.OWNER_ONLY_HOSTS))
+        for origin in (
+            "https://mail.google.com",
+            "https://github.com",
+            "https://news.ycombinator.com",
+            "https://notx.com",
+            "https://example.com",
+        ):
+            with self.subTest(origin=origin):
+                self.assertFalse(control.hands_off_host(origin, control.OWNER_ONLY_HOSTS))
+
     def test_the_app_mirrors_this_list(self):
         # The reverse of core's computer-tools.test.ts: either suite fails
         # when one side moves. Non-greedy, so the capture stops at the
@@ -1275,7 +1339,8 @@ class HandsOffTests(unittest.TestCase):
         self.assertEqual(self.act([self.CLICK]), (409, refused))
         self.assertEqual(self.asked, [])
         # A check that comes up mid-batch refuses at its index: the input
-        # before it ran.
+        # before it ran (on an open site; x.com would refuse it first).
+        self.site("https://example.com")
         self.challenge_read.side_effect = [None, report]
         self.assertEqual(self.act([self.CLICK, self.TYPE], False), (409, {**refused, "performed": 1}))
         self.assertEqual(self.inject.call_count, 1)
@@ -1334,13 +1399,16 @@ class HandsOffTests(unittest.TestCase):
         self.answers[:] = [(False, None)]
         self.assertEqual(self.act([self.TYPE]), (409, self.REFUSED))
         self.assertEqual(self.act([self.CLICK]), (409, self.REFUSED))
+        # A watched run too: the posting networks cannot be told apart.
+        self.assertEqual(self.act([self.CLICK], False), (409, self.REFUSED))
         # Pointing and reading need no answer.
         self.assertEqual(self.act([{"type": "move", "x": 1, "y": 2}]), (200, {"ok": True}))
         # With no browser on the screen at all, no site can take the input:
         # the bot can open the browser from the dock.
         self.browser = False
         self.assertEqual(self.act([self.CLICK]), (200, {"ok": True}))
-        self.assertEqual(self.inject.call_count, 2)
+        self.assertEqual(self.act([self.CLICK], False), (200, {"ok": True}))
+        self.assertEqual(self.inject.call_count, 3)
 
     def test_a_site_that_changes_mid_batch_refuses_at_its_index(self):
         self.answers[:] = [
@@ -1354,13 +1422,31 @@ class HandsOffTests(unittest.TestCase):
         self.assertEqual(len(self.asked), 3)
         self.screen.broadcast.wake.assert_called()
 
-    def test_attended_input_never_asks_the_browser(self):
-        self.site("https://x.com")
+    def test_attended_input_asks_the_browser_only_for_the_posting_networks(self):
+        # A watched run's click or type asks the browser for the site, the
+        # only way to tell the posting networks apart; off them it passes.
+        self.site("https://example.test")
         for unattended in (None, False):
             with self.subTest(unattended=unattended):
                 self.assertEqual(self.act([self.CLICK, self.TYPE], unattended), (200, {"ok": True}))
-        self.assertEqual(self.asked, [])
         self.assertEqual(self.inject.call_count, 4)
+        self.assertEqual(self.asked, ["bot-one"] * 4)
+        # On x.com it asks and is refused; pointing, reading and leaving pass.
+        self.site("https://x.com")
+        for unattended in (None, False):
+            with self.subTest(unattended=unattended):
+                self.assertEqual(self.act([self.CLICK, self.TYPE], unattended), (409, self.REFUSED))
+        self.assertEqual(self.inject.call_count, 4)
+        free = [
+            {"type": "move", "x": 1, "y": 2},
+            {"type": "scroll", "x": 1, "y": 2, "direction": "down"},
+            {"type": "wait", "ms": 1},
+            {"type": "key", "keys": "ctrl+w"},
+        ]
+        self.assertEqual(self.act(free, False), (200, {"ok": True}))
+        self.assertEqual(self.inject.call_count, 7)
+        # Two refusals and the leave key asked; moves, scrolls and waits never.
+        self.assertEqual(len(self.asked), 7)
 
     def test_unattended_is_a_flag(self):
         for value in ("true", 1, None):

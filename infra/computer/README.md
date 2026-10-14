@@ -22,8 +22,11 @@ ads, publishing, CRM and chat sites (`HANDS_OFF_HOSTS` in control.py, 38 hosts m
 `packages/core/src/computer-tools.ts`), and refused with 409 `challenge` while the screen's
 browser reports a human check (the owner's takeover, `holder:"owner"`, passes); the Chromium
 profile directories are closed to the file routes; an unattended `/v1/shell` gets no display.
+On X, LinkedIn and Reddit (`OWNER_ONLY_HOSTS`) a bot's clicks and typing are refused in every
+run; the owner's takeover is the only hand that posts there.
 It is a guard against a run's mistakes, not a boundary against the model: the shell shares
-uid 1000 with the displays, the bridge socket and the profiles.
+uid 1000 with the displays, the bridge socket and the profiles. The site is read from the focused window's active tab, so the
+gate holds while that window has focus.
 
 It also carries the lifecycle routes behind Settings → Bots’ computer: `POST /v1/restart`
 takes every screen's desktop down and brings the default one back (a named screen returns on

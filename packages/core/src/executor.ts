@@ -495,7 +495,6 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       skills.some((skill) => skill.id === "product_marketing");
     const seo = !bot.parentBotId && bot.templateId === "cmo";
     const seoPresent = seo && (started.marketingCards === true || Boolean(scheduled));
-    const attendedBrowserPosts = seo && marketing && ownComputer !== null;
     // A scheduled run's own effort; otherwise the owner's pick for this reply, if any.
     const effort = options ? options.effort : started.effort;
     // The step budget: a scheduled sub task's share from its parent, else the effort's.
@@ -1028,7 +1027,6 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           input,
           {
             update: receipts,
-            attendedBrowserPosts,
             drafts: drafts.length > 0,
             propose,
             ...(proposeZone ? { timeZone: proposeZone } : {}),
@@ -1105,15 +1103,11 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       }
       if (isMarketingToolName(name)) {
         if (!marketing) return failure(`Unknown tool: ${name}`);
-        const parsed = normalizeMarketing(
-          input,
-          {
-            voice: { neverSay: template?.neverSay ?? [] },
-            ...(template?.facts ? { facts: template.facts } : {}),
-            brand: lintBrand,
-          },
-          { attendedBrowserPosts },
-        );
+        const parsed = normalizeMarketing(input, {
+          voice: { neverSay: template?.neverSay ?? [] },
+          ...(template?.facts ? { facts: template.facts } : {}),
+          brand: lintBrand,
+        });
         if (!parsed.ok) return failure(parsed.error);
         presentingMarketing = true;
         try {
@@ -1834,7 +1828,6 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           ask: asking,
           marketing,
           autopilotSetup,
-          attendedBrowserPosts,
           seo,
           appRequests,
           autoApprove,

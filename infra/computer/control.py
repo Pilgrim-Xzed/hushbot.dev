@@ -23,7 +23,9 @@ A run nobody watches (a schedule, or Auto approve) says so ("unattended" on
 each of its inputs but a move, a scroll or a wait, the screen's browser names
 the site on screen, and on a social, mail or ads site (HANDS_OFF_HOSTS) the
 run may read and scroll but never click or type. A browser that does not
-answer is refused too. Its shells get no way to the screen: no DISPLAY, and
+answer is refused too. On x.com, linkedin.com and reddit.com (OWNER_ONLY_HOSTS)
+every bot's input is refused the same way, watched or not; only the owner's
+takeover acts there. Its shells get no way to the screen: no DISPLAY, and
 xdotool sits outside every PATH. /v1/observe says this machine enforces it
 ("handsOff"), as a guard against a run's mistakes: the shell shares the uid
 (README). The site is used once and dropped, never stored or logged.
@@ -190,7 +192,13 @@ HANDS_OFF_HOSTS = frozenset({
     "outlook.cloud.microsoft", "mail.yahoo.com", "mail.proton.me",
     "web.whatsapp.com", "web.telegram.org", "messenger.com",
 })
-# On those sites, the keys that only leave or reload the page (compared
+# The networks the owner posts on by hand from their bot's screen (the Feed
+# opens the composer there): no bot input lands on them, watched or not, so a
+# filled composer left on screen is the owner's alone. The rest of
+# HANDS_OFF_HOSTS is kept from runs nobody watches. A subset of
+# HANDS_OFF_HOSTS (test_control holds it so).
+OWNER_ONLY_HOSTS = frozenset({"x.com", "twitter.com", "linkedin.com", "reddit.com"})
+# On the gated sites, the keys that only leave or reload the page (compared
 # without case, a whole key action at a time).
 HANDS_OFF_KEYS = frozenset({"ctrl+t", "ctrl+w", "alt+left", "f5", "ctrl+r", "escape"})
 # Inputs that never need the site: they point and read.
@@ -216,8 +224,9 @@ class RequestError(Exception):
 
 
 class HandsOff(Exception):
-    """An unattended input refused on the owner's account (or with the site
-    unknown); `performed` inputs of its batch ran first. Carries no site."""
+    """A bot's input refused on the owner's account (unattended on any gated
+    site, any run on OWNER_ONLY_HOSTS, or with the site unknown); `performed`
+    inputs of its batch ran first. Carries no site."""
 
     def __init__(self, performed):
         super().__init__("hands off")
@@ -1170,9 +1179,9 @@ class ScreenFrames:
             return 200, content_type, metadata, payload
 
 
-def hands_off_host(origin):
-    """Whether a site origin is one of HANDS_OFF_HOSTS or under one; an origin
-    that names no host is treated as one."""
+def hands_off_host(origin, hosts=HANDS_OFF_HOSTS):
+    """Whether a site origin is one of `hosts` (HANDS_OFF_HOSTS unless given)
+    or under one; an origin that names no host is treated as one."""
     try:
         host = urllib.parse.urlsplit(origin).hostname
     except ValueError:
@@ -1180,7 +1189,7 @@ def hands_off_host(origin):
     if not host:
         return True
     host = host.rstrip(".").removeprefix("www.")
-    return any(host == blocked or host.endswith("." + blocked) for blocked in HANDS_OFF_HOSTS)
+    return any(host == blocked or host.endswith("." + blocked) for blocked in hosts)
 
 
 def _screen_has_browser(screen):
@@ -1204,20 +1213,21 @@ def _screen_has_browser(screen):
     return False
 
 
-def hands_off_refuses(screen, action):
+def hands_off_refuses(screen, action, hosts=HANDS_OFF_HOSTS):
     """Whether one input of a run nobody watches must not run now. Moves,
     scrolls and waits always run. Anything else asks the screen's browser for
     the site on screen, afresh, since the input before may have changed it: on
-    the owner's accounts only the keys that leave or reload the page run, and
-    a browser that does not answer is refused. A screen with no browser has no
-    site to protect. The site is used here and dropped."""
+    the owner's accounts (`hosts`) only the keys that leave or reload the page
+    run, and a browser that does not answer is refused. A screen with no
+    browser has no site to protect. The site is used here and dropped. A
+    watched run is held off OWNER_ONLY_HOSTS the same way."""
     kind = action.get("type") if isinstance(action, dict) else None
     if kind in HANDS_OFF_FREE:
         return False
     answered, origin = BRIDGE_SERVER.active_origin(screen.id)
     if not answered:
         return _screen_has_browser(screen)
-    if origin is None or not hands_off_host(origin):
+    if origin is None or not hands_off_host(origin, hosts):
         return False
     if kind == "key":
         keys = action.get("keys")
@@ -1250,7 +1260,12 @@ def handle_act(body):
                     report = BRIDGE_SERVER.challenge(screen.id)
                     if report is not None:
                         raise Challenge(report, index)
-                if unattended and hands_off_refuses(screen, action):
+                # The owner's input never asks the browser. A bot's is held
+                # off every gated site unattended and off the posting
+                # networks in every run.
+                if not owner and hands_off_refuses(
+                    screen, action, HANDS_OFF_HOSTS if unattended else OWNER_ONLY_HOSTS
+                ):
                     raise HandsOff(index)
                 try:
                     run_action(action, screen.env)

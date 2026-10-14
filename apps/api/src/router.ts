@@ -8,6 +8,7 @@ import type {
   ComputerStatus,
   EgressState,
   ModelOption,
+  OpenMarketingItemComposerInput,
   SystemStatus,
   BotSkill as WireBotSkill,
   Page as WirePage,
@@ -20,6 +21,7 @@ import {
   appContract,
   autopilotErrors,
   computerMaintenanceErrors,
+  isOpenableTarget,
   takeDownErrors,
 } from "@hush/contracts";
 import type {
@@ -120,6 +122,7 @@ import {
   MarketingItemTransitionError,
   MarketingItemUrlError,
   marketingFeed,
+  marketingItemComposer,
   marketingSpace,
   markMarketingItemPosted,
   markMarketingItemsStale,
@@ -183,7 +186,7 @@ import { accessCodeMatches } from "./access.js";
 import { createAgentCardsRouter } from "./agent-cards-router.js";
 import { createAgentMailRouter } from "./agent-mail-router.js";
 import { createCodingRouter } from "./coding-router.js";
-import { computerAppCommand } from "./computer-apps.js";
+import { browserLaunchCommand, computerAppCommand } from "./computer-apps.js";
 import { createConnectionsRouter } from "./connections-router.js";
 import type { RateLimiter } from "./rate-limit.js";
 import { createRateLimiter, LOGIN_LIMIT, ONBOARD_LIMIT } from "./rate-limit.js";
@@ -705,6 +708,64 @@ export function createRouter({
       };
     });
   };
+  /**
+   * The Feed's "Open on the bot computer": the owner takes the bot's own
+   * screen and a waiting handoff item's composer page, built from the ledger
+   * row alone, opens on it. No sign-in hold: nothing secret is typed, and the
+   * plain takeover already keeps the bot's tools off the screen.
+   */
+  const openPostComposer = async (
+    token: string,
+    userId: string,
+    input: OpenMarketingItemComposerInput,
+  ) => {
+    const authorized = async () => {
+      if (!(await isSessionValid(services, token))) throw new ORPCError("UNAUTHORIZED");
+      const bot = await serviceCall(() => requireComputerStart(services, userId, input.botId));
+      const url = await itemMove(() => marketingItemComposer(chat, { ...input, userId }));
+      return { bot, url };
+    };
+    const initial = await authorized();
+    const target = botComputerFor(computers, initial.bot);
+    if (!target) throw new ORPCError("NOT_FOUND");
+    try {
+      await boots.start(input.botId, target);
+    } catch {
+      throw new ORPCError("INTERNAL_SERVER_ERROR");
+    }
+    // Slow boot never holds the bot lock. Once ready, an answer or newer
+    // message cannot race the final validation, takeover and launch.
+    return locks.withLock(input.botId, () =>
+      locks.withLock(computerOwnerLock(userId), async () => {
+        // Exclusive: every bot's in-flight computer action has landed before
+        // the composer opens, and none starts until it has (as maintain does).
+        const check = async () => {
+          if ((await authorized()).url !== initial.url) throw new ORPCError("CONFLICT");
+        };
+        await check();
+        if (await repos.computerSignIns.findByUserId(userId)) {
+          throw new ORPCError("BAD_REQUEST", { message: "Finish private sign-in first." });
+        }
+        if ((await computerStatus(initial.bot)).state !== "running")
+          throw new ORPCError("CONFLICT");
+        const controlState = await control.takeOver(input.botId, "own");
+        await check();
+        try {
+          const result = await target.computer.exec(
+            browserLaunchCommand(initial.url, isOpenableTarget),
+            { timeoutMs: 5_000 },
+          );
+          if (result.exitCode !== 0) throw new Error("Browser did not open");
+        } catch (error) {
+          // An uncertain launch must preserve privacy. No provider output
+          // enters responses, events or logs. The owner keeps the screen.
+          throw new ORPCError(isComputerGone(error) ? "CONFLICT" : "INTERNAL_SERVER_ERROR");
+        }
+        boots.touch(input.botId, target);
+        return { status: { state: "running" as const }, control: controlState };
+      }),
+    );
+  };
   /** The bot whose grant decides this bot's egress: itself, or a task session's parent. */
   const egressRootOf = (userId: string, bot: Bot): Promise<Bot> =>
     bot.parentBotId
@@ -1099,6 +1160,9 @@ export function createRouter({
             ).appId,
           input.blockId,
         ),
+      ),
+      openPost: authed.computer.openPost.handler(({ context, input }) =>
+        openPostComposer(context.token, context.user.id, input),
       ),
       takeOver: authed.computer.takeOver.handler(async ({ context, input }) => {
         const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));

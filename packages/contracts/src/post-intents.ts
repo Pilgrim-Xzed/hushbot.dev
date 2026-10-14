@@ -1,11 +1,14 @@
-import type { MarketingItem } from "@hush/contracts";
-import { marketingItemUrl, REDDIT_COMMUNITY, splitXThread } from "@hush/contracts";
+import type { MarketingItem } from "./marketing-items.js";
+import { marketingItemUrl, REDDIT_COMMUNITY } from "./marketing-items.js";
+import { splitXThread } from "./x-thread.js";
 
 /*
  * Where the owner posts an item by hand: the network's own composer or the
  * thread it answers, opened in their browser after the text the page lacks is
  * on the clipboard. Only https pages on the networks themselves; nothing here
- * names an account.
+ * names an account. Opened on the owner's device or, by the server, on the
+ * bot's screen; built from validated ledger fields only (the item's channel,
+ * body, community, title, rule and a bounded Reddit thread id).
  */
 
 /**
@@ -38,6 +41,14 @@ export function isOpenableTarget(url: string): boolean {
   }
 }
 
+/** encodeURIComponent leaves !'()* raw; a quote would end the launcher's single-quoted literal. */
+function intentText(text: string): string {
+  return encodeURIComponent(text).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
 const SUBREDDIT = /\br\/([A-Za-z0-9_]{2,21})\b/;
 
 /** The item's community, or one its title or rule names ("r/SaaS"); null when none does. */
@@ -59,7 +70,7 @@ function target(
       // Pasting the whole body into a composer holding post 1 would say it twice.
       const [first = "", ...rest] = splitXThread(item.body);
       return {
-        url: `https://x.com/intent/post?text=${encodeURIComponent(first)}`,
+        url: `https://x.com/intent/post?text=${intentText(first)}`,
         label: "Open X",
         copy: rest.join("\n\n"),
       };

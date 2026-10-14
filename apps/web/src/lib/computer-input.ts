@@ -1,4 +1,5 @@
 import type { ComputerActionInput } from "@hush/contracts";
+import { COMPUTER_INPUT_MAX_ACTIONS } from "@hush/contracts";
 
 /** Helpers that turn browser events on the screen image into desktop actions. */
 
@@ -180,7 +181,8 @@ export function keyEventToAction(event: KeyLike): ComputerActionInput | null {
   return KEY_CHORD.test(keys) ? { type: "key", keys } : null;
 }
 
-const TYPE_MAX = 4000;
+/** Typed text per action: pushAction merges up to this, a paste is cut at it. 1,000 characters type in about 12 s of the computer's 60 s batch budget. */
+export const TYPE_MAX = 1000;
 const SCROLL_MAX = 10;
 
 /** At most about thirty hover updates per second, independent of mouse event rate. */
@@ -258,4 +260,40 @@ export function pushAction(queue: ComputerActionInput[], action: ComputerActionI
     return;
   }
   queue.push(action);
+}
+
+/** A pasted text as typing, in pieces the schema and the batch budget take; whole code points, never a split surrogate. */
+export function pasteActions(text: string): ComputerActionInput[] {
+  const points = Array.from(text);
+  const out: ComputerActionInput[] = [];
+  for (let at = 0; at < points.length; at += TYPE_MAX) {
+    out.push({ type: "type", text: points.slice(at, at + TYPE_MAX).join("") });
+  }
+  return out;
+}
+
+/** The computer budgets a batch at 0.2 s per action plus 12 ms per typed character and refuses past 60 s (control.py _batch_seconds); a batch sent here stays under 48 s. */
+export const BATCH_SECONDS_MAX = 48;
+
+export function batchSeconds(actions: readonly ComputerActionInput[]): number {
+  let total = 0;
+  for (const action of actions) {
+    if (action.type === "type") total += 0.2 + Array.from(action.text).length * 0.012;
+    else if (action.type === "wait") total += action.ms / 1000;
+    else total += 0.2;
+  }
+  return total;
+}
+
+/** Takes the next batch off the queue: at most COMPUTER_INPUT_MAX_ACTIONS actions and BATCH_SECONDS_MAX seconds, always at least one. */
+export function takeBatch(queue: ComputerActionInput[]): ComputerActionInput[] {
+  let count = 0;
+  let seconds = 0;
+  while (count < queue.length && count < COMPUTER_INPUT_MAX_ACTIONS) {
+    const next = batchSeconds([queue[count]!]);
+    if (count > 0 && seconds + next > BATCH_SECONDS_MAX) break;
+    seconds += next;
+    count += 1;
+  }
+  return queue.splice(0, count);
 }

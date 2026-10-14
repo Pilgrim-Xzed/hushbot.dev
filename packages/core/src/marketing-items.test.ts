@@ -9,6 +9,7 @@ import {
   MarketingFeedSchema,
   MarketingItemSchema,
   StandingGrantSchema,
+  splitXThread,
   validateMarketingAnswer,
 } from "@hush/contracts";
 import { describe, expect, it } from "vitest";
@@ -47,6 +48,7 @@ import {
   MarketingItemUrlError,
   marketingBodyHash,
   marketingFeed,
+  marketingItemComposer,
   marketingItemExpiryMs,
   marketingItemId,
   marketingItemsFromResponse,
@@ -330,7 +332,7 @@ describe("marketing item state machine", () => {
 });
 
 describe("items from an owner's decision", () => {
-  it("creates one row per authorized publish item with the edited body and the handoff rewrite", () => {
+  it("creates one row per authorized publish item with the edited body, the handoff rewrite and the social browser rewrite", () => {
     const items = marketingItemsFromResponse({
       botId: "bot",
       blockId: "publish-card",
@@ -358,11 +360,12 @@ describe("items from an owner's decision", () => {
       createdAt: NOW,
       updatedAt: NOW,
     });
+    // A social item never leaves from the bot's browser: the stored card's choice becomes the owner's handoff.
     expect(items[1]).toMatchObject({
       kind: "reply",
       channel: "reddit",
-      status: "authorized",
-      path: "browser",
+      status: "waiting",
+      path: "handoff",
       rule: "No self-promotion on weekends",
       pageId: "page-1",
       revision: 3,
@@ -602,6 +605,39 @@ describe("owner item services", () => {
     ).rejects.toSatisfy(
       (error) => error instanceof MarketingItemUrlError && !error.message.includes(url),
     );
+    expect(await repos.marketingItems.findById("item-1")).toMatchObject({
+      status: "waiting",
+      version: 1,
+    });
+  });
+
+  it("builds the composer page for a waiting handoff only", async () => {
+    const { repos, deps } = await setup();
+    const body = ["A".repeat(250), "B".repeat(250)].join("\n\n");
+    await repos.marketingItems.create(item({ body, bodyHash: marketingBodyHash(body) }));
+    await repos.marketingItems.create(item({ id: "li", channel: "linkedin" }));
+    await repos.marketingItems.create(item({ id: "sub", channel: "reddit", community: "r/SaaS" }));
+    await repos.marketingItems.create(
+      item({ id: "api", status: "proposed", path: "api", destinationId: "conn-1:target" }),
+    );
+    await repos.marketingItems.create(
+      item({ id: "cms", channel: "cms", kind: "article", status: "authorized", path: "browser" }),
+    );
+    await repos.marketingItems.create(item({ id: "done", status: "published", remoteId: "1" }));
+    await repos.marketingItems.create(item({ id: "hn", channel: "hacker_news" }));
+    await repos.marketingItems.create(item({ id: "elsewhere", botId: "other" }));
+    const open = (id: string, version = 1) =>
+      marketingItemComposer(deps, { userId: "owner", botId: "bot", id, version });
+    expect(await open("item-1")).toBe(`https://x.com/intent/post?text=${splitXThread(body)[0]}`);
+    expect(await open("li")).toBe("https://www.linkedin.com/feed/");
+    expect(await open("sub")).toBe("https://www.reddit.com/r/SaaS/submit");
+    for (const id of ["api", "cms", "done", "hn"])
+      await expect(open(id), id).rejects.toBeInstanceOf(MarketingItemTransitionError);
+    await expect(open("item-1", 2)).rejects.toBeInstanceOf(MarketingItemConflictError);
+    await expect(
+      marketingItemComposer(deps, { userId: "owner", botId: "other", id: "elsewhere", version: 1 }),
+    ).rejects.toBeInstanceOf(BotNotFoundError);
+    // Opening changes nothing on the row.
     expect(await repos.marketingItems.findById("item-1")).toMatchObject({
       status: "waiting",
       version: 1,

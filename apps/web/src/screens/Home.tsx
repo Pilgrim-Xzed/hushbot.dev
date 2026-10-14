@@ -7,6 +7,7 @@ import type {
   ComputerState,
   ConnectionProvider,
   MarketingAnswer,
+  MarketingItem,
   Me,
   QuestionBlock,
   SendMessageInput,
@@ -554,6 +555,8 @@ export function Home(rawProps: HomeProps) {
   // The owner's own machine ("your computer"), additive to the bot's computer.
   // The server must have a host adapter, and this device's switch must be on.
   const hostOffered = () => system()?.computers.host === "macos";
+  /** The workspace has a bot computer in the cloud: the Feed can open a composer on it. */
+  const cloudComputer = () => (system()?.computers.cloud ?? "none") !== "none";
   const localAllowed = createExternalStore(subscribeLocalComputer, localComputerAllowed);
   const hostAvailable = () => hostOffered() && localAllowed();
   const localConnected = () => chat()?.local.grant?.connected ?? false;
@@ -1098,6 +1101,34 @@ export function Home(rawProps: HomeProps) {
       return false;
     } finally {
       setAppRequest(false);
+    }
+  };
+  /** The Feed's "Open on the bot computer": the item's own bot is selected and its screen shown, as Connect apps does. */
+  const openPost = async (item: MarketingItem) => {
+    const botId = item.botId;
+    if (!store.state.bots[botId]) throw new Error("Bot not found");
+    if (locked()) {
+      props.onPlans();
+      throw new ORPCError("FORBIDDEN");
+    }
+    openFeed(botId);
+    batch(() => {
+      setComputerSurface("own");
+      showComputer();
+    });
+    try {
+      if (egressLink) await initializeEgress();
+      const result = await rpc.computer.openPost({ botId, id: item.id, version: item.version });
+      store.applyComputerStatus(botId, result.status, result.control);
+    } catch (error) {
+      if (subscriptionRefusal(error)) {
+        setSendRefused(true);
+        props.onRefreshMe();
+        props.onPlans();
+      }
+      throw error;
+    } finally {
+      session.refreshComputer();
     }
   };
 
@@ -2119,6 +2150,7 @@ export function Home(rawProps: HomeProps) {
                     showComputer();
                   });
                 }}
+                onOpenPost={cloudComputer() ? openPost : undefined}
                 connectionRequest={connectionTask()}
                 onConnectionReturn={returnFromConnections}
                 setupRequest={cmoSetupRequest()}
@@ -2170,6 +2202,7 @@ export function Home(rawProps: HomeProps) {
                 modelConnected={system()?.modelConnected ?? true}
                 ledgerEpoch={ledgerEpoch}
                 spaceEpoch={spaceEpoch}
+                onOpenPost={cloudComputer() ? openPost : undefined}
               />
             </section>
           </Show>
@@ -2182,7 +2215,7 @@ export function Home(rawProps: HomeProps) {
               onPlans={() => props.onPlans()}
               onSignOut={() => props.onSignOut()}
               hostAvailable={hostOffered()}
-              cloudComputer={(system()?.computers.cloud ?? "none") !== "none"}
+              cloudComputer={cloudComputer()}
               egress={egressLink && egressOffered() ? egressLink.state() : null}
               egressDefault={workspaceEgress()}
               onEgressChange={

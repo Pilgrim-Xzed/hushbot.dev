@@ -8,8 +8,8 @@ import {
   DESTINATION_ID_MAX_LENGTH,
   destinationAcceptsChannel,
   IsoDate,
+  isOwnerPostedChannel,
   isOwnSiteChannel,
-  isSocialChannel,
   isValidTimeZone,
   localDateKey,
   MARKETING_ITEM_BODY_MAX_LENGTH,
@@ -48,7 +48,7 @@ import {
   marketingItemId,
   transitionMarketingItem,
 } from "./marketing-items.js";
-import { browserPostError, SOCIAL_BROWSER_REFUSAL } from "./marketing-tool.js";
+import { SOCIAL_BROWSER_REFUSAL } from "./marketing-tool.js";
 import type { ProposalReview, PublishCard } from "./proposal-review.js";
 import type { Repos } from "./repos.js";
 import { MarketingItemConflictError } from "./repos.js";
@@ -59,7 +59,7 @@ import { isAllowedUrl } from "./url-policy.js";
 export const ITEMS_LIST_MAX = 20;
 export const ITEM_NOTE_MAX_LENGTH = 200;
 
-/** What the bot may set itself: only after it posted from its own browser, or gave up. */
+/** What the bot may set itself: only after it published on the owner's own site or CMS from its browser, or gave up. */
 export const ITEM_UPDATE_STATUSES = ["published", "failed", "skipped"] as const;
 
 /** The channels propose_post takes: the social posts the owner sends from the Feed or posts by hand. */
@@ -177,7 +177,12 @@ const ITEM_TOOL_SCHEMAS = {
       .describe("Only items in these statuses; every status when left out"),
   }),
   item_get: z.object({
-    id: z.string().trim().min(1).max(64).describe("An authorized browser item id from items_list"),
+    id: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .describe("An authorized browser item id (site or cms) from items_list"),
     version: z.number().int().min(1).describe("The item's current version from items_list"),
   }),
   item_update: z.object({
@@ -346,13 +351,13 @@ export function itemToolDefs(options: {
           {
             name: "item_get",
             description:
-              "Read one authorized browser item's exact owner-approved body and current version before posting. Copy its body without edits, verify the intended signed-in account and inspect the live result. This does not authorize another item, a thread, or a retry after an uncertain publish.",
+              "Read one authorized browser item's exact owner-approved body and current version before publishing it on the owner's own site or CMS from your browser. Never a social post or mail: the owner posts those. This does not authorize another item or a retry after an uncertain publish.",
             inputSchema: ITEM_TOOL_SCHEMAS.item_get,
           },
           {
             name: "item_update",
             description:
-              "Record the receipt for an authorized item you posted from your own browser (status published, with the destination's id), or mark it failed or skipped. Only authorized or delivering browser items; never an item your owner posts by hand or an adapter delivers.",
+              "Record the receipt for an authorized site or cms item you published from your own browser (status published, with its url), or mark it failed or skipped. Only authorized or delivering browser items; never a social post or mail, an item your owner posts by hand, or one an adapter delivers.",
             inputSchema: ITEM_TOOL_SCHEMAS.item_update,
           },
         ]
@@ -469,8 +474,6 @@ export interface ProposeOptions {
 
 export interface ItemToolOptions extends ProposeOptions {
   update?: boolean;
-  /** Root CMO chat with its computer, never scheduled or auto-approved. */
-  attendedBrowserPosts?: boolean;
   drafts?: boolean;
   propose?: boolean;
 }
@@ -528,11 +531,7 @@ export async function executeItemTool(
         }
         if (item.path !== "browser")
           return failure("The owner posts this item by hand; only they can record its receipt.");
-        if (isSocialChannel(item.channel) || item.channel === "mail") {
-          if (!options.attendedBrowserPosts) return failure(SOCIAL_BROWSER_REFUSAL);
-          const error = browserPostError(item);
-          if (error) return failure(error);
-        }
+        if (isOwnerPostedChannel(item.channel)) return failure(SOCIAL_BROWSER_REFUSAL);
         if (!canMarketingItemTransition(item.status, status)) {
           return failure(`A ${item.status} item cannot become ${status}.`);
         }
@@ -569,11 +568,7 @@ export async function executeItemTool(
         if (item.version !== version) return failure(changed());
         if (item.status !== "authorized" || item.path !== "browser")
           return failure("Only an authorized browser item can be read for posting.");
-        if (isSocialChannel(item.channel) || item.channel === "mail") {
-          if (!options.attendedBrowserPosts) return failure(SOCIAL_BROWSER_REFUSAL);
-          const error = browserPostError(item);
-          if (error) return failure(error);
-        }
+        if (isOwnerPostedChannel(item.channel)) return failure(SOCIAL_BROWSER_REFUSAL);
         return text(
           JSON.stringify({
             id: item.id,

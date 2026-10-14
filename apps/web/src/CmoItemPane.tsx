@@ -1,3 +1,4 @@
+import type { MarketingItem } from "@hush/contracts";
 import { createMemo, Match, Show, Switch } from "solid-js";
 import { CmoPreview } from "./CmoPreview";
 import { ExpandGlyph } from "./expand-glyph";
@@ -31,6 +32,8 @@ export type CmoItemPaneProps = {
   onAll: () => void;
   /** Opens a page of the Space in Preview, closing the pane. */
   onOpenPage: (pageId: string) => void;
+  /** Opens an item's composer on the bot's screen, where the workspace has a computer. */
+  onOpenPost?: ((item: MarketingItem) => Promise<void>) | undefined;
 };
 
 /** How the pane draws an entry: as the Feed draws the row, its preview and receipt, or a page's preview. */
@@ -200,6 +203,7 @@ export function CmoItemPane(props: CmoItemPaneProps) {
                             actions={props.data.actions}
                             onOpenPage={props.onOpenPage}
                             discloseAi={props.data.autopilot()?.settings.discloseAi ?? false}
+                            onOpenPost={props.onOpenPost}
                           />
                         </ul>
                       )}

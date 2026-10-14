@@ -51,7 +51,7 @@ function renderPost(
     stop: vi.fn(async (_item: MarketingItem) => true),
     postNow: vi.fn(async (_item: MarketingItem) => true),
     takeDown: vi.fn(async (_item: MarketingItem) => true),
-    act: vi.fn(async () => true),
+    act: vi.fn(async (_id: string, _run: () => Promise<void>) => true),
     reloaded: vi.fn(),
   } satisfies ItemActions;
   const onOpenPage = vi.fn();
@@ -247,6 +247,39 @@ test("a single X post opens written in: nothing to paste, so nothing is copied o
   await Promise.resolve();
   expect(writeText).not.toHaveBeenCalled();
   expect(actions.showToast).not.toHaveBeenCalled();
+});
+
+test("a waiting handoff row offers the bot computer when the Feed can open it", async () => {
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const onOpenPost = vi.fn(async (_item: MarketingItem) => {});
+  const { row, actions } = renderPost(WAITING_REDDIT_POST, { onOpenPost });
+  // The owner-device link stays beside the new button.
+  expect(row.getByRole("link", { name: "Open r/SaaS" })).toBeTruthy();
+  fireEvent.click(row.getByRole("button", { name: "Open on the bot computer" }));
+  // The text goes to the clipboard first, then the row's action runs the opener.
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(WAITING_REDDIT_POST.body);
+  expect(actions.act).toHaveBeenCalledExactlyOnceWith(
+    WAITING_REDDIT_POST.id,
+    expect.any(Function),
+    "computer",
+  );
+  expect(onOpenPost).not.toHaveBeenCalled();
+  await actions.act.mock.calls[0]![1]();
+  expect(onOpenPost).toHaveBeenCalledExactlyOnceWith(WAITING_REDDIT_POST);
+  await waitFor(() => expect(actions.showToast).toHaveBeenCalledWith("Copied. Paste it there."));
+});
+
+test("without an opener, or on a proposal, the row keeps the owner-device link only", () => {
+  const { row: handoff } = renderPost(WAITING_REDDIT_POST);
+  expect(handoff.queryByRole("button", { name: "Open on the bot computer" })).toBeNull();
+  expect(handoff.getByRole("link", { name: "Open r/SaaS" })).toBeTruthy();
+  const { row: proposal } = renderPost(
+    { ...PROPOSED_X, destinationId: undefined },
+    { onOpenPost: vi.fn(async (_item: MarketingItem) => {}) },
+  );
+  expect(proposal.queryByRole("button", { name: "Open on the bot computer" })).toBeNull();
+  expect(proposal.getByRole("link", { name: "Open X" })).toBeTruthy();
 });
 
 test("I posted it reveals the link field; Save sends the trimmed link", () => {

@@ -28,6 +28,7 @@ import {
   findSkill,
   INTRO_QUESTION_BLOCK_ID,
   introductionBlocks,
+  openTarget,
   PAGE_DEPTH_MAX,
   PAGE_SEARCH_RESULTS_MAX,
   PAGES_PER_SPACE_MAX,
@@ -2270,6 +2271,16 @@ describe("rpc", () => {
       });
       await client.items.list({ botId: bot.id });
       await client.feed.get({ botId: bot.id });
+      // The composer opened on the bot's screen carries the body in its page.
+      const composerUrl = openTarget({
+        channel: "x",
+        kind: "post",
+        body: itemBody,
+        title: itemTitle,
+      })!.url;
+      expect(
+        await client.computer.openPost({ botId: bot.id, id: "item-for-the-log-check", version: 1 }),
+      ).toMatchObject({ status: { state: "running" } });
       // A refused receipt is as quiet as an accepted one.
       await expect(
         client.items.markPosted({
@@ -2343,6 +2354,7 @@ describe("rpc", () => {
         expect(line).not.toContain(pageBody);
         expect(line).not.toContain(itemTitle);
         expect(line).not.toContain(itemBody);
+        expect(line).not.toContain(composerUrl);
         expect(line).not.toContain(itemUrl);
         for (const value of egressValues) expect(line).not.toContain(value);
       }
