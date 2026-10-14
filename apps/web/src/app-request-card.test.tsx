@@ -30,19 +30,17 @@ test("opens the exact requested app without claiming access or sending an answer
   const { onOpen, onRespond } = show();
   expect(screen.getByRole("heading", { name: "LinkedIn" })).toBeTruthy();
   expect(screen.getByText(request.reason)).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Open LinkedIn" }).classList.contains("quiet")).toBe(
-    false,
-  );
+  expect(screen.getByRole("button", { name: "Sign in" }).classList.contains("quiet")).toBe(false);
   expect(
     screen.getByRole("button", { name: "Already signed in" }).classList.contains("quiet"),
   ).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Open LinkedIn" }));
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
   await flush(3);
   expect(onOpen).toHaveBeenCalledOnce();
   expect(onRespond).not.toHaveBeenCalled();
-  expect(screen.getByText("Sign in, then continue here.")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Continue" }).classList.contains("quiet")).toBe(false);
-  expect(screen.getByRole("button", { name: "Reopen LinkedIn" }).classList.contains("quiet")).toBe(
+  expect(screen.getByText("Choose Done to check access.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Done" }).classList.contains("quiet")).toBe(false);
+  expect(screen.getByRole("button", { name: "Open computer" }).classList.contains("quiet")).toBe(
     true,
   );
   expect(document.querySelector(".app-logo img")?.getAttribute("src")).toBe(
@@ -66,9 +64,7 @@ test("only the owner's continue sends the request decision", async () => {
 
 test("an unavailable computer still allows continuing without the app", async () => {
   const { onOpen, onRespond } = show({ computerAvailable: false });
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Open LinkedIn" }).disabled).toBe(
-    true,
-  );
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Sign in" }).disabled).toBe(true);
   expect(
     screen.getByRole<HTMLButtonElement>("button", { name: "Already signed in" }).disabled,
   ).toBe(true);
@@ -83,11 +79,11 @@ test("opening failures are retryable and never expose the provider error", async
     .fn(async () => true)
     .mockRejectedValueOnce(new Error("provider internal detail"));
   show({ onOpen });
-  fireEvent.click(screen.getByRole("button", { name: "Open LinkedIn" }));
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
   await flush(3);
   expect(screen.getByRole("alert").textContent).toBe("Couldn’t open LinkedIn. Try again.");
   expect(screen.queryByText("provider internal detail")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Open LinkedIn" }));
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
   await flush(3);
   expect(onOpen).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("alert")).toBeNull();
@@ -145,10 +141,31 @@ test.each(["continue", "skip"] as const)(
 
 test("historical unanswered and active-run cards cannot start a new decision", () => {
   const view = show({ disabled: true });
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Open LinkedIn" }).disabled).toBe(
-    true,
-  );
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Sign in" }).disabled).toBe(true);
   view.setProps({ state: "passed", disabled: false });
   expect(screen.queryByRole("button")).toBeNull();
   expect(screen.getByText("Earlier request")).toBeTruthy();
+});
+
+test("a reloaded private sign-in uses the durable hold and Done requests an access check", async () => {
+  const { onOpen, onRespond } = show({
+    signIn: {
+      id: "private-hold",
+      botId: "bot",
+      appId: "linkedin",
+      requestBlockId: request.id,
+      startedAt: "2026-10-13T00:00:00.000Z",
+    },
+  });
+  expect(screen.getByText("Private sign-in")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open computer" }));
+  await flush(3);
+  expect(onOpen).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  await flush(3);
+  expect(onRespond).toHaveBeenCalledExactlyOnceWith(
+    { blockId: request.id, action: "continue" },
+    expect.any(String),
+  );
+  expect(screen.queryByText("Connected")).toBeNull();
 });

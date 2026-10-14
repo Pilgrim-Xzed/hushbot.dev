@@ -47,13 +47,13 @@ const publishBlock: MarketingBlock = {
         path: "handoff",
       },
       {
-        id: "reddit-reply",
-        kind: "reply",
-        channel: "reddit",
-        title: "Useful reply",
-        body: "A fictional reply.",
+        id: "linkedin-post",
+        kind: "post",
+        channel: "linkedin",
+        title: "Launch post",
+        body: "A fictional launch post.",
         path: "browser",
-        rule: "No self-promotion on weekends",
+        rule: "Use the approved launch copy",
       },
       {
         id: "li-post",
@@ -70,7 +70,7 @@ const authorize: MarketingAnswer = {
   blockId: "publish-card",
   version: 2,
   action: "authorize",
-  selectedIds: ["x-post", "reddit-reply", "li-post"],
+  selectedIds: ["x-post", "linkedin-post", "li-post"],
   edits: [{ id: "x-post", body: "Fictional launch copy for X, short." }],
 };
 
@@ -194,7 +194,7 @@ describe("what an owner's decision sets in motion", () => {
     const first = await f.send(authorize);
     const items = await f.repos.marketingItems.listByBot("bot");
     expect(items.map((item) => item.id).sort()).toEqual(
-      ["x-post", "reddit-reply", "li-post"]
+      ["x-post", "linkedin-post", "li-post"]
         .map((id) => marketingItemId("bot", "publish-card", id))
         .sort(),
     );
@@ -210,15 +210,16 @@ describe("what an owner's decision sets in motion", () => {
     expect(x?.proposedHash).toBe(
       marketingBodyHash("Fictional launch copy for X, long enough to edit."),
     );
-    expect(items.find((item) => item.channel === "reddit")?.proposedHash).toBe(
-      items.find((item) => item.channel === "reddit")?.bodyHash,
-    );
-    expect(items.find((item) => item.channel === "reddit")).toMatchObject({
+    const browser = items.find((item) => item.path === "browser");
+    expect(browser?.proposedHash).toBe(browser?.bodyHash);
+    expect(browser).toMatchObject({
       status: "authorized",
       path: "browser",
-      rule: "No self-promotion on weekends",
+      rule: "Use the approved launch copy",
     });
-    expect(items.find((item) => item.channel === "linkedin")).toMatchObject({
+    expect(
+      items.find((item) => item.id === marketingItemId("bot", "publish-card", "li-post")),
+    ).toMatchObject({
       status: "waiting",
       path: "handoff",
     });
@@ -235,7 +236,7 @@ describe("what an owner's decision sets in motion", () => {
       card: {
         ...card,
         items: card.items.map((entry) =>
-          entry.id === "reddit-reply"
+          entry.id === "linkedin-post"
             ? { ...entry, pageId: cmoPageId("space", "campaign"), revision: 1 }
             : entry.id === "x-post"
               ? { ...entry, pageId: "page-article", revision: 2 }
@@ -246,9 +247,9 @@ describe("what an owner's decision sets in motion", () => {
     const f = await setup(bound);
     await f.send(authorize);
     const items = await f.repos.marketingItems.listByBot("bot");
-    const reddit = items.find((item) => item.channel === "reddit");
-    expect(reddit).not.toHaveProperty("pageId");
-    expect(reddit).not.toHaveProperty("revision");
+    const browser = items.find((item) => item.path === "browser");
+    expect(browser).not.toHaveProperty("pageId");
+    expect(browser).not.toHaveProperty("revision");
     expect(items.find((item) => item.channel === "x")).toMatchObject({
       pageId: "page-article",
       revision: 2,
@@ -386,6 +387,34 @@ describe("what an owner's decision sets in motion", () => {
       content: false,
     });
     expect(await f.repos.skills.find("bot", "reddit")).toMatchObject({ enabled: true });
+    // A completed older receipt is a retry, not permission to restore its plan.
+    await f.send({
+      blockId: "plan-card",
+      version: 1,
+      action: "confirm",
+      selectedIds: ["x", "reddit", "newsletter"],
+      timeZone: "Asia/Tokyo",
+    });
+    expect(await f.repos.schedules.listByBot("bot")).toEqual(after);
+  });
+
+  it("records run-once plans without creating schedules and binds retries to that mode", async () => {
+    const f = await setup(planBlock);
+    const answer: MarketingAnswer = {
+      blockId: "plan-card",
+      version: 1,
+      action: "confirm",
+      selectedIds: ["x"],
+      workMode: "once",
+    };
+    await f.send(answer);
+    expect(await f.repos.schedules.listByBot("bot")).toEqual([]);
+    const proposal = (await f.repos.messages.listByBot("bot"))[0]?.blocks[0] as MarketingBlock;
+    expect(proposal.response?.workMode).toBe("once");
+    await expect(f.send({ ...answer, workMode: "recurring" })).rejects.toThrow(
+      "This marketing card cannot accept that response",
+    );
+    expect(await f.repos.schedules.listByBot("bot")).toEqual([]);
   });
 
   it("heals a decision whose response write was lost, without doubling its effects", async () => {
@@ -630,7 +659,7 @@ describe("api items, their delivery and standing grants", () => {
       { name: "publish.deliver", payload: { botId: "bot", itemId: idOf("api-card", "x-post") } },
       { name: "publish.deliver", payload: { botId: "bot", itemId: idOf("api-card", "article") } },
     ]);
-    // A replay creates nothing twice but queues again: the job is idempotent.
+    // A completed receipt replays no effects; the durable ledger scan recovers lost jobs.
     expect(
       await f.send({ blockId: "api-card", version: 1, action: "authorize", selectedIds: all }),
     ).toEqual({
@@ -638,7 +667,7 @@ describe("api items, their delivery and standing grants", () => {
       replayed: true,
     });
     expect(Object.keys(await itemsById(f.repos))).toHaveLength(3);
-    expect(f.queue.jobs).toHaveLength(4);
+    expect(f.queue.jobs).toHaveLength(2);
     expect(await f.grants()).toEqual([]);
   });
 

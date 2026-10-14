@@ -1,6 +1,6 @@
 import type { Destination, MarketingItem } from "@hush/contracts";
 import { deliveryFailureLabel, splitXThread } from "@hush/contracts";
-import { createSignal, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
 import { destinationName } from "./lib/connections";
 import { canTakeDown, clockLabel, consentWord, receiptBadge } from "./lib/feed";
 import type { ItemActions } from "./lib/item-actions";
@@ -21,6 +21,10 @@ export type FeedReceiptProps = {
    * down removes a shipped one; the owner's own rows have neither.
    */
   actions: ItemActions;
+  hidden?: boolean | undefined;
+  /** The Feed can reveal the exact stored copy without opening an external site. */
+  reviewable?: boolean | undefined;
+  onRetain?: ((retain: boolean) => void) | undefined;
 };
 
 /**
@@ -32,6 +36,10 @@ export type FeedReceiptProps = {
  */
 export function FeedReceipt(props: FeedReceiptProps) {
   const [confirming, setConfirming] = createSignal(false);
+  const [expanded, setExpanded] = createSignal(false);
+  const id = createUniqueId();
+  createEffect(() => props.onRetain?.(confirming() || expanded()));
+  onCleanup(() => props.onRetain?.(false));
   const published = () =>
     props.item.publishedAt
       ? clockLabel(props.item.publishedAt, { timeZone: props.timeZone, now: props.now })
@@ -60,11 +68,23 @@ export function FeedReceipt(props: FeedReceiptProps) {
       data-status={props.item.status}
       data-path={props.item.path}
       aria-busy={busy()}
+      hidden={props.hidden}
     >
       <ChannelGlyph channel={props.item.channel} />
       <div class="cmo-feed-receipt-text">
         <p class="cmo-feed-receipt-title">
-          {props.item.title}
+          <Show when={props.reviewable} fallback={props.item.title}>
+            <button
+              type="button"
+              class="feed-receipt-title-button"
+              aria-label={`View ${props.item.title}`}
+              aria-expanded={expanded()}
+              aria-controls={`${id}-body`}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {props.item.title}
+            </button>
+          </Show>
           <Show when={badge()}>{(name) => <span class="marketing-badge">{name()}</span>}</Show>
         </p>
         <div class="cmo-feed-receipt-meta">
@@ -105,6 +125,12 @@ export function FeedReceipt(props: FeedReceiptProps) {
           </Show>
           <Show when={metrics()}>{(line) => <span>{line()}</span>}</Show>
         </div>
+        <Show when={props.reviewable && expanded()}>
+          <div id={`${id}-body`} class="feed-receipt-body">
+            <span class="feed-receipt-version">Version {props.item.version}</span>
+            <p>{props.item.body}</p>
+          </div>
+        </Show>
         <Show when={props.actions.failure(props.item.id)}>
           {(text) => (
             <p class="cmo-feed-item-error" role="alert">

@@ -1,4 +1,10 @@
-import type { Destination, MarketingBlock, MarketingItemChannel } from "@hush/contracts";
+import type {
+  Bot,
+  ConnectionProvider,
+  Destination,
+  MarketingBlock,
+  MarketingItemChannel,
+} from "@hush/contracts";
 import type { Accessor, JSX } from "solid-js";
 import {
   batch,
@@ -32,6 +38,7 @@ export type MarketingReviewEntry = {
   id: string;
   /** What the pane holds, over its title: "Review" when left out. Its close button follows it. */
   eyebrow?: string;
+  closeLabel?: string;
   /** Read as the pane renders, so a getter keeps the heading live. */
   title: string;
   content: () => JSX.Element;
@@ -104,6 +111,14 @@ export type MarketingReviewContextValue = {
    * its Feed names the brand a conversation without one previews as.
    */
   cmoId: Accessor<string | undefined>;
+  /** Contextual provider setup, returned to the same task after authorization. */
+  connectionSetup: Accessor<{ bot: Bot; providers: readonly ConnectionProvider[] } | undefined>;
+  /** Starts inspection only at the owner's explicit request. */
+  requestSeo?: ((botId: string, clientNonce: string) => Promise<void>) | undefined;
+  /** Reconcile sidebar counts after work creates or changes a schedule. */
+  refreshWorkCounts?: ((botId: string) => void) | undefined;
+  /** Opens the saved source of a generated artifact in the existing Spaces editor. */
+  openPage?: ((spaceId: string, pageId: string) => void) | undefined;
 };
 
 const MarketingReviewContext = createContext<MarketingReviewContextValue>();
@@ -115,7 +130,7 @@ const MarketingReviewContext = createContext<MarketingReviewContextValue>();
  */
 const SPLIT_AT = {
   document: 780,
-  panel: 900,
+  panel: 780,
 } as const satisfies Record<MarketingReviewSize, number>;
 
 const sizeOf = (entry: MarketingReviewEntry): MarketingReviewSize => entry.size ?? "document";
@@ -132,6 +147,10 @@ type MarketingReviewProviderProps = {
   identity?: MarketingIdentity;
   /** The CMO the conversation works for, whose brand fills what the conversation lacks. */
   cmo?: string | undefined;
+  connectionSetup?: { bot: Bot; providers: readonly ConnectionProvider[] } | undefined;
+  onRequestSeo?: ((botId: string, clientNonce: string) => Promise<void>) | undefined;
+  onRefreshWorkCounts?: ((botId: string) => void) | undefined;
+  onOpenPage?: ((spaceId: string, pageId: string) => void) | undefined;
   active?: boolean;
   children: JSX.Element;
   onOpen?: () => void;
@@ -139,7 +158,10 @@ type MarketingReviewProviderProps = {
 
 const NO_IDENTITY: MarketingIdentity = {};
 const sameIdentity = (a: MarketingIdentity, b: MarketingIdentity) =>
-  a.product === b.product && a.pitch === b.pitch && a.siteUrl === b.siteUrl;
+  a.product === b.product &&
+  a.pitch === b.pitch &&
+  a.siteUrl === b.siteUrl &&
+  a.setupIntent === b.setupIntent;
 
 /** One document pane, with transient working edits kept only for the current conversation. */
 export function MarketingReviewProvider(props: MarketingReviewProviderProps) {
@@ -148,6 +170,10 @@ export function MarketingReviewProvider(props: MarketingReviewProviderProps) {
   /** The layout's own width, as last measured. */
   const [width, setWidth] = createSignal(0);
   const fits = (entry: MarketingReviewEntry, at: number) => at >= SPLIT_AT[sizeOf(entry)];
+  // An automatic workflow leaves more room for the conversation. Manually opened
+  // panels can use the narrower split without surprising the owner while typing.
+  const fitsAutomatic = (entry: MarketingReviewEntry, at: number) =>
+    fits(entry, at) && (sizeOf(entry) !== "panel" || at >= 900);
   const split = createMemo(() => {
     const entry = active();
     return entry !== undefined && fits(entry, width());
@@ -239,7 +265,8 @@ export function MarketingReviewProvider(props: MarketingReviewProviderProps) {
         // Beside a chat the owner is looking at, never as a modal over it, and
         // never in place of what they opened: the computer stays, and so does
         // a review.
-        if (props.active === false || !fits(entry, untrack(width)) || untrack(active)) return;
+        if (props.active === false || !fitsAutomatic(entry, untrack(width)) || untrack(active))
+          return;
       } else {
         props.onOpen?.();
         if (props.active === false) return;
@@ -296,6 +323,10 @@ export function MarketingReviewProvider(props: MarketingReviewProviderProps) {
     botId: () => props.scope,
     identity,
     cmoId: () => props.cmo,
+    connectionSetup: () => props.connectionSetup,
+    requestSeo: props.onRequestSeo,
+    refreshWorkCounts: props.onRefreshWorkCounts,
+    openPage: props.onOpenPage,
   };
 
   // A dismissal lasts while its status does: a bar that fails again comes back.
@@ -336,7 +367,7 @@ export function MarketingReviewProvider(props: MarketingReviewProviderProps) {
     batch(() => {
       const entry = untrack(active);
       const pane = layout.querySelector(".marketing-review-pane");
-      if (entry?.auto && !fits(entry, next) && !pane?.contains(document.activeElement))
+      if (entry?.auto && !fitsAutomatic(entry, next) && !pane?.contains(document.activeElement))
         setActive(undefined);
       setWidth(next);
     });
@@ -725,7 +756,7 @@ function ReviewContents(
     <button
       type="button"
       class={`${look} marketing-review-close`}
-      aria-label={`Close ${eyebrow().toLowerCase()}`}
+      aria-label={props.entry.closeLabel ?? `Close ${eyebrow().toLowerCase()}`}
       ref={props.closeRef}
       onClick={() => props.onClose()}
     >

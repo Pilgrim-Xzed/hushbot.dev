@@ -2,9 +2,10 @@ import type {
   BootProgress,
   ComputerActionInput,
   ComputerControl,
+  ComputerSignInState,
   ComputerState,
 } from "@hush/contracts";
-import { COMPUTER_INPUT_MAX_ACTIONS } from "@hush/contracts";
+import { COMPUTER_APPS, COMPUTER_INPUT_MAX_ACTIONS } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
 import type { Accessor, JSX } from "solid-js";
 import {
@@ -21,6 +22,7 @@ import {
   untrack,
 } from "solid-js";
 import { ComputerBoot } from "./ComputerBoot";
+import { AppGlyph } from "./ConnectApps";
 import { ComputerGlyph } from "./icons";
 import { activeStepIndex } from "./lib/boot-progress";
 import type { ComputerPointer } from "./lib/chat-state";
@@ -144,6 +146,7 @@ type ComputerSidePanelProps = {
   onStop: () => void;
   onTakeOver: () => Promise<void>;
   onReturnControl: () => Promise<void>;
+  onFinishSignIn?: (signIn: ComputerSignInState) => Promise<void>;
   onInput: (actions: ComputerActionInput[]) => Promise<void>;
   /** A frame failed to load: the computer may have stopped, so re-check its status. */
   onScreenError?: () => void;
@@ -194,6 +197,23 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
       setStarting(false);
     }
   };
+  // Opening the pane is the intent to use the computer: the first state it shows,
+  // if off or failed, starts it once per opening. Later states never do (an idle
+  // stop or a failure waits for Start, so a pane left open never restarts a machine
+  // nobody uses), nor does a plan that unlocks meanwhile. The panel is keyed by
+  // bot, so a switch is a fresh opening.
+  let attempted = false;
+  createEffect(() => {
+    if (!props.open) {
+      attempted = false;
+      return;
+    }
+    const state = props.state;
+    if (attempted || state === null) return;
+    attempted = true;
+    if (props.locked || props.surface !== "own") return;
+    if (state === "off" || state === "error") void start();
+  });
   createEffect(() => {
     if (props.state === "running" || props.state === "starting") {
       setStartFailed(false);
@@ -263,6 +283,10 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
     }
   };
   const returnControl = () => {
+    if (props.control.signIn) {
+      controlButton?.focus();
+      return Promise.resolve();
+    }
     refocus = true;
     return handoff("bot", () => props.onReturnControl());
   };
@@ -288,6 +312,13 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
   // The reason renders for both holders: the owner may already hold the
   // desktop when the bot asks. The emphasized button stays a bot-side call.
   const request = () => props.control.request;
+  // Why a private sign-in looks the way it does: the owner has been away, or it ended for that.
+  const noticeText = () =>
+    props.control.notice === "sign-in-idle"
+      ? "Bots are waiting. Choose Done when you’re signed in."
+      : props.control.notice === "sign-in-ended"
+        ? "Sign-in ended after an hour away."
+        : undefined;
   const screenEnabled = () =>
     props.state === "running" || (props.state === null && props.screenHint);
 
@@ -480,9 +511,13 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                         surface={surface}
                         enabled={screenEnabled()}
                         interactive={interactive()}
+                        privateSignIn={!!props.control.signIn}
                         pointer={props.pointer}
                         onInput={(actions) => props.onInput(actions)}
-                        onInputRefused={() => void handoff("bot", () => props.onReturnControl())}
+                        onInputRefused={() => {
+                          if (props.control.signIn) props.onScreenError?.();
+                          else void handoff("bot", () => props.onReturnControl());
+                        }}
                         onReleaseControl={() => void returnControl()}
                         onScreenError={() => props.onScreenError?.()}
                       />
@@ -491,49 +526,87 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                 </Show>
               </div>
             </div>
-            <Show when={props.state === "running" || props.state === null}>
-              <Show when={props.state === "running"} fallback={<ComputerBarSpacer />}>
+            <Show when={props.control.signIn || props.state === "running" || props.state === null}>
+              <Show
+                when={props.control.signIn || props.state === "running"}
+                fallback={<ComputerBarSpacer />}
+              >
                 <div
                   class="computer-bar"
                   data-holder={props.control.holder}
                   data-request={props.control.holder === "bot" && request() ? "true" : undefined}
                 >
                   <p class="computer-bar-text">
-                    <Show when={props.control.holder !== "owner"} fallback="You have control">
-                      <Show
-                        when={request()?.kind !== "human-check"}
-                        fallback="This site wants a human check"
-                      >
-                        <strong>{props.botName}</strong> {request() ? "needs you" : "has control"}
-                      </Show>
+                    <Show
+                      when={props.control.signIn}
+                      fallback={
+                        <Show when={props.control.holder !== "owner"} fallback="You have control">
+                          <Show
+                            when={request()?.kind !== "human-check"}
+                            fallback="This site wants a human check"
+                          >
+                            <strong>{props.botName}</strong>{" "}
+                            {request() ? "needs you" : "has control"}
+                          </Show>
+                        </Show>
+                      }
+                    >
+                      {(signIn) => (
+                        <>
+                          <span class="computer-sign-in-app" aria-hidden="true">
+                            <AppGlyph appId={signIn().appId} />
+                          </span>
+                          <span>
+                            Private sign-in{" "}
+                            <span class="computer-sign-in-name">
+                              · {COMPUTER_APPS.find((app) => app.id === signIn().appId)?.name}
+                            </span>
+                          </span>
+                        </>
+                      )}
                     </Show>
                   </p>
-                  <Show when={request()}>
+                  <Show when={!props.control.signIn && request()}>
                     {(asked) => <p class="computer-bar-reason">{asked().reason}</p>}
+                  </Show>
+                  <Show when={noticeText()}>
+                    {(text) => <p class="computer-bar-reason">{text()}</p>}
                   </Show>
                   <button
                     ref={controlButton}
                     type="button"
                     class="computer-bar-button"
                     disabled={
-                      pending() !== null || (props.locked && props.control.holder !== "owner")
+                      pending() !== null ||
+                      (!!props.control.signIn && !props.onFinishSignIn) ||
+                      (props.locked && props.control.holder !== "owner")
                     }
                     aria-busy={pending() !== null}
-                    aria-keyshortcuts={interactive() ? "Shift+Escape" : undefined}
+                    aria-keyshortcuts={
+                      interactive() && !props.control.signIn ? "Shift+Escape" : undefined
+                    }
                     onClick={() =>
-                      void (props.control.holder === "owner"
-                        ? returnControl()
-                        : handoff("owner", () => props.onTakeOver()))
+                      void (props.control.signIn
+                        ? handoff("bot", () => props.onFinishSignIn!(props.control.signIn!))
+                        : props.control.holder === "owner"
+                          ? returnControl()
+                          : handoff("owner", () => props.onTakeOver()))
                     }
                   >
-                    {props.control.holder === "owner" ? "Return control" : "Take over"}
+                    {props.control.signIn
+                      ? "Done"
+                      : props.control.holder === "owner"
+                        ? "Return control"
+                        : "Take over"}
                   </button>
                 </div>
               </Show>
             </Show>
             <Show when={handoffFailed()}>
               <p class="computer-side-notice" role="alert">
-                Couldn’t confirm control. Try again.
+                {props.control.signIn
+                  ? "Couldn’t finish sign-in. Try again."
+                  : "Couldn’t confirm control. Try again."}
               </p>
             </Show>
             <Show when={props.state === "starting"}>
@@ -550,7 +623,16 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
             <Show when={!expanded()}>{account()}</Show>
             <Show when={interactive()}>
               <p class="computer-input-hint">
-                Click the screen to type. <kbd>Shift Esc</kbd> to return control.
+                <Show
+                  when={props.control.signIn}
+                  fallback={
+                    <>
+                      Click the screen to type. <kbd>Shift Esc</kbd> to return control.
+                    </>
+                  }
+                >
+                  Only you can use this computer until you choose Done.
+                </Show>
               </p>
             </Show>
           </div>
@@ -568,6 +650,7 @@ type ComputerScreenProps = {
   enabled?: boolean;
   /** The owner holds control: pointer and keys on the image reach the desktop. */
   interactive?: boolean;
+  privateSignIn?: boolean;
   /** The bot's cursor; hidden while the owner holds the desktop. */
   pointer?: ComputerPointer | null;
   onInput?: (actions: ComputerActionInput[]) => Promise<void>;
@@ -811,7 +894,9 @@ export function ComputerScreen(rawProps: ComputerScreenProps) {
     >
       <Show when={props.interactive && props.onReleaseControl}>
         <span id={instructionId} class="sr-only">
-          Press Shift Escape to release control.
+          {props.privateSignIn
+            ? "Press Shift Escape to focus Done. Choose Done to end private sign-in."
+            : "Press Shift Escape to release control."}
         </span>
       </Show>
       <Show when={props.enabled}>

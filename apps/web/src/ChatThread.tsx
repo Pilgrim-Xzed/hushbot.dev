@@ -1,16 +1,24 @@
 import type {
   AppRequestBlock,
   Bot,
+  CodingBlock,
   MarketingBlock,
   MarketingResponse,
   Message,
   MessageBlock,
   QuestionBlock,
+  SeoBlock,
   SiteBlock,
   ToolBlock,
   WorkflowBlock,
 } from "@hush/contracts";
-import { COMPUTER_APPS, INTRO_TEXT_BLOCK_ID, productSiteHost, toolLabel } from "@hush/contracts";
+import {
+  appRequestIsPending,
+  COMPUTER_APPS,
+  INTRO_TEXT_BLOCK_ID,
+  productSiteHost,
+  toolLabel,
+} from "@hush/contracts";
 import type { Accessor } from "solid-js";
 import {
   createEffect,
@@ -29,7 +37,9 @@ import {
 } from "solid-js";
 import type { AppRequestState, OpenRequestedApp, RespondToAppRequest } from "./AppRequestCard";
 import { AppRequestCard, createAppRequestState } from "./AppRequestCard";
+import { useChatDocumentItems, useChatDocuments } from "./ChatDocuments";
 import { ChatImage } from "./ChatImage";
+import { CodingWorkflow } from "./CodingWorkflow";
 import { botArt } from "./lib/bot-identity";
 import { isRunActive } from "./lib/chat-state";
 import { Markdown, MarkdownStream } from "./lib/markdown";
@@ -43,6 +53,7 @@ import type { BotChat } from "./lib/workspace-store";
 import type { RespondToMarketing } from "./MarketingCard";
 import { MarketingCard } from "./MarketingCard";
 import { QuestionCard } from "./QuestionCard";
+import { SeoWorkflow } from "./SeoWorkflow";
 import { Shield } from "./Shield";
 import { WorkflowCard } from "./WorkflowCard";
 
@@ -397,7 +408,7 @@ export function ChatThread(props: ChatThreadProps) {
 
 /** A block's place in the reply. Tool calls and recorded steps are the bot's own work, never shown. */
 type Segment = {
-  kind: "text" | "image" | "question" | "marketing" | "app" | "workflow";
+  kind: "text" | "image" | "question" | "marketing" | "app" | "workflow" | "seo" | "coding";
   at: number;
   /** Narration the card tells instead: it keeps its place, so what follows keeps its own. */
   hidden?: boolean;
@@ -425,6 +436,8 @@ function segmentsOf(blocks: readonly MessageBlock[], narration: Narration = "all
       kind === "question" ||
       kind === "marketing" ||
       kind === "app" ||
+      kind === "seo" ||
+      kind === "coding" ||
       kind === "workflow"
     )
       segments.push({ kind, at });
@@ -435,7 +448,13 @@ function segmentsOf(blocks: readonly MessageBlock[], narration: Narration = "all
 /** The reply ends in a question, however its tool call settles after it: nothing works on below it. */
 function asksLast(blocks: readonly MessageBlock[]): boolean {
   const last = blocks.findLast((block) => block.kind !== "tool");
-  return last?.kind === "question" || last?.kind === "marketing" || last?.kind === "app";
+  return (
+    last?.kind === "question" ||
+    (last?.kind === "marketing" && !last.auto) ||
+    last?.kind === "app" ||
+    last?.kind === "seo" ||
+    last?.kind === "coding"
+  );
 }
 
 /** Keep durable review content in history and Copy; its receipt is enough in the owner's bubble. */
@@ -608,6 +627,8 @@ function MessageRow(props: {
                     const question = () => shown().blocks[segment().at] as QuestionBlock;
                     const marketing = () => shown().blocks[segment().at] as MarketingBlock;
                     const app = () => shown().blocks[segment().at] as AppRequestBlock;
+                    const seo = () => shown().blocks[segment().at] as SeoBlock;
+                    const coding = () => shown().blocks[segment().at] as CodingBlock;
                     // The workflow this place last held: a card being removed (the
                     // live copy gone before its stored one, another conversation)
                     // still reads the block it stood for.
@@ -618,6 +639,19 @@ function MessageRow(props: {
                     const card = () => held() as WorkflowBlock;
                     return (
                       <Switch>
+                        <Match when={segment().kind === "coding"}>
+                          <CodingWorkflow
+                            botId={props.bot.parentBotId ?? props.bot.id}
+                            block={coding()}
+                          />
+                        </Match>
+                        <Match when={segment().kind === "seo"}>
+                          <SeoWorkflow
+                            botId={props.bot.parentBotId ?? props.bot.id}
+                            block={seo()}
+                            disabled={props.active || isRunActive(props.chat)}
+                          />
+                        </Match>
                         <Match when={segment().kind === "workflow"}>
                           <WorkflowCard
                             block={card()}
@@ -680,12 +714,23 @@ function MessageRow(props: {
                         <Match when={segment().kind === "app"}>
                           <AppRequestCard
                             block={app()}
-                            state={app().response ? "answered" : props.latest ? "open" : "passed"}
+                            state={
+                              app().response
+                                ? "answered"
+                                : appRequestIsPending(
+                                      props.chat.messages,
+                                      props.message.id,
+                                      app().id,
+                                    )
+                                  ? "open"
+                                  : "passed"
+                            }
                             working={props.appState(app().id)}
                             disabled={
                               props.active || isRunActive(props.chat) || !props.onAppResponse
                             }
                             computerAvailable={props.chat.computer !== "unavailable"}
+                            signIn={props.chat.control.signIn}
                             onOpen={() =>
                               props.onOpenApp
                                 ? props.onOpenApp(props.message.id, app().id)
@@ -796,14 +841,30 @@ export function GlobeGlyph() {
 
 /** Prose at a fixed position in the reply; empty text leaves no bubble. */
 function TextBubble(props: { block: TextBlock; streamed: boolean }) {
+  const renderInline = useChatDocuments();
+  const renderListItem = useChatDocumentItems();
   // Only the text itself reaches the renderer: a block swapped for its stored copy parses nothing.
   const source = createMemo(() => props.block.text);
   return (
     <Show when={source().trim()}>
       <div class="msg-bubble">
         <div class="msg-text msg-markdown">
-          <Show when={props.streamed} fallback={<Markdown source={source()} />}>
-            <MarkdownStream source={source()} live={props.block.status === "streaming"} />
+          <Show
+            when={props.streamed}
+            fallback={
+              <Markdown
+                source={source()}
+                renderInline={renderInline}
+                renderListItem={renderListItem}
+              />
+            }
+          >
+            <MarkdownStream
+              source={source()}
+              live={props.block.status === "streaming"}
+              renderInline={renderInline}
+              renderListItem={renderListItem}
+            />
           </Show>
         </div>
       </div>

@@ -9,10 +9,12 @@ import {
   crawlSite,
   parseSnapshotPage,
   renderSnapshotPage,
+  SITE_CONTENT_TEXT_MAX,
   SITE_PAGES_HEADING,
   SITE_SNAPSHOT_PAGE_BYTES,
   SITE_SNAPSHOT_PAGES_MAX,
   SITE_SNAPSHOT_TIMEOUT_MS,
+  siteContentFingerprint,
   siteSnapshotJob,
   snapshotChangeLines,
   snapshotChanges,
@@ -114,7 +116,7 @@ describe("siteSnapshotJob", () => {
     await t.run();
     const written = await t.page();
     expect(written).toMatchObject({ revision: 2, updatedBy: "bot", updatedAt: NOW });
-    expect(written.body).toBe(
+    expect(written.body.replace(/ · content v1:[a-f0-9]{64}/g, "")).toBe(
       [
         PURPOSE,
         "",
@@ -165,7 +167,7 @@ describe("siteSnapshotJob", () => {
         "",
         "Checked 2026-10-12T07:05:00.000Z",
         "",
-        `- Changed: ${ORIGIN}/about (h1)`,
+        `- Changed: ${ORIGIN}/about (h1, content)`,
         `- New: ${ORIGIN}/blog`,
         `- Removed: ${ORIGIN}/pricing`,
         "- llms.txt now present",
@@ -188,6 +190,54 @@ describe("siteSnapshotJob", () => {
     expect(third.body.slice(third.body.indexOf(SITE_PAGES_HEADING))).toBe(
       second.body.slice(second.body.indexOf(SITE_PAGES_HEADING)),
     );
+  });
+
+  it("detects pricing and feature copy changes with unchanged metadata without storing raw copy", async () => {
+    const t = await setup({
+      [`${ORIGIN}/`]: page(
+        "Home",
+        `<main><p>${"Introductory text. ".repeat(220)}</p><p>Plans $29. Exports included.</p></main>`,
+      ),
+    });
+    await t.run();
+    const first = await t.page();
+    expect(first.body).toMatch(/content v1:[a-f0-9]{64}/);
+    expect(first.body).not.toContain("Exports included");
+    t.fetch.set(
+      `${ORIGIN}/`,
+      page(
+        "Home",
+        `<main><p>${"Introductory text. ".repeat(220)}</p><p>Plans $49. Exports included.</p></main>`,
+      ),
+    );
+    await t.run();
+    expect(snapshotChangeLines((await t.page()).body)).toEqual([`Changed: ${ORIGIN}/ (content)`]);
+    t.fetch.set(
+      `${ORIGIN}/`,
+      page(
+        "Home",
+        `<main><p>${"Introductory text. ".repeat(220)}</p><p>Plans $49. Team sharing included.</p></main>`,
+      ),
+    );
+    await t.run();
+    expect(snapshotChangeLines((await t.page()).body)).toEqual([`Changed: ${ORIGIN}/ (content)`]);
+    expect((await t.page()).body).not.toContain("Team sharing included");
+  });
+
+  it("baselines metadata-only snapshots without claiming the newly added fingerprint is a content change", () => {
+    const previous = {
+      files: null,
+      pages: [{ url: `${ORIGIN}/`, parts: ["Home", "meta 0", "h1 1", "canonical ok"] }],
+    };
+    const next = {
+      ...previous,
+      pages: previous.pages.map((entry) => ({
+        ...entry,
+        parts: [...entry.parts, `content ${siteContentFingerprint("<p>Plans $29</p>")}`],
+      })),
+    };
+    expect(snapshotChanges(previous, next)).toEqual([]);
+    expect(parseSnapshotPage(renderSnapshotPage(PURPOSE, [], next))).toEqual(next);
   });
 
   it("says when a page stops answering and when it is back", async () => {
@@ -355,6 +405,27 @@ describe("siteSnapshotJob", () => {
   });
 });
 
+describe("public visible-text fingerprints", () => {
+  it("ignores scripts, styling, attributes, hidden UI, navigation and footer noise", () => {
+    const original = `<html><head><style>.x{color:red}</style></head><body><nav>Menu 1</nav><main><p>Plans $29 &amp; exports.</p></main><script>nonce=1</script><footer>2025</footer><div hidden><p>Old price</p></div></body></html>`;
+    const cosmetic = `<html><head><style>.x{color:blue}</style></head><body><nav>Menu 2</nav><main class="new"><p> Plans <strong>$29</strong> &amp; exports. </p></main><script>nonce=2</script><footer>2026</footer><div aria-hidden="true"><p>New hidden price</p></div></body></html>`;
+    expect(siteContentFingerprint(original)).toBe(siteContentFingerprint(cosmetic));
+    expect(siteContentFingerprint(original)).not.toBe(
+      siteContentFingerprint(original.replace("Plans $29", "Plans $49")),
+    );
+  });
+
+  it("bounds normalized visible text and remains stable beyond that window", () => {
+    const prefix = "x".repeat(SITE_CONTENT_TEXT_MAX);
+    expect(siteContentFingerprint(`<p>${prefix}old</p>`)).toBe(
+      siteContentFingerprint(`<p>${prefix}new</p>`),
+    );
+    expect(siteContentFingerprint(`<p>${prefix}</p>`)).not.toBe(
+      siteContentFingerprint(`<p>y${prefix}</p>`),
+    );
+  });
+});
+
 describe("snapshot page format", () => {
   const snapshot = {
     files: { robots: true, llms: false },
@@ -403,6 +474,12 @@ describe("snapshot page format", () => {
     expect(title.startsWith("A - very long")).toBe(true);
     expect(title.endsWith("…")).toBe(true);
     expect(title).toHaveLength(80);
-    expect(crawled?.pages[0]?.parts).toEqual([title, "meta 0", "h1 0", "canonical missing"]);
+    expect(crawled?.pages[0]?.parts).toEqual([
+      title,
+      "meta 0",
+      "h1 0",
+      "canonical missing",
+      `content ${siteContentFingerprint("")}`,
+    ]);
   });
 });

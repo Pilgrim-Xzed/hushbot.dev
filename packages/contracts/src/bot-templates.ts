@@ -299,7 +299,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = [
     name: "CMO",
     description: "Understand your product, plan campaigns, and shape the work together.",
     offer: "Run my marketing",
-    pitch: "Reads your site, plans campaigns, drafts and publishes for your review",
+    pitch: "Researches your product and prepares marketing for review",
     defaultName: "CMO",
     skillIds: ["product_marketing", ...CMO_CHANNEL_SKILL_IDS],
     pages: CMO_PAGES,

@@ -193,7 +193,7 @@ test("an unavailable computer remains discoverable without offering fake start o
   expect(callbacks.onInput).not.toHaveBeenCalled();
 });
 
-test("start failures distinguish subscription refusal from a retryable startup failure", async () => {
+test("an opening's refusal reads as the plan's; a retry's failure as retryable", async () => {
   const callbacks = handlers();
   callbacks.onStart
     .mockRejectedValueOnce(
@@ -202,8 +202,9 @@ test("start failures distinguish subscription refusal from a retryable startup f
     .mockRejectedValueOnce(new Error("Offline start failure"));
   render(() => <Harness state="off" callbacks={callbacks} />);
 
-  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  // The opening consumed the 402.
   await settle();
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
   expect(screen.getByRole("alert").textContent).toBe("Subscribe to start the computer.See plans");
 
   fireEvent.click(screen.getByRole("button", { name: "Start" }));
@@ -213,7 +214,7 @@ test("start failures distinguish subscription refusal from a retryable startup f
   expect(screen.getByRole("alert").textContent).toBe("Couldn’t start the computer. Try again.");
 });
 
-test("a pending start is visible and cannot be submitted again before it settles", async () => {
+test("an opening's pending start is visible and cannot be submitted again before it settles", async () => {
   const callbacks = handlers();
   let finish: () => void = () => {};
   callbacks.onStart.mockImplementation(
@@ -222,15 +223,83 @@ test("a pending start is visible and cannot be submitted again before it settles
         finish = resolve;
       }),
   );
-  render(() => <Harness state="off" callbacks={callbacks} />);
-  fireEvent.click(screen.getByRole("button", { name: "Start" }));
-  const pending = screen.getByRole<HTMLButtonElement>("button", { name: "Starting…" });
-  expect(pending.disabled).toBe(true);
-  fireEvent.click(pending);
+  const { setProps } = renderWithProps(Harness, { state: "off", open: false, callbacks });
+  expect(callbacks.onStart).not.toHaveBeenCalled();
+  setProps({ open: true });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Starting…" }).disabled).toBe(true);
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Starting…" }));
   expect(callbacks.onStart).toHaveBeenCalledOnce();
   finish();
   await settle();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Start" }).disabled).toBe(false);
+});
+
+test("opening on an off or failed computer starts it once; later states never do", async () => {
+  const callbacks = handlers();
+  callbacks.onStart.mockRejectedValue(new Error("Offline start failure"));
+  const { setProps } = renderWithProps<HarnessProps>(Harness, {
+    state: null,
+    open: false,
+    callbacks,
+  });
+  setProps({ open: true });
+  await settle();
+  // An unknown state is not the opening's answer yet.
+  expect(callbacks.onStart).not.toHaveBeenCalled();
+  setProps({ state: "off" });
+  await settle();
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
+  expect(screen.getByRole("alert").textContent).toBe("Couldn’t start the computer. Try again.");
+  setProps({ state: "error" });
+  await settle();
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
+  setProps({ state: "running" });
+  await settle();
+  // An idle stop, then a failure, with the pane left open.
+  setProps({ state: "off" });
+  await settle();
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
+  setProps({ state: "error" });
+  await settle();
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
+  // Closing and reopening is a fresh opening.
+  setProps({ open: false });
+  setProps({ open: true });
+  await settle();
+  expect(callbacks.onStart).toHaveBeenCalledTimes(2);
+});
+
+test("a plan unlocking, or the local tab, never starts the computer", async () => {
+  const callbacks = handlers();
+  const { setProps } = renderWithProps(Harness, { state: "off", locked: true, callbacks });
+  await settle();
+  expect(callbacks.onStart).not.toHaveBeenCalled();
+  setProps({ locked: false });
+  await settle();
+  expect(callbacks.onStart).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
+  cleanup();
+
+  const local = handlers();
+  render(() => (
+    <ComputerSidePanel
+      botId="test-bot"
+      botName="Archive"
+      surface="local"
+      localAvailable
+      localLabel="This device"
+      state="off"
+      control={BOT_CONTROL}
+      pointer={null}
+      open
+      runActive={false}
+      {...local}
+    />
+  ));
+  await settle();
+  expect(local.onStart).not.toHaveBeenCalled();
 });
 
 test.each(["off", "error"] as const)(
@@ -1237,3 +1306,100 @@ test.each([true, false])(
     expect(fetchFrame).toHaveBeenCalledTimes(accepted ? 3 : 2);
   },
 );
+
+test("private sign-in survives close and the release chord; only Done finishes the exact hold", async () => {
+  const callbacks = handlers();
+  const signIn = {
+    id: "hold-one",
+    botId: "origin-bot",
+    appId: "linkedin" as const,
+    requestBlockId: "app-request",
+    startedAt: "2026-10-13T00:00:00.000Z",
+  };
+  const onFinishSignIn = vi.fn(async () => {});
+  const view = renderWithProps(ComputerSidePanel, {
+    botId: "other-bot",
+    botName: "Archive",
+    state: "running",
+    open: true,
+    runActive: false,
+    control: { holder: "owner", request: null, signIn },
+    pointer: null,
+    ...callbacks,
+    onFinishSignIn,
+  });
+  expect(screen.getByText("Private sign-in")).toBeTruthy();
+  expect(
+    screen.getByText("Press Shift Escape to focus Done. Choose Done to end private sign-in."),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Return control" })).toBeNull();
+  fireEvent.keyDown(document, { key: "Escape", shiftKey: true });
+  expect(callbacks.onReturnControl).not.toHaveBeenCalled();
+  expect(onFinishSignIn).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Done" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close computer" }));
+  expect(callbacks.onClose).toHaveBeenCalledOnce();
+  expect(onFinishSignIn).not.toHaveBeenCalled();
+  view.setProps({ state: "off" });
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  await Promise.resolve();
+  expect(onFinishSignIn).toHaveBeenCalledExactlyOnceWith(signIn);
+  expect(callbacks.onReturnControl).not.toHaveBeenCalled();
+});
+
+test("shows the reminder line under private sign-in with Done still enabled", async () => {
+  const callbacks = handlers();
+  const signIn = {
+    id: "hold-one",
+    botId: "origin-bot",
+    appId: "linkedin" as const,
+    startedAt: "2026-10-13T00:00:00.000Z",
+  };
+  const onFinishSignIn = vi.fn(async () => {});
+  const view = renderWithProps(ComputerSidePanel, {
+    botId: "origin-bot",
+    botName: "Archive",
+    state: "running",
+    open: true,
+    runActive: false,
+    control: { holder: "owner", request: null, signIn },
+    pointer: null,
+    ...callbacks,
+    onFinishSignIn,
+  });
+  expect(screen.queryByText("Bots are waiting. Choose Done when you’re signed in.")).toBeNull();
+  view.setProps({ control: { holder: "owner", request: null, signIn, notice: "sign-in-idle" } });
+  expect(screen.getByText("Private sign-in")).toBeTruthy();
+  expect(screen.getByText("Bots are waiting. Choose Done when you’re signed in.")).toBeTruthy();
+  const done = screen.getByRole<HTMLButtonElement>("button", { name: "Done" });
+  expect(done.disabled).toBe(false);
+  fireEvent.click(done);
+  await Promise.resolve();
+  expect(onFinishSignIn).toHaveBeenCalledExactlyOnceWith(signIn);
+  // Input after the reminder clears the line without any other change.
+  view.setProps({ control: { holder: "owner", request: null, signIn } });
+  expect(screen.queryByText("Bots are waiting. Choose Done when you’re signed in.")).toBeNull();
+  expect(screen.getByText("Private sign-in")).toBeTruthy();
+});
+
+test("shows why the hold ended under the bot's control bar", () => {
+  const callbacks = handlers();
+  const view = renderWithProps(ComputerSidePanel, {
+    botId: "origin-bot",
+    botName: "Archive",
+    state: "running",
+    open: true,
+    runActive: false,
+    control: { holder: "bot", request: null, notice: "sign-in-ended" },
+    pointer: null,
+    ...callbacks,
+  });
+  expect(barText()).toBe("Archive has control");
+  expect(screen.getByText("Sign-in ended after an hour away.")).toBeTruthy();
+  expect(screen.queryByText("Private sign-in")).toBeNull();
+  expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+  // The next transition carries no notice: the line goes with it.
+  view.setProps({ control: OWNER_CONTROL });
+  expect(screen.queryByText("Sign-in ended after an hour away.")).toBeNull();
+  expect(barText()).toBe("You have control");
+});

@@ -50,6 +50,19 @@ const answer: Message = {
 const done: Run = { id: "run-asking", status: "done", createdAt: asking.createdAt };
 const running: Run = { ...done, status: "running" };
 
+test("coding cards retain a readable preview without exposing task identifiers", () => {
+  const message: Message = {
+    ...asking,
+    blocks: [{ kind: "coding", id: "coding-card", taskId: "sample-task" }],
+  };
+  expect(messageSummary(message)).toBe("Repository work");
+  expect(messageText(message)).toBe("Repository work");
+  // A saved task reference alone does not imply the task needs an answer.
+  expect(awaitsAnswer({ botId: "sample-bot", message, run: done, control: BOT_CONTROL })).toBe(
+    false,
+  );
+});
+
 test("marketing cards survive copy, voice, preview and waiting-state fallbacks", () => {
   const message: Message = { ...asking, blocks: [MARKETING_DRAFTS] };
   expect(messageText(message)).toContain("Launch from one shared brief.");
@@ -62,15 +75,18 @@ test("marketing cards survive copy, voice, preview and waiting-state fallbacks",
 });
 
 test("a card the bot decided as it showed it never waits on its owner", () => {
-  // As a newer server writes it; this client knows nothing of the field but that it is there.
-  const decided = {
-    ...MARKETING_DRAFTS,
-    auto: { by: "scheduled", at: "2026-10-12T08:00:00.000Z" },
-  } as MarketingBlock;
+  const decided: MarketingBlock = {
+    ...MARKETING_BRIEF,
+    auto: {
+      by: "autopilot",
+      at: "2026-10-12T08:00:00.000Z",
+      page: { spaceId: "sample-space", pageId: "sample-brief", revision: 1 },
+    },
+  };
   const message: Message = { ...asking, blocks: [decided] };
   expect(awaitsAnswer({ botId: "test-cmo", message, run: done, control: BOT_CONTROL })).toBe(false);
   // Beside a card that does wait, the preview still waits.
-  const both: Message = { ...asking, blocks: [decided, MARKETING_BRIEF] };
+  const both: Message = { ...asking, blocks: [decided, MARKETING_DRAFTS] };
   expect(awaitsAnswer({ botId: "test-cmo", message: both, run: done, control: BOT_CONTROL })).toBe(
     true,
   );

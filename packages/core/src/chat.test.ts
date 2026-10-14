@@ -6,6 +6,7 @@ import type {
   WorkflowBlock,
 } from "@hush/contracts";
 import {
+  cmoSetupInstruction,
   INTRO_QUESTION_BLOCK_ID,
   introductionBlocks,
   MessageSchema,
@@ -15,6 +16,7 @@ import { describe, expect, it } from "vitest";
 import {
   AppAnswerError,
   BotNotFoundError,
+  CmoSetupError,
   enqueueUserMessage,
   getChat,
   historyText,
@@ -809,6 +811,94 @@ describe("site messages", () => {
     // A retry replays the same run.
     await expect(sendMessage(deps, send(cmo.id, SITE))).resolves.toEqual({ runId, replayed: true });
     expect(await repos.messages.listByBot(cmo.id)).toHaveLength(1);
+  });
+
+  it("keeps setup intent beside its site durably and binds nonce retries to the exact choice", async () => {
+    const { repos, deps, cmo } = await cmoSetup();
+    const request = { ...send(cmo.id, SITE), setupIntent: "autopilot" as const };
+    const sent = await sendMessage(deps, request);
+    const [message] = await repos.messages.listByBot(cmo.id);
+    expect(message?.blocks).toEqual([
+      { kind: "site", id: SITE_BLOCK_ID, url: SITE },
+      { kind: "text", text: cmoSetupInstruction("autopilot"), cmoSetupIntent: "autopilot" },
+    ]);
+    expect(await sendMessage(deps, request)).toMatchObject({ runId: sent.runId, replayed: true });
+    for (const changed of [
+      { ...request, setupIntent: "review" as const },
+      send(cmo.id, SITE),
+      { ...request, site: "https://example.com/", text: "https://example.com/" },
+    ])
+      await expect(sendMessage(deps, changed)).rejects.toBeInstanceOf(CmoSetupError);
+    expect(await repos.messages.listByBot(cmo.id)).toHaveLength(1);
+    expect(await repos.schedules.listByBot(cmo.id)).toEqual([]);
+    expect(await repos.standingGrants.listByBot(cmo.id)).toEqual([]);
+  });
+
+  it("replays an older canonical Autopilot setup instruction after an upgrade", async () => {
+    const { repos, deps, cmo } = await cmoSetup();
+    const request = { ...send(cmo.id, SITE), setupIntent: "autopilot" as const };
+    const sent = await sendMessage(deps, request);
+    const message = (await repos.messages.listByBot(cmo.id))[0]!;
+    const setup = message.blocks.find((block) => block.kind === "text" && block.cmoSetupIntent);
+    if (setup?.kind !== "text") throw new Error("Missing setup marker");
+    setup.text =
+      "Prepare my product brief and an ongoing marketing plan for review. Help me set up autopilot for suitable channels. Before anything publishes, let me confirm the destination and publishing limits.";
+    await repos.messages.update(message);
+    expect(await sendMessage(deps, request)).toMatchObject({ runId: sent.runId, replayed: true });
+    setup.text = "Different instructions";
+    await repos.messages.update(message);
+    await expect(sendMessage(deps, request)).rejects.toBeInstanceOf(CmoSetupError);
+  });
+
+  it("accepts a first description with setup intent but refuses other bots, answers, schedules and later setup", async () => {
+    const { repos, deps, cmo, task } = await cmoSetup();
+    const request = {
+      userId: "user-1",
+      botId: cmo.id,
+      text: "A fictional team planner.",
+      clientNonce: "setup",
+      setupIntent: "review" as const,
+    };
+    for (const botId of ["bot-1", task.id]) {
+      await expect(sendMessage(deps, { ...request, botId })).rejects.toBeInstanceOf(CmoSetupError);
+    }
+    await expect(
+      enqueueUserMessage(deps, { ...request, bot: cmo, scheduleId: "s" }),
+    ).rejects.toBeInstanceOf(CmoSetupError);
+    await expect(
+      sendMessage(deps, { ...request, answering: { blockId: "q", selected: [] } }),
+    ).rejects.toBeInstanceOf(CmoSetupError);
+    const sent = await sendMessage(deps, request);
+    const run = (await repos.runs.findById(sent.runId))!;
+    await repos.runs.update({ ...run, status: "done" });
+    await expect(
+      sendMessage(deps, { ...request, clientNonce: "new-setup" }),
+    ).rejects.toBeInstanceOf(CmoSetupError);
+    const [message] = await repos.messages.listByBot(cmo.id);
+    expect(messageText(message!)).toBe(`${request.text}\n\n${cmoSetupInstruction("review")}`);
+  });
+
+  it("heals interrupted setup only while it is still the latest owner request", async () => {
+    const { repos, deps, cmo } = await cmoSetup();
+    const request = { ...send(cmo.id, SITE), setupIntent: "review" as const };
+    const create = repos.runs.create.bind(repos.runs);
+    repos.runs.create = async () => {
+      throw new Error("storage unavailable");
+    };
+    await expect(sendMessage(deps, request)).rejects.toThrow("storage unavailable");
+    const stored = (await repos.messages.listByBot(cmo.id))[0]!;
+    repos.runs.create = create;
+    const newer = await sendMessage(deps, {
+      userId: "user-1",
+      botId: cmo.id,
+      text: "Stop that setup; use my own facts later.",
+      clientNonce: "newer",
+    });
+    const run = (await repos.runs.findById(newer.runId))!;
+    await repos.runs.update({ ...run, status: "done" });
+    await expect(sendMessage(deps, request)).rejects.toBeInstanceOf(CmoSetupError);
+    expect(await repos.runs.findById(stored.runId!)).toBeNull();
+    expect(await repos.messages.listByBot(cmo.id)).toHaveLength(2);
   });
 
   it("answers the introduction's question with the site, and stores a bare host canonically", async () => {

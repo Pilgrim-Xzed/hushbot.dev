@@ -25,7 +25,8 @@ the site on screen, and on a social, mail or ads site (HANDS_OFF_HOSTS) the
 run may read and scroll but never click or type. A browser that does not
 answer is refused too. Its shells get no way to the screen: no DISPLAY, and
 xdotool sits outside every PATH. /v1/observe says this machine enforces it
-("handsOff"). The site is used once and dropped, never stored or logged.
+("handsOff"), as a guard against a run's mistakes: the shell shares the uid
+(README). The site is used once and dropped, never stored or logged.
 
 With egress on (egress.py), every screen's browser reaches the internet only
 through hush's egress proxy: from its static address, or, for a screen whose
@@ -173,6 +174,20 @@ HANDS_OFF_HOSTS = frozenset({
     # Mail and ads
     "mail.google.com", "outlook.live.com", "outlook.office.com",
     "ads.google.com", "ads.microsoft.com",
+    # Publishing, CRM, chat and more mail. github.com: comments, merges and
+    # releases are public writes under the owner's identity; git in the shell
+    # and the GitHub App connection are the sanctioned paths, and reading
+    # stays. wordpress.com: <site>.wordpress.com/wp-admin publishes; CMS
+    # drafts go through the grant. shopify.com: admin. and accounts. move
+    # products, discounts and money; storefronts are myshopify.com and stay
+    # open. buffer.com and slack.com whole, since workspaces sign in on
+    # <ws>.slack.com and Buffer on login. and account.; app.hubspot.com only,
+    # hubspot.com is a reading resource; both Outlook hosts because each
+    # serves /mail/ itself today.
+    "github.com", "wordpress.com", "shopify.com", "buffer.com",
+    "app.hubspot.com", "slack.com", "outlook.office365.com",
+    "outlook.cloud.microsoft", "mail.yahoo.com", "mail.proton.me",
+    "web.whatsapp.com", "web.telegram.org", "messenger.com",
 })
 # On those sites, the keys that only leave or reload the page (compared
 # without case, a whole key action at a time).
@@ -181,6 +196,11 @@ HANDS_OFF_KEYS = frozenset({"ctrl+t", "ctrl+w", "alt+left", "f5", "ctrl+r", "esc
 HANDS_OFF_FREE = frozenset({"move", "scroll", "wait"})
 # What an unattended shell's environment never carries: the way to a screen.
 SCREEN_ENV_KEYS = ("DISPLAY", "XAUTHORITY", "HUSH_SCREEN")
+# The default screen's Chromium profile and, as `-screens/<id>`, every named
+# screen's: the owner's sessions (cookie databases under
+# --password-store=basic), which no file route reads, writes or lists. A guard
+# against a bot's mistake, not a boundary: the shell shares the uid (README).
+PROFILE_DIR = HOME + "/.config/chromium"
 
 
 class RequestError(Exception):
@@ -193,6 +213,17 @@ class HandsOff(Exception):
 
     def __init__(self, performed):
         super().__init__("hands off")
+        self.performed = performed
+
+
+class Challenge(Exception):
+    """The screen's browser reports a human check: a bot's input waits for the
+    owner; `performed` inputs of its batch ran first. Carries the report as
+    the browser gave it (kind and origin), nothing else."""
+
+    def __init__(self, challenge, performed):
+        super().__init__("challenge")
+        self.challenge = challenge
         self.performed = performed
 
 
@@ -723,6 +754,10 @@ def resolve_home_path(value, allow_root=False):
     resolved = os.path.realpath(os.path.join(HOME, normalized))
     if resolved != HOME and not resolved.startswith(HOME + os.sep):
         raise RequestError("path escapes home")
+    # The prefix covers chromium and chromium-screens (and any chromium*
+    # sibling, deliberately): read, write and list, attended and unattended.
+    if resolved == PROFILE_DIR or resolved.startswith(PROFILE_DIR):
+        raise RequestError("path is a browser profile")
     return resolved
 
 
@@ -732,6 +767,16 @@ def parse_unattended(body):
     if not isinstance(value, bool):
         raise RequestError("invalid unattended")
     return value
+
+
+def parse_holder(body):
+    """Whether the owner's takeover sent the request; absent is a bot's."""
+    value = body.get("holder")
+    if value is None:
+        return False
+    if value == "owner":
+        return True
+    raise RequestError("invalid holder")
 
 
 def shell_env(screen, unattended):
@@ -1131,6 +1176,9 @@ def handle_act(body):
     if not isinstance(actions, list) or len(actions) > MAX_ACTIONS:
         raise RequestError("invalid actions")
     unattended = parse_unattended(body)
+    owner = parse_holder(body)
+    if owner and unattended:
+        raise RequestError("invalid holder")
     # Refuse batches the caller would time out on rather than keep injecting
     # input after it has reported failure.
     if _batch_seconds(actions) > MAX_BATCH_SECONDS:
@@ -1139,6 +1187,14 @@ def handle_act(body):
     try:
         with screen.input_lock:
             for index, action in enumerate(actions):
+                # While the screen's browser reports a human check, none of a
+                # bot's inputs run, moves and leave keys included (computer.ts
+                # `act`); the owner's, from their takeover, do. The report is
+                # read, not asked for: the extension pushes it (browser.py).
+                if not owner:
+                    report = BRIDGE_SERVER.challenge(screen.id)
+                    if report is not None:
+                        raise Challenge(report, index)
                 if unattended and hands_off_refuses(screen, action):
                     raise HandsOff(index)
                 try:
@@ -1477,6 +1533,14 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(200, route(body))
         except RequestError as error:
             self._reply(400, {"error": str(error)})
+        except Challenge as refusal:
+            # The report as the browser gave it (browser.py bounds it to a
+            # kind and a site origin), what observe already carries.
+            self._reply(409, {
+                "error": "challenge",
+                "challenge": refusal.challenge,
+                "performed": refusal.performed,
+            })
         except HandsOff as refusal:
             # A count only: never the site.
             self._reply(409, {"error": "hands_off", "performed": refusal.performed})

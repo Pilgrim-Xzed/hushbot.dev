@@ -100,6 +100,34 @@ test("a live marketing card waits for the run to finish before enabling a decisi
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Use brief" }).disabled).toBe(false);
 });
 
+test("a saved autopilot brief keeps the working indicator while the run continues", () => {
+  const automatic: MarketingBlock = {
+    ...MARKETING_BRIEF,
+    auto: {
+      by: "autopilot",
+      at: bot.createdAt,
+      page: { spaceId: "sample-space", pageId: "sample-brief", revision: 1 },
+    },
+  };
+  const message: Message = { ...reply, blocks: [automatic] };
+  render(() => (
+    <ReviewChatThread
+      bot={bot}
+      chat={chatWith({
+        messages: [message],
+        run: { id: reply.runId!, status: "running", createdAt: reply.createdAt },
+      })}
+      onMarketingResponse={vi.fn(async () => true)}
+    />
+  ));
+  expect(
+    screen.getByRole("article", { name: "Archive's message" }).querySelector(".chat-activity"),
+  ).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^Product brief v1/ }));
+  expect(screen.getByText("Saved by autopilot")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Use brief" })).toBeNull();
+});
+
 test.each<{
   block: MarketingBlock;
   decision: Omit<MarketingAnswer, "blockId" | "version">;
@@ -1507,4 +1535,64 @@ test("a card leaving with its live copy, mid-run, closes its pane without readin
   expect(() => view.setProps({ chat: chatWith({ messages: [user] }) })).not.toThrow();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.querySelector(".workflow-card")).toBeNull();
+});
+
+test("a scheduled app request stays actionable across later work, while an ordinary request is passed", async () => {
+  const request: Message = {
+    ...reply,
+    id: "scheduled-request",
+    seq: 2,
+    runId: "scheduled-run",
+    blocks: [
+      {
+        kind: "app",
+        id: "signin-card",
+        appId: "linkedin",
+        reason: "Read campaign results.",
+        task: {
+          scheduleId: "scheduled-slot",
+          runId: "scheduled-run",
+          fingerprint: "slot-fingerprint",
+        },
+      },
+    ],
+  };
+  const source: Message = {
+    ...user,
+    id: "schedule-owner",
+    seq: 1,
+    runId: "scheduled-run",
+    scheduleId: "scheduled-slot",
+  };
+  const onOpenApp = vi.fn(async () => true);
+  const view = renderWithProps(ReviewChatThread, {
+    bot,
+    chat: chatWith({ messages: [source, request, { ...user, seq: 3 }] }),
+    onOpenApp,
+    onAppResponse: vi.fn(async () => true),
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  await flush(3);
+  expect(onOpenApp).toHaveBeenCalledExactlyOnceWith(request.id, "signin-card");
+  view.setProps({
+    chat: chatWith({
+      messages: [
+        source,
+        {
+          ...request,
+          blocks: [
+            {
+              kind: "app",
+              id: "ordinary-card",
+              appId: "linkedin",
+              reason: "Read campaign results.",
+            },
+          ],
+        },
+        { ...user, seq: 3 },
+      ],
+    }),
+  });
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+  expect(screen.getByText("Earlier request")).toBeTruthy();
 });

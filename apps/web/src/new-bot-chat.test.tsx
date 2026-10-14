@@ -20,7 +20,7 @@ function renderNewBot(overrides: Partial<Parameters<typeof NewBotChat>[0]> = {})
   return props;
 }
 
-const nameField = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Bot name" });
+const nameField = () => screen.getByLabelText<HTMLInputElement>("Bot name");
 const createButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Create" });
 const typeQuestion = () => screen.getByRole("radiogroup", { name: "What kind of bot?" });
 const typeRow = (name: string) => within(typeQuestion()).getByRole("radio", { name });
@@ -40,7 +40,7 @@ test("a new bot starts blank: a name, a look, and the type question as its first
   expect(screen.queryByRole("textbox", { name: /^Message / })).toBeNull();
   expect(screen.getAllByRole("textbox")).toEqual([nameField()]);
   expect(typeRows().map((row) => row.textContent)).toEqual([
-    "1Run my marketingReads your site, plans campaigns, drafts and publishes for your review",
+    "1Run my marketingResearches your product and prepares marketing for review",
     "2Help with anythingResearch, documents, inbox and calendar",
   ]);
   expect(typeRows().every((row) => row.getAttribute("aria-checked") === "false")).toBe(true);
@@ -58,12 +58,18 @@ test("a pick stays on this screen: the mascot cheers, the card folds, and nothin
   const props = renderNewBot();
   expect(face()).toBe("idle");
   fireEvent.click(typeRow("Run my marketing"));
+  if (screen.queryByRole("textbox", { name: "Product website" }))
+    fireEvent.input(screen.getByRole("textbox", { name: "Product website" }), {
+      target: { value: "example.com" },
+    });
+  const website = screen.queryByRole("textbox", { name: "Product website" });
+  if (website) fireEvent.input(website, { target: { value: "example.com" } });
   await flush(2);
   expect(props.onCreate).not.toHaveBeenCalled();
   expect(face()).toBe("happy");
   expect(typeCard()?.dataset.state).toBe("answered");
   expect(typeRows().map((row) => row.textContent)).toEqual([
-    "1Run my marketingReads your site, plans campaigns, drafts and publishes for your review",
+    "1Run my marketingResearches your product and prepares marketing for review",
   ]);
   const kept = typeRow("Run my marketing");
   expect(kept.getAttribute("aria-checked")).toBe("true");
@@ -106,6 +112,10 @@ test("Create saves the latched template under its default name, with a stable re
     onCreate: vi.fn(async (_bot: NewBot) => {}).mockRejectedValueOnce(new Error("Lost response")),
   });
   fireEvent.click(typeRow("Run my marketing"));
+  if (screen.queryByRole("textbox", { name: "Product website" }))
+    fireEvent.input(screen.getByRole("textbox", { name: "Product website" }), {
+      target: { value: "example.com" },
+    });
   await flush(2);
   fireEvent.click(createButton());
   await flush(3);
@@ -115,11 +125,16 @@ test("Create saves the latched template under its default name, with a stable re
     character: "hush",
     templateId: "cmo",
     clientNonce: expect.any(String),
+    cmoSetup: { product: "https://example.com/", source: "website", mode: "review" },
   });
   // Frozen with the uncertain save, the choice holds: its kept row is no way back for now.
   expect(nameField().disabled).toBe(true);
   expect(typeRow("Run my marketing").getAttribute("aria-disabled")).toBe("true");
   fireEvent.click(typeRow("Run my marketing"));
+  if (screen.queryByRole("textbox", { name: "Product website" }))
+    fireEvent.input(screen.getByRole("textbox", { name: "Product website" }), {
+      target: { value: "example.com" },
+    });
   expect(typeCard()?.dataset.state).toBe("answered");
   fireEvent.click(createButton());
   await flush(3);
@@ -132,6 +147,10 @@ test("the kept row reopens the choice, by click or keyboard, and the last pick i
   fireEvent.input(nameField(), { target: { value: "Morrow marketing" } });
   fireEvent.click(screen.getByRole("radio", { name: "Lens" }));
   fireEvent.click(typeRow("Run my marketing"));
+  if (screen.queryByRole("textbox", { name: "Product website" }))
+    fireEvent.input(screen.getByRole("textbox", { name: "Product website" }), {
+      target: { value: "example.com" },
+    });
   await flush(2);
   expect(screen.queryByRole("radio", { name: "Help with anything" })).toBeNull();
 
@@ -143,8 +162,16 @@ test("the kept row reopens the choice, by click or keyboard, and the last pick i
   expect(typeCard()?.hasAttribute("data-entering")).toBe(false);
 
   fireEvent.click(typeRow("Run my marketing"));
+  if (screen.queryByRole("textbox", { name: "Product website" }))
+    fireEvent.input(screen.getByRole("textbox", { name: "Product website" }), {
+      target: { value: "example.com" },
+    });
   await flush(2);
   fireEvent.click(typeRow("Run my marketing"));
+  if (screen.queryByRole("textbox", { name: "Product website" }))
+    fireEvent.input(screen.getByRole("textbox", { name: "Product website" }), {
+      target: { value: "example.com" },
+    });
   expect(typeRows()).toHaveLength(2);
   fireEvent.click(typeRow("Help with anything"));
   await flush(2);
@@ -166,6 +193,10 @@ test("a plan refusal unlocks the choice because nothing was created", async () =
     ),
   });
   fireEvent.click(typeRow("Run my marketing"));
+  if (screen.queryByRole("textbox", { name: "Product website" }))
+    fireEvent.input(screen.getByRole("textbox", { name: "Product website" }), {
+      target: { value: "example.com" },
+    });
   await flush(2);
   fireEvent.click(createButton());
   await flush(3);
@@ -234,6 +265,10 @@ test("Enter in the name field creates, once, and Create waits while the bot is s
 test("Enter in the name field creates with the latched template, once", async () => {
   const props = renderNewBot();
   fireEvent.click(typeRow("Run my marketing"));
+  if (screen.queryByRole("textbox", { name: "Product website" }))
+    fireEvent.input(screen.getByRole("textbox", { name: "Product website" }), {
+      target: { value: "example.com" },
+    });
   await flush(2);
   fireEvent.submit(nameField().form as HTMLFormElement);
   fireEvent.submit(nameField().form as HTMLFormElement);
@@ -243,6 +278,7 @@ test("Enter in the name field creates with the latched template, once", async ()
     character: "hush",
     templateId: "cmo",
     clientNonce: expect.any(String),
+    cmoSetup: { product: "https://example.com/", source: "website", mode: "review" },
   });
 });
 
@@ -280,4 +316,36 @@ test("without a plan, Create opens the plans instead of saving anything", () => 
   expect(props.onPlans).toHaveBeenCalledOnce();
   expect(props.onCreate).not.toHaveBeenCalled();
   expect(nameField().value).toBe("Field notes");
+});
+
+test("CMO activation validates the product before creation and keeps appearance secondary", async () => {
+  const props = renderNewBot();
+  fireEvent.click(typeRow("Run my marketing"));
+  await flush(2);
+  expect(screen.queryByRole("textbox", { name: "Bot name" })).toBeNull();
+  fireEvent.click(createButton());
+  expect(props.onCreate).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("public website");
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Product website" }));
+  fireEvent.input(screen.getByRole("textbox", { name: "Product website" }), {
+    target: { value: "https://localhost/" },
+  });
+  fireEvent.click(createButton());
+  expect(props.onCreate).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "I'll describe it instead" }));
+  fireEvent.input(screen.getByRole("textbox", { name: "Product description" }), {
+    target: { value: "A shared launch checklist for small teams." },
+  });
+  fireEvent.click(screen.getByRole("radio", { name: /^Autopilot/ }));
+  fireEvent.click(createButton());
+  await flush(3);
+  expect(props.onCreate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      cmoSetup: {
+        product: "A shared launch checklist for small teams.",
+        source: "description",
+        mode: "autopilot",
+      },
+    }),
+  );
 });

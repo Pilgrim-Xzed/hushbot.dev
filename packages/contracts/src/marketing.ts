@@ -192,6 +192,8 @@ export type MarketingDestinationPick = z.infer<typeof MarketingDestinationPickSc
 const DecisionShape = {
   version: MarketingVersionSchema,
   action: MarketingActionSchema,
+  /** A confirmed plan's cadence. Absent only on decisions made by older clients. */
+  workMode: z.enum(["once", "recurring"]).optional(),
   selectedIds: z
     .array(ItemId)
     .min(1)
@@ -246,13 +248,31 @@ export const MarketingReceiptSchema = z.object({
 });
 export type MarketingReceipt = z.infer<typeof MarketingReceiptSchema>;
 
-export const MarketingBlockSchema = z.object({
-  kind: z.literal("marketing"),
-  id: ItemId,
-  version: MarketingVersionSchema,
-  card: MarketingCardSchema,
-  response: MarketingResponseSchema.optional(),
-});
+export const MarketingBlockSchema = z
+  .object({
+    kind: z.literal("marketing"),
+    id: ItemId,
+    version: MarketingVersionSchema,
+    card: MarketingCardSchema,
+    response: MarketingResponseSchema.optional(),
+    /** Server receipt for setup the owner delegated at creation, never an owner approval. */
+    auto: z
+      .object({
+        by: z.literal("autopilot"),
+        at: IsoDate,
+        page: z.object({ spaceId: Id, pageId: Id, revision: z.number().int().positive() }),
+        workMode: z.literal("recurring").optional(),
+      })
+      .optional(),
+  })
+  .refine(
+    (block) =>
+      !block.auto ||
+      (!block.response &&
+        (block.card.type === "brief" || block.card.type === "plan") &&
+        (block.card.type === "plan" ? block.auto.workMode === "recurring" : !block.auto.workMode)),
+    { message: "Only saved setup briefs and recurring plans can have an autopilot receipt." },
+  );
 export type MarketingBlock = z.infer<typeof MarketingBlockSchema>;
 
 /** The primary action for the content shown, followed by a request for changes. */
@@ -324,13 +344,14 @@ export function validateMarketingAnswer(
   input: unknown,
 ): MarketingResponse | null {
   const parsed = MarketingAnswerSchema.safeParse(input);
-  if (!parsed.success || block.response) return null;
+  if (!parsed.success || block.response || block.auto) return null;
   const answer = parsed.data;
   if (answer.blockId !== block.id || answer.version !== block.version) return null;
   if (!marketingActions(block.card).includes(answer.action)) return null;
   const parsedCard = MarketingCardSchema.safeParse(block.card);
   if (!parsedCard.success) return null;
   const card = parsedCard.data;
+  if (answer.workMode && (card.type !== "plan" || answer.action !== "confirm")) return null;
   const selected = answer.selectedIds;
   const edits = answer.edits;
   if (answer.action === "revise" && !answer.note && !edits?.length) return null;
@@ -393,6 +414,7 @@ export function validateMarketingAnswer(
   return MarketingResponseSchema.parse({
     version: block.version,
     action: answer.action,
+    ...(answer.workMode ? { workMode: answer.workMode } : {}),
     ...(selectedIds ? { selectedIds } : {}),
     ...(edits ? { edits } : {}),
     ...(picks ? { destinations: picks } : {}),
@@ -504,7 +526,9 @@ function responseFooter(response: MarketingResponse): string {
       return "Fixes go out by the paths shown. Nothing counts as changed until a receipt confirms it.";
     case "confirm":
       return response.snapshot.type === "plan"
-        ? "Confirming a plan sets the bot's daily slots. It does not authorize sending, publishing or spending."
+        ? response.workMode === "once"
+          ? "Use this plan once. Existing recurring work stays unchanged. This does not authorize sending, publishing or spending."
+          : "Confirming a plan sets the bot's daily slots. It does not authorize sending, publishing or spending."
         : "This decision does not authorize sending, publishing, scheduling or spending.";
     default:
       return "This decision does not authorize sending, publishing, scheduling or spending.";
@@ -541,6 +565,8 @@ export function marketingText(block: MarketingBlock): string {
 /** A concise conversation-list summary, with no claim that an external action occurred. */
 export function marketingSummary(block: MarketingBlock): string {
   if (block.response) return responseLabel(block.response);
+  if (block.auto)
+    return block.card.type === "plan" ? "Marketing plan saved" : "Product brief saved";
   switch (block.card.type) {
     case "brief":
       return "Product brief to review";

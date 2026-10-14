@@ -96,6 +96,40 @@ async function setup() {
 }
 
 describe("marketing chat RPC", () => {
+  it("carries a creation preference through RPC and refuses changing it on retry", async () => {
+    const f = await setup();
+    const input = {
+      botId: f.bot.id,
+      text: "A fictional planning product.",
+      clientNonce: "setup-autopilot",
+      setupIntent: "autopilot" as const,
+      marketingCards: true,
+    };
+    const sent = await f.client.chat.send(input);
+    await f.settle();
+    const snapshot = await f.client.chat.get({ botId: f.bot.id, marketingCards: true });
+    const owner = snapshot.messages.find((message) => message.role === "user");
+    expect(owner?.blocks).toContainEqual(
+      expect.objectContaining({ kind: "text", cmoSetupIntent: "autopilot" }),
+    );
+    expect(await f.client.chat.send(input)).toEqual(sent);
+    await expect(f.client.chat.send({ ...input, setupIntent: "review" })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    expect(await f.repos.standingGrants.listByBot(f.bot.id)).toHaveLength(0);
+  });
+
+  it("round-trips all-work pause independently from publishing pause", async () => {
+    const f = await setup();
+    const all = await f.client.autopilot.pause({ botId: f.bot.id, work: "all" });
+    expect(all.settings.workPausedAt).toBeTruthy();
+    expect(all.settings.pausedAt).toBeUndefined();
+    await f.client.autopilot.pause({ botId: f.bot.id });
+    const resumed = await f.client.autopilot.resume({ botId: f.bot.id, work: "all" });
+    expect(resumed.settings.workPausedAt).toBeUndefined();
+    expect(resumed.settings.pausedAt).toBeTruthy();
+  });
+
   it("round-trips an exact selected plan and forwards native-card capability", async () => {
     const f = await setup();
     const result = await f.client.chat.send(f.input);

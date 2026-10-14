@@ -14,6 +14,8 @@ import type {
 } from "@hush/core";
 import type * as E2bSdk from "e2b";
 import type * as z from "zod";
+import type { BootReporter } from "./boot-progress.js";
+import { createBootReporter } from "./boot-progress.js";
 import type { ComputerControlClient, ComputerEgress } from "./computer-control-client.js";
 import {
   ACT_REQUEST_TIMEOUT_MS,
@@ -96,6 +98,8 @@ export interface E2bSandboxHandle {
   pause(): Promise<void>;
   /** Destroys the sandbox and its files for good. */
   kill(): Promise<void>;
+  /** Moves the session's end to now + timeoutMs. */
+  setTimeout(timeoutMs: number): Promise<void>;
 }
 
 export interface E2bSandboxApi {
@@ -113,6 +117,8 @@ export interface E2bSandboxApi {
 }
 
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
+/** Real work re-arms the session at most this often. */
+const SESSION_EXTEND_EVERY_MS = 5 * 60_000;
 const CONTROL_PORT = 7070;
 const START_COMMAND = "/opt/hush/start.sh";
 const TRAFFIC_TOKEN_HEADER = "e2b-traffic-access-token";
@@ -210,6 +216,14 @@ function createSdkSandboxApi(options: E2bComputerProviderOptions): E2bSandboxApi
           throw sdkFailure(sdk, error, "kill");
         }
       },
+      async setTimeout(timeoutMs) {
+        const sdk = await import("e2b");
+        try {
+          await sandbox.setTimeout(timeoutMs);
+        } catch (error) {
+          throw sdkFailure(sdk, error, "timeout");
+        }
+      },
     };
   }
 
@@ -275,6 +289,8 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
   // Keyed by machine id: every screen handle on a machine shares its sandbox and boot.
   const sandboxes = new Map<string, E2bSandboxHandle>();
   const boots = new Map<string, Promise<void>>();
+  // When each machine's session was last armed: a create, a connect, or an extension.
+  const extended = new Map<string, number>();
   // What each machine's control server, named by its sandbox id, got (or is
   // getting) of this process's egress login and routes. A boot always sends
   // them; after an API restart, the first request to a running sandbox does.
@@ -328,6 +344,8 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
       ) {
         throw new Error("The cloud computer's control endpoint is invalid.");
       }
+      // A create and every connect arm a full session.
+      extended.set(machineId, Date.now());
       sandboxes.set(machineId, handle);
       return handle;
     }
@@ -383,13 +401,35 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
       });
     }
 
+    /**
+     * Real work keeps the session alive: at most once per
+     * SESSION_EXTEND_EVERY_MS the sandbox's end moves to now + timeoutMs.
+     * Called after resolveSandbox() only, so a reconnect's remember counts
+     * first; frames, streams and status never call it. Best effort: a failed
+     * extension is forgotten so the next call retries; a session that lapses
+     * anyway pauses on E2B's clock and the next call resumes it as before. A
+     * stop racing an extension may set a timeout on a sandbox being paused;
+     * harmless.
+     */
+    function extendSession(handle: E2bSandboxHandle): void {
+      const at = Date.now();
+      const last = extended.get(machineId);
+      if (last !== undefined && at - last < SESSION_EXTEND_EVERY_MS) return;
+      extended.set(machineId, at);
+      void vendor(() => handle.setTimeout(timeoutMs)).catch(() => {
+        if (extended.get(machineId) === at) extended.delete(machineId);
+      });
+    }
+
     async function controlRequest<T extends z.ZodType>(
       schema: T,
       pathname: string,
       body: unknown,
       limits: { timeoutMs: number; maxBytes: number },
     ): Promise<z.infer<T>> {
-      return clientFor(await resolveSandbox()).request(schema, pathname, body, limits);
+      const handle = await resolveSandbox();
+      extendSession(handle);
+      return clientFor(handle).request(schema, pathname, body, limits);
     }
 
     async function startDesktop(handle: E2bSandboxHandle): Promise<void> {
@@ -400,16 +440,23 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
       );
     }
 
-    async function waitForHealthy(handle: E2bSandboxHandle, restartable: boolean): Promise<void> {
+    async function waitForHealthy(
+      handle: E2bSandboxHandle,
+      restartable: boolean,
+      report: BootReporter,
+    ): Promise<void> {
+      report.step("verify");
       const startedAt = Date.now();
       const deadline = startedAt + HEALTH_TIMEOUT_MS;
       let mayRestart = restartable;
       for (;;) {
         if (await clientFor(handle).probeHealth()) return;
         // A found sandbox whose desktop died (or that cold-booted on resume)
-        // gets exactly one fresh desktop.
+        // gets exactly one fresh desktop. Its health wait reads as starting:
+        // the reporter never goes back to verify.
         if (mayRestart && Date.now() - startedAt >= DESKTOP_RESTART_GRACE_MS) {
           mayRestart = false;
+          report.step("start");
           await startDesktop(handle);
           // A request racing the grace may have logged in the old server.
           egressed.forget(machineId);
@@ -423,33 +470,39 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
       }
     }
 
-    async function bootOnce(): Promise<void> {
+    async function bootOnce(bootOptions?: EnsureRunningOptions): Promise<void> {
+      const report = createBootReporter(bootOptions);
       sandboxes.delete(machineId);
       // A desktop restart keeps the sandbox id: until this boot's login lands,
       // a racing request must send its own rather than trust the old server's.
       egressed.forget(machineId);
-      const handle = await bootSandbox();
+      const handle = await bootSandbox(report);
       // Sent on every boot: a new or restarted desktop's control server holds
       // the login in memory only.
       await egressed.send(screen, handle.sandboxId, () => clientFor(handle));
     }
 
-    async function bootSandbox(): Promise<E2bSandboxHandle> {
+    async function bootSandbox(report: BootReporter): Promise<E2bSandboxHandle> {
       const row = await findSandbox();
       if (row) {
         // Resumes a paused sandbox (~1s) with its desktop still running, and
         // extends a running one's session.
+        report.plan(["boot", "verify"]);
+        report.step("boot");
         const handle = remember(
           await vendor(() => sandboxApi.connect(row.sandboxId, { timeoutMs })),
         );
-        await waitForHealthy(handle, true);
+        await waitForHealthy(handle, true, report);
         return handle;
       }
+      report.plan(["reserve", "start", "verify"]);
+      report.step("reserve");
       const handle = remember(
         await vendor(() => sandboxApi.create({ template: options.template, metadata, timeoutMs })),
       );
+      report.step("start");
       await startDesktop(handle);
-      await waitForHealthy(handle, false);
+      await waitForHealthy(handle, false, report);
       return handle;
     }
 
@@ -474,7 +527,8 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
             return "off";
           }
           // Connecting is only needed on a cache miss, for the traffic token;
-          // for a running sandbox it never shortens the session.
+          // connect only ever extends a running sandbox's TTL (an omitted
+          // timeout would still extend it, to 300 s).
           handle = await connectRunning(row.sandboxId);
         } catch {
           return "error";
@@ -482,14 +536,17 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
         return (await clientFor(handle).probeHealth()) ? "running" : "starting";
       },
 
-      /** Reports no boot progress; onProgress is never called. */
-      async ensureRunning(_options?: EnsureRunningOptions): Promise<void> {
+      /**
+       * Reports the boot's steps to the first caller's onProgress; a joiner
+       * shares its boot and its reporter (core dedups per machine per process).
+       */
+      async ensureRunning(bootOptions?: EnsureRunningOptions): Promise<void> {
         // A status poll, a run's first tool call, and another bot's screen
         // can boot the same machine concurrently; sharing one in-flight boot
         // keeps create from racing itself into duplicate sandboxes.
         const inFlight = boots.get(machineId);
         if (inFlight) return inFlight;
-        const boot = bootOnce().finally(() => boots.delete(machineId));
+        const boot = bootOnce(bootOptions).finally(() => boots.delete(machineId));
         boots.set(machineId, boot);
         return boot;
       },
@@ -513,6 +570,7 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
        * every window and process as it was.
        */
       async stop(): Promise<void> {
+        extended.delete(machineId);
         const cached = sandboxes.get(machineId);
         sandboxes.delete(machineId);
         const row = await findSandbox();

@@ -9,6 +9,9 @@
     ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   --font-opencode-sans: "Hush Inter", var(--font-arabic), ui-sans-serif, system-ui, sans-serif;
   --font-opencode-mono: "Hush IBM Plex Mono", var(--font-system-mono);
+  --font-claude-sans:
+    "Hush Claude Sans", "Hush Inter", var(--font-arabic), ui-sans-serif, system-ui, sans-serif;
+  --font-claude-mono: "Hush Claude Mono", var(--font-system-mono);
   --font-display: "Hush Instrument Sans", "Hush Inter", ui-sans-serif, system-ui, sans-serif;
   --font-arabic: "Hush Noto Sans Arabic";
   --font-editorial: Georgia, "Times New Roman", serif;
@@ -288,6 +291,52 @@
   --font-sans: var(--font-opencode-sans);
   --font-display: var(--font-opencode-sans);
   --font-mono: var(--font-opencode-mono);
+}
+/* The optional local face pairs with Claude Code's reading scale. Chat ink
+   stays separate from Hush surfaces, accents, and publication palettes. */
+:root[data-typography="claude-code"] {
+  --font: var(--font-claude-sans);
+  --font-sans: var(--font-claude-sans);
+  --font-display: var(--font-claude-sans);
+  --font-mono: var(--font-claude-mono);
+  --type-caption-size: 11px;
+  --type-caption-leading: 17px;
+  --type-ui-size: 13px;
+  --type-ui-leading: 19px;
+  --type-body-size: 14px;
+  --type-body-leading: 20px;
+  --type-chat-size: 14px;
+  --type-chat-leading: 20px;
+  --type-section-size: 14px;
+  --type-section-leading: 18px;
+  --type-title-size: 20px;
+  --type-title-leading: 25px;
+  --chat-ink: #0b0b0b;
+  --chat-ink-strong: #0b0b0b;
+  --chat-ink-secondary: #52514e;
+  --chat-ink-muted: #898781;
+  --chat-code-ink: #8e2626;
+  --ink: var(--chat-ink);
+  --ink-strong: var(--chat-ink-strong);
+  --ink-muted: var(--chat-ink-secondary);
+  --chat-weight-regular: 400;
+  --chat-weight-medium: 500;
+  --chat-weight-semibold: 580;
+  --chat-weight-bold: 600;
+  --chat-prose-gap: 10px;
+  --chat-item-gap: 10px;
+  --chat-turn-gap: 15px;
+}
+:root[data-theme="dark"][data-typography="claude-code"] {
+  --chat-ink: #f0efec;
+  --chat-ink-strong: #f0efec;
+  --chat-ink-secondary: #c3c2b7;
+  --chat-ink-muted: #898781;
+  --chat-code-ink: #ec7e7e;
+  --chat-weight-regular: 360;
+  --chat-weight-medium: 460;
+  --chat-weight-semibold: 540;
+  --chat-weight-bold: 560;
 }
 @media (prefers-reduced-motion: reduce) {
   :root {

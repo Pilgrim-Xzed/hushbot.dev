@@ -1,14 +1,19 @@
-import type { Bot, ChatPreview, Me, SystemStatus } from "@hush/contracts";
+import type { Bot, ChatPreview, ConnectionProvider, Me, SystemStatus } from "@hush/contracts";
 import type { JSX } from "solid-js";
 import { Match, Show, Switch } from "solid-js";
 import type { OpenRequestedApp, RespondToAppRequest } from "./AppRequestCard";
+import { ChatDocuments } from "./ChatDocuments";
 import { ChatStarters } from "./ChatStarters";
 import type { AnswerQuestion } from "./ChatThread";
 import { ChatThread } from "./ChatThread";
 import { ChatWallpaper } from "./ChatWallpaper";
 import { CmoFeed } from "./CmoFeed";
 import { CmoSetupBar, cmoReady } from "./CmoSpaceEntry";
+import { CmoWorkControls } from "./CmoWorkControls";
+import { CodingWorkflow } from "./CodingWorkflow";
 import { ComposerMascot } from "./ComposerMascot";
+import type { ConnectionReviewRequest } from "./ConnectionReview";
+import { ConnectionReview } from "./ConnectionReview";
 import { CMO_WORKFLOWS } from "./cmo-workflows";
 import { Dashboard } from "./Dashboard";
 import { botArt } from "./lib/bot-identity";
@@ -65,16 +70,27 @@ type WorkspaceStageProps = {
   onSpaces: () => void;
   /** Opens a page of a bot's bound workspace: an article proposal's own page. */
   onOpenPage: (spaceId: string, pageId: string) => void;
+  spaceChanges?: number | undefined;
   /** Bumped per root CMO when one of its runs completed: its ledger reads again. */
   ledgerEpoch?: ((botId: string) => number) | undefined;
   /** Opens Connections for a bot: the Autopilot card's Connect and Reconnect. */
-  onOpenConnections?: ((botId: string) => void) | undefined;
+  onOpenConnections?:
+    | ((botId: string, provider?: ConnectionProvider, returnTo?: "chat" | "feed") => void)
+    | undefined;
+  workControlsRequest?: number | undefined;
+  feedControlsRequest?: number | undefined;
+  onWorkControlsShown?: (() => void) | undefined;
+  onFeedControlsShown?: (() => void) | undefined;
+  connectionRequest?: ConnectionReviewRequest | undefined;
+  onConnectionReturn?: (() => void) | undefined;
   /** Brings the bot's computer forward: where a scheduled run stopped for the owner. */
   onOpenComputer?: (() => void) | undefined;
+  setupRequest?: { phase: "sending" | "failed"; retry: () => void } | undefined;
   onRetryTemplateSetup: (botId: string) => Promise<Bot>;
   onRetryChat: () => void;
   onSend: () => Promise<void>;
   onVoiceSend: (text: string) => Promise<void>;
+  onRequestSeo?: ((botId: string, clientNonce: string) => Promise<void>) | undefined;
   onAnswer: AnswerQuestion;
   onMarketingResponse: RespondToMarketing;
   onOpenApp: OpenRequestedApp;
@@ -135,6 +151,13 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
           botName={bot().name}
           identity={marketingIdentity(props.chat?.messages)}
           cmo={cmo()?.id}
+          connectionSetup={{
+            bot: props.parent ?? bot(),
+            providers: props.system?.connections?.providers ?? [],
+          }}
+          onRequestSeo={props.onRequestSeo}
+          onRefreshWorkCounts={props.onRefreshKitCounts}
+          onOpenPage={props.onOpenPage}
           active={props.reviewActive && botView() === "chat"}
           onOpen={() => props.onOpenReview()}
         >
@@ -161,6 +184,8 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                       <CmoFeed
                         bot={root()}
                         epoch={props.ledgerEpoch?.(root().id)}
+                        controlsRequest={props.feedControlsRequest}
+                        onControlsShown={props.onFeedControlsShown}
                         onOpenPage={
                           root().templateSpaceId
                             ? (pageId) => props.onOpenPage(root().templateSpaceId!, pageId)
@@ -170,7 +195,7 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                         modelConnected={props.system ? props.system.modelConnected : true}
                         onOpenConnections={
                           props.onOpenConnections
-                            ? () => props.onOpenConnections?.(root().id)
+                            ? (provider) => props.onOpenConnections?.(root().id, provider, "feed")
                             : undefined
                         }
                         onOpenComputer={props.onOpenComputer}
@@ -220,37 +245,111 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                       when={props.chat && hasConversation(props.chat) ? props.chat : undefined}
                     >
                       {(chat) => (
-                        <ChatThread
-                          bot={bot()}
-                          chat={chat()}
-                          // Without a model nothing could answer yet: the question waits.
-                          onAnswer={
-                            props.system?.modelConnected
-                              ? (messageId, blockId, answer) =>
-                                  props.onAnswer(messageId, blockId, answer)
-                              : undefined
-                          }
-                          onMarketingResponse={
-                            props.system?.modelConnected ? props.onMarketingResponse : undefined
-                          }
-                          onOpenApp={props.onOpenApp}
-                          onAppResponse={
-                            props.system?.modelConnected ? props.onAppResponse : undefined
-                          }
-                          // Nothing sends while a run is under way: Try again waits with the composer.
-                          onRetryResearch={
-                            props.system?.modelConnected && !isRunActive(chat())
-                              ? props.onRetryResearch
-                              : undefined
-                          }
-                          revealIntro={props.revealIntro === bot().id}
-                          onIntroRevealed={() => props.onIntroRevealed()}
-                        />
+                        <ChatDocuments
+                          scope={bot().id}
+                          spaceId={(props.parent ?? bot()).templateSpaceId}
+                          changes={props.spaceChanges}
+                          onOpenPage={props.onOpenPage}
+                        >
+                          <ChatThread
+                            bot={bot()}
+                            chat={chat()}
+                            // Without a model nothing could answer yet: the question waits.
+                            onAnswer={
+                              props.system?.modelConnected
+                                ? (messageId, blockId, answer) =>
+                                    props.onAnswer(messageId, blockId, answer)
+                                : undefined
+                            }
+                            onMarketingResponse={
+                              props.system?.modelConnected ? props.onMarketingResponse : undefined
+                            }
+                            onOpenApp={props.onOpenApp}
+                            onAppResponse={
+                              props.system?.modelConnected || chat().control.signIn
+                                ? props.onAppResponse
+                                : undefined
+                            }
+                            // Nothing sends while a run is under way: Try again waits with the composer.
+                            onRetryResearch={
+                              props.system?.modelConnected && !isRunActive(chat())
+                                ? props.onRetryResearch
+                                : undefined
+                            }
+                            revealIntro={props.revealIntro === bot().id}
+                            onIntroRevealed={() => props.onIntroRevealed()}
+                          />
+                        </ChatDocuments>
                       )}
                     </Match>
                   </Switch>
                 </div>
                 <div class="chat-compose-dock" data-waiting={waiting() || undefined}>
+                  <Show
+                    when={
+                      props.connectionRequest?.botId === bot().id
+                        ? props.connectionRequest
+                        : undefined
+                    }
+                  >
+                    {(request) => (
+                      <Keyed by={() => request().id}>
+                        {() => (
+                          <ConnectionReview
+                            bot={props.parent ?? bot()}
+                            providers={props.system?.connections?.providers ?? []}
+                            request={request()}
+                            onReturn={() => props.onConnectionReturn?.()}
+                          />
+                        )}
+                      </Keyed>
+                    )}
+                  </Show>
+                  <Show when={props.setupRequest}>
+                    {(request) => (
+                      <div class="cmo-setup-send" role="status">
+                        <span>
+                          {request().phase === "sending"
+                            ? "Saving product setup…"
+                            : "Bot created. Setup couldn’t be confirmed."}
+                        </span>
+                        <Show when={request().phase === "failed"}>
+                          <button type="button" class="text-btn" onClick={() => request().retry()}>
+                            Retry setup
+                          </button>
+                        </Show>
+                      </div>
+                    )}
+                  </Show>
+                  <Show when={cmo() && cmoReady(cmo()!) ? cmo() : undefined}>
+                    {(root) => (
+                      <Keyed by={() => root().id}>
+                        {() => (
+                          <CmoWorkControls
+                            botId={root().id}
+                            epoch={props.ledgerEpoch?.(root().id)}
+                            request={props.workControlsRequest}
+                            onRequestHandled={props.onWorkControlsShown}
+                            intent={marketingIdentity(props.chat?.messages).setupIntent}
+                            modelConnected={props.system?.modelConnected ?? false}
+                            onOpenConnections={
+                              props.onOpenConnections
+                                ? (provider) =>
+                                    props.onOpenConnections?.(root().id, provider, "chat")
+                                : undefined
+                            }
+                            onOpenComputer={props.onOpenComputer}
+                            onOpenPlans={props.onPlans}
+                          />
+                        )}
+                      </Keyed>
+                    )}
+                  </Show>
+                  <Show when={!props.parent && !bot().parentBotId}>
+                    <Keyed by={() => bot().id}>
+                      {() => <CodingWorkflow botId={bot().id} compact />}
+                    </Keyed>
+                  </Show>
                   {/* A bot just created has its introduction on the way, not starters. */}
                   <Show
                     when={

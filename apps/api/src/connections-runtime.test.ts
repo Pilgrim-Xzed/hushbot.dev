@@ -17,6 +17,8 @@ const PEM = generateKeyPairSync("rsa", { modulusLength: 1024 })
   .toString();
 const GITHUB = {
   HUSH_GITHUB_APP_ID: "12345",
+  HUSH_GITHUB_CLIENT_ID: "fixture-client-id",
+  HUSH_GITHUB_CLIENT_SECRET: "fixture-client-secret",
   HUSH_GITHUB_APP_SLUG: "hush-fixture",
   HUSH_GITHUB_PRIVATE_KEY: Buffer.from(PEM).toString("base64"),
   HUSH_GITHUB_WEBHOOK_SECRET: "fixture-webhook-secret",
@@ -95,7 +97,7 @@ describe("resolveConnectionCredentials", () => {
     );
   });
 
-  it("reads the GitHub App's four values, decoding the PEM", () => {
+  it("reads the GitHub App's six values, decoding the PEM", () => {
     const resolved = resolveConnectionCredentials({
       ...PUBLIC,
       ...GITHUB,
@@ -103,12 +105,19 @@ describe("resolveConnectionCredentials", () => {
     });
     expect(resolved.github).toEqual({
       appId: "12345",
+      clientId: "fixture-client-id",
+      clientSecret: "fixture-client-secret",
       slug: "hush-fixture",
       privateKey: PEM,
       webhookSecret: "fixture-webhook-secret",
     });
     expect(resolved.secrets).toContain(PEM);
     expect(resolved.secrets).toContain("fixture-webhook-secret");
+    expect(resolved.secrets).toContain("fixture-client-secret");
+    const { HUSH_GITHUB_CLIENT_SECRET: _, ...incomplete } = GITHUB;
+    expect(() => resolveConnectionCredentials({ ...PUBLIC, ...incomplete })).toThrow(
+      "HUSH_GITHUB_APP_ID requires HUSH_GITHUB_CLIENT_SECRET to be set",
+    );
     expect(() => resolveConnectionCredentials({ ...PUBLIC, HUSH_GITHUB_APP_ID: "12345" })).toThrow(
       /^HUSH_GITHUB_APP_ID requires HUSH_GITHUB_APP_SLUG to be set$/,
     );

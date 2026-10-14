@@ -22,8 +22,10 @@ const minuteOfDay = z.number().int().min(0).max(1439);
 
 /** The bot's own autopilot settings; defaults (version 0) before the row exists. */
 export const AutopilotSettingsSchema = z.object({
-  /** Set while the owner paused the whole bot. */
+  /** Publishing-only pause. */
   pausedAt: IsoDate.optional(),
+  /** Stops recurring CMO runs and background work independently of publishing pause. */
+  workPausedAt: IsoDate.optional(),
   /** Quiet hours as minutes of the slots' local day; equal means none. */
   quietFrom: minuteOfDay,
   quietTo: minuteOfDay,
@@ -86,6 +88,15 @@ export const AutopilotViewSchema = z.object({
   settings: AutopilotSettingsSchema,
   rows: z.array(AutopilotRowSchema).max(AUTOPILOT_SCOPES.length),
   blocked: z.array(AutopilotBlockedSchema).max(CMO_SLOT_IDS.length),
+  /** Internal recurring work, independent of permission to publish externally. */
+  work: z
+    .object({
+      enabledSchedules: count,
+      nextRunAt: IsoDate.nullable(),
+      /** Initial setup is incomplete; independent of whether the owner disabled its schedules. */
+      setupPending: z.boolean().optional(),
+    })
+    .optional(),
 });
 export type AutopilotView = z.infer<typeof AutopilotViewSchema>;
 
@@ -153,8 +164,18 @@ export const SetAutopilotInput = z
   );
 export type SetAutopilotInput = z.input<typeof SetAutopilotInput>;
 
-/** Resumes the whole bot, or one channel a breaker paused. */
-export const ResumeAutopilotInput = z.object({ botId: Id, scope: AutopilotScopeSchema.optional() });
+/** Publishing only by default; all recurring work when explicitly requested. */
+export const PauseAutopilotInput = z.object({ botId: Id, work: z.literal("all").optional() });
+export type PauseAutopilotInput = z.input<typeof PauseAutopilotInput>;
+
+/** Resume recurring work, publishing, or one channel a breaker paused. */
+export const ResumeAutopilotInput = z
+  .object({
+    botId: Id,
+    scope: AutopilotScopeSchema.optional(),
+    work: z.literal("all").optional(),
+  })
+  .refine((input) => !(input.scope && input.work), "Choose work or a channel");
 export type ResumeAutopilotInput = z.input<typeof ResumeAutopilotInput>;
 
 /** Ends one channel's mandate; its queued items go back to Needs you. */
@@ -172,7 +193,7 @@ export const autopilotContract = {
   get: oc.input(z.object({ botId: Id })).output(AutopilotViewSchema),
   allow: oc.errors(autopilotErrors).input(AllowAutopilotInput).output(AutopilotViewSchema),
   set: oc.errors(autopilotErrors).input(SetAutopilotInput).output(AutopilotViewSchema),
-  pause: oc.input(z.object({ botId: Id })).output(AutopilotViewSchema),
+  pause: oc.input(PauseAutopilotInput).output(AutopilotViewSchema),
   resume: oc.input(ResumeAutopilotInput).output(AutopilotViewSchema),
   turnOff: oc.input(TurnOffAutopilotInput).output(AutopilotViewSchema),
 };

@@ -52,6 +52,8 @@ function setup(options: { tick?: number; repos?: Repos } = {}) {
     "publish.deliver": record("publish.deliver"),
     "analytics.pull": record("analytics.pull"),
     "cwv.pull": record("cwv.pull"),
+    "seo.refresh": record("seo.refresh"),
+    "coding.advance": record("coding.advance"),
   };
   const queue = createInProcessQueue({
     handlers,

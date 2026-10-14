@@ -220,12 +220,38 @@ function table() {
 function rows(): string[] {
   return table()
     .getAllByRole("button")
+    .filter((button) => button.classList.contains("spaces-open"))
     .map((button) => button.textContent ?? "");
+}
+
+function pageButton(title: string) {
+  return (
+    screen.queryByRole("button", { name: `Preview ${title}` }) ??
+    screen.getByRole("button", { name: title })
+  );
+}
+
+function spaceCards(): string[] {
+  return within(screen.getByRole("region", { name: "Spaces" }))
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label")?.replace("Open space ", "") ?? "");
+}
+
+function editFilter(value: "anyone" | "bot" | "owner") {
+  fireEvent.change(screen.getByRole("combobox", { name: "Edited by" }), {
+    target: { value },
+  });
+}
+
+function globalSearch() {
+  fireEvent.change(screen.getByRole("combobox", { name: "Search scope" }), {
+    target: { value: "all" },
+  });
 }
 
 /** Every cell of one library row. */
 function cells(title: string): string[] {
-  const row = table().getByRole("button", { name: title }).closest("tr");
+  const row = pageButton(title).closest("tr");
   return [...(row?.querySelectorAll("td") ?? [])].map((cell) => cell.textContent ?? "");
 }
 
@@ -238,7 +264,17 @@ function subpages() {
 }
 
 async function openRow(title: string) {
-  fireEvent.click(table().getByRole("button", { name: title }));
+  if (!screen.queryByRole("table")) chooseSpace("Recipes");
+  if (
+    !screen.queryByRole("button", { name: title }) &&
+    !screen.queryByRole("button", { name: `Preview ${title}` })
+  ) {
+    const page = PAGES.find((page) => page.title === title);
+    if (page?.spaceId === OTHER_SPACE.id) chooseSpace("Trips");
+    else if (page?.parentId === SOUP.id)
+      fireEvent.click(screen.getByRole("button", { name: "Open folder Soup" }));
+  }
+  fireEvent.click(pageButton(title));
   await flushAsyncWork();
   // Editor regressions opt in; every existing document otherwise opens in Preview.
   const edit = screen.queryByRole("button", { name: "Edit" });
@@ -274,32 +310,26 @@ async function back() {
 
 // The library
 
-test("a new device starts with a gallery and real collections filter by space id", async () => {
+test("a new device shows only real Space folders before browsing direct children", async () => {
   localStorage.removeItem(LAYOUT_KEY);
   await renderView();
   expect(screen.getByRole("button", { name: "Grid view" }).getAttribute("aria-pressed")).toBe(
     "true",
   );
   expect(screen.queryByRole("table")).toBeNull();
-  const collections = within(screen.getByRole("region", { name: "Collections" }));
-  const recipes = collections.getByRole("button", { name: "Open space Recipes" });
-  const trips = collections.getByRole("button", { name: "Open space Trips" });
-  expect(collections.getAllByRole("button")).toHaveLength(2);
-  for (const title of ["Bread", "Soup", "Stock", "Map"]) {
-    expect(screen.getByRole("button", { name: title })).toBeTruthy();
-  }
-  // Offscreen previews must not fetch full documents simply because the gallery mounted.
+  expect(spaceCards()).toEqual(["Trips", "Recipes"]);
+  for (const title of ["Bread", "Stock", "Map"])
+    expect(screen.queryByRole("button", { name: title })).toBeNull();
   expect(pages.get).not.toHaveBeenCalled();
-  fireEvent.click(trips);
+  fireEvent.click(screen.getByRole("button", { name: "Open space Trips" }));
   expect(selectedSpace()).toBe("Trips");
-  expect(trips.getAttribute("aria-pressed")).toBe("true");
-  expect(recipes.getAttribute("aria-pressed")).toBe("false");
   expect(screen.getByRole("button", { name: "Map" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Soup" })).toBeNull();
-  fireEvent.click(recipes);
-  expect(selectedSpace()).toBe("Recipes");
+  chooseSpace("Recipes");
   expect(screen.queryByRole("button", { name: "Map" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Soup" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open folder Soup" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Bread" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Stock" })).toBeNull();
+  expect(pages.get).not.toHaveBeenCalled();
   expect(spaces.list).toHaveBeenCalledOnce();
   expect(pages.all).toHaveBeenCalledOnce();
   expect(pages.create).not.toHaveBeenCalled();
@@ -308,14 +338,15 @@ test("a new device starts with a gallery and real collections filter by space id
 test("a gallery refresh recognizes a new revision even when the title and timestamp are unchanged", async () => {
   localStorage.removeItem(LAYOUT_KEY);
   const { rerender } = await renderView();
-  const card = () => screen.getByRole("button", { name: "Soup" });
-  expect(within(card()).getByText("v3")).toBeTruthy();
+  chooseSpace("Recipes");
+  const card = () => screen.getByRole("button", { name: "Bread" });
+  expect(within(card()).getByText("v1")).toBeTruthy();
   pages.all.mockResolvedValue({
-    pages: PAGES.map((page) => (page.id === SOUP.id ? { ...page, revision: 4 } : page)),
+    pages: PAGES.map((page) => (page.id === BREAD.id ? { ...page, revision: 2 } : page)),
   });
   await rerender(1);
-  expect(within(card()).queryByText("v3")).toBeNull();
-  expect(within(card()).getByText("v4")).toBeTruthy();
+  expect(within(card()).queryByText("v1")).toBeNull();
+  expect(within(card()).getByText("v2")).toBeTruthy();
   expect(pages.get).not.toHaveBeenCalled();
   expect(pages.update).not.toHaveBeenCalled();
 });
@@ -351,9 +382,8 @@ test("a request for a page of a bot's workspace opens that page", async () => {
   expect(await screen.findByText("Bread notes")).toBeTruthy();
 });
 
-test("the library lists every page under All, most recently edited first", async () => {
+test("the overview lists Spaces; a Space lists its direct children with folders first", async () => {
   const { onCount } = await renderView();
-
   expect(spaces.list).toHaveBeenCalledWith({});
   expect(pages.all).toHaveBeenCalledWith({});
   expect(pages.list).not.toHaveBeenCalled();
@@ -361,18 +391,21 @@ test("the library lists every page under All, most recently edited first", async
   expect(screen.getByRole("heading", { name: "Spaces", level: 1 })).toBeTruthy();
   expect(selectedSpace()).toBe("All");
   expect(folderOption("All").selected).toBe(true);
-  expect(folderOption("Recipes").selected).toBe(false);
+  expect(spaceCards()).toEqual(["Trips", "Recipes"]);
+  expect(screen.queryByRole("table")).toBeNull();
+  chooseSpace("Recipes");
   expect(
     table()
       .getAllByRole("columnheader")
       .map((header) => header.textContent),
-  ).toEqual(["Name", "Space", "Edited by", "Last activity"]);
-  expect(rows()).toEqual(["Bread", "Soup", "Stock", "Map"]);
-  expect(cells("Bread")).toEqual(["Bread", "Recipes", "Bot", "1h"]);
-  expect(cells("Soup")).toEqual(["Soup", "Recipes", "You", "2h"]);
-  expect(cells("Map")).toEqual(["Map", "Trips", "Bot", "1d"]);
-  // A subpage is its own row, with its parent beside it.
-  expect(cells("Stock")[0]).toBe("StockSoup");
+  ).toEqual(["Name", "Edited by", "Last activity"]);
+  expect(rows()).toEqual(["Soup", "Bread"]);
+  expect(cells("Bread")).toEqual(["Bread", "Bot", "1h"]);
+  expect(cells("Soup")).toEqual(["Soup1 pagePreview", "You", "2h"]);
+  fireEvent.click(screen.getByRole("button", { name: "Open folder Soup" }));
+  expect(rows()).toEqual(["Stock"]);
+  expect(pages.get).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Preview folder" })).toBeTruthy();
 });
 
 test("a deleted bot workspace never falls back to another product's pages", async () => {
@@ -382,7 +415,7 @@ test("a deleted bot workspace never falls back to another product's pages", asyn
   expect(screen.queryByRole("table")).toBeNull();
   expect(screen.queryByRole("button", { name: "New" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "All spaces" }));
-  expect(rows()).toEqual(["Bread", "Soup", "Stock", "Map"]);
+  expect(spaceCards()).toEqual(["Trips", "Recipes"]);
 });
 
 test("the workspace library needs no bot or count callback and preserves a draft across rerenders", async () => {
@@ -423,34 +456,23 @@ test("the folder selector narrows the library while the canvas title stays Space
 
   chooseSpace("All");
   expect(selectedSpace()).toBe("All");
-  expect(rows()).toHaveLength(4);
+  expect(spaceCards()).toHaveLength(2);
   // Space options belong to a space, never to All.
   expect(screen.queryByRole("button", { name: "Space options" })).toBeNull();
 });
 
-test("quick filters list pages by who edited them last and expose the active choice", async () => {
+test("the editor filter narrows direct children and resets on another Space", async () => {
   await renderView();
-  const filters = within(screen.getByRole("group", { name: "Page filters" }));
-  const recent = filters.getByRole("button", { name: "Recent" });
-  const bots = filters.getByRole("button", { name: "By bots" });
-  const owner = filters.getByRole("button", { name: "By you" });
-  expect([recent, bots, owner].map((button) => button.getAttribute("aria-pressed"))).toEqual([
-    "true",
-    "false",
-    "false",
-  ]);
-  fireEvent.click(bots);
-  expect(bots.getAttribute("aria-pressed")).toBe("true");
-  expect(recent.getAttribute("aria-pressed")).toBe("false");
-  expect(rows()).toEqual(["Bread", "Map"]);
-  fireEvent.click(owner);
-  expect(owner.getAttribute("aria-pressed")).toBe("true");
-  expect(rows()).toEqual(["Soup", "Stock"]);
+  chooseSpace("Recipes");
+  const filter = screen.getByRole<HTMLSelectElement>("combobox", { name: "Edited by" });
+  expect(filter.value).toBe("anyone");
+  editFilter("bot");
+  expect(filter.value).toBe("bot");
+  expect(rows()).toEqual(["Bread"]);
+  editFilter("owner");
+  expect(rows()).toEqual(["Soup"]);
   chooseSpace("Trips");
-  expect(screen.getByText("No pages match.")).toBeTruthy();
-  fireEvent.click(recent);
-  expect(recent.getAttribute("aria-pressed")).toBe("true");
-  expect(owner.getAttribute("aria-pressed")).toBe("false");
+  expect(filter.value).toBe("anyone");
   expect(rows()).toEqual(["Map"]);
   expect(pages.create).not.toHaveBeenCalled();
   expect(pages.update).not.toHaveBeenCalled();
@@ -458,6 +480,7 @@ test("quick filters list pages by who edited them last and expose the active cho
 
 test("menus move with the arrow keys and close on Escape, back on their button", async () => {
   await renderView();
+  chooseSpace("Recipes");
   const button = screen.getByRole("button", { name: "New" });
 
   fireEvent.click(button);
@@ -484,6 +507,7 @@ test("menus move with the arrow keys and close on Escape, back on their button",
 
 test("grid or list is remembered on this device as one word", async () => {
   const first = await renderView();
+  chooseSpace("Recipes");
   expect(screen.getByRole("button", { name: "List view" }).getAttribute("aria-pressed")).toBe(
     "true",
   );
@@ -493,22 +517,23 @@ test("grid or list is remembered on this device as one word", async () => {
     "true",
   );
   expect(screen.queryByRole("table")).toBeNull();
-  const card = screen.getByRole("button", { name: "Soup" });
+  const card = screen.getByRole("button", { name: "Bread" });
   expect(card.getAttribute("aria-describedby")).toBeTruthy();
   expect(document.getElementById(card.getAttribute("aria-describedby") ?? "")?.textContent).toMatch(
-    /^You · 2h\s*v3$/,
+    /^Bot · 1h\s*v1$/,
   );
   expect(within(card).getByText("Recipes")).toBeTruthy();
   expect(localStorage.getItem(LAYOUT_KEY)).toBe("grid");
 
   first.unmount();
   await renderView();
+  chooseSpace("Recipes");
   expect(screen.getByRole("button", { name: "Grid view" }).getAttribute("aria-pressed")).toBe(
     "true",
   );
   fireEvent.click(screen.getByRole("button", { name: "List view" }));
   expect(localStorage.getItem(LAYOUT_KEY)).toBe("list");
-  expect(rows()).toHaveLength(4);
+  expect(rows()).toEqual(["Soup", "Bread"]);
 });
 
 test("blocked storage keeps the default gallery and templates, and layout toggles still work", async () => {
@@ -519,6 +544,7 @@ test("blocked storage keeps the default gallery and templates, and layout toggle
     throw new Error("Storage blocked in this test");
   });
   await renderView();
+  chooseSpace("Recipes");
 
   expect(screen.queryByRole("table")).toBeNull();
   expect(screen.getByRole("button", { name: "Grid view" }).getAttribute("aria-pressed")).toBe(
@@ -534,6 +560,7 @@ test("blocked storage keeps the default gallery and templates, and layout toggle
 test("an empty library offers a page and keeps templates behind an explicit disclosure", async () => {
   pages.all.mockResolvedValue({ pages: [] });
   await renderView();
+  chooseSpace("Recipes");
 
   const templates = within(screen.getByRole("region", { name: "Start with a template" }));
   const disclosure = templates.getByRole("button", { name: "Start with a template" });
@@ -548,7 +575,7 @@ test("an empty library offers a page and keeps templates behind an explicit disc
       .slice(2)
       .map((button) => button.textContent),
   ).toEqual(PAGE_TEMPLATES.map((template) => template.name));
-  expect(screen.getByText("No pages yet.")).toBeTruthy();
+  expect(screen.getByText("This folder is empty.")).toBeTruthy();
   expect(screen.queryByRole("table")).toBeNull();
 });
 
@@ -565,6 +592,7 @@ test("loading the library or a document announces progress until its content arr
   resolveLibrary?.({ pages: [SOUP] });
   await flushAsyncWork();
   expect(screen.queryByText("Loading pages…")).toBeNull();
+  chooseSpace("Recipes");
 
   let resolvePage: ((value: { page: Page }) => void) | undefined;
   pages.get.mockImplementationOnce(
@@ -573,7 +601,7 @@ test("loading the library or a document announces progress until its content arr
         resolvePage = resolve;
       }),
   );
-  fireEvent.click(table().getByRole("button", { name: "Soup" }));
+  fireEvent.click(pageButton("Soup"));
   await flushAsyncWork();
   expect(screen.getByRole("status").textContent).toContain("Opening page…");
   resolvePage?.({ page: stored(SOUP.id) });
@@ -586,7 +614,8 @@ test("empty filters and searches offer direct recovery without creating or chang
   vi.useFakeTimers();
   pages.all.mockResolvedValue({ pages: [SOUP] });
   await renderView();
-  fireEvent.click(screen.getByRole("button", { name: "By bots" }));
+  chooseSpace("Recipes");
+  editFilter("bot");
   expect(screen.getByText("No pages match.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
   expect(rows()).toEqual(["Soup"]);
@@ -614,7 +643,7 @@ test("a failed load offers Try again, and counts only once the spaces are known"
   await flushAsyncWork();
 
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(rows()).toHaveLength(4);
+  expect(spaceCards()).toHaveLength(2);
   expect(onCount).toHaveBeenLastCalledWith(2);
 });
 
@@ -622,6 +651,7 @@ test("a failed load offers Try again, and counts only once the spaces are known"
 
 test("a template becomes a page in the selected space, or else in the first space", async () => {
   await renderView();
+  chooseSpace("Recipes");
   const todo = PAGE_TEMPLATES.find((template) => template.name === "To-do list");
 
   fireEvent.click(screen.getByRole("button", { name: "Start with a template" }));
@@ -641,7 +671,7 @@ test("a template becomes a page in the selected space, or else in the first spac
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back to pages" }));
 
   await back();
-  expect(rows()[0]).toBe("To-do list");
+  expect(rows()).toEqual(["Soup", "To-do list", "Bread"]);
   chooseSpace("Trips");
   fireEvent.click(screen.getByRole("button", { name: "Meeting notes" }));
   await flushAsyncWork();
@@ -651,20 +681,24 @@ test("a template becomes a page in the selected space, or else in the first spac
   expect(crumbs().getByRole("button", { name: "Trips" })).toBeTruthy();
 });
 
-test("a workspace without spaces gets a Notes space for its first page", async () => {
+test("an empty workspace creates a Space before its first page", async () => {
   spaces.list.mockResolvedValue({ spaces: [] });
   pages.all.mockResolvedValue({ pages: [] });
   const { onCount } = await renderView();
   expect(onCount).toHaveBeenLastCalledWith(0);
   expect([...folder().options].map((option) => option.label)).toEqual(["All spaces (0)"]);
 
-  fireEvent.click(screen.getByRole("button", { name: "Start with a template" }));
-  fireEvent.click(screen.getByRole("button", { name: "Reading list" }));
+  expect(screen.getByText("No spaces yet.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Create a space" }));
+  expect(field("Space name").value).toBe("Notes");
+  fireEvent.keyDown(field("Space name"), { key: "Enter" });
+  await flushAsyncWork();
+  fireEvent.click(screen.getByRole("button", { name: "Create a page" }));
   await flushAsyncWork();
 
   expect(spaces.create).toHaveBeenCalledWith({ name: "Notes" });
   expect(pages.create).toHaveBeenCalledWith(
-    expect.objectContaining({ spaceId: "test-new-space", title: "Reading list" }),
+    expect.objectContaining({ spaceId: "test-new-space", title: "Untitled" }),
   );
   expect(onCount).toHaveBeenLastCalledWith(1);
   expect(crumbs().getByRole("button", { name: "Notes" })).toBeTruthy();
@@ -672,6 +706,7 @@ test("a workspace without spaces gets a Notes space for its first page", async (
 
 test("hidden templates stay hidden on this device and can be reached from New", async () => {
   const first = await renderView();
+  chooseSpace("Recipes");
 
   fireEvent.click(screen.getByRole("button", { name: "Hide templates" }));
   await flushAsyncWork();
@@ -681,8 +716,9 @@ test("hidden templates stay hidden on this device and can be reached from New", 
 
   first.unmount();
   await renderView();
+  chooseSpace("Recipes");
   expect(screen.queryByRole("heading", { name: "Start with a template" })).toBeNull();
-  expect(rows()).toHaveLength(4);
+  expect(rows()).toEqual(["Soup", "Bread"]);
 
   await choose("New", "From template");
   expect(
@@ -738,7 +774,7 @@ test("New space is named beside the folder selector, Notes until changed; Escape
   expect(selectedSpace()).toBe("Errands");
   expect(onCount).toHaveBeenLastCalledWith(3);
   // A space just made has nothing in it.
-  expect(screen.getByText("No pages yet.")).toBeTruthy();
+  expect(screen.getByText("This folder is empty.")).toBeTruthy();
 });
 
 // Space options
@@ -761,7 +797,9 @@ test("Rename space edits the selected folder in place; Escape keeps the name, a 
   expect(spaces.rename).toHaveBeenCalledWith({ ...LOCATION, name: "Kitchen" });
   expect(selectedSpace()).toBe("Kitchen");
   expect(folderOption("Kitchen")).toBeTruthy();
-  expect(cells("Soup")[1]).toBe("Kitchen");
+  expect(
+    within(screen.getByRole("navigation", { name: "Folder breadcrumb" })).getByText("Kitchen"),
+  ).toBeTruthy();
 
   spaces.rename.mockRejectedValueOnce(new Error("Offline test failure"));
   await choose("Space options", "Rename space");
@@ -789,7 +827,7 @@ test("Delete space asks first, then shows All without it", async () => {
   expect(spaces.delete).toHaveBeenCalledWith(LOCATION);
   expect(selectedSpace()).toBe("All");
   expect([...folder().options].some((option) => option.label.startsWith("Recipes ("))).toBe(false);
-  expect(rows()).toEqual(["Map"]);
+  expect(spaceCards()).toEqual(["Trips"]);
   expect(onCount).toHaveBeenLastCalledWith(1);
   expect(document.activeElement).toBe(folder());
 });
@@ -806,10 +844,10 @@ test("deleting the current space closes its dirty document and cancels the pendi
   expect(spaces.delete).toHaveBeenCalledExactlyOnceWith(LOCATION);
   expect(screen.queryByRole("region", { name: "Document" })).toBeNull();
   expect(selectedSpace()).toBe("All");
-  expect(rows()).toEqual(["Map"]);
+  expect(spaceCards()).toEqual(["Trips"]);
   await advance(AUTOSAVE_DELAY_MS * 2);
   expect(pages.update).not.toHaveBeenCalled();
-  expect(rows()).toEqual(["Map"]);
+  expect(spaceCards()).toEqual(["Trips"]);
 });
 
 test("a delayed autosave response cannot restore a page from a deleted collection", async () => {
@@ -837,7 +875,7 @@ test("a delayed autosave response cannot restore a page from a deleted collectio
   await flushAsyncWork();
   expect(spaces.delete).toHaveBeenCalledExactlyOnceWith(LOCATION);
   expect(screen.queryByRole("region", { name: "Document" })).toBeNull();
-  expect(rows()).toEqual(["Map"]);
+  expect(spaceCards()).toEqual(["Trips"]);
   expect(screen.queryByRole("button", { name: "Soup" })).toBeNull();
   await advance(AUTOSAVE_DELAY_MS * 2);
   expect(pages.update).toHaveBeenCalledOnce();
@@ -860,9 +898,10 @@ test("search runs after a pause, lists matches, and Escape brings the library ba
   // Templates step aside while searching.
   expect(screen.queryByRole("heading", { name: "Start with a template" })).toBeNull();
 
-  // Matches follow the open tab.
+  // Choosing another Space clears global search and shows only that Space.
   chooseSpace("Trips");
-  expect(screen.getByText("No pages match.")).toBeTruthy();
+  expect(searchBox().value).toBe("");
+  expect(rows()).toEqual(["Map"]);
   chooseSpace("All");
 
   fireEvent.input(searchBox(), { target: { value: "zzz" } });
@@ -871,8 +910,8 @@ test("search runs after a pause, lists matches, and Escape brings the library ba
 
   fireEvent.keyDown(searchBox(), { key: "Escape" });
   expect(searchBox().value).toBe("");
-  expect(rows()).toHaveLength(4);
-  expect(screen.getByRole("heading", { name: "Start with a template" })).toBeTruthy();
+  expect(spaceCards()).toHaveLength(2);
+  expect(screen.queryByRole("heading", { name: "Start with a template" })).toBeNull();
   expect(pages.search).toHaveBeenCalledTimes(2);
 });
 
@@ -909,6 +948,148 @@ test("a late search answer never replaces a newer one, and a failed search says 
   expect(rows()).toEqual(["Bread"]);
 });
 
+test("folder browsing reads no bodies, and Preview folder saves its draft before navigating up", async () => {
+  vi.useFakeTimers();
+  await renderView();
+  chooseSpace("Recipes");
+  fireEvent.click(screen.getByRole("button", { name: "Open folder Soup" }));
+  expect(rows()).toEqual(["Stock"]);
+  expect(pages.get).not.toHaveBeenCalled();
+  const navigation = within(screen.getByRole("navigation", { name: "Folder breadcrumb" }));
+  expect(navigation.getByText("Soup").getAttribute("aria-current")).toBe("page");
+  fireEvent.click(screen.getByRole("button", { name: "Preview folder" }));
+  await flushAsyncWork();
+  expect(field("Page title").value).toBe("Soup");
+  expect(screen.getByRole("button", { name: "Preview" }).getAttribute("aria-pressed")).toBe("true");
+  expect(rows()).toEqual(["Stock"]);
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  type("Page", "Folder introduction, kept while navigating.");
+  fireEvent.click(navigation.getByRole("button", { name: "Recipes" }));
+  await flushAsyncWork();
+  expect(rows()).toEqual(["Soup", "Bread"]);
+  expect(screen.queryByRole("region", { name: "Document" })).toBeNull();
+  expect(pages.get).toHaveBeenCalledExactlyOnceWith({ ...LOCATION, pageId: SOUP.id });
+  expect(pages.update).toHaveBeenCalledExactlyOnceWith({
+    ...LOCATION,
+    pageId: SOUP.id,
+    revision: SOUP.revision,
+    body: "Folder introduction, kept while navigating.",
+  });
+});
+
+test("folder title search includes descendants only, while All spaces also reads body matches", async () => {
+  vi.useFakeTimers();
+  const duplicate = { ...MAP, title: "Stock" };
+  pages.all.mockResolvedValue({
+    pages: [...PAGES.filter((page) => page.id !== MAP.id), duplicate],
+  });
+  pages.get.mockImplementation(async ({ pageId }) => ({
+    page: { ...(pageId === MAP.id ? duplicate : stored(pageId)), body: "Fictional body" },
+  }));
+  await renderView();
+  chooseSpace("Recipes");
+  fireEvent.click(screen.getByRole("button", { name: "Open folder Soup" }));
+  fireEvent.input(searchBox(), { target: { value: "stock" } });
+  await advance(SEARCH_DELAY_MS);
+  expect(rows()).toEqual(["Stock"]);
+  expect(pages.search).not.toHaveBeenCalled();
+  fireEvent.click(pageButton("Stock"));
+  await flushAsyncWork();
+  expect(pages.get).toHaveBeenLastCalledWith({ ...LOCATION, pageId: STOCK.id });
+  await back();
+  pages.search.mockResolvedValueOnce({ pages: [duplicate] });
+  globalSearch();
+  await advance(SEARCH_DELAY_MS);
+  expect(pages.search).toHaveBeenCalledExactlyOnceWith({ query: "stock" });
+  expect(rows()).toEqual(["Stock", "Stock"]);
+  // Equal titles from different Spaces remain separate records and open by their own IDs.
+  const foreign = table()
+    .getAllByRole("row")
+    .find((row) => within(row).queryByRole("cell", { name: "Trips" }));
+  expect(foreign).toBeTruthy();
+  fireEvent.click(within(foreign as HTMLElement).getByRole("button", { name: "Stock" }));
+  await flushAsyncWork();
+  expect(pages.get).toHaveBeenLastCalledWith({ spaceId: OTHER_SPACE.id, pageId: MAP.id });
+});
+
+test("a previous global response cannot flash during the next query's debounce", async () => {
+  vi.useFakeTimers();
+  let complete: ((value: { pages: PageSummary[] }) => void) | undefined;
+  pages.search.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  await renderView();
+  fireEvent.input(searchBox(), { target: { value: "soup" } });
+  await advance(SEARCH_DELAY_MS);
+  fireEvent.input(searchBox(), { target: { value: "bread" } });
+  complete?.({ pages: [STOCK] });
+  await flushAsyncWork();
+  expect(screen.queryByRole("button", { name: "Stock" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open folder Soup" })).toBeNull();
+  expect(pages.search).toHaveBeenCalledTimes(1);
+  pages.search.mockResolvedValueOnce({ pages: [] });
+  await advance(SEARCH_DELAY_MS);
+  // Even an empty body search keeps an exact title match from the summary index.
+  expect(rows()).toEqual(["Bread"]);
+  expect(pages.search).toHaveBeenLastCalledWith({ query: "bread" });
+});
+
+test("pagination bounds mounted rows and resets when sorting, filtering or searching", async () => {
+  vi.useFakeTimers();
+  const many = Array.from({ length: 30 }, (_, index) =>
+    summary(`many-${index}`, `Note ${index + 1}`, null, index, {
+      updatedBy: index % 2 === 0 ? "owner" : "bot",
+      updatedAt: ago(index * HOUR),
+    }),
+  );
+  pages.all.mockResolvedValue({ pages: many });
+  spaces.list.mockResolvedValue({ spaces: [{ ...SPACE, pageCount: 30 }] });
+  await renderView();
+  chooseSpace("Recipes");
+  const pagination = () => within(screen.getByRole("navigation", { name: "Library pages" }));
+  expect(rows()).toHaveLength(24);
+  expect(rows()[0]).toBe("Note 1");
+  expect(pagination().getByText("1–24 of 30")).toBeTruthy();
+  expect(pagination().getByRole<HTMLButtonElement>("button", { name: "Previous" }).disabled).toBe(
+    true,
+  );
+  fireEvent.click(pagination().getByRole("button", { name: "Next" }));
+  expect(rows()).toEqual(["Note 25", "Note 26", "Note 27", "Note 28", "Note 29", "Note 30"]);
+  expect(pagination().getByRole<HTMLButtonElement>("button", { name: "Next" }).disabled).toBe(true);
+  fireEvent.change(screen.getByRole("combobox", { name: "Sort items" }), {
+    target: { value: "name" },
+  });
+  expect(rows()).toHaveLength(24);
+  expect(rows()[0]).toBe("Note 1");
+  fireEvent.click(pagination().getByRole("button", { name: "Next" }));
+  editFilter("bot");
+  expect(rows()).toHaveLength(15);
+  expect(rows()[0]).toBe("Note 2");
+  expect(screen.queryByRole("navigation", { name: "Library pages" })).toBeNull();
+  editFilter("anyone");
+  fireEvent.click(pagination().getByRole("button", { name: "Next" }));
+  fireEvent.input(searchBox(), { target: { value: "Note 1" } });
+  await advance(SEARCH_DELAY_MS);
+  expect(rows()).toEqual([
+    "Note 1",
+    "Note 10",
+    "Note 11",
+    "Note 12",
+    "Note 13",
+    "Note 14",
+    "Note 15",
+    "Note 16",
+    "Note 17",
+    "Note 18",
+    "Note 19",
+  ]);
+  expect(pages.search).not.toHaveBeenCalled();
+  expect(pages.get).not.toHaveBeenCalled();
+});
+
 // The page view
 
 test("each gallery document opens as formatted Preview and explicit Edit keeps the same pane", async () => {
@@ -918,7 +1099,8 @@ test("each gallery document opens as formatted Preview and explicit Edit keeps t
     page: pageId === SOUP.id ? { ...stored(pageId), body } : stored(pageId),
   }));
   await renderView();
-  const card = screen.getByRole("button", { name: "Soup" });
+  chooseSpace("Recipes");
+  const card = pageButton("Soup");
   fireEvent.click(card);
   await flushAsyncWork();
   const pane = screen.getByRole("region", { name: "Document" });
@@ -930,7 +1112,7 @@ test("each gallery document opens as formatted Preview and explicit Edit keeps t
   fireEvent.click(screen.getByRole("button", { name: "Edit" }));
   expect(screen.getByRole("region", { name: "Document" })).toBe(pane);
   expect(field("Page title")).toBe(title);
-  expect(screen.getByRole("button", { name: "Soup" })).toBe(card);
+  expect(pageButton("Soup")).toBe(card);
   expect(field("Page").value).toBe(body);
   expect(pages.get).toHaveBeenCalledExactlyOnceWith({ ...LOCATION, pageId: SOUP.id });
   expect(pages.update).not.toHaveBeenCalled();
@@ -952,6 +1134,7 @@ test("changing and closing documents preserves the mounted library, search and s
   vi.useFakeTimers();
   await renderView();
   chooseSpace("Recipes");
+  globalSearch();
   pages.search.mockResolvedValue({ pages: [SOUP, BREAD] });
   const search = searchBox();
   fireEvent.input(search, { target: { value: "sample notes" } });
@@ -1016,7 +1199,7 @@ test("a failed save while closing a document is restored after another selection
   expect(pages.update).toHaveBeenCalledOnce();
   await openRow("Bread");
   expect(field("Page").value).toBe("Bread notes");
-  fireEvent.click(table().getByRole("button", { name: "Soup" }));
+  fireEvent.click(pageButton("Soup"));
   await flushAsyncWork();
   expect(screen.getByRole("button", { name: "Preview" }).getAttribute("aria-pressed")).toBe("true");
   expect(screen.queryByRole("textbox", { name: "Page" })).toBeNull();
@@ -1080,6 +1263,7 @@ test("a conflicted draft survives expand, close and reopen until the owner choos
 
 test("a page opens beside the mounted library, with a breadcrumb and its subpages", async () => {
   await renderView();
+  chooseSpace("Recipes");
 
   const library = screen.getByRole("table");
   await openRow("Soup");
@@ -1119,7 +1303,7 @@ test("a page opens beside the mounted library, with a breadcrumb and its subpage
   fireEvent.click(crumbs().getByRole("button", { name: "Recipes" }));
   await flushAsyncWork();
   expect(selectedSpace()).toBe("Recipes");
-  expect(rows()).toEqual(["Bread", "Soup", "Stock"]);
+  expect(rows()).toEqual(["Soup", "Bread"]);
 });
 
 test("Back to pages returns to its selected folder, focus on the page's row", async () => {
@@ -1182,8 +1366,8 @@ test("edits autosave after a pause, each save sending the revision it was made o
 
   // The library shows the saved page first, under its new title.
   await back();
-  expect(rows()).toEqual(["Soups", "Bread", "Stock", "Map"]);
-  expect(cells("Soups")[3]).toBe("now");
+  expect(rows()).toEqual(["Soups", "Bread"]);
+  expect(cells("Soups")[2]).toBe("now");
 });
 
 test("a blank title is never saved and comes back on leaving the field", async () => {
@@ -1408,7 +1592,7 @@ test("Delete page asks first, then removes it with its subpages and goes back to
 
   expect(pages.delete).toHaveBeenCalledWith({ ...LOCATION, pageId: SOUP.id });
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(rows()).toEqual(["Bread", "Map"]);
+  expect(rows()).toEqual(["Bread"]);
   expect(onCount).toHaveBeenLastCalledWith(2);
 });
 
@@ -1456,6 +1640,7 @@ test("a page that fails to load offers Try again", async () => {
 
 test("a write the server caps reads as that limit", async () => {
   await renderView();
+  chooseSpace("Recipes");
 
   spaces.create.mockRejectedValueOnce(limitReached("spaces"));
   await choose("New", "New space");
@@ -1515,6 +1700,9 @@ test("a page four deep takes no subpage", async () => {
   }));
   await renderView();
 
+  chooseSpace("Recipes");
+  for (const title of ["One", "Two", "Three"])
+    fireEvent.click(screen.getByRole("button", { name: `Open folder ${title}` }));
   await openRow("Four");
   expect(
     crumbs()
@@ -1563,7 +1751,7 @@ test("a workspace change runs the open search again", async () => {
   await rerender(1);
 
   expect(pages.search).toHaveBeenCalledTimes(2);
-  expect(rows()).toEqual(["Bread", "Soup"]);
+  expect(rows()).toEqual(["Soup", "Bread"]);
 });
 
 test("a workspace change never replaces unsaved text: the conflict shows instead", async () => {
@@ -1591,7 +1779,7 @@ test("a page or space the bot deleted closes to the library", async () => {
 
   await rerender(1);
   expect(screen.queryByRole("textbox", { name: "Page" })).toBeNull();
-  expect(rows()).toEqual(["Bread", "Map"]);
+  expect(rows()).toEqual(["Bread"]);
 
   pages.get.mockImplementation(async ({ pageId }) => ({ page: stored(pageId) }));
   await openRow("Map");
@@ -1600,17 +1788,18 @@ test("a page or space the bot deleted closes to the library", async () => {
   await rerender(2);
   expect(screen.queryByRole("textbox", { name: "Page" })).toBeNull();
   expect([...folder().options].some((option) => option.label.startsWith("Trips ("))).toBe(false);
-  expect(rows()).toEqual(["Bread"]);
+  expect(spaceCards()).toEqual(["Recipes"]);
 });
 
 test.each(["page", "space"] as const)(
   "an expanded document removed by an external %s deletion restores the mounted library",
   async (deleted) => {
     const { rerender } = await renderView();
-    const library = screen.getByRole("table");
+    chooseSpace("Recipes");
+    const library = document.querySelector(".spaces-library");
     await openRow("Soup");
     fireEvent.click(screen.getByRole("button", { name: "Expand document" }));
-    const layout = library.closest(".spaces-layout");
+    const layout = library?.closest(".spaces-layout");
     expect(layout?.hasAttribute("data-expanded")).toBe(true);
     if (deleted === "space") {
       spaces.list.mockResolvedValue({ spaces: [OTHER_SPACE] });
@@ -1621,10 +1810,11 @@ test.each(["page", "space"] as const)(
     }
     await rerender(1);
     expect(screen.queryByRole("region", { name: "Document" })).toBeNull();
-    expect(screen.getByRole("table")).toBe(library);
+    expect(document.querySelector(".spaces-library")).toBe(library);
     expect(layout?.hasAttribute("data-expanded")).toBe(false);
     expect(layout?.hasAttribute("data-open")).toBe(false);
-    expect(rows()).toEqual(deleted === "space" ? ["Map"] : ["Bread", "Map"]);
+    if (deleted === "space") expect(spaceCards()).toEqual(["Trips"]);
+    else expect(rows()).toEqual(["Bread"]);
   },
 );
 
@@ -1638,7 +1828,7 @@ test("the folder keeps showing the chosen space when a refresh reorders or drops
   spaces.list.mockResolvedValue({ spaces: [alpha, SPACE, OTHER_SPACE] });
   await rerender(1);
   expect([...folder().options].map((option) => option.label)).toEqual([
-    "All spaces (4)",
+    "All spaces (3)",
     "Alpha (0)",
     "Recipes (3)",
     "Trips (1)",
@@ -1652,7 +1842,7 @@ test("the folder keeps showing the chosen space when a refresh reorders or drops
   spaces.list.mockResolvedValue({ spaces: [OTHER_SPACE] });
   await rerender(2);
   expect([...folder().options].map((option) => option.label)).toEqual([
-    "All spaces (4)",
+    "All spaces (1)",
     "Trips (1)",
   ]);
   expect(folder().value).toBe(OTHER_SPACE.id);
@@ -1664,7 +1854,7 @@ test("the folder keeps showing the chosen space when a refresh reorders or drops
   await rerender(3);
   expect(folder().value).toBe("");
   expect(selectedSpace()).toBe("All");
-  expect(rows()).toHaveLength(4);
+  expect(spaceCards()).toEqual(["Recipes"]);
 });
 
 // A CMO's product Space
@@ -1730,86 +1920,58 @@ async function renderCmo(pages: PageSummary[] = cmoPages()) {
   return view;
 }
 
-/** Opens a page of the grouped view, whose sections each have their own table. */
+/** Follow folders to a CMO page, then preview that page's own document. */
 async function openCmoPage(title: string) {
-  const [button] = screen
-    .getAllByRole("button", { name: title })
-    .filter((element) => element.classList.contains("spaces-open"));
-  if (!button) throw new Error(`Missing page ${title}`);
-  fireEvent.click(button);
+  chooseSpace("Example Co · Marketing");
+  const listed = cmoPages();
+  const page = listed.find((page) => page.title === title);
+  const parents: PageSummary[] = [];
+  let parentId = page?.parentId;
+  while (parentId) {
+    const parent = listed.find((page) => page.id === parentId);
+    if (!parent) break;
+    parents.unshift(parent);
+    parentId = parent.parentId;
+  }
+  for (const parent of parents)
+    fireEvent.click(screen.getByRole("button", { name: `Open folder ${parent.title}` }));
+  fireEvent.click(pageButton(title));
   await flushAsyncWork();
 }
 
-/** The grouped view's sections, by heading, each with its purpose and rows. */
-function sections() {
-  return screen
-    .getAllByRole("region")
-    .filter((region) => region.querySelector("h2") && region.getAttribute("aria-label") === null)
-    .map((region) => ({
-      title: region.querySelector("h2")?.textContent ?? "",
-      purpose: region.querySelector(".spaces-document-kind")?.textContent ?? null,
-      rows: within(region)
-        .queryAllByRole("button")
-        .filter((button) => button.classList.contains("spaces-open"))
-        .map((button) => button.textContent ?? ""),
-    }));
-}
-
-test("a CMO Space lists its pages by section, fixed pages first, then other root pages", async () => {
+test("a CMO Space browses real section folders instead of exposing every descendant", async () => {
   await renderCmo(
     cmoPages([
       summary("cmo-owner", "Owner notes", "cmo-strategy", 4, { spaceId: CMO_SPACE.id }),
       summary("cmo-loose", "Loose page", null, 4, { spaceId: CMO_SPACE.id }),
     ]),
   );
-  expect(sections()).toEqual([
-    {
-      title: "Strategy",
-      purpose: "Who it’s for, how it sounds, and the plan.",
-      rows: ["Product brief", "Voice", "Campaign", "Competitors", "Owner notes"],
-    },
-    {
-      title: "Channels",
-      purpose: "Where it shows up, and the rules there.",
-      rows: ["Search", "AI visibility", "Communities", "Social", "Creators"],
-    },
-    {
-      title: "Content",
-      purpose: "Articles, video plans and site fixes.",
-      rows: ["Media", "Fixes"],
-    },
-    {
-      title: "Measure",
-      purpose: "What happened, and what to try next.",
-      rows: ["Results", "Site snapshot", "Experiments"],
-    },
-    { title: "Other pages", purpose: null, rows: ["Loose page"] },
-  ]);
-  for (const name of ["Strategy", "Channels", "Content", "Measure"]) {
-    expect(screen.getByRole("button", { name: `Add page to ${name}` })).toBeTruthy();
-  }
-  expect(screen.queryByRole("button", { name: "Add page to Other pages" })).toBeNull();
-  // The tables leave the Space column out: every row is this Space's.
+  expect(rows()).toEqual(["Channels", "Content", "Measure", "Strategy", "Loose page"]);
+  expect(screen.queryByRole("button", { name: "Product brief" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open folder Strategy" }));
+  expect(rows()).toEqual(["Product brief", "Campaign", "Competitors", "Owner notes", "Voice"]);
   expect(screen.queryByRole("columnheader", { name: "Space" })).toBeNull();
-  // The page filters, the templates and other spaces' pages stay out of it.
-  expect(screen.queryByRole("group", { name: "Page filters" })).toBeNull();
   expect(screen.queryByRole("region", { name: "Start with a template" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Soup" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open folder Soup" })).toBeNull();
+  expect(pages.get).not.toHaveBeenCalled();
 });
 
-test("a CMO Space's cards count the pages under them", async () => {
+test("a CMO Space's folder cards count direct children and distinguish Preview", async () => {
   localStorage.setItem(LAYOUT_KEY, "grid");
   await renderCmo();
-  const media = screen.getByRole("button", { name: "Media" });
-  expect(media.textContent).toContain("Content");
-  expect(media.textContent).toContain("· 2 pages");
+  const content = screen.getByRole("button", { name: "Open folder Content" });
+  expect(content.textContent).toContain("2 pages");
+  fireEvent.click(content);
+  const media = screen.getByRole("button", { name: "Open folder Media" });
+  expect(media.textContent).toContain("1 page");
+  expect(screen.getByRole("button", { name: "Preview Media" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Fixes" }).textContent).not.toContain("pages");
 });
 
-test("a section's + adds an Untitled page inside it and opens it in Edit", async () => {
+test("New page in a section creates inside that folder and opens in Edit", async () => {
   await renderCmo();
-  fireEvent.click(screen.getByRole("button", { name: "Add page to Measure" }));
-  await flushAsyncWork();
+  fireEvent.click(screen.getByRole("button", { name: "Open folder Measure" }));
+  await choose("New", "New page");
   expect(pagesRpc.create).toHaveBeenCalledWith({
     spaceId: CMO_SPACE.id,
     parentId: "cmo-measure",
@@ -1895,24 +2057,24 @@ test("a CMO Space nearly full says how full it is", async () => {
   expect(screen.getByText("This Space holds 180 of 200 pages.")).toBeTruthy();
 });
 
-test("a CMO tab lists everyone's pages, whatever filter was chosen before it", async () => {
+test("selecting a CMO resets the prior Space's editor filter and searches its descendant titles", async () => {
   vi.useFakeTimers();
   const listed = cmoPages();
   spaces.list.mockResolvedValue({ spaces: [SPACE, { ...CMO_SPACE, pageCount: listed.length }] });
   pagesRpc.all.mockResolvedValue({ pages: [...PAGES, ...listed] });
   await renderView();
-  const filters = within(screen.getByRole("group", { name: "Page filters" }));
-  fireEvent.click(filters.getByRole("button", { name: "By you" }));
+  chooseSpace("Recipes");
+  editFilter("owner");
   chooseSpace("Example Co · Marketing");
   await flushAsyncWork();
-  // The bot wrote every page here; the hidden filter does not hide them.
-  expect(document.querySelector(".spaces-total")?.textContent).toBe(`${listed.length} pages`);
-  pagesRpc.search.mockResolvedValueOnce({
-    pages: listed.filter((page) => page.title === "Voice"),
-  });
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Edited by" }).value).toBe(
+    "anyone",
+  );
+  expect(rows()).toHaveLength(4);
   fireEvent.input(searchBox(), { target: { value: "voice" } });
   await advance(SEARCH_DELAY_MS);
   expect(rows()).toEqual(["Voice"]);
+  expect(pagesRpc.search).not.toHaveBeenCalled();
 });
 
 test("a CMO Space not yet in its sections (its upgrade failed) is listed flat", async () => {
@@ -1921,9 +2083,9 @@ test("a CMO Space not yet in its sections (its upgrade failed) is listed flat", 
     .filter((page) => !["strategy", "channels", "content", "measure"].includes(page.role ?? ""))
     .map((page) => (page.role ? { ...page, parentId: null } : page));
   await renderCmo(flat);
-  expect(sections()).toEqual([]);
+  expect(screen.queryByRole("button", { name: "Open folder Strategy" })).toBeNull();
   expect(rows()).toContain("Voice");
-  expect(rows()).toContain("Articles/Example guide");
+  expect(screen.getByRole("button", { name: "Open folder Media" })).toBeTruthy();
   // Still the CMO's Space: no templates, and it cannot be deleted from here.
   expect(screen.queryByRole("region", { name: "Start with a template" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Space options" }));
@@ -1933,10 +2095,11 @@ test("a CMO Space not yet in its sections (its upgrade failed) is listed flat", 
 test("without roles (an older API) the CMO Space is the ordinary flat list", async () => {
   const plain = cmoPages().map(({ role: _role, ...page }) => page);
   await renderCmo(plain);
-  expect(sections()).toEqual([]);
+  expect(screen.getByRole("button", { name: "Open folder Strategy" })).toBeTruthy();
   expect(rows()).toContain("Strategy");
-  expect(rows()).toContain("Articles/Example guide");
-  expect(screen.getByRole("group", { name: "Page filters" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open folder Content" }));
+  expect(screen.getByRole("button", { name: "Open folder Media" })).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Edited by" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Space options" }));
   expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toContain("Delete space");
 });
@@ -1986,8 +2149,8 @@ test("a CMO's Space offers Pages and its Library, remembered on this device as o
   expect(marketingViews().getByRole("button", { name: "Pages" }).getAttribute("aria-pressed")).toBe(
     "true",
   );
-  expect(sections().map((section) => section.title)).toContain("Strategy");
-  expect(screen.queryByRole("group", { name: "Page filters" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Open folder Strategy" })).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Edited by" })).toBeTruthy();
   expect(ledger.feed.get).not.toHaveBeenCalled();
   expect(ledger.marketingSpace.get).not.toHaveBeenCalled();
 
@@ -1997,7 +2160,7 @@ test("a CMO's Space offers Pages and its Library, remembered on this device as o
   expect(ledger.feed.get).toHaveBeenCalledWith({ botId: CMO_BOT.id });
   expect(ledger.marketingSpace.get).toHaveBeenCalledWith({ botId: CMO_BOT.id });
   expect(screen.getByText("Drafts and posts show up here.")).toBeTruthy();
-  expect(sections()).toEqual([]);
+  expect(screen.queryByRole("button", { name: "Open folder Strategy" })).toBeNull();
   // The grid and list tools still lay the Library out.
   expect(screen.getByRole("button", { name: "Grid view" })).toBeTruthy();
   cleanup();
@@ -2018,21 +2181,22 @@ test("a request can open the CMO's Library, and other Spaces have no marketing v
   chooseSpace("Recipes");
   await flushAsyncWork();
   expect(screen.queryByRole("group", { name: "Marketing views" })).toBeNull();
-  expect(screen.getByRole("group", { name: "Page filters" })).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Edited by" })).toBeTruthy();
 });
 
-test("search sets the marketing views aside and lists the matching pages", async () => {
+test("search in the CMO Library filters content without searching page bodies", async () => {
   vi.useFakeTimers();
   await renderCmoViews({ spaceId: CMO_SPACE.id, view: "library" });
-  pagesRpc.search.mockResolvedValueOnce({
-    pages: cmoPages().filter((page) => page.title === "Voice"),
-  });
-  fireEvent.input(searchBox(), { target: { value: "voice" } });
+  const search = screen.getByRole<HTMLInputElement>("searchbox", { name: "Search content" });
+  fireEvent.input(search, { target: { value: "voice" } });
   await advance(SEARCH_DELAY_MS);
-  expect(screen.queryByRole("group", { name: "Marketing views" })).toBeNull();
-  expect(rows()).toEqual(["Voice"]);
-  fireEvent.keyDown(searchBox(), { key: "Escape" });
-  await flushAsyncWork();
+  expect(
+    marketingViews().getByRole("button", { name: "Library" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(pagesRpc.search).not.toHaveBeenCalled();
+  expect(screen.queryByRole("table")).toBeNull();
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(search.value).toBe("");
   expect(marketingViews().getByRole("button", { name: "Library" })).toBeTruthy();
 });
 

@@ -594,7 +594,7 @@ function blobOf(grant: OAuthGrant, target?: string): ConnectionTokenBlob {
  */
 export async function completeConnection(
   deps: ConnectionDeps,
-  input: { provider: ConnectionProvider; state: string; code: string },
+  input: { provider: ConnectionProvider; state: string; code: string; installationId?: string },
 ): Promise<{ connection: Connection; destinations: Destination[] }> {
   const client = deps.providers.oauth[input.provider];
   if (!client) throw new ProviderUnavailableError();
@@ -609,7 +609,11 @@ export async function completeConnection(
   }
   let grant: OAuthGrant;
   try {
-    grant = await client.exchange(input.code, verifier);
+    grant = await client.exchange(
+      input.code,
+      verifier,
+      input.installationId ? { installationId: input.installationId } : undefined,
+    );
   } catch (error) {
     await discardPending(deps, pending);
     throw asDelivery(error);
@@ -721,9 +725,14 @@ async function refreshIfDue(
   } catch {
     throw await expire(deps, row);
   }
+  const client = deps.providers.oauth[row.provider];
+  try {
+    client?.validateStoredGrant?.(blob);
+  } catch {
+    throw await expire(deps, row);
+  }
   const dueAt = blob.expiresAt ? Date.parse(blob.expiresAt) : Number.NaN;
   if (Number.isNaN(dueAt) || dueAt - TOKEN_REFRESH_SKEW_MS > now.getTime()) return row;
-  const client = deps.providers.oauth[row.provider];
   if (!blob.refreshToken || !client) throw await expire(deps, row);
   let grant: OAuthGrant;
   try {

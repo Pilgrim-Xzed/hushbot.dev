@@ -1,6 +1,11 @@
-import type { JobDeps } from "@hush/core";
-import { dueJobs, JOB_HANDLERS, JOB_NAMES, parseJobPayload } from "@hush/core";
+import type { BotLocks, JobDeps } from "@hush/core";
+import { dueCodingJobs, dueJobs, dueSeoJobs, JOB_HANDLERS, JOB_NAMES, parseJobPayload } from "@hush/core";
 import type { Task, TaskList } from "graphile-worker";
+import { Logger } from "graphile-worker";
+
+// Graphile driver errors and debug scopes can include SQL, payloads or URLs.
+// Job state remains in Postgres; only the bootstrap announces readiness.
+export const workerLogger = new Logger(() => () => {});
 
 // The log line is a bare word on purpose: no job id, payload field, or any
 // other identifier may ever appear in worker output.
@@ -15,14 +20,18 @@ export const heartbeat: Task = () => {
  * graphile retries it on its own backoff and its log line carries nothing
  * from the payload.
  */
-export function createJobTasks(deps: JobDeps): TaskList {
+export function createJobTasks(deps: JobDeps, locks: BotLocks): TaskList {
   const tasks: TaskList = {};
   for (const name of JOB_NAMES) {
     tasks[name] = async (payload) => {
       const parsed = parseJobPayload(payload);
       if (!parsed) return;
       try {
-        await JOB_HANDLERS[name](deps, parsed);
+        // Graphile can receive the same item through a direct enqueue and a
+        // scan, or multiple workers. Re-read cadence and claims after the
+        // previous job saved its result, before any paid read or send.
+        if (name === "coding.advance") await JOB_HANDLERS[name](deps, parsed);
+        else await locks.withLock(`ledger:${parsed.botId}`, () => JOB_HANDLERS[name](deps, parsed));
       } catch {
         throw new Error(`${name} failed`);
       }
@@ -42,11 +51,16 @@ export function createScanTask(deps: JobDeps): Task {
     } catch {
       throw new Error("scan failed");
     }
-    for (const job of dueJobs(items, deps.now())) {
-      // The job key makes a scan that overlaps a running job a no-op.
-      await helpers.addJob(job.name, job.payload, {
-        jobKey: `${job.name}:${job.payload.itemId ?? job.payload.botId}`,
-      });
+    try {
+      for (const job of [...dueJobs(items, deps.now()), ...(await dueSeoJobs(deps)), ...(await dueCodingJobs(deps))]) {
+        // The job key collapses pending scans; shared locks also protect work
+        // already running or enqueued directly without this key.
+        await helpers.addJob(job.name, job.payload, {
+          jobKey: `${job.name}:${job.payload.itemId ?? job.payload.botId}`,
+        });
+      }
+    } catch {
+      throw new Error("scan failed");
     }
   };
 }

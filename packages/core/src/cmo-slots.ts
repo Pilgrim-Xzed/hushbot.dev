@@ -4,6 +4,7 @@ import type { Bot, Schedule } from "./domain.js";
 import type { Repos } from "./repos.js";
 import type { ScheduleDeps } from "./schedules.js";
 import { upsertCmoSlotSchedules } from "./schedules.js";
+import { skillsLock } from "./skills.js";
 
 /** The channel skills a confirmed plan's channels name, each once, in card order. */
 export function planChannelSkills(channels: readonly { id: string }[]): SkillId[] {
@@ -16,43 +17,52 @@ export function planChannelSkills(channels: readonly { id: string }[]): SkillId[
 }
 
 /**
- * The owner's plan confirmation, applied: the named skills go on the bot
+ * The owner's recurring plan confirmation or delegated initial setup, applied:
+ * the named skills go on the bot
  * (turned on, no starter kits; a skill already there stays as it is) and the
  * five slot schedules are created or refreshed, each on only while one of
  * its skills is enabled by this plan (Measure always). The model never
- * creates schedules; this does, from the owner's decision. Without a zone (a
+ * creates schedules directly; this does, from the owner's decision or saved setup. Without a zone (a
  * decision recovered after a crash) the slots stay where they already sit,
  * UTC before any. Slots that find no room among the bot's schedules are left
  * for later, so the confirmation itself never fails on the cap.
+ * Initial setup uses preserveExisting: retries fill missing entries without
+ * replacing any skill or schedule the owner may have changed meanwhile.
  */
 export async function ensureCmoSlots(
   deps: ScheduleDeps,
   bot: Bot,
   enabledSkillIds: readonly SkillId[],
   timeZone?: string,
+  options: { preserveExisting?: boolean } = {},
 ): Promise<Schedule[]> {
-  const now = deps.now();
-  const skills = [...new Set(enabledSkillIds)];
-  for (const skillId of skills) {
-    const current = await deps.repos.skills.find(bot.id, skillId);
-    if (!current) {
-      await deps.repos.skills.upsert({
-        botId: bot.id,
-        skillId,
-        enabled: true,
-        createdAt: now,
-        updatedAt: now,
-      });
-    } else if (!current.enabled) {
-      await deps.repos.skills.update({ ...current, enabled: true, updatedAt: now });
+  return deps.locks.withLock(skillsLock(bot.id), async () => {
+    const now = deps.now();
+    const skills = [...new Set(enabledSkillIds)];
+    const active: SkillId[] = [];
+    for (const skillId of skills) {
+      const current = await deps.repos.skills.find(bot.id, skillId);
+      if (!current) {
+        await deps.repos.skills.upsert({
+          botId: bot.id,
+          skillId,
+          enabled: true,
+          createdAt: now,
+          updatedAt: now,
+        });
+      } else if (!current.enabled && !options.preserveExisting) {
+        await deps.repos.skills.update({ ...current, enabled: true, updatedAt: now });
+      }
+      if (!current || current.enabled || !options.preserveExisting) active.push(skillId);
     }
-  }
-  // Slot schedules sit outside the owner's cap: there are five and the template owns them.
-  return await upsertCmoSlotSchedules(deps, {
-    userId: bot.userId,
-    botId: bot.id,
-    enabledSkills: skills,
-    timeZone: timeZone ?? (await cmoTimeZone(deps, bot.id)),
+    // Slot schedules sit outside the owner's cap: there are five and the template owns them.
+    return upsertCmoSlotSchedules(deps, {
+      userId: bot.userId,
+      botId: bot.id,
+      enabledSkills: active,
+      timeZone: timeZone ?? (await cmoTimeZone(deps, bot.id)),
+      ...(options.preserveExisting ? { preserveExisting: true } : {}),
+    });
   });
 }
 

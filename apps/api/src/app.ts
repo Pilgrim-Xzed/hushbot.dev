@@ -20,6 +20,7 @@ import type {
   BotComputer,
   BotLocks,
   ChatImageStore,
+  CodingRunner,
   Computer,
   ComputerProvider,
   ConnectionDeps,
@@ -50,6 +51,7 @@ import {
   createSiteIcons,
   deliveryReasonOf,
   fireDueSchedules,
+  IDLE_SWEEP_MS,
   isChatImageBotId,
   isChatImageId,
   isLocalGrantActive,
@@ -59,12 +61,15 @@ import {
   reconcileStaleRuns,
   requireComputerStart,
   siteIconHost,
+  sweepComputerSignIns,
   validateChatImage,
   wordPressApplicationSecret,
 } from "@hush/core";
 import { RPCHandler } from "@orpc/server/fetch";
 import type { Context } from "hono";
 import { Hono } from "hono";
+import type { CodingInferenceOptions } from "./coding-inference.js";
+import { createCodingInferenceRouter } from "./coding-inference.js";
 import type { SessionCookieOptions } from "./cookies.js";
 import {
   clearedSessionCookie,
@@ -145,6 +150,8 @@ export interface AppOptions {
   sessionRecheckMs?: number;
   /** How often due schedules fire; defaults to SCHEDULE_TICK_MS, and 0 never fires them. */
   scheduleTickMs?: number;
+  /** How often idle private sign-ins are reminded or ended; defaults to IDLE_SWEEP_MS, and 0 never does. */
+  signInSweepMs?: number;
   /** First-party storage for screenshots explicitly shared into chat. */
   images?: ChatImageStore;
   /** The built web app to serve on this origin; null (development) leaves that to Vite. */
@@ -172,6 +179,8 @@ export interface AppOptions {
   locks?: BotLocks;
   /** The connections hub (vault, providers, state key); null offers no Connections. */
   connections?: ConnectionsOptions | null;
+  codingRunner?: CodingRunner | null;
+  codingInference?: CodingInferenceOptions | null;
   /** A second reader for publish cards in attended runs; null leaves the lint alone. */
   critic?: ExecutorDeps["critic"];
   /**
@@ -250,6 +259,7 @@ const API_PREFIXES = [
   "/site-icon",
   "/connections",
   "/healthz",
+  "/coding",
   DESKTOP_UPDATES_PREFIX,
   DESKTOP_DOWNLOAD_PREFIX,
 ];
@@ -382,6 +392,7 @@ export function createApp(options: AppOptions): Hono {
     critic: options.critic ?? null,
     // The autopilot view in scheduled CMO runs checks the CMS adapter can unpublish.
     connections: hub,
+    codingRunner: options.codingRunner ?? null,
     // A site is read only ahead of a model's turn: without one the run fails
     // fast, and the owner's site is never crawled for a reply nobody writes.
     fetch: runtime ? (options.fetch ?? null) : null,
@@ -398,9 +409,19 @@ export function createApp(options: AppOptions): Hono {
       await fireDueSchedules({ repos: options.repos, events, now, locks, executor });
     }, scheduleTickMs);
   }
+  // A timer callback, never inside an owner-key section: each due hold takes
+  // the key's exclusive side itself, and ticks never overlap per process.
+  const signInSweepMs = options.signInSweepMs ?? IDLE_SWEEP_MS;
+  if (signInSweepMs > 0) {
+    startScheduler(
+      () => sweepComputerSignIns({ repos: options.repos, locks, control, now }),
+      signInSweepMs,
+    );
+  }
   const rpc = new RPCHandler(
     createRouter({
       repos: options.repos,
+      fetch: options.fetch ?? null,
       mailProvider: options.mailProvider,
       cardProvider: options.cardProvider,
       cardReturnUrl: options.cardReturnUrl,
@@ -419,6 +440,7 @@ export function createApp(options: AppOptions): Hono {
       accessCode: options.accessCode ?? null,
       jobs,
       hub,
+      codingRunner: options.codingRunner ?? null,
       system: {
         modelConnected: runtime !== null,
         model: runtime ? (options.model ?? null) : null,
@@ -507,6 +529,14 @@ export function createApp(options: AppOptions): Hono {
   // the error (and its driver details) to the console.
   app.onError((_error, c) => c.json({ error: "internal" }, 500));
   app.get("/healthz", (c) => c.json({ ok: true }));
+  app.route(
+    "/coding/inference",
+    createCodingInferenceRouter({
+      repos: options.repos,
+      now,
+      options: options.codingInference ?? null,
+    }),
+  );
   // The desktop updater's feed: no session, no guard, no cookies (see desktop-updates.ts).
   app.route(
     DESKTOP_UPDATES_PREFIX,
@@ -528,21 +558,27 @@ export function createApp(options: AppOptions): Hono {
     connectionPageHeaders(c);
     const provider = ConnectionProviderSchema.safeParse(c.req.param("provider"));
     const state = ConnectionStateInput.safeParse(c.req.query("state"));
-    // GitHub's install flow returns the installation id where others return a
-    // code; an App that also asks for user authorization sends both, and the
-    // installation is what gets exchanged.
-    const code = provider.data === "github" ? c.req.query("installation_id") : c.req.query("code");
+    // An installation id is untrusted: GitHub must also provide the user's
+    // authorization code, whose access to this installation the adapter proves.
+    const code = c.req.query("code");
+    const installationId = provider.data === "github" ? c.req.query("installation_id") : undefined;
     if (
       !hub ||
       !provider.success ||
       !state.success ||
       !code ||
-      code.length > CALLBACK_CODE_MAX_LENGTH
+      code.length > CALLBACK_CODE_MAX_LENGTH ||
+      (provider.data === "github" && (!installationId || !/^\d{1,20}$/.test(installationId)))
     ) {
       return c.html(connectionPage(false), 400);
     }
     try {
-      await completeConnection(hub, { provider: provider.data, state: state.data, code });
+      await completeConnection(hub, {
+        provider: provider.data,
+        state: state.data,
+        code,
+        ...(installationId ? { installationId } : {}),
+      });
     } catch (error) {
       // A stale or foreign state, a provider this server lacks, or a provider
       // that refused: one fixed page for all, nothing of theirs repeated.

@@ -22,6 +22,7 @@ import {
   marketingItemsFromResponse,
   standingGrantFromRequest,
 } from "./marketing-items.js";
+import { browserPostError } from "./marketing-tool.js";
 import { announceSpaceChange, editPage, PageConflictError, PageNotFoundError } from "./spaces.js";
 
 /**
@@ -80,6 +81,16 @@ function decision(
   const original = { ...block, response: undefined };
   const response = validateMarketingAnswer(original, parsed.data);
   if (!response || (block.response && !isDeepStrictEqual(block.response, response)))
+    throw new MarketingAnswerError();
+  // New policy must not invalidate a durable server-owned receipt from an
+  // earlier version. Recovery still proves its exact message and snapshot;
+  // execution tools enforce today's scope before any browser work.
+  if (
+    !replay &&
+    response.action === "authorize" &&
+    response.snapshot.type === "publish" &&
+    response.snapshot.items.some((item) => item.path === "browser" && browserPostError(item))
+  )
     throw new MarketingAnswerError();
   return {
     message,
@@ -177,6 +188,13 @@ export async function recordMarketingAnswer(
       candidate.kind === "marketing" && candidate.id === answered.block.id,
   );
   if (!block) throw new MarketingAnswerError();
+  // The durable response is the commit marker for its effects. A completed
+  // receipt replay must not restore an older plan over later owner choices.
+  // Missing responses still replay effects to heal an interrupted write.
+  if (block.response) {
+    if (!isDeepStrictEqual(block.response, answered.response)) throw new MarketingAnswerError();
+    return;
+  }
   await applyMarketingDecision(deps, botId, answered);
   block.response = structuredClone(answered.response);
   await deps.repos.messages.update(updated);
@@ -245,7 +263,12 @@ async function applyMarketingDecision(
     await grantOnce(deps, botId, block.id, response.standingGrant, now);
   }
   if (response.edits?.length) await learnVoice(deps, bot, block, response);
-  if (response.action === "confirm" && response.snapshot.type === "plan" && bot.templateId) {
+  if (
+    response.action === "confirm" &&
+    response.snapshot.type === "plan" &&
+    response.workMode !== "once" &&
+    bot.templateId
+  ) {
     await ensureCmoSlots(
       deps,
       bot,

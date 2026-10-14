@@ -6,7 +6,15 @@ import {
   marketingNeedLabel,
 } from "@hush/contracts";
 import type { JSX } from "solid-js";
-import { children, createMemo, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
+import {
+  children,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  Show,
+} from "solid-js";
 import { goingOutLine } from "./lib/autopilot";
 import { destinationName } from "./lib/connections";
 import { autopilotQueued, clockLabel, editProblem, xCostLabel } from "./lib/feed";
@@ -15,6 +23,7 @@ import { channelName } from "./lib/item-urls";
 import { openTarget } from "./lib/post-intents";
 import { isComment, postBrand, previewPlatform, previewShowsTitle } from "./lib/post-preview";
 import { siteIconSrc } from "./lib/serp";
+import { ChannelGlyph } from "./MarketingReview";
 import { PostPreview } from "./PostPreview";
 
 export type FeedPostProps = {
@@ -34,6 +43,11 @@ export type FeedPostProps = {
   preview?: JSX.Element;
   /** Live articles end with the AI line (the owner's autopilot setting): an article says so. */
   discloseAi?: boolean | undefined;
+  /** The Feed's compact queue; other surfaces keep the full review. */
+  compact?: boolean | undefined;
+  hidden?: boolean | undefined;
+  /** Keeps an open review mounted when the owner filters or changes views. */
+  onRetain?: ((retain: boolean) => void) | undefined;
 };
 
 const KIND_BADGES: Partial<Record<MarketingItem["kind"], string>> = {
@@ -62,6 +76,10 @@ export function FeedPost(props: FeedPostProps) {
   const [link, setLink] = createSignal("");
   const [expanded, setExpanded] = createSignal(false);
   const [copied, setCopied] = createSignal<"done" | "failed" | null>(null);
+  const [reviewing, setReviewing] = createSignal(false);
+  const open = () => !props.compact || reviewing();
+  createEffect(() => props.onRetain?.(reviewing() || editing() || posting()));
+  onCleanup(() => props.onRetain?.(false));
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(copyTimer));
 
@@ -119,13 +137,31 @@ export function FeedPost(props: FeedPostProps) {
 
   /** Edit, so focus has somewhere to go back to once the editor closes. */
   let editButton: HTMLButtonElement | undefined;
+  let editor: HTMLDivElement | undefined;
   const startEdit = () => {
     setDraft(item().body);
     setEditing(true);
   };
   const stopEdit = () => {
+    const active = document.activeElement;
+    const restore =
+      !props.hidden && open() && (!active || active === document.body || editor?.contains(active));
     setEditing(false);
-    editButton?.focus({ preventScroll: true });
+    if (restore) editButton?.focus({ preventScroll: true });
+  };
+  const focusOpenedField = (element: HTMLElement) => {
+    const before = document.activeElement;
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (
+        element.isConnected &&
+        !props.hidden &&
+        open() &&
+        (active === before || active === document.body)
+      ) {
+        element.focus({ preventScroll: true });
+      }
+    });
   };
   const save = async () => {
     if (!canSave()) return;
@@ -191,245 +227,279 @@ export function FeedPost(props: FeedPostProps) {
       aria-busy={busy()}
       data-state={editing() ? "editing" : queued() ? "going" : sendable() ? "send" : "handoff"}
       data-platform={platform() ?? undefined}
+      data-compact={props.compact ? "" : undefined}
+      data-open={open() ? "" : undefined}
+      hidden={props.hidden}
     >
-      <Show when={!titled() || KIND_BADGES[item().kind] || chip()}>
-        <div class="feed-post-head">
-          <Show when={!titled()}>
-            <h5 class="feed-post-title">{item().title}</h5>
-          </Show>
-          <Show when={KIND_BADGES[item().kind]}>
-            {(badge) => <span class="marketing-badge">{badge()}</span>}
-          </Show>
-          <Show when={chip()}>
-            {(label) => (
-              <span class="marketing-badge feed-post-chip" data-need={item().needs}>
-                {label()}
-              </span>
-            )}
-          </Show>
-        </div>
+      <Show when={props.compact}>
+        <button
+          type="button"
+          class="feed-post-review"
+          aria-label={`Review ${item().title}`}
+          aria-expanded={open()}
+          aria-controls={`${id}-review`}
+          aria-describedby={`${id}-review-meta ${id}-review-state`}
+          onClick={() => setReviewing((value) => !value)}
+        >
+          <span class="feed-post-mark">
+            <ChannelGlyph channel={item().channel} />
+          </span>
+          <span class="feed-post-review-text">
+            <span class="feed-post-review-meta" id={`${id}-review-meta`}>
+              {channelName(item().channel)}
+              <span>v{item().version}</span>
+            </span>
+            <span class="feed-post-review-title">{item().title}</span>
+            <Show when={!open()}>
+              <span class="feed-post-review-excerpt">{item().body.slice(0, 180)}</span>
+            </Show>
+          </span>
+          <span class="feed-post-review-state" id={`${id}-review-state`}>
+            {editing()
+              ? "Editing"
+              : posting()
+                ? "Add link"
+                : queued()
+                  ? "Going out"
+                  : (chip() ?? "Review")}
+          </span>
+          <svg class="feed-post-chevron" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="m7 8 3 3 3-3" />
+          </svg>
+        </button>
       </Show>
-      <Show
-        when={preview()}
-        fallback={
-          <Show
-            when={platform()}
-            fallback={
-              <Show when={!editing()}>
-                <p class="feed-post-text" data-folded={long() && !expanded() ? "" : undefined}>
-                  {item().body}
-                </p>
-                <Show when={long()}>
-                  <button
-                    type="button"
-                    class="text-btn feed-post-fold"
-                    aria-expanded={expanded()}
-                    onClick={() => setExpanded((value) => !value)}
-                  >
-                    {expanded() ? "Less" : "More"}
-                  </button>
-                </Show>
-              </Show>
-            }
-          >
-            {(shown) => (
-              <PostPreview
-                platform={shown()}
-                title={item().title}
-                body={body()}
-                brand={brand()}
-                iconSrc={iconSrc()}
-                siteUrl={props.brand?.siteUrl}
-                linkIconSrc={(url) => siteIconSrc(props.botId, url)}
-                rule={item().rule}
-                community={item().community}
-                comment={comment()}
-              />
-            )}
-          </Show>
-        }
-      >
-        {preview()}
-      </Show>
-      <Show when={props.discloseAi && article() && owned()}>
-        <p class="feed-post-notice">Ends with “{AI_DISCLOSURE_LINE}”</p>
-      </Show>
-      <Show when={platform() !== "reddit" ? item().rule : undefined}>
-        {(rule) => (
-          <p class="marketing-item-rule">
-            <span class="marketing-item-rule-label">Rule</span> {rule()}
-          </p>
-        )}
-      </Show>
-      <Show
-        when={!editing()}
-        fallback={
-          <div class="feed-post-editor">
-            <textarea
-              class="feed-post-input"
-              aria-label="Edit post"
-              aria-describedby={problem() ? `${id}-problem` : undefined}
-              rows={6}
-              maxlength={MARKETING_ITEM_BODY_MAX_LENGTH}
-              value={draft()}
-              readonly={busy()}
-              ref={(element) =>
-                queueMicrotask(() => {
-                  if (element.isConnected) element.focus({ preventScroll: true });
-                })
-              }
-              onInput={(event) => setDraft(event.currentTarget.value)}
-            />
-            <Show when={problem()}>
-              {(text) => (
-                <p id={`${id}-problem`} class="feed-post-problem">
-                  {text()}
-                </p>
+      <div id={`${id}-review`} class="feed-post-detail" hidden={!open()}>
+        <Show when={(!props.compact && (!titled() || chip())) || KIND_BADGES[item().kind]}>
+          <div class="feed-post-head">
+            <Show when={!props.compact && !titled()}>
+              <h5 class="feed-post-title">{item().title}</h5>
+            </Show>
+            <Show when={KIND_BADGES[item().kind]}>
+              {(badge) => <span class="marketing-badge">{badge()}</span>}
+            </Show>
+            <Show when={!props.compact && chip()}>
+              {(label) => (
+                <span class="marketing-badge feed-post-chip" data-need={item().needs}>
+                  {label()}
+                </span>
               )}
             </Show>
+          </div>
+        </Show>
+        <Show
+          when={preview()}
+          fallback={
+            <Show
+              when={platform()}
+              fallback={
+                <Show when={!editing()}>
+                  <p class="feed-post-text" data-folded={long() && !expanded() ? "" : undefined}>
+                    {item().body}
+                  </p>
+                  <Show when={long()}>
+                    <button
+                      type="button"
+                      class="text-btn feed-post-fold"
+                      aria-expanded={expanded()}
+                      onClick={() => setExpanded((value) => !value)}
+                    >
+                      {expanded() ? "Less" : "More"}
+                    </button>
+                  </Show>
+                </Show>
+              }
+            >
+              {(shown) => (
+                <PostPreview
+                  platform={shown()}
+                  title={item().title}
+                  body={body()}
+                  brand={brand()}
+                  iconSrc={iconSrc()}
+                  siteUrl={props.brand?.siteUrl}
+                  linkIconSrc={(url) => siteIconSrc(props.botId, url)}
+                  rule={item().rule}
+                  community={item().community}
+                  comment={comment()}
+                />
+              )}
+            </Show>
+          }
+        >
+          {preview()}
+        </Show>
+        <Show when={props.discloseAi && article() && owned()}>
+          <p class="feed-post-notice">Ends with “{AI_DISCLOSURE_LINE}”</p>
+        </Show>
+        <Show when={platform() !== "reddit" ? item().rule : undefined}>
+          {(rule) => (
+            <p class="marketing-item-rule">
+              <span class="marketing-item-rule-label">Rule</span> {rule()}
+            </p>
+          )}
+        </Show>
+        <Show
+          when={!editing()}
+          fallback={
+            <div class="feed-post-editor" ref={editor}>
+              <textarea
+                class="feed-post-input"
+                aria-label="Edit post"
+                aria-describedby={problem() ? `${id}-problem` : undefined}
+                rows={6}
+                maxlength={MARKETING_ITEM_BODY_MAX_LENGTH}
+                value={draft()}
+                readonly={busy()}
+                ref={focusOpenedField}
+                onInput={(event) => setDraft(event.currentTarget.value)}
+              />
+              <Show when={problem()}>
+                {(text) => (
+                  <p id={`${id}-problem`} class="feed-post-problem">
+                    {text()}
+                  </p>
+                )}
+              </Show>
+              <div class="feed-post-actions">
+                <button type="button" class="btn" disabled={!canSave()} onClick={() => void save()}>
+                  Save
+                </button>
+                <button type="button" class="btn quiet" disabled={busy()} onClick={stopEdit}>
+                  Cancel
+                </button>
+                <Show when={owned()}>
+                  <p class="feed-post-line">{quietLine()}</p>
+                </Show>
+              </div>
+            </div>
+          }
+        >
+          <Show when={queued()}>
             <div class="feed-post-actions">
-              <button type="button" class="btn" disabled={!canSave()} onClick={() => void save()}>
-                Save
+              <button
+                type="button"
+                class="btn quiet"
+                disabled={busy()}
+                onClick={() => void props.actions.stop(item())}
+              >
+                Stop
               </button>
-              <button type="button" class="btn quiet" disabled={busy()} onClick={stopEdit}>
-                Cancel
+              {editControl()}
+              <button
+                type="button"
+                class="btn quiet"
+                disabled={busy()}
+                onClick={() => void props.actions.postNow(item())}
+              >
+                {article() ? "Publish now" : "Post now"}
               </button>
-              <Show when={owned()}>
+              <p class="feed-post-line">{quietLine()}</p>
+            </div>
+          </Show>
+          <Show when={!queued()}>
+            <div class="feed-post-actions">
+              <Show
+                when={sendable()}
+                fallback={
+                  <>
+                    <Show when={target()}>
+                      {(open) => (
+                        <a
+                          class="btn quiet"
+                          href={open().url}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={() => void copyAndOpen(open().copy)}
+                        >
+                          {open().label}
+                        </a>
+                      )}
+                    </Show>
+                    <button
+                      type="button"
+                      class="btn quiet"
+                      aria-label={`Copy ${item().title}`}
+                      onClick={() => void copy()}
+                    >
+                      {copied() === "done"
+                        ? "Copied"
+                        : copied() === "failed"
+                          ? "Couldn’t copy"
+                          : "Copy"}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn quiet"
+                      aria-expanded={posting()}
+                      aria-controls={posting() ? `${id}-posted` : undefined}
+                      onClick={() => setPosting((value) => !value)}
+                    >
+                      I posted it
+                    </button>
+                  </>
+                }
+              >
+                <button
+                  type="button"
+                  class="btn feed-post-send"
+                  disabled={busy()}
+                  onClick={() => void props.actions.approve(item())}
+                >
+                  {primary()}
+                </button>
+                {editControl()}
+              </Show>
+              <button
+                type="button"
+                class="text-btn feed-post-dismiss"
+                disabled={busy()}
+                onClick={() => void props.actions.dismiss(item())}
+              >
+                Not now
+              </button>
+              <Show when={sendable()}>
                 <p class="feed-post-line">{quietLine()}</p>
               </Show>
             </div>
-          </div>
-        }
-      >
-        <Show when={queued()}>
-          <div class="feed-post-actions">
-            <button
-              type="button"
-              class="btn quiet"
-              disabled={busy()}
-              onClick={() => void props.actions.stop(item())}
+          </Show>
+          <Show when={!sendable() && posting()}>
+            <form
+              id={`${id}-posted`}
+              class="feed-post-posted"
+              aria-busy={busy()}
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (canMarkPosted()) void props.actions.markPosted(item(), link().trim());
+              }}
             >
-              Stop
-            </button>
-            {editControl()}
-            <button
-              type="button"
-              class="btn quiet"
-              disabled={busy()}
-              onClick={() => void props.actions.postNow(item())}
-            >
-              {article() ? "Publish now" : "Post now"}
-            </button>
-            <p class="feed-post-line">{quietLine()}</p>
-          </div>
-        </Show>
-        <Show when={!queued()}>
-          <div class="feed-post-actions">
-            <Show
-              when={sendable()}
-              fallback={
-                <>
-                  <Show when={target()}>
-                    {(open) => (
-                      <a
-                        class="btn quiet"
-                        href={open().url}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={() => void copyAndOpen(open().copy)}
-                      >
-                        {open().label}
-                      </a>
-                    )}
-                  </Show>
-                  <button
-                    type="button"
-                    class="btn quiet"
-                    aria-label={`Copy ${item().title}`}
-                    onClick={() => void copy()}
-                  >
-                    {copied() === "done"
-                      ? "Copied"
-                      : copied() === "failed"
-                        ? "Couldn’t copy"
-                        : "Copy"}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn quiet"
-                    aria-expanded={posting()}
-                    aria-controls={posting() ? `${id}-posted` : undefined}
-                    onClick={() => setPosting((value) => !value)}
-                  >
-                    I posted it
-                  </button>
-                </>
-              }
-            >
-              <button
-                type="button"
-                class="btn feed-post-send"
-                disabled={busy()}
-                onClick={() => void props.actions.approve(item())}
-              >
-                {primary()}
+              <input
+                type="url"
+                class="feed-post-posted-input"
+                aria-label={`Link to ${item().title}`}
+                placeholder="Paste the post's link"
+                maxlength={MARKETING_ITEM_URL_MAX_LENGTH}
+                readonly={busy()}
+                value={link()}
+                ref={focusOpenedField}
+                onInput={(event) => setLink(event.currentTarget.value)}
+              />
+              <button type="submit" class="btn" disabled={!canMarkPosted()}>
+                Save
               </button>
-              {editControl()}
-            </Show>
-            <button
-              type="button"
-              class="text-btn feed-post-dismiss"
-              disabled={busy()}
-              onClick={() => void props.actions.dismiss(item())}
-            >
-              Not now
-            </button>
-            <Show when={sendable()}>
-              <p class="feed-post-line">{quietLine()}</p>
-            </Show>
-          </div>
+            </form>
+          </Show>
         </Show>
-        <Show when={!sendable() && posting()}>
-          <form
-            id={`${id}-posted`}
-            class="feed-post-posted"
-            aria-busy={busy()}
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (canMarkPosted()) void props.actions.markPosted(item(), link().trim());
-            }}
-          >
-            <input
-              type="url"
-              class="feed-post-posted-input"
-              aria-label={`Link to ${item().title}`}
-              placeholder="Paste the post's link"
-              maxlength={MARKETING_ITEM_URL_MAX_LENGTH}
-              readonly={busy()}
-              value={link()}
-              ref={(element) =>
-                queueMicrotask(() => {
-                  if (element.isConnected) element.focus({ preventScroll: true });
-                })
-              }
-              onInput={(event) => setLink(event.currentTarget.value)}
-            />
-            <button type="submit" class="btn" disabled={!canMarkPosted()}>
-              Save
-            </button>
-          </form>
+        <Show when={props.actions.notice(item().id)}>
+          {(text) => <p class="feed-post-notice">{text()}</p>}
         </Show>
-      </Show>
-      <Show when={props.actions.notice(item().id)}>
-        {(text) => <p class="feed-post-notice">{text()}</p>}
-      </Show>
-      <Show when={props.actions.failure(item().id)}>
-        {(text) => (
-          <p class="feed-post-error" role="alert">
-            {text()}
-          </p>
-        )}
-      </Show>
+        <Show when={props.actions.failure(item().id)}>
+          {(text) => (
+            <p class="feed-post-error" role="alert">
+              {text()}
+            </p>
+          )}
+        </Show>
+      </div>
     </li>
   );
 }

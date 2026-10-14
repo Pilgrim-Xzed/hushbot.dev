@@ -21,7 +21,7 @@
 }
 .cmo-feed-head,
 .cmo-feed-body > :not(.cmo-feed-toast) {
-  inline-size: min(100% - 2 * var(--feed-gutter), var(--workspace-column));
+  inline-size: min(100% - 2 * var(--feed-gutter), 1040px);
   margin-inline: auto;
 }
 .cmo-feed-head {
@@ -37,6 +37,201 @@
 }
 .cmo-feed-head h2:focus-visible {
   outline: none;
+}
+
+/* A compact queue with one filter row; operational settings stay behind Controls. */
+.cmo-feed-title-row,
+.cmo-feed-head-actions,
+.cmo-feed-filters,
+.cmo-feed-navigation,
+.cmo-feed-queue-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+.cmo-feed-title-row {
+  justify-content: space-between;
+}
+.cmo-feed-head-actions {
+  gap: var(--space-4);
+}
+.cmo-feed-navigation {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  gap: var(--space-1);
+  border-block-end: 1px solid var(--line);
+}
+.cmo-feed-view {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: 44px;
+  padding: var(--space-2) var(--space-3);
+  margin-block-end: -1px;
+  border: 0;
+  border-block-end: 2px solid transparent;
+  background: none;
+  color: var(--ink-muted);
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+  cursor: pointer;
+}
+.cmo-feed-view[aria-pressed="true"] {
+  color: var(--ink);
+  border-block-end-color: var(--ink);
+}
+.cmo-feed-view:hover {
+  color: var(--ink);
+}
+.cmo-feed-view > span {
+  min-inline-size: 20px;
+  padding: 1px var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--canvas);
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.cmo-feed-search {
+  flex: 1;
+  min-inline-size: 100px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-muted);
+}
+.cmo-feed-search svg,
+.cmo-feed-controls-toggle svg {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.cmo-feed-search input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 36px;
+  padding: var(--space-1) 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+.cmo-feed-search input::placeholder {
+  color: var(--ink-muted);
+}
+.cmo-feed-search:focus-within {
+  color: var(--ink);
+}
+.cmo-feed-search input:focus-visible {
+  outline: none;
+}
+.cmo-feed-search:has(input:focus-visible) {
+  box-shadow: 0 1px var(--ink-muted);
+}
+.cmo-feed-filter {
+  min-block-size: 34px;
+  max-inline-size: 160px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  cursor: pointer;
+}
+.cmo-feed-controls-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+.cmo-feed-control-dot {
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+}
+.cmo-feed-controls-toggle[data-attention] .cmo-feed-control-dot {
+  background: var(--warning);
+}
+.cmo-feed-controls {
+  display: grid;
+  gap: var(--space-4);
+  margin-block-end: var(--space-5);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--canvas);
+}
+.cmo-feed-queue {
+  padding-block-start: var(--space-1);
+}
+.cmo-feed-queue-head {
+  justify-content: space-between;
+  padding-block: var(--space-2) var(--space-4);
+}
+.cmo-feed-queue-head h3 {
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+.cmo-feed-queue-head h3:focus-visible {
+  outline-offset: 4px;
+}
+.cmo-feed-result-count,
+.cmo-feed-history-note {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.cmo-feed-history-note {
+  padding-block: var(--space-4);
+  text-align: center;
+}
+.cmo-feed-blank {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  padding: var(--space-12) var(--space-4);
+  color: var(--ink-muted);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+.cmo-feed-empty-mark {
+  display: grid;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--ink-muted);
+  font-size: 18px;
+}
+.cmo-feed-more {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-5) auto 0;
+}
+.cmo-feed-more span {
+  color: var(--ink-muted);
+}
+.cmo-feed [hidden],
+.feed-post-detail[hidden] {
+  display: none;
+}
+.cmo-feed
+  :is(
+    .cmo-feed-view,
+    .cmo-feed-filter,
+    .feed-post-review,
+    .feed-receipt-title-button
+  ):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
 }
 
 /* The strip: four quiet numbers, and Notify me on the right; wrapping on a narrow stage. */
@@ -185,13 +380,13 @@
 .feed-post[data-platform="instagram"] {
   --feed-post-width: 470px;
 }
-.feed-post > :is(.feed-post-actions, .feed-post-editor, .marketing-item-rule) {
+.feed-post-detail > :is(.feed-post-actions, .feed-post-editor, .marketing-item-rule) {
   inline-size: min(100%, var(--feed-post-width));
 }
 .feed-post + .feed-post {
   border-block-start: 1px solid var(--line);
 }
-.feed-post[aria-busy="true"] > .post-preview {
+.feed-post[aria-busy="true"] .feed-post-detail > .post-preview {
   opacity: 0.6;
 }
 .feed-post-head {
@@ -206,6 +401,129 @@
   letter-spacing: -0.015em;
   overflow-wrap: anywhere;
 }
+/* Network detail stays mounted when folded, so reviewing never discards an edit. */
+.feed-post-detail {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+.feed-post[data-compact] {
+  gap: 0;
+  padding: 0;
+  border-block-end: 1px solid var(--line);
+}
+.feed-post-review {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: var(--space-4) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: none;
+  color: var(--ink);
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease-out);
+}
+.feed-post-review:hover {
+  background: var(--canvas);
+}
+.feed-post-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 38px;
+  block-size: 38px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+}
+.feed-post-review-text {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  flex: 1;
+}
+.feed-post-review-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.feed-post-review-meta > span {
+  color: var(--ink-muted);
+}
+.feed-post-review-title {
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font-sans);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.feed-post-review-excerpt {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font-sans);
+}
+.feed-post-review-state {
+  flex: none;
+  max-inline-size: 170px;
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.feed-post-chevron {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+.feed-post[data-open] .feed-post-chevron {
+  rotate: 180deg;
+}
+.feed-post[data-compact] .feed-post-detail {
+  padding: var(--space-2) var(--space-3) var(--space-5) calc(38px + var(--space-5));
+}
+.feed-post[data-compact] .feed-post-detail > .post-preview {
+  margin-inline: 0;
+}
+.feed-receipt-title-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: 500 var(--type-ui-size) / var(--type-ui-leading) var(--font);
+  text-align: start;
+  cursor: pointer;
+}
+.feed-receipt-title-button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.feed-receipt-body {
+  display: grid;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--canvas);
+}
+.feed-receipt-body > p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--type-body-size) / var(--type-body-leading) var(--font-sans);
+}
+.feed-receipt-version {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+
 /* Copy no network shows as a post: plain text, folded when long. */
 .feed-post-text {
   font: var(--type-body-size) / var(--type-body-leading) var(--font-sans);
@@ -876,4 +1194,66 @@
   .autopilot-select select {
     inline-size: 100%;
   }
+}
+
+@container feed (width < 620px) {
+  .cmo-feed-title-row {
+    align-items: start;
+  }
+  .cmo-feed-head-actions {
+    flex-wrap: wrap;
+    justify-content: end;
+    gap: var(--space-2);
+  }
+  .cmo-feed-filters {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .cmo-feed-search {
+    flex-basis: 100%;
+  }
+  .cmo-feed-view {
+    padding-inline: var(--space-2);
+    gap: var(--space-1);
+    font-size: var(--type-caption-size);
+  }
+  .feed-post-review {
+    gap: var(--space-2);
+    padding-inline: 0;
+    flex-wrap: wrap;
+  }
+  .feed-post-review-state {
+    margin-inline-start: calc(38px + var(--space-2));
+    order: 1;
+    flex-basis: 100%;
+    max-inline-size: none;
+  }
+  .feed-post[data-compact] .feed-post-detail {
+    padding-inline: 0;
+  }
+  .feed-post-mark {
+    align-self: start;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .feed-post-review {
+    transition: none;
+  }
+}
+
+.cmo-feed-controls .autopilot-card {
+  margin: 0;
+  background: var(--surface);
+}
+
+.cmo-feed-controls .cmo-feed-section {
+  padding-block-end: 0;
+}
+
+.cmo-feed-controls-toggle[aria-expanded="true"] svg {
+  rotate: 180deg;
+}
+
+.feed-post[data-compact] + .feed-post {
+  border-block-start: 0;
 }

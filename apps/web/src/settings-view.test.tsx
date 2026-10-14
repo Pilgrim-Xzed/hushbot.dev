@@ -169,12 +169,13 @@ test("font choices are native radios that apply immediately without changing the
   open("Appearance");
   const fonts = within(screen.getByRole("group", { name: "Interface font" }));
   const radios = fonts.getAllByRole<HTMLInputElement>("radio");
-  expect(radios).toHaveLength(3);
+  expect(radios).toHaveLength(4);
   expect(new Set(radios.map((radio) => radio.name)).size).toBe(1);
   expect(fonts.getByRole<HTMLInputElement>("radio", { name: "Hush" }).checked).toBe(true);
   for (const [label, value] of [
     ["macOS", "macos"],
     ["Default", "opencode"],
+    ["Claude Code", "claude-code"],
     ["Hush", "hush"],
   ]) {
     const radio = fonts.getByRole<HTMLInputElement>("radio", { name: label });
@@ -186,6 +187,7 @@ test("font choices are native radios that apply immediately without changing the
   }
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "System" }).checked).toBe(true);
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Violet" }).checked).toBe(true);
+  expect(fonts.getByText("Font, color & spacing")).toBeTruthy();
 });
 
 test("font controls follow changes from another mounted control or window", () => {
@@ -199,6 +201,12 @@ test("font controls follow changes from another mounted control or window", () =
   );
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Default" }).checked).toBe(true);
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "macOS" }).checked).toBe(false);
+  localStorage.setItem("hush-typography", "claude-code");
+  window.dispatchEvent(
+    new StorageEvent("storage", { key: "hush-typography", newValue: "claude-code" }),
+  );
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Claude Code" }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Default" }).checked).toBe(false);
 });
 
 test("a failed font save stays selected and does not lose its warning on theme changes", () => {

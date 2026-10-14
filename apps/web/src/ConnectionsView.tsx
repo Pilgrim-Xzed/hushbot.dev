@@ -42,6 +42,9 @@ type ConnectionsViewProps = {
   bot: Bot;
   /** What this server can connect, from system.status. */
   providers: readonly ConnectionProvider[];
+  /** A task can bring the owner straight to the provider it needs. */
+  provider?: ConnectionProvider | undefined;
+  onReturn?: (() => void) | undefined;
 };
 
 type Listing = { connections: Connection[]; destinations: Destination[] };
@@ -128,8 +131,16 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   );
 
   const now = createMemo(on(listing, () => new Date()));
-  const connections = () => liveConnections(listing()?.connections ?? []);
-  const available = () => availableProviders(props.providers, listing()?.connections ?? []);
+  const connections = () =>
+    liveConnections(listing()?.connections ?? []).filter(
+      (connection) => !props.provider || connection.provider === props.provider,
+    );
+  const available = () =>
+    availableProviders(props.providers, listing()?.connections ?? []).filter(
+      (provider) => !props.provider || provider === props.provider,
+    );
+  const requestedConnected = () =>
+    !loadFailed() && connections().some((connection) => connection.status === "connected");
   const destinationsOf = (connectionId: string) =>
     (listing()?.destinations ?? []).filter(
       (destination) => destination.connectionId === connectionId,
@@ -265,6 +276,29 @@ export function ConnectionsView(props: ConnectionsViewProps) {
 
   return (
     <div class="connections-view">
+      <Show when={props.onReturn}>
+        <div class="settings-row">
+          <div class="settings-row-copy">
+            <h3>
+              {props.provider ? connectionProviderLabel(props.provider) : "Connect a channel"}
+            </h3>
+            <p class="settings-note">
+              {props.provider === "github"
+                ? requestedConnected()
+                  ? "Connected. Choose the product repository next."
+                  : "Install the GitHub App on selected repositories."
+                : requestedConnected()
+                  ? "Connected. Choose your publishing limits next."
+                  : "Connect the account you want your bot to use."}
+            </p>
+          </div>
+          <div class="settings-row-control">
+            <button type="button" class="settings-action" onClick={() => props.onReturn?.()}>
+              {requestedConnected() ? "Continue setup" : "Back to setup"}
+            </button>
+          </div>
+        </div>
+      </Show>
       <Switch>
         <Match when={loadFailed()}>
           <div class="settings-error-retry" role="alert">
@@ -319,9 +353,11 @@ export function ConnectionsView(props: ConnectionsViewProps) {
             fallback={
               <Show when={connections().length === 0}>
                 <p class="settings-note">
-                  {props.providers.length === 0
-                    ? "This server has no providers set up."
-                    : "Everything offered is connected."}
+                  {props.provider && !props.providers.includes(props.provider)
+                    ? "This provider is not available on this server."
+                    : props.providers.length === 0
+                      ? "This server has no providers set up."
+                      : "Everything offered is connected."}
                 </p>
               </Show>
             }

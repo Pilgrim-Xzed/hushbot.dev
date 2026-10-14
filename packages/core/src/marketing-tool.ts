@@ -1,16 +1,42 @@
 import type { MarketingCard } from "@hush/contracts";
-import { isSocialChannel, MarketingCardSchema, MarketingVersionSchema } from "@hush/contracts";
+import {
+  isSocialChannel,
+  LINKEDIN_POST_MAX_LENGTH,
+  MarketingCardSchema,
+  MarketingVersionSchema,
+  X_POST_WEIGHT_MAX,
+  xWeightedLength,
+} from "@hush/contracts";
 import * as z from "zod";
 import type { AgentToolDef } from "./agent.js";
 import type { DraftLintBrand, DraftLintVoice } from "./draft-lint.js";
 import { lintMarketingCard } from "./draft-lint.js";
 
 /**
- * Social networks ban scripted posting, so no item reaches one from the
- * bot's browser: refused at tool input, never in the stored card's schema.
+ * Browser posts require an attended CMO run and an exact owner-authorized
+ * card. This does not extend unattended publishing or standing grants.
  */
 export const SOCIAL_BROWSER_REFUSAL =
-  'Social posts never go out from your browser. Use "api" with a connected account, or "handoff".';
+  'Browser publishing is available only for one owner-authorized X or LinkedIn post in an attended CMO chat. Use "api" with a connected account, or "handoff", for other delivery paths.';
+
+/** Checks the same bounded post before presentation and after owner edits. */
+export function browserPostError(item: {
+  channel: string;
+  kind: string;
+  body: string;
+  scheduledFor?: unknown;
+}): string | null {
+  if (!isSocialChannel(item.channel) && item.channel !== "mail") return null;
+  if ((item.channel !== "x" && item.channel !== "linkedin") || item.kind !== "post")
+    return SOCIAL_BROWSER_REFUSAL;
+  if (item.scheduledFor !== undefined)
+    return "Browser posts go out in this chat after authorization; future browser scheduling is unavailable.";
+  if (item.channel === "x" && xWeightedLength(item.body) > X_POST_WEIGHT_MAX)
+    return "A browser X post must fit one post of 280 weighted characters. Shorten it; browser threading is unavailable.";
+  if (item.channel === "linkedin" && Array.from(item.body).length > LINKEDIN_POST_MAX_LENGTH)
+    return "A browser LinkedIn post must be at most 3000 characters.";
+  return null;
+}
 
 export const PRESENT_MARKETING_TOOL = "present_marketing";
 
@@ -35,15 +61,21 @@ export function isMarketingToolName(name: string): boolean {
 }
 
 /** Native review is available only where this client and run can accept an owner response. */
-export function marketingToolDefs(options: { enabled: boolean }): AgentToolDef[] {
+export function marketingToolDefs(options: {
+  enabled: boolean;
+  autopilotSetup?: boolean;
+}): AgentToolDef[] {
   if (!options.enabled) return [];
   return [
     {
       name: PRESENT_MARKETING_TOOL,
       description:
-        "Show one product brief, campaign plan, draft set, results, publish or fixes card for your owner to review. Read product evidence first, keep assumptions distinct, and use measured results only. Drafts remain unpublished; a publish card's items go out only once the owner authorizes them, by the path each item names. Use a fresh version for revisions. Save durable work to the bound Space before presenting it, and never claim a save without a successful write. Introduce the card in intro, as you would in conversation, rather than presenting it silently. Presenting ends the reply; the owner's response arrives as their next message. Never supply an owner response, personal details, credentials, or approval on their behalf.",
+        (options.autopilotSetup
+          ? "Autopilot setup: after successfully saving the bound Product brief or Campaign page, present its brief or plan card and continue. The server records the saved brief and starts the initial plan’s recurring preparation; neither needs owner review. Other card types still end the reply for owner review. "
+          : "") +
+        "Show one product brief, campaign plan, draft set, results, publish or fixes card for your owner to review. Read product evidence first, keep assumptions distinct, and use measured results only. Drafts remain unpublished; a publish card's items go out only once the owner authorizes them, by the path each item names. Use a fresh version for revisions. Save durable work to the bound Space before presenting it, and never claim a save without a successful write. Introduce the card in intro, as you would in conversation, rather than presenting it silently. Except for saved brief/plan cards during Autopilot setup, presenting ends the reply; the owner's response arrives as their next message. Never supply an owner response, personal details, credentials, or approval on their behalf.",
       inputSchema: MarketingInput,
-      endsTurn: true,
+      endsTurn: !options.autopilotSetup,
     },
   ];
 }
@@ -63,22 +95,23 @@ export interface MarketingLintContext {
 
 /**
  * Bounded snapshots only; server-owned identity and responses never come from
- * model input. A publish card that sends a social item through the bot's
- * browser is refused; its copy is linted next: the model fixes what the
- * reasons name and presents again.
+ * model input. Browser social posts need the server's attended capability;
+ * their copy is still linted before the owner sees it.
  */
 export function normalizeMarketing(
   input: unknown,
   lint: MarketingLintContext = {},
+  options: { attendedBrowserPosts?: boolean } = {},
 ): NormalizedMarketing {
   if (
     typeof input === "object" &&
     input !== null &&
     ("response" in input ||
+      "auto" in input ||
       ("card" in input &&
         typeof input.card === "object" &&
         input.card !== null &&
-        "response" in input.card))
+        ("response" in input.card || "auto" in input.card)))
   )
     return {
       ok: false,
@@ -93,12 +126,16 @@ export function normalizeMarketing(
         : "Invalid marketing card. Check the card fields and their limits before presenting it.",
     };
   if (parsed.data.card.type === "publish") {
-    if (
-      parsed.data.card.items.some(
-        (item) => item.path === "browser" && isSocialChannel(item.channel),
+    for (const item of parsed.data.card.items) {
+      if (item.path !== "browser") continue;
+      if (
+        (isSocialChannel(item.channel) || item.channel === "mail") &&
+        !options.attendedBrowserPosts
       )
-    )
-      return { ok: false, error: SOCIAL_BROWSER_REFUSAL };
+        return { ok: false, error: SOCIAL_BROWSER_REFUSAL };
+      const error = browserPostError(item);
+      if (error) return { ok: false, error };
+    }
     const checked = lintMarketingCard(
       parsed.data.card,
       lint.voice ?? { neverSay: [] },

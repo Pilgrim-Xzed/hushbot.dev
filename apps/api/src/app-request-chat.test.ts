@@ -89,7 +89,10 @@ async function setup() {
 describe("app request chat RPC", () => {
   it("forwards native capability and records owner-ready without trusting caller text", async () => {
     const f = await setup();
-    await f.client.computer.openRequestedApp({ botId: f.bot.id, blockId: proposal.id });
+    const opened = await f.client.computer.openRequestedApp({
+      botId: f.bot.id,
+      blockId: proposal.id,
+    });
     const result = await f.client.chat.send(f.input);
     expect((await f.settle()).status).toBe("done");
     const snapshot = await f.client.chat.get({ botId: f.bot.id, appRequests: true });
@@ -100,6 +103,7 @@ describe("app request chat RPC", () => {
     expect(owner?.kind === "text" && owner.appReceipt).toEqual({
       blockId: proposal.id,
       appId: proposal.appId,
+      signInId: opened.control.signIn?.id,
       response: { action: "continue" },
     });
     expect(f.requests[0]?.prompt).not.toContain("Publish everything now");

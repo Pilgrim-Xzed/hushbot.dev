@@ -13,6 +13,8 @@ import type {
   ScreenRef,
 } from "@hush/core";
 import * as z from "zod";
+import type { BootReporter } from "./boot-progress.js";
+import { createBootReporter } from "./boot-progress.js";
 import type { ComputerControlClient, ComputerEgress } from "./computer-control-client.js";
 import {
   ACT_REQUEST_TIMEOUT_MS,
@@ -720,15 +722,20 @@ export function createDaytonaComputerProvider(
      * Brings the sandbox to started: creates it, starts it, recovers it (and
      * starts it if recovery left it off), or waits out a transition someone
      * else began. Only a sandbox that was already started may get a desktop
-     * restart; every other path just ran the entrypoint.
+     * restart; every other path just ran the entrypoint. Reports the step each
+     * path is on; a conflict reports nothing (the winner's sandbox decides).
      */
-    async function settleStarted(): Promise<{ sandboxId: string; restartable: boolean }> {
+    async function settleStarted(
+      report: BootReporter,
+    ): Promise<{ sandboxId: string; restartable: boolean }> {
       let deadline = Date.now() + SETTLE_TIMEOUT_MS;
       let conflicted = false;
       let recovered = false;
       for (;;) {
         const row = await findSandbox();
         if (!row || row.state === "destroyed") {
+          report.plan(["pull", "verify"]);
+          report.step("pull");
           const created = await vendor(() =>
             sandboxApi.create({
               name,
@@ -751,9 +758,12 @@ export function createDaytonaComputerProvider(
           continue;
         }
         if (row.state === "started") {
+          report.plan(["verify"]);
           return { sandboxId: row.sandboxId, restartable: !recovered };
         }
         if (STARTABLE_STATES.has(row.state)) {
+          report.plan(["boot", "verify"]);
+          report.step("boot");
           await vendor(() => sandboxApi.start(row.sandboxId));
           return { sandboxId: row.sandboxId, restartable: false };
         }
@@ -764,6 +774,8 @@ export function createDaytonaComputerProvider(
               redact(`The cloud computer failed: ${row.errorReason ?? row.state}`, machineSecrets),
             );
           }
+          report.plan(["boot", "verify"]);
+          report.step("boot");
           await vendor(() => sandboxApi.recover(row.sandboxId));
           recovered = true;
           // Recovery may leave it started, stopped, or still restoring: look again.
@@ -773,19 +785,29 @@ export function createDaytonaComputerProvider(
         if (Date.now() >= deadline) {
           throw new Error("The cloud computer did not finish its last transition in time.");
         }
+        // A no-op once boot is active; after a lost create race it slots boot
+        // after pull, since the winner's sandbox is still starting.
+        report.plan(["boot", "verify"]);
+        report.step("boot");
         await sleep(SETTLE_POLL_INTERVAL_MS);
       }
     }
 
-    /** Resolves with the handle that answered, which a desktop restart replaces. */
+    /**
+     * Resolves with the handle that answered, which a desktop restart
+     * replaces. The health wait reads as verify; a restart reads as start
+     * from then on (the reporter never goes back to verify).
+     */
     async function waitForHealthy(
       first: PreviewHandle,
       restartable: boolean,
+      report: BootReporter,
     ): Promise<PreviewHandle> {
       const startedAt = Date.now();
       let deadline = startedAt + HEALTH_TIMEOUT_MS;
       let handle = first;
       let mayRestart = restartable;
+      report.step("verify");
       for (;;) {
         if (await clientFor(handle).probeHealth()) {
           sandboxes.set(machineId, handle);
@@ -797,6 +819,7 @@ export function createDaytonaComputerProvider(
         if (mayRestart && Date.now() - startedAt >= DESKTOP_RESTART_GRACE_MS) {
           mayRestart = false;
           sandboxes.delete(machineId);
+          report.step("start");
           await vendor(() => sandboxApi.stop(handle.sandboxId));
           await vendor(() => sandboxApi.start(handle.sandboxId));
           handle = await rememberPreview(handle.sandboxId);
@@ -814,19 +837,20 @@ export function createDaytonaComputerProvider(
       }
     }
 
-    async function bootOnce(): Promise<void> {
+    async function bootOnce(options?: EnsureRunningOptions): Promise<void> {
+      const report = createBootReporter(options);
       sandboxes.delete(machineId);
       // A start need not rotate the preview token: until this boot's login
       // lands, a racing request must send its own rather than trust the old server's.
       egressed.forget(machineId);
-      const { sandboxId, restartable } = await settleStarted();
+      const { sandboxId, restartable } = await settleStarted(report);
       const handle = await rememberPreview(sandboxId);
       // Best effort: in case preview traffic does not count as activity, a
       // boot still resets the auto-stop timer.
       await vendor(() => sandboxApi.touch(sandboxId)).catch(() => {});
       // Sent on every boot: a start or a desktop restart replaces the control
       // server, which holds the login in memory only.
-      const healthy = await waitForHealthy(handle, restartable);
+      const healthy = await waitForHealthy(handle, restartable, report);
       await egressed.send(screen, healthy.previewToken, () => clientFor(healthy));
     }
 
@@ -850,14 +874,17 @@ export function createDaytonaComputerProvider(
         return (await clientFor(handle).probeHealth()) ? "running" : "starting";
       },
 
-      /** Reports no boot progress; onProgress is never called. */
-      async ensureRunning(_options?: EnsureRunningOptions): Promise<void> {
+      /**
+       * Reports the boot's steps to the first caller's onProgress; a joiner
+       * shares its boot and its reporter (core dedups per machine per process).
+       */
+      async ensureRunning(options?: EnsureRunningOptions): Promise<void> {
         // A status poll, a run's first tool call, and another bot's screen
         // can boot the same machine concurrently; sharing one in-flight boot
         // keeps create from racing itself.
         const inFlight = boots.get(machineId);
         if (inFlight) return inFlight;
-        const boot = bootOnce().finally(() => boots.delete(machineId));
+        const boot = bootOnce(options).finally(() => boots.delete(machineId));
         boots.set(machineId, boot);
         return boot;
       },

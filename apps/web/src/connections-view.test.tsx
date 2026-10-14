@@ -98,6 +98,39 @@ test("connected sign-ins show their state, when they were last found live, and t
   ).toEqual(["Google", "LinkedIn", "Webflow", "Fake"]);
 });
 
+test("a requested provider stays focused and returns to setup only when the owner chooses", async () => {
+  const onReturn = vi.fn();
+  render(() => (
+    <ConnectionsView bot={BOT} providers={PROVIDERS} provider="x" onReturn={onReturn} />
+  ));
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  expect(screen.getByRole("listitem", { name: "X" })).toBeTruthy();
+  expect(screen.queryByRole("listitem", { name: "WordPress" })).toBeNull();
+  expect(connections.begin).not.toHaveBeenCalled();
+  expect(onReturn).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Continue setup" }));
+  expect(onReturn).toHaveBeenCalledOnce();
+});
+
+test("opening OAuth is not a successful connection", async () => {
+  connections.list.mockResolvedValue(listing([], []));
+  connections.begin.mockResolvedValue({ authorizeUrl: "https://accounts.example.com/authorize" });
+  const onReturn = vi.fn();
+  render(() => (
+    <ConnectionsView bot={BOT} providers={PROVIDERS} provider="x" onReturn={onReturn} />
+  ));
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(connections.begin).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("button", { name: "Continue setup" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Back to setup" })).toBeTruthy();
+  expect(onReturn).not.toHaveBeenCalled();
+  connections.list.mockResolvedValue(listing([CONNECTION_X], [DESTINATION_X]));
+  fireEvent(window, new Event("focus"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Continue setup" })).toBeTruthy());
+  expect(onReturn).not.toHaveBeenCalled();
+});
+
 test("a server without providers says so, and one with everything connected too", async () => {
   connections.list.mockResolvedValue(listing([], []));
   await show([]);

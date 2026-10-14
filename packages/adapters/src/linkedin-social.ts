@@ -15,7 +15,7 @@ import {
  * rather than being stored. Metrics stay null until r_member_social.
  */
 export const LINKEDIN_API_ORIGIN = "https://api.linkedin.com";
-export const LINKEDIN_VERSION = "202509";
+export const LINKEDIN_VERSION = "202609";
 const POST_URN = /^urn:li:(?:activity|share|ugcPost):\d{1,30}$/;
 
 const UserInfoSchema = z.object({

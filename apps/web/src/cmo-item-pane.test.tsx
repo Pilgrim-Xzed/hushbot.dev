@@ -114,6 +114,25 @@ function markup(element: Element): string {
   );
 }
 
+/** The compact Feed and the pane share the exact preview, actions, timing and notices. */
+function expectSameReview(paneRow: Element, feedRow: Element) {
+  for (const selector of [
+    ".post-preview",
+    ".feed-post-text",
+    ".feed-post-actions",
+    ".feed-post-notice",
+  ]) {
+    expect([...paneRow.querySelectorAll(selector)].map(markup)).toEqual(
+      [...feedRow.querySelectorAll(selector)].map(markup),
+    );
+  }
+}
+
+function reviewGoingOut(title: string) {
+  fireEvent.click(within(feedView()).getByRole("button", { name: "Going out" }));
+  fireEvent.click(within(feedView()).getByRole("button", { name: `Review ${title}` }));
+}
+
 describe("CmoItemPane", () => {
   it("X1: an autopilot post in Going out reads and acts in the pane exactly as in the Feed", async () => {
     rpc.items.stop.mockImplementation(async ({ id }: { id: string }) => {
@@ -134,12 +153,13 @@ describe("CmoItemPane", () => {
     });
     await renderSpace({ feed: true });
     await openItem("item:autopilot-x");
+    reviewGoingOut(AUTOPILOT.title);
 
     // The same row: its preview, its time and its actions, in the Feed's own markup.
     const fromFeed = feedView().querySelector(`li.feed-post[aria-label="${AUTOPILOT.title}"]`);
     const fromPane = pane().querySelector(`li.feed-post[aria-label="${AUTOPILOT.title}"]`);
     if (!fromFeed || !fromPane) throw new Error("Missing row");
-    expect(markup(fromPane)).toBe(markup(fromFeed));
+    expectSameReview(fromPane, fromFeed);
     const row = within(fromPane as HTMLElement);
     expect(row.getByRole("figure", { name: "X post preview" })).toBeTruthy();
     expect(row.getByText("Goes out 2:30 PM · in 1 h 40 m")).toBeTruthy();
@@ -174,6 +194,7 @@ describe("CmoItemPane", () => {
     // The Feed reads the same ledger: back at the window, it shows the same.
     window.dispatchEvent(new Event("focus"));
     await flush(20);
+    fireEvent.click(within(feedView()).getByRole("button", { name: "Needs you" }));
     const needs = within(
       within(feedView()).getByRole("region", { name: "Needs you" }) as HTMLElement,
     );
@@ -306,10 +327,11 @@ describe("CmoItemPane", () => {
     });
     await renderSpace({ feed: true });
     await openItem(`item:${article.id}`);
+    reviewGoingOut(article.title);
     const fromFeed = feedView().querySelector(`li.feed-post[aria-label="${article.title}"]`);
     const fromPane = pane().querySelector(`li.feed-post[aria-label="${article.title}"]`);
     if (!fromFeed || !fromPane) throw new Error("Missing row");
-    expect(markup(fromPane)).toBe(markup(fromFeed));
+    expectSameReview(fromPane, fromFeed);
     const row = within(fromPane as HTMLElement);
     expect(row.getByText("Ends with “Drafted with AI.”")).toBeTruthy();
     expect(

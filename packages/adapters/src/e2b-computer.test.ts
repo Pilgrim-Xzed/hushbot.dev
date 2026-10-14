@@ -1,7 +1,10 @@
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { BootProgress } from "@hush/contracts";
+import { BootProgressSchema } from "@hush/contracts";
 import type {
   Computer,
   ComputerAction,
@@ -25,6 +28,7 @@ const TEMPLATE = "hush-computer";
 const DOMAIN = "e2b.test";
 const START_COMMAND = "/opt/hush/start.sh";
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
+const SESSION_EXTEND_EVERY_MS = 5 * 60_000;
 const EGRESS: ComputerEgress = {
   host: "203.0.113.10",
   port: 443,
@@ -72,6 +76,15 @@ function screenOn(machineId: string, screenId: string | null = "bot-1"): ScreenR
   return { machineId, screenId };
 }
 
+/** Lets a swallowed rejection land before the next call. */
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** A progress payload as the step list the pane renders, validated as the contract. */
+function progressOf(progress: BootProgress): { ids: string[]; active: number } {
+  const parsed = BootProgressSchema.parse(progress);
+  return { ids: parsed.steps.map((step) => step.id), active: parsed.active };
+}
+
 /**
  * Stand-in for the "e2b" SDK, used only by the default-seam tests at the end
  * of this file. Offline runs never load the real vendor module.
@@ -89,6 +102,7 @@ const sdk = vi.hoisted(() => {
     runs: [] as Array<{ cmd: string; opts: Record<string, unknown> }>,
     disconnects: 0,
     pauses: [] as string[],
+    timeouts: [] as Array<{ sandboxId: string; ms: number }>,
   };
   const state = {
     rows: [] as SdkRow[],
@@ -148,6 +162,10 @@ const sdk = vi.hoisted(() => {
     }
     async kill(): Promise<boolean> {
       return true;
+    }
+    async setTimeout(ms: number): Promise<void> {
+      calls.timeouts.push({ sandboxId: this.sandboxId, ms });
+      if (state.failure) throw state.failure;
     }
   }
   return {
@@ -209,6 +227,7 @@ function createFakeE2b() {
   const connects: Array<{ sandboxId: string; timeoutMs: number }> = [];
   const starts: Array<{ sandboxId: string; cmd: string; envs: Record<string, string> }> = [];
   const pauses: string[] = [];
+  const extensions: Array<{ sandboxId: string; timeoutMs: number; failed?: true }> = [];
   const egressPosts: Array<{ sandboxId: string; body: unknown }> = [];
   const routesPosts: Array<{ sandboxId: string; body: unknown }> = [];
   const computers = createFakeComputerProvider();
@@ -221,6 +240,8 @@ function createFakeE2b() {
     routesReply?: { status: number; body: string };
     /** Runs as soon as a desktop's new control server is up, before the start returns. */
     onStart?: () => void;
+    /** Fails the next session extension only. */
+    extendFailure?: Error;
   } = {};
   let nextId = 1;
 
@@ -266,6 +287,15 @@ function createFakeE2b() {
       async kill() {
         sandboxes.splice(sandboxes.indexOf(sandbox), 1);
       },
+      async setTimeout(timeoutMs) {
+        if (control.extendFailure) {
+          const failure = control.extendFailure;
+          control.extendFailure = undefined;
+          extensions.push({ sandboxId: sandbox.sandboxId, timeoutMs, failed: true });
+          throw failure;
+        }
+        extensions.push({ sandboxId: sandbox.sandboxId, timeoutMs });
+      },
     };
   }
 
@@ -300,6 +330,7 @@ function createFakeE2b() {
     connects,
     starts,
     pauses,
+    extensions,
     egressPosts,
     routesPosts,
     computers,
@@ -934,6 +965,178 @@ describe("e2b computer provider", () => {
       expect(harness.fake.connects).toHaveLength(1);
       expect(await computer.status()).toBe("running");
     } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("reports reserve, start and verify on a fresh boot, with nothing but step ids and times", async () => {
+    const harness = await startHarness();
+    try {
+      const payloads: BootProgress[] = [];
+      await harness.provider.computer(screenOn("m-progress")).ensureRunning({
+        onProgress: (progress) => payloads.push(progress),
+      });
+      expect(payloads.map(progressOf)).toEqual([
+        { ids: ["reserve", "start", "verify"], active: 0 },
+        { ids: ["reserve", "start", "verify"], active: 1 },
+        { ids: ["reserve", "start", "verify"], active: 2 },
+      ]);
+      const text = JSON.stringify(payloads);
+      expect(text).not.toContain("sbx-");
+      expect(text).not.toContain("traffic-");
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("reports boot then verify on a resume, and start through a dead desktop's restart", {
+    timeout: 20_000,
+  }, async () => {
+    const harness = await startHarness();
+    const machineId = "m-progress-restart";
+    harness.fake.seed({
+      metadata: { hushMachineId: machineId },
+      state: "running",
+      booted: false,
+    });
+    const payloads: BootProgress[] = [];
+    // Each health probe takes three seconds of fake time, so the third one is
+    // past the restart grace period.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    harness.hooks.onRequest = (pathname) => {
+      if (pathname === "/healthz") vi.setSystemTime(Date.now() + 3_000);
+    };
+    try {
+      await harness.provider.computer(screenOn(machineId)).ensureRunning({
+        onProgress: (progress) => payloads.push(progress),
+      });
+    } finally {
+      vi.useRealTimers();
+      harness.hooks.onRequest = undefined;
+    }
+    try {
+      expect(harness.fake.starts).toHaveLength(1);
+      expect(payloads.map(progressOf)).toEqual([
+        { ids: ["boot", "verify"], active: 0 },
+        { ids: ["boot", "verify"], active: 1 },
+        { ids: ["boot", "verify", "start"], active: 2 },
+      ]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("extends the session on work, at most once per interval, never on frames, streams or status", async () => {
+    const harness = await startHarness();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const computer = harness.provider.computer(screenOn("m-extend"));
+      await computer.ensureRunning();
+      // The create armed a full session.
+      expect(harness.fake.extensions).toEqual([]);
+      await computer.exec("true");
+      expect(harness.fake.extensions).toEqual([]);
+
+      vi.setSystemTime(Date.now() + SESSION_EXTEND_EVERY_MS);
+      await computer.observe();
+      expect(harness.fake.extensions).toEqual([
+        { sandboxId: "sbx-1", timeoutMs: DEFAULT_TIMEOUT_MS },
+      ]);
+      await computer.act([{ type: "move", x: 1, y: 2 }]);
+      await computer.writeFile("notes.txt", "kept");
+      await computer.readFile("notes.txt");
+      await computer.listFiles(".");
+      expect(harness.fake.extensions).toHaveLength(1);
+
+      vi.setSystemTime(Date.now() + SESSION_EXTEND_EVERY_MS);
+      await computer.frame?.({}, new AbortController().signal);
+      await readFirstChunk(computer);
+      expect(await computer.status()).toBe("running");
+      expect(harness.fake.extensions).toHaveLength(1);
+      await computer.writeFile("notes.txt", "again");
+      expect(harness.fake.extensions).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+      await harness.cleanup();
+    }
+  });
+
+  it("a reconnect arms the session once, and a screen or status read never extends it", async () => {
+    const harness = await startHarness();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const machineId = "m-extend-restart";
+      await harness.provider.computer(screenOn(machineId)).ensureRunning();
+      const restarted = harness.restart().computer(screenOn(machineId));
+      expect(await restarted.status()).toBe("running");
+      expect(harness.fake.connects).toHaveLength(1);
+      expect(harness.fake.extensions).toEqual([]);
+      // The reconnect armed the session: work right after it extends nothing.
+      await restarted.exec("true");
+      expect(harness.fake.extensions).toEqual([]);
+
+      vi.setSystemTime(Date.now() + SESSION_EXTEND_EVERY_MS);
+      await restarted.frame?.({}, new AbortController().signal);
+      expect(await restarted.status()).toBe("running");
+      expect(harness.fake.connects).toHaveLength(1);
+      expect(harness.fake.extensions).toEqual([]);
+      await restarted.exec("true");
+      expect(harness.fake.extensions).toHaveLength(1);
+
+      // A resume's connect arms it too.
+      await restarted.stop();
+      await restarted.ensureRunning();
+      expect(harness.fake.connects).toHaveLength(2);
+      await restarted.exec("true");
+      expect(harness.fake.extensions).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      await harness.cleanup();
+    }
+  });
+
+  it("over ten minutes of work a minute apart, extends at the fifth and the tenth", async () => {
+    const harness = await startHarness();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const computer = harness.provider.computer(screenOn("m-extend-minutes"));
+      await computer.ensureRunning();
+      const extensionsAt: number[] = [];
+      for (let minute = 1; minute <= 10; minute += 1) {
+        vi.setSystemTime(Date.now() + 60_000);
+        await computer.exec("true");
+        if (harness.fake.extensions.length > extensionsAt.length) extensionsAt.push(minute);
+      }
+      expect(extensionsAt).toEqual([5, 10]);
+      expect(harness.fake.extensions).toEqual([
+        { sandboxId: "sbx-1", timeoutMs: DEFAULT_TIMEOUT_MS },
+        { sandboxId: "sbx-1", timeoutMs: DEFAULT_TIMEOUT_MS },
+      ]);
+    } finally {
+      vi.useRealTimers();
+      await harness.cleanup();
+    }
+  });
+
+  it("retries an extension that failed on the next call", async () => {
+    const harness = await startHarness();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const computer = harness.provider.computer(screenOn("m-extend-retry"));
+      await computer.ensureRunning();
+      harness.fake.control.extendFailure = new Error("E2B timeout failed");
+      vi.setSystemTime(Date.now() + SESSION_EXTEND_EVERY_MS);
+      await computer.exec("true");
+      expect(harness.fake.extensions).toEqual([
+        { sandboxId: "sbx-1", timeoutMs: DEFAULT_TIMEOUT_MS, failed: true },
+      ]);
+      await flush();
+      await computer.exec("true");
+      expect(harness.fake.extensions).toHaveLength(2);
+      await computer.exec("true");
+      expect(harness.fake.extensions).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
       await harness.cleanup();
     }
   });
@@ -1699,6 +1902,7 @@ describe("e2b computer default SDK seam", () => {
     sdk.calls.runs.length = 0;
     sdk.calls.disconnects = 0;
     sdk.calls.pauses.length = 0;
+    sdk.calls.timeouts.length = 0;
     sdk.state.rows = [];
     sdk.state.failure = undefined;
     sdk.state.createFailure = undefined;
@@ -1772,8 +1976,37 @@ describe("e2b computer default SDK seam", () => {
     expect(sdk.calls.pauses).toEqual(["sdk-7"]);
   });
 
+  it("arms and extends sessions through the SDK", async () => {
+    const computer = sdkProvider().computer(screenOn("m-sdk-extend"));
+    await computer.ensureRunning();
+    expect(sdk.calls.timeouts).toEqual([]);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + SESSION_EXTEND_EVERY_MS);
+      await computer.act([{ type: "move", x: 1, y: 2 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() =>
+      expect(sdk.calls.timeouts).toEqual([{ sandboxId: "sdk-1", ms: DEFAULT_TIMEOUT_MS }]),
+    );
+  });
+
   it("maps SDK failures to actionable, redacted errors", async () => {
     const computer = sdkProvider().computer(screenOn("m-sdk-errors"));
+    // An extension's failure never surfaces: the next call retries it.
+    await computer.ensureRunning();
+    sdk.state.failure = new Error("E2B is down");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + SESSION_EXTEND_EVERY_MS);
+      await expect(computer.act([{ type: "move", x: 1, y: 2 }])).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(sdk.calls.timeouts).toHaveLength(1));
+    sdk.state.failure = undefined;
+
     sdk.state.createFailure = new sdk.errors.SandboxError("404: template not found", 404);
     await expect(computer.ensureRunning()).rejects.toThrow(
       `The cloud computer's template "${TEMPLATE}" is not installed. Run: pnpm computer:e2b-template`,
@@ -1794,5 +2027,63 @@ describe("e2b computer default SDK seam", () => {
     expect(error?.message).toContain("E2B list failed: upstream echoed [redacted]");
     expect(error?.message).not.toContain(API_KEY);
     expect(error?.message).not.toContain(CONTROL_SECRET);
+  });
+});
+
+describe("e2b template overlay", () => {
+  // The template cannot run the Dockerfile, so it overlays the checkout's
+  // files and reruns the image's own install step. These cases read the two
+  // sources and hold them to each other: the build itself is the operator's.
+  const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const e2bScript = read("../scripts/build-e2b-template.ts");
+  const daytonaScript = read("../scripts/build-daytona-snapshot.ts");
+  const dockerfile = read("../../../infra/computer/Dockerfile");
+  const INSTALL_STEP = "sed -i 's/\\r$//' /opt/hush/install.sh && bash /opt/hush/install.sh";
+
+  it("overlays the checkout's control files and desktop and re-runs the image's install step", () => {
+    // The Dockerfile's COPY sources, less the builder stage (--from) and the
+    // desktop tree, which the template copies whole in its own step.
+    const dockerfileSources = new Set(
+      dockerfile
+        .split("\n")
+        .filter((line) => line.startsWith("COPY ") && !line.includes("--from"))
+        .flatMap((line) => line.trim().split(/\s+/).slice(1, -1))
+        .filter((source) => !source.startsWith("desktop/")),
+    );
+    const copyList = /\.copy\(\s*\[([^\]]*)\]/.exec(e2bScript)?.[1] ?? "";
+    const scriptSources = new Set([...copyList.matchAll(/"([^"]+)"/g)].map((match) => match[1]));
+    expect(scriptSources).toEqual(dockerfileSources);
+    expect(scriptSources.has("install.sh")).toBe(true);
+
+    const copyAt = e2bScript.indexOf(".copy(");
+    const desktopAt = e2bScript.indexOf('.copy("desktop/", "/opt/hush/desktop/"');
+    const installAt = e2bScript.indexOf(
+      `.runCmd(${JSON.stringify(INSTALL_STEP)}, { user: "root" })`,
+    );
+    const userAt = e2bScript.indexOf('.setUser("hush")');
+    expect(copyAt).toBeGreaterThan(-1);
+    expect(desktopAt).toBeGreaterThan(copyAt);
+    expect(installAt).toBeGreaterThan(desktopAt);
+    expect(userAt).toBeGreaterThan(installAt);
+    expect(dockerfile).toContain(INSTALL_STEP);
+  });
+
+  it("pins one image for both templates", () => {
+    for (const script of [e2bScript, daytonaScript]) {
+      expect(script).toContain('from "./computer-image.ts"');
+      expect(script).not.toContain("docker.io/");
+    }
+    const pin = read("../scripts/computer-image.ts");
+    const digests = pin.match(/"(docker\.io\/[a-z0-9/-]+:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64})"/g);
+    expect(digests).toHaveLength(1);
+    // The READMEs point at the pin rather than quoting it, so moving the
+    // image is one edit.
+    for (const readme of [
+      "../../../infra/computer/README.md",
+      "../../../infra/e2b/README.md",
+      "../../../infra/daytona/README.md",
+    ]) {
+      expect(read(readme)).not.toMatch(/@sha256:[0-9a-f]{64}/);
+    }
   });
 });

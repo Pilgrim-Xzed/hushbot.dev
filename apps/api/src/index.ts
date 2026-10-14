@@ -2,8 +2,8 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { createSafeFetch } from "@hush/adapters";
-import { createBotLocks, createModelCritic, egressRoutesFor } from "@hush/core";
+import { createSafeFetch, resolveCodingRuntime } from "@hush/adapters";
+import { createModelCritic, egressRoutesFor } from "@hush/core";
 import { config } from "dotenv";
 import { resolveAccessCode } from "./access.js";
 import { resolveAgentResources } from "./agent-resources.js";
@@ -16,7 +16,7 @@ import {
   resolveTrustedProxy,
   resolveWebDist,
 } from "./hosting.js";
-import { resolveRepos } from "./repos.js";
+import { resolveLocks, resolveRepos } from "./repos.js";
 import { resolveWebOrigins } from "./request-guard.js";
 import {
   resolveAgentRuntime,
@@ -51,7 +51,7 @@ const billing = resolveBillingProvider(process.env);
 const agentResources = resolveAgentResources(process.env);
 const now = () => new Date();
 // One set of bot locks for the app and its queue: a token refresh and a delivery never race.
-const locks = createBotLocks();
+const locks = await resolveLocks(process.env);
 const credentials = resolveConnectionCredentials(process.env);
 // Optional; only raises the PageSpeed Insights quota. Read once, redacted below.
 const psiApiKey = process.env.HUSH_PSI_API_KEY?.trim() || null;
@@ -61,7 +61,10 @@ const safeFetch = createSafeFetch();
 const connections = resolveConnections(credentials, { repos, now, safeFetch, psiApiKey });
 // The queue and the app share one hub, so deliveries and the router hold the same locks.
 const hub = connections.hub ? { repos, now, locks, ...connections.hub } : null;
+const codingRuntime = resolveCodingRuntime(process.env,{repos,now});
+const coding = {repos,now,locks,connections:hub,runner:codingRuntime.runner};
 const jobs = await resolveJobQueue(process.env, {
+  coding,
   repos,
   now,
   connections: hub,
@@ -73,6 +76,8 @@ const models = resolved
   : [];
 const app = createApp({
   repos,
+  codingRunner:codingRuntime.runner,
+  codingInference:codingRuntime.inference,
   port,
   allowedOrigins: resolveWebOrigins(process.env),
   billing,
@@ -87,6 +92,7 @@ const app = createApp({
   critic: resolved ? createModelCritic(resolved.runtime) : null,
   secrets: [
     ...(resolved?.secrets ?? []),
+    ...codingRuntime.secrets,
     ...computers.secrets,
     ...host.secrets,
     ...agentResources.secrets,

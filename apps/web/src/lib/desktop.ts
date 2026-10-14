@@ -60,6 +60,10 @@ export type HushDesktop = {
   setMascot?(enabled: boolean): void;
   /** Starts or stops the shell's own update checks; absent in older shells. */
   setAutoUpdate?(enabled: boolean): void;
+  /** Optional local Claude font assets; no filenames, arbitrary file access, or network. */
+  loadClaudeFonts?(): Promise<
+    { family: "sans" | "mono"; style: "normal" | "italic"; data: Uint8Array }[]
+  >;
 };
 
 /** One status for every link this Mac holds; "off" when it holds none. */

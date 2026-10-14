@@ -1,8 +1,25 @@
 import { createFakeComputerProvider, createFakeHostComputerProvider } from "@hush/adapters";
 import type { appContract, ComputerAppId } from "@hush/contracts";
 import { BOT_CONTROL, COMPUTER_APPS } from "@hush/contracts";
-import type { Computer, ComputerProvider, Repos, ScreenRef } from "@hush/core";
-import { botScreen, createMemoryRepos } from "@hush/core";
+import type {
+  AgentRuntime,
+  AgentToolResult,
+  BotLocks,
+  Computer,
+  ComputerProvider,
+  LockMode,
+  Repos,
+  ScreenRef,
+} from "@hush/core";
+import {
+  botScreen,
+  computerOwnerLock,
+  createBotLocks,
+  createMemoryRepos,
+  IDLE_SWEEP_MS,
+  PRIVATE_SIGN_IN_NOTICE,
+  SIGN_IN_TOUCH_MS,
+} from "@hush/core";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { ContractRouterClient } from "@orpc/contract";
@@ -13,8 +30,9 @@ import { computerAppCommand } from "./computer-apps.js";
 
 const NOW = new Date("2026-03-01T00:00:00.000Z");
 const OWNER_CONTROL = { holder: "owner", request: null } as const;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function connect(app: Hono) {
+function connect(app: Hono | (() => Hono)) {
   let cookie = "";
   const client: ContractRouterClient<typeof appContract> = createORPCClient(
     new RPCLink({
@@ -22,7 +40,7 @@ function connect(app: Hono) {
       async fetch(input, init) {
         const request = new Request(input, init);
         if (cookie) request.headers.set("cookie", cookie);
-        const response = await app.request(request);
+        const response = await (typeof app === "function" ? app() : app).request(request);
         const saved = response.headers.getSetCookie().at(-1);
         if (saved !== undefined) cookie = saved.split(";", 1)[0] ?? "";
         return response;
@@ -41,7 +59,16 @@ function gate() {
 }
 
 function harness(
-  options: { available?: boolean; beforeBoot?: () => Promise<void>; exec?: Computer["exec"] } = {},
+  options: {
+    available?: boolean;
+    beforeBoot?: () => Promise<void>;
+    exec?: Computer["exec"];
+    runtime?: AgentRuntime;
+    computerIdleMs?: number;
+    now?: () => Date;
+    /** Off unless a test drives idle sign-ins, so timer counts stay the app's own. */
+    signInSweepMs?: number;
+  } = {},
 ) {
   const repos = createMemoryRepos();
   const fake = createFakeComputerProvider();
@@ -61,12 +88,20 @@ function harness(
         },
         async exec(command, options) {
           trace.push({ step: "exec", screen });
-          const events = await repos.events.listSince("test-bot", 0);
-          expect(events.at(-1)).toMatchObject({
-            type: "computer.control",
-            surface: "own",
-            control: OWNER_CONTROL,
-          });
+          // An app launches only once the owner holds that screen; a bot's
+          // own shell runs on its own desktop.
+          if (COMPUTER_APPS.some((app) => computerAppCommand(app.id) === command)) {
+            const events = await repos.events.listSince("test-bot", 0);
+            expect(
+              events.findLast(
+                (event) => event.type === "computer.control" && event.surface === "own",
+              ),
+            ).toMatchObject({
+              type: "computer.control",
+              surface: "own",
+              control: OWNER_CONTROL,
+            });
+          }
           return optionsForHarness.exec
             ? optionsForHarness.exec(command, options)
             : computer.exec(command, options);
@@ -75,16 +110,30 @@ function harness(
     },
   };
   const optionsForHarness = options;
-  const app = createApp({
-    repos,
-    now: () => NOW,
-    secureCookies: false,
-    computers: options.available === false ? null : provider,
-    localComputers: host,
-    computerIdleMs: 0,
-    scheduleTickMs: 0,
-  });
-  const client = connect(app);
+  // Every lock request, in order, so a test can tell a queued one from a granted one.
+  const lockRequests: { key: string; mode: LockMode }[] = [];
+  const inner = createBotLocks();
+  const locks: BotLocks = {
+    withLock(key, work, lockOptions) {
+      lockRequests.push({ key, mode: lockOptions?.mode ?? "exclusive" });
+      return inner.withLock(key, work, lockOptions);
+    },
+  };
+  const buildApp = () =>
+    createApp({
+      repos,
+      locks,
+      now: options.now ?? (() => NOW),
+      secureCookies: false,
+      ...(options.runtime ? { runtime: options.runtime } : {}),
+      computers: options.available === false ? null : provider,
+      localComputers: host,
+      computerIdleMs: options.computerIdleMs ?? 0,
+      scheduleTickMs: 0,
+      signInSweepMs: options.signInSweepMs ?? 0,
+    });
+  let app = buildApp();
+  const client = connect(() => app);
   async function setup(plan = true) {
     await client.auth.onboard();
     const { team } = await client.teams.create({ name: "Example workspace" });
@@ -102,7 +151,19 @@ function harness(
     await repos.bots.create(bot);
     return { bot, team, screen: botScreen(bot) };
   }
-  return { app, repos, fake, host, trace, client, setup };
+  return {
+    app,
+    repos,
+    fake,
+    host,
+    trace,
+    lockRequests,
+    client,
+    setup,
+    restart: () => {
+      app = buildApp();
+    },
+  };
 }
 
 async function expire(repos: Repos, teamId: string) {
@@ -118,13 +179,16 @@ describe("computer.openApp", () => {
     const h = harness();
     const { bot, screen } = await h.setup();
     for (const app of COMPUTER_APPS) {
-      expect(await h.client.computer.openApp({ botId: bot.id, appId: app.id })).toEqual({
+      const opened = await h.client.computer.openApp({ botId: bot.id, appId: app.id });
+      expect(opened).toMatchObject({
         status: { state: "running" },
         control: OWNER_CONTROL,
       });
       expect(h.fake.inspect(screen.machineId).screens.get(bot.id)?.execs.at(-1)).toBe(
         computerAppCommand(app.id),
       );
+      expect(opened.control.signIn).toMatchObject({ botId: bot.id, appId: app.id });
+      await h.client.computer.finishSignIn({ botId: bot.id, signInId: opened.control.signIn!.id });
     }
     expect(h.trace.map((entry) => entry.step)).toEqual([
       "boot",
@@ -281,9 +345,10 @@ describe("computer.openApp", () => {
         code: failure === "gone" ? "CONFLICT" : "INTERNAL_SERVER_ERROR",
       });
       expect(String(error)).not.toContain("fixture-private-browser-detail");
-      expect((await h.client.computer.status({ botId: "test-bot" })).control).toEqual(
-        OWNER_CONTROL,
-      );
+      expect((await h.client.computer.status({ botId: "test-bot" })).control).toMatchObject({
+        ...OWNER_CONTROL,
+        signIn: { botId: "test-bot", appId: "gmail" },
+      });
       for (const log of logs) expect(log).not.toHaveBeenCalled();
     },
   );
@@ -314,7 +379,7 @@ describe("computer.openRequestedApp", () => {
     const h = harness();
     const { screen } = await h.setup();
     const message = await seedRequest(h.repos);
-    expect(await h.client.computer.openRequestedApp(target)).toEqual({
+    expect(await h.client.computer.openRequestedApp(target)).toMatchObject({
       status: { state: "running" },
       control: OWNER_CONTROL,
     });
@@ -440,6 +505,347 @@ describe("computer.openRequestedApp", () => {
       code: "CONFLICT",
     });
     expect(h.trace.map((entry) => entry.step)).toEqual(["boot"]);
-    expect((await h.client.computer.status({ botId: "test-bot" })).control).toEqual(OWNER_CONTROL);
+    expect((await h.client.computer.status({ botId: "test-bot" })).control).toMatchObject(
+      OWNER_CONTROL,
+    );
+  });
+});
+
+describe("durable private sign-in", () => {
+  it("allows the owner to finish private sign-in after computer entitlement expires", async () => {
+    const h = harness();
+    const { bot, team } = await h.setup();
+    const opened = await h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    await expire(h.repos, team.id);
+    expect(
+      (await h.client.computer.finishSignIn({ botId: bot.id, signInId: opened.control.signIn!.id }))
+        .control,
+    ).toEqual(BOT_CONTROL);
+    expect(await h.repos.computerSignIns.findByUserId(bot.userId)).toBeNull();
+  });
+
+  it("survives restart and stopped machines, blocks generic return, and only ends on exact Done", async () => {
+    const h = harness();
+    const { bot, screen } = await h.setup();
+    const opened = await h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    const signInId = opened.control.signIn!.id;
+    expect(
+      (await h.client.computer.openApp({ botId: bot.id, appId: "gmail" })).control.signIn?.id,
+    ).toBe(signInId);
+    h.restart();
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(opened.control);
+    expect(
+      (await h.client.chat.previews()).previews.find((preview) => preview.botId === bot.id)
+        ?.control,
+    ).toEqual(opened.control);
+    await expect(h.client.computer.returnControl({ botId: bot.id })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await expect(
+      h.client.computer.finishSignIn({ botId: bot.id, signInId: "old-hold" }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    const other = connect(h.app);
+    await other.auth.onboard();
+    await expect(other.computer.finishSignIn({ botId: bot.id, signInId })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    await h.fake.computer(screen).stop();
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(opened.control);
+    expect((await h.client.computer.finishSignIn({ botId: bot.id, signInId })).control).toEqual(
+      BOT_CONTROL,
+    );
+    const newer = await h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    expect(newer.control.signIn?.id).not.toBe(signInId);
+    await expect(h.client.computer.finishSignIn({ botId: bot.id, signInId })).rejects.toMatchObject(
+      { code: "CONFLICT" },
+    );
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(newer.control);
+  });
+
+  it("projects the hold onto every owner bot and surface without allowing another bot to end it", async () => {
+    const h = harness();
+    const { bot } = await h.setup();
+    await h.repos.bots.create({ ...bot, id: "second-bot" });
+    const opened = await h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    for (const surface of ["own", "local"] as const) {
+      expect((await h.client.computer.status({ botId: "second-bot", surface })).control).toEqual(
+        opened.control,
+      );
+      await expect(
+        h.client.computer.returnControl({ botId: "second-bot", surface }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+    }
+    await expect(
+      h.client.computer.openApp({ botId: "second-bot", appId: "gmail" }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(
+      h.client.computer.finishSignIn({ botId: "second-bot", signInId: opened.control.signIn!.id }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(
+      h.client.computer.input({ botId: "second-bot", actions: [{ type: "key", keys: "ESC" }] }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(opened.control);
+  });
+});
+
+describe("the expiring private sign-in", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A harness whose sweep timer and clock the test drives. */
+  function idleHarness() {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const clock = { ms: NOW.getTime() };
+    const h = harness({ now: () => new Date(clock.ms), signInSweepMs: IDLE_SWEEP_MS });
+    const sweepAfter = async (ms: number) => {
+      clock.ms += ms;
+      vi.advanceTimersByTime(IDLE_SWEEP_MS);
+      await sleep(5);
+    };
+    /** Every control a bot's own screen has announced, in order. */
+    const ownControls = async (botId: string) =>
+      (await h.repos.events.listSince(botId, 0)).flatMap((event) =>
+        event.type === "computer.control" && event.surface === "own" ? [event.control] : [],
+      );
+    const type = (botId: string) =>
+      h.client.computer.input({ botId, actions: [{ type: "key", keys: "ESC" }] });
+    return { ...h, clock, sweepAfter, ownControls, type };
+  }
+
+  it("reminds, then ends an idle private sign-in and tells the owner why", async () => {
+    const h = idleHarness();
+    const { bot } = await h.setup();
+    await h.repos.bots.create({ ...bot, id: "second-bot" });
+    const opened = await h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    const signInId = opened.control.signIn!.id;
+    const hold = opened.control;
+    const reminded = { ...hold, notice: "sign-in-idle" as const };
+    const ended = { holder: "bot" as const, request: null, notice: "sign-in-ended" as const };
+
+    await h.sweepAfter(16 * 60_000);
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(reminded);
+    for (const botId of [bot.id, "second-bot"]) {
+      expect(await h.ownControls(botId)).toEqual([hold, reminded]);
+    }
+
+    await h.sweepAfter(45 * 60_000);
+    expect(await h.repos.computerSignIns.findByUserId(bot.userId)).toBeNull();
+    for (const botId of [bot.id, "second-bot"]) {
+      expect(await h.ownControls(botId)).toEqual([hold, reminded, ended]);
+    }
+    expect((await h.client.computer.finishSignIn({ botId: bot.id, signInId })).control).toEqual(
+      ended,
+    );
+    await expect(h.type(bot.id)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await h.client.computer.takeOver({ botId: bot.id })).control).toEqual(OWNER_CONTROL);
+  });
+
+  it("owner input postpones the end and clears the reminder, one repository statement per 30 s", async () => {
+    const h = idleHarness();
+    const { bot } = await h.setup();
+    const opened = await h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    const touch = vi.spyOn(h.repos.computerSignIns, "touch");
+    // Thirty batches inside one window reach the repository once, with the first.
+    for (let i = 0; i < 30; i += 1) {
+      h.clock.ms += 1_000;
+      await h.type(bot.id);
+    }
+    expect(touch).toHaveBeenCalledTimes(1);
+    h.clock.ms += SIGN_IN_TOUCH_MS;
+    await h.type(bot.id);
+    expect(touch).toHaveBeenCalledTimes(2);
+
+    // The first keystroke after a reminder clears it with one plain event.
+    await h.sweepAfter(16 * 60_000);
+    expect((await h.client.computer.status({ botId: bot.id })).control.notice).toBe("sign-in-idle");
+    await h.type(bot.id);
+    expect(touch).toHaveBeenCalledTimes(3);
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(opened.control);
+    expect(await h.ownControls(bot.id)).toEqual([
+      opened.control,
+      { ...opened.control, notice: "sign-in-idle" },
+      opened.control,
+    ]);
+
+    // The hour counts from that keystroke, not from the start.
+    await h.sweepAfter(50 * 60_000);
+    expect((await h.repos.computerSignIns.findByUserId(bot.userId))?.id).toBe(
+      opened.control.signIn!.id,
+    );
+  });
+
+  it("a Done for an ended hold is 200, for another standing hold CONFLICT", async () => {
+    const h = harness();
+    const { bot } = await h.setup();
+    const first = (await h.client.computer.openApp({ botId: bot.id, appId: "gmail" })).control
+      .signIn!.id;
+    expect(
+      (await h.client.computer.finishSignIn({ botId: bot.id, signInId: first })).control,
+    ).toEqual(BOT_CONTROL);
+    // A stale Done from another tab answers with what stands now.
+    expect(
+      (await h.client.computer.finishSignIn({ botId: bot.id, signInId: first })).control,
+    ).toEqual(BOT_CONTROL);
+    const second = await h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    await expect(
+      h.client.computer.finishSignIn({ botId: bot.id, signInId: first }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(second.control);
+  });
+});
+
+/** One shell call per reply, its command the message text, its result kept under that text. */
+function shellRuntime(results: Map<string, AgentToolResult>): AgentRuntime {
+  return {
+    inference: "standard",
+    async *run({ prompt, executeTool }) {
+      yield { type: "step.finished" };
+      yield { type: "tool.called", name: "shell" };
+      const result = await executeTool("shell", { command: prompt });
+      results.set(prompt, result);
+      yield {
+        type: "tool.completed",
+        name: "shell",
+        outcome: result.isError ? "error" : "ok",
+        durationMs: 0,
+      };
+      yield { type: "step.finished" };
+      yield { type: "done", text: "Done." };
+    },
+  };
+}
+
+const DESKTOP_CHANGED = "Your owner used the desktop. Observe the screen before continuing.";
+
+/**
+ * Bot A's shell `hold` blocks on the machine until released, so the owner's
+ * routes and other bots can be exercised in the middle of it; every other
+ * command, an app launch included, exits at once.
+ */
+function parallelHarness() {
+  const results = new Map<string, AgentToolResult>();
+  const entered = gate();
+  const held = gate();
+  // The held shell's end and the hold row's creation, in the order they happened.
+  const order: string[] = [];
+  const h = harness({
+    runtime: shellRuntime(results),
+    computerIdleMs: 60_000,
+    exec: async (command) => {
+      if (command === "hold") {
+        entered.release();
+        await held.waiting;
+        order.push("shell:hold:done");
+      }
+      return { exitCode: 0, stdout: command, stderr: "" };
+    },
+  });
+  const createHold = h.repos.computerSignIns.create.bind(h.repos.computerSignIns);
+  vi.spyOn(h.repos.computerSignIns, "create").mockImplementation(async (hold) => {
+    order.push("hold:created");
+    return createHold(hold);
+  });
+  const send = (botId: string, command: string) =>
+    h.client.chat.send({ botId, text: command, clientNonce: `${botId}:${command}` });
+  const settled = (botId: string) =>
+    vi.waitFor(async () =>
+      expect((await h.repos.runs.findLatestByBot(botId))?.status).toBe("done"),
+    );
+  return { ...h, results, entered, held, order, send, settled };
+}
+
+describe("bots in parallel on the shared computer", () => {
+  it("serves the owner's takeOver and input on bot B while bot A's shell runs", async () => {
+    const h = parallelHarness();
+    const { bot, screen } = await h.setup();
+    await h.repos.bots.create({ ...bot, id: "second-bot" });
+    await h.send(bot.id, "hold");
+    await h.entered.waiting;
+    expect((await h.client.computer.takeOver({ botId: "second-bot" })).control).toEqual(
+      OWNER_CONTROL,
+    );
+    expect(
+      await h.client.computer.input({
+        botId: "second-bot",
+        actions: [{ type: "key", keys: "ESC" }],
+      }),
+    ).toEqual({ ok: true });
+    // Both answered with A's shell still running: nothing came back from it yet.
+    expect(h.results.has("hold")).toBe(false);
+    expect((await h.repos.runs.findLatestByBot(bot.id))?.status).toBe("running");
+    expect(h.fake.inspect(screen.machineId).screens.get("second-bot")?.actions).toEqual([
+      [{ type: "key", keys: "ESC" }],
+    ]);
+    h.held.release();
+    await h.settled(bot.id);
+    expect(h.results.get("hold")).toEqual({
+      parts: [{ type: "text", text: "exit code: 0\nstdout:\nhold" }],
+    });
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(BOT_CONTROL);
+  });
+
+  it("lets the owner take and return bot A's desktop while its shell runs, which then fails as changed", async () => {
+    const h = parallelHarness();
+    const { bot } = await h.setup();
+    await h.send(bot.id, "hold");
+    await h.entered.waiting;
+    expect((await h.client.computer.takeOver({ botId: bot.id })).control).toEqual(OWNER_CONTROL);
+    expect((await h.client.computer.returnControl({ botId: bot.id })).control).toEqual(BOT_CONTROL);
+    expect(h.results.has("hold")).toBe(false);
+    h.held.release();
+    await h.settled(bot.id);
+    expect(h.results.get("hold")).toEqual({
+      parts: [{ type: "text", text: DESKTOP_CHANGED }],
+      isError: true,
+    });
+  });
+
+  it("starts a private sign-in only after bot A's shell ends, and bars bot B until it is finished", async () => {
+    const h = parallelHarness();
+    const { bot } = await h.setup();
+    await h.repos.bots.create({ ...bot, id: "second-bot" });
+    await h.send(bot.id, "hold");
+    await h.entered.waiting;
+    const ownerKey = computerOwnerLock(bot.userId);
+    const pending = h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    // The sign-in's exclusive request is queued behind A's shared hold: no
+    // hold row, no launch, A's shell still running.
+    await vi.waitFor(() =>
+      expect(h.lockRequests).toContainEqual({ key: ownerKey, mode: "exclusive" }),
+    );
+    expect(await h.repos.computerSignIns.findByUserId(bot.userId)).toBeNull();
+    expect(h.trace.filter((entry) => entry.step === "exec")).toHaveLength(1);
+    expect(h.results.has("hold")).toBe(false);
+    h.held.release();
+    const opened = await pending;
+    // The drain, by order rather than by a glance mid-flight: the hold row
+    // exists only once A's shell has returned.
+    expect(h.order).toEqual(["shell:hold:done", "hold:created"]);
+    expect(opened.control).toMatchObject({
+      ...OWNER_CONTROL,
+      signIn: { botId: bot.id, appId: "gmail" },
+    });
+    await h.settled(bot.id);
+    expect(h.results.get("hold")).toEqual({
+      parts: [{ type: "text", text: "exit code: 0\nstdout:\nhold" }],
+    });
+    // The hold bars every bot's computer work until the owner ends it.
+    await h.send("second-bot", "echo blocked");
+    await h.settled("second-bot");
+    expect(h.results.get("echo blocked")).toEqual({
+      parts: [{ type: "text", text: PRIVATE_SIGN_IN_NOTICE }],
+      isError: true,
+    });
+    expect(h.trace.filter((entry) => entry.step === "exec")).toHaveLength(2);
+    expect(
+      (await h.client.computer.finishSignIn({ botId: bot.id, signInId: opened.control.signIn!.id }))
+        .control,
+    ).toEqual(BOT_CONTROL);
+    await h.send("second-bot", "echo free");
+    await h.settled("second-bot");
+    expect(h.results.get("echo free")).toEqual({
+      parts: [{ type: "text", text: "exit code: 0\nstdout:\necho free" }],
+    });
   });
 });

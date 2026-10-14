@@ -22,6 +22,7 @@ model User {
   rules             OwnerRule[]
   workspaceEgress   WorkspaceEgressGrant?
   connections       Connection[]
+  computerSignIn    ComputerSignIn?
 }
 
 model Session {
@@ -121,9 +122,30 @@ model Bot {
   standingGrants     StandingGrant[]
   /// Autopilot settings: absent until the first Allow or change.
   marketingAutopilot MarketingAutopilot?
+  seoBinding SeoBinding?
+  seoChanges SeoChange[]
+  codingConfig CodingConfig?
+  codingTasks CodingTask[]
+  computerSignIns   ComputerSignIn[]
 
   @@index([userId])
   @@index([parentBotId])
+}
+
+/// Only the owner's explicit completion, or an hour without their input, removes a private sign-in hold.
+model ComputerSignIn {
+  id             String    @id
+  userId         String    @unique
+  botId          String
+  appId          String
+  requestBlockId String?
+  startedAt      DateTime
+  lastInputAt    DateTime
+  remindedAt     DateTime?
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bot            Bot       @relation(fields: [botId], references: [id], onDelete: Restrict)
+
+  @@index([botId])
 }
 
 /// A provider mailbox is represented only by its SHA-256 handle, never its address.
@@ -555,6 +577,8 @@ model MarketingAutopilot {
   botId      String    @id
   /// Set while the owner paused the whole bot: nothing goes out on its own.
   pausedAt   DateTime?
+  /// Pauses every recurring CMO slot without changing the owner's enabled schedules.
+  workPausedAt DateTime?
   /// Quiet hours as minutes of the slots' local day, 0..1439 (default 9:00 PM to 8:00 AM);
   /// equal means none.
   quietFrom  Int       @default(1260)
@@ -578,4 +602,65 @@ enum BotCharacter {
 enum Inference {
   confidential
   standard
+}
+
+model SeoBinding {
+  botId String @id
+  userId String
+  version Int
+  data Json
+  createdAt DateTime
+  updatedAt DateTime
+  bot Bot @relation(fields: [botId], references: [id], onDelete: Cascade)
+}
+
+model SeoChange {
+  id String @id
+  botId String
+  userId String
+  status String
+  version Int
+  data Json
+  autopilotReservedAt DateTime?
+  deliveryPending Boolean @default(false)
+  nextAttemptAt DateTime?
+  lastCheckedAt DateTime?
+  createdAt DateTime
+  updatedAt DateTime
+  bot Bot @relation(fields: [botId], references: [id], onDelete: Cascade)
+  @@index([botId, createdAt])
+  @@index([status, lastCheckedAt])
+  @@index([deliveryPending, nextAttemptAt])
+  @@index([botId, autopilotReservedAt])
+}
+
+/// Optional repository execution settings; credentials stay in the Secret vault.
+model CodingConfig {
+  botId String @id
+  userId String
+  version Int
+  data Json
+  createdAt DateTime
+  updatedAt DateTime
+  bot Bot @relation(fields: [botId], references: [id], onDelete: Cascade)
+}
+
+/// The recoverable coding lifecycle. Queue payloads contain only bot/task ids.
+model CodingTask {
+  id String @id
+  botId String
+  userId String
+  clientNonce String
+  status String
+  version Int
+  inferenceCalls Int @default(0)
+  data Json
+  nextAttemptAt DateTime?
+  leaseUntil DateTime?
+  createdAt DateTime
+  updatedAt DateTime
+  bot Bot @relation(fields: [botId], references: [id], onDelete: Cascade)
+  @@unique([botId, clientNonce])
+  @@index([botId, createdAt])
+  @@index([nextAttemptAt, leaseUntil])
 }

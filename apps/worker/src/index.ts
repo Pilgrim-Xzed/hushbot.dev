@@ -1,8 +1,14 @@
-import { createSafeFetch } from "@hush/adapters";
-import { createDb, createPrismaRepos } from "@hush/db";
+import { createDb, createPostgresLocks, createPrismaRepos } from "@hush/db";
 import { run } from "graphile-worker";
 
-import { createJobTasks, createScanTask, LEDGER_SCAN_TASK, taskRegistry } from "./tasks.js";
+import { resolveWorkerRuntime } from "./runtime.js";
+import {
+  createJobTasks,
+  createScanTask,
+  LEDGER_SCAN_TASK,
+  taskRegistry,
+  workerLogger,
+} from "./tasks.js";
 
 async function main(): Promise<void> {
   const databaseUrl = process.env.DATABASE_URL;
@@ -11,18 +17,20 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   // The same ledger handlers the API runs in-process, over Postgres: HUSH_WORKER=external.
-  const deps = {
+  const locks = createPostgresLocks(databaseUrl);
+  const deps = resolveWorkerRuntime(process.env, {
     repos: createPrismaRepos(createDb(databaseUrl)),
     now: () => new Date(),
-    fetch: createSafeFetch(),
-  };
+    locks,
+  });
   const runner = await run({
     connectionString: databaseUrl,
     concurrency: 4,
     pollInterval: 1000,
+    logger: workerLogger,
     taskList: {
       ...taskRegistry,
-      ...createJobTasks(deps),
+      ...createJobTasks(deps, locks),
       [LEDGER_SCAN_TASK]: createScanTask(deps),
     },
     crontab: `*/10 * * * * ${LEDGER_SCAN_TASK}`,
@@ -31,8 +39,8 @@ async function main(): Promise<void> {
   await runner.promise;
 }
 
-main().catch((error: unknown) => {
-  // Message only: a connection failure must never echo DATABASE_URL.
-  console.error("worker startup failed:", error instanceof Error ? error.message : error);
+main().catch(() => {
+  // Driver/provider errors may contain credentials or URLs, even in message.
+  console.error("worker startup failed");
   process.exit(1);
 });

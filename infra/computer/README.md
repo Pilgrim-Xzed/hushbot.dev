@@ -17,19 +17,37 @@ is for; `infra/e2b/README.md` and `infra/daytona/README.md` say how to serve it.
 
 ## Image version
 
-The next image also carries the hands-off gate: an unattended `/v1/act` is refused on social,
-mail and ads sites (`HANDS_OFF_HOSTS` in control.py), and an unattended `/v1/shell` gets no
-display. A scheduled run on an older machine may look but not act.
+This checkout carries the hands-off gate: an unattended `/v1/act` is refused on social, mail,
+ads, publishing, CRM and chat sites (`HANDS_OFF_HOSTS` in control.py, 38 hosts mirrored in
+`packages/core/src/computer-tools.ts`), and refused with 409 `challenge` while the screen's
+browser reports a human check (the owner's takeover, `holder:"owner"`, passes); the Chromium
+profile directories are closed to the file routes; an unattended `/v1/shell` gets no display.
+It is a guard against a run's mistakes, not a boundary against the model: the shell shares
+uid 1000 with the displays, the bridge socket and the profiles.
 
-**v0.0.7, published 2026-10-13.** It adds `git`, `ffmpeg`, `jq` and `python3-bs4` for the CMO
-bot's channel skills (site fixes as pull requests, video crops and captions, JSON in the shell,
-parsing the pages it fetches) and carries the hands-off gate above. The default image is
-`docker.io/xzed/hush-computer:v0.0.7@sha256:1f924ff0…`, pinned in
-`packages/adapters/scripts/build-e2b-template.ts` and `build-daytona-snapshot.ts` and quoted
-in `infra/e2b/README.md` and `infra/daytona/README.md`; the pilot's E2B template
-`hush-computer` was rebuilt from it the same day. Machines created before keep their older
-build until recreated: they lack the four tools, and a scheduled run on them may look but
-not act.
+Which machines have it:
+
+- E2B: the template overlays this checkout's control files and `desktop/` on the published
+  image and reruns `install.sh`, the image's own last step, so sandboxes created after
+  `pnpm computer:e2b-template` is rerun carry the gate. Existing and paused sandboxes keep
+  the runtime they were created with.
+- Daytona: a snapshot is the published image as is, so it carries the gate only from
+  v0.0.7.
+
+**On a machine without the gate, an unattended run (scheduled or Auto approve) looks and
+uses the shell but performs no computer action**: observe never says `handsOff`, and the app
+refuses to act without it.
+
+**v0.0.7 is the published image** (`docker.io/xzed/hush-computer:v0.0.7@sha256:e8bb5bdd…`,
+pinned once in `packages/adapters/scripts/computer-image.ts` as `COMPUTER_IMAGE`, which both
+`build-e2b-template.ts` and `build-daytona-snapshot.ts` read). It adds `git`, `ffmpeg`, `jq`
+and `python3-bs4` for the CMO bot's channel skills (site fixes as pull requests, video crops
+and captions, JSON in the shell, and parsing the pages it fetches) and the gate above. v0.0.7 was first
+published on 2026-10-13 (digest `1f924ff0…`: the four tools, the hands-off gate) and republished
+on 2026-10-14 (digest `e8bb5bdd…`: plus `install.sh`, the 409 challenge, the profile denial and
+thirteen more gated hosts); the pin and the pilot's E2B template follow the 2026-10-14 build.
+A machine created before 2026-10-14 keeps the build it was created with until it is recreated:
+the 2026-10-13 one lacks the hardening above, v0.0.6 also lacks the four tools and the gate.
 
 Publishing is a deliberate step, never part of a merge:
 
@@ -38,9 +56,19 @@ pnpm computer:publish docker.io/<namespace>/hush-computer:v0.0.8
 ```
 
 It builds for `linux/amd64`, pushes, and prints the digest-pinned reference. Put that
-reference in the four places above, then rebuild the E2B template or Daytona snapshot
+reference in `computer-image.ts`, then rebuild the E2B template or Daytona snapshot
 (`pnpm computer:e2b-template`, `pnpm computer:daytona-snapshot`). Machines created
 afterwards get the new image; existing ones keep theirs.
+
+Rollout of the gate, in order:
+
+1. Merge.
+2. Rerun `pnpm computer:e2b-template`: sandboxes created afterwards carry the gate; existing
+   and paused ones keep the old runtime, and an unattended run on them looks but does not
+   act until they are recreated.
+3. Same release: `pnpm computer:publish docker.io/xzed/hush-computer:v0.0.7`, move
+   `COMPUTER_IMAGE`, and rerun `pnpm computer:e2b-template` (done 2026-10-14). Daytona is not
+   in use; its snapshot would need `pnpm computer:daytona-snapshot` the same way.
 
 ## What is in it
 

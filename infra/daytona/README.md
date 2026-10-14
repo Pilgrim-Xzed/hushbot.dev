@@ -27,8 +27,11 @@ WebSocket on startup and can trace all of the host's HTTP traffic.
    pnpm computer:daytona-snapshot [<image>] [<name>]
    ```
 
-   The default image is `docker.io/xzed/hush-computer:v0.0.7@sha256:1f924ff0a7125d7ec55908a9e1c56b73e7b498bf3c651d060e4d4b8498b69ddd` and the default name is
-   `hush-computer`. Every sandbox gets the snapshot's 4 CPUs, 8 GiB of memory, and 10 GiB of
+   The default image is `COMPUTER_IMAGE` in `packages/adapters/scripts/computer-image.ts`
+   (the one digest pin both cloud templates share) and the default name is `hush-computer`.
+   A snapshot is the published image as is, with no overlay, so it carries the hands-off
+   gate only once that pin moves to v0.0.7 ("Image version" in `infra/computer/README.md`).
+   Every sandbox gets the snapshot's 4 CPUs, 8 GiB of memory, and 10 GiB of
    disk (Daytona's per-sandbox maximum), room for several bots' screens and browsers, and
    runs `start.sh` under tini each time it starts. No token is baked in: each sandbox carries
    its own machine's control token as a sandbox env var. Snapshots are regional, so set

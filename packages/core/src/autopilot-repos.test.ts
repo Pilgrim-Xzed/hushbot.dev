@@ -257,6 +257,7 @@ describe("memory autopilot settings", () => {
   const row = (over: Partial<MarketingAutopilot> = {}): MarketingAutopilot => ({
     botId: "bot-1",
     pausedAt: null,
+    workPausedAt: null,
     quietFrom: 1260,
     quietTo: 480,
     discloseAi: false,

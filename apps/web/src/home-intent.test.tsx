@@ -1,5 +1,6 @@
-import type { Bot, ChatPreview, Message, SystemStatus } from "@hush/contracts";
+import type { Bot, ChatPreview, ComputerControl, Message, SystemStatus } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
+import { ORPCError } from "@orpc/client";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Home } from "./screens/Home";
@@ -23,6 +24,7 @@ const computer = vi.hoisted(() => ({
   returnControl: vi.fn(),
   openApp: vi.fn(),
   openRequestedApp: vi.fn(),
+  finishSignIn: vi.fn(),
 }));
 const system = vi.hoisted(() => ({ status: vi.fn() }));
 const schedules = vi.hoisted(() => ({
@@ -294,10 +296,8 @@ test("marks written by another window merge in and are never rolled back", async
 });
 
 test("Connect apps opens the selected computer immediately and waits for a real handoff", async () => {
-  let finish: (result: {
-    status: { state: "running" };
-    control: { holder: "owner"; request: null };
-  }) => void = () => {};
+  let finish: (result: { status: { state: "running" }; control: ComputerControl }) => void =
+    () => {};
   computer.openApp.mockImplementation(
     () =>
       new Promise((resolve) => {
@@ -313,17 +313,41 @@ test("Connect apps opens the selected computer immediately and waits for a real 
   expect(screen.getByText("Opening on your computer…")).toBeTruthy();
   expect(computer.openApp).toHaveBeenCalledExactlyOnceWith({ botId: ARCHIVE.id, appId: "gmail" });
   expect(computer.start).not.toHaveBeenCalled();
-  finish({ status: { state: "running" }, control: { holder: "owner", request: null } });
+  const control: ComputerControl = {
+    holder: "owner",
+    request: null,
+    signIn: {
+      id: "private-gmail",
+      botId: ARCHIVE.id,
+      appId: "gmail",
+      startedAt: "2026-10-13T00:00:00.000Z",
+    },
+  };
+  computer.status.mockResolvedValue({ status: { state: "running" }, control });
+  finish({ status: { state: "running" }, control });
   await settle();
-  expect(await screen.findByText("Sign in, then return control to your bot.")).toBeTruthy();
+  expect(await screen.findByText("Private sign-in")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
   expect(screen.queryByText("Connected")).toBeNull();
 });
 
 test("Connect apps keeps the computer available on failure and retries without a second Start call", async () => {
-  computer.openApp.mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValueOnce({
-    status: { state: "running" },
-    control: { holder: "owner", request: null },
-  });
+  const control: ComputerControl = {
+    holder: "owner",
+    request: null,
+    signIn: {
+      id: "private-slack",
+      botId: ARCHIVE.id,
+      appId: "slack",
+      startedAt: "2026-10-13T00:00:00.000Z",
+    },
+  };
+  computer.openApp
+    .mockRejectedValueOnce(new Error("Unavailable"))
+    .mockImplementationOnce(async () => {
+      computer.status.mockResolvedValue({ status: { state: "running" }, control });
+      return { status: { state: "running" }, control };
+    });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await screen.findByRole("heading", { name: ARCHIVE.name });
   fireEvent.click(screen.getByRole("button", { name: "Connect apps" }));
@@ -333,7 +357,8 @@ test("Connect apps keeps the computer available on failure and retries without a
   expect(screen.getByRole("button", { name: "Close computer" })).toBeTruthy();
   expect(computer.returnControl).not.toHaveBeenCalled();
   fireEvent.click(within(notice).getByRole("button", { name: "Try again" }));
-  expect(await within(notice).findByText("Sign in, then return control to your bot.")).toBeTruthy();
+  expect(await screen.findByText("Private sign-in")).toBeTruthy();
+  expect(screen.queryByRole("complementary", { name: "App connection" })).toBeNull();
   expect(computer.openApp).toHaveBeenCalledTimes(2);
   expect(computer.start).not.toHaveBeenCalled();
 });
@@ -367,16 +392,24 @@ test.each(["continue", "skip"] as const)(
       computers: NO_COMPUTERS,
     });
     let appOpened = false;
+    const privateControl = {
+      holder: "owner" as const,
+      request: null,
+      signIn: {
+        id: "private-linkedin",
+        botId: ARCHIVE.id,
+        appId: "linkedin" as const,
+        requestBlockId: "linkedin-request",
+        startedAt: "2026-10-13T00:00:00.000Z",
+      },
+    };
     computer.status.mockImplementation(async () => ({
       status: { state: "running" },
-      control: appOpened ? { holder: "owner", request: null } : BOT_CONTROL,
+      control: appOpened ? privateControl : BOT_CONTROL,
     }));
     computer.openRequestedApp.mockImplementation(async () => {
       appOpened = true;
-      return {
-        status: { state: "running" },
-        control: { holder: "owner", request: null },
-      };
+      return { status: { state: "running" }, control: privateControl };
     });
     chat.send.mockResolvedValue({ runId: "request-continuation" });
     chat.get.mockResolvedValue({
@@ -403,7 +436,7 @@ test.each(["continue", "skip"] as const)(
     });
     await waitFor(() => expect(input.disabled).toBe(false));
     fireEvent.input(input, { target: { value: "Keep this thought for later." } });
-    fireEvent.click(await screen.findByRole("button", { name: "Open LinkedIn" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
     await waitFor(() =>
       expect(computer.openRequestedApp).toHaveBeenCalledExactlyOnceWith({
         botId: ARCHIVE.id,
@@ -413,12 +446,12 @@ test.each(["continue", "skip"] as const)(
     expect(computer.openApp).not.toHaveBeenCalled();
     expect(chat.send).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog", { name: "Connect apps" })).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: "Return to request" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Close computer" }));
     await flush(5);
     expect(computer.returnControl).not.toHaveBeenCalled();
     fireEvent.click(
       await screen.findByRole("button", {
-        name: action === "continue" ? "Continue" : "Continue without app",
+        name: action === "continue" ? "Done" : "Continue without app",
       }),
     );
     await waitFor(() =>
@@ -451,6 +484,188 @@ test.each(["continue", "skip"] as const)(
     );
     expect(computer.returnControl).not.toHaveBeenCalled();
     expect(input.value).toBe("Keep this thought for later.");
+    expect(screen.queryByText("Connected")).toBeNull();
+  },
+);
+
+test("a reloaded private hold resumes its origin and Done retries the exact hold without a connection claim", async () => {
+  const signIn = {
+    id: "private-reloaded",
+    botId: ARCHIVE.id,
+    appId: "linkedin" as const,
+    startedAt: "2026-10-13T00:00:00.000Z",
+  };
+  const control: ComputerControl = { holder: "owner", request: null, signIn };
+  computer.status.mockResolvedValue({ status: { state: "running" }, control });
+  computer.finishSignIn
+    .mockRejectedValueOnce(new Error("Lost response"))
+    .mockResolvedValueOnce({ control: BOT_CONTROL });
+  render(() => <Home {...HOME_PROPS} initialBotId={FIELD.id} onSignOut={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Resume sign-in" }));
+  expect(await screen.findByRole("heading", { name: ARCHIVE.name })).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Close computer" }));
+  await settle();
+  expect(computer.returnControl).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Resume sign-in" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+  expect(await screen.findByText("Couldn’t finish sign-in. Try again.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(computer.finishSignIn).toHaveBeenCalledTimes(2));
+  expect(computer.finishSignIn.mock.calls).toEqual([
+    [{ botId: ARCHIVE.id, signInId: signIn.id }],
+    [{ botId: ARCHIVE.id, signInId: signIn.id }],
+  ]);
+  expect(computer.openApp).not.toHaveBeenCalled();
+  expect(computer.returnControl).not.toHaveBeenCalled();
+  expect(chat.send).not.toHaveBeenCalled();
+  expect(screen.queryByText("Connected")).toBeNull();
+});
+
+test("private computer Done resumes its exact app task and preserves the retry nonce and composer", async () => {
+  const signIn = {
+    id: "private-task",
+    botId: ARCHIVE.id,
+    appId: "linkedin" as const,
+    requestBlockId: "task-request",
+    startedAt: "2026-10-13T00:00:00.000Z",
+  };
+  computer.status.mockResolvedValue({
+    status: { state: "running" },
+    control: { holder: "owner", request: null, signIn },
+  });
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  chat.get.mockResolvedValue({
+    messages: [
+      {
+        ...reply(1),
+        blocks: [
+          {
+            kind: "app",
+            id: signIn.requestBlockId,
+            appId: "linkedin",
+            reason: "Check campaign results.",
+          },
+        ],
+      },
+    ],
+    cursor: 1,
+    run: null,
+    live: null,
+  });
+  chat.send
+    .mockRejectedValueOnce(new Error("Lost response"))
+    .mockResolvedValueOnce({ runId: "resumed-task" });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Resume sign-in" }));
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message Archive",
+  });
+  fireEvent.input(input, { target: { value: "Keep this unrelated draft." } });
+  const computerPane = within(screen.getByRole("complementary", { name: "Computer" }));
+  fireEvent.click(computerPane.getByRole("button", { name: "Done" }));
+  await computerPane.findByText("Couldn’t finish sign-in. Try again.");
+  const first = structuredClone(chat.send.mock.calls[0]?.[0]);
+  expect(first).toEqual(
+    expect.objectContaining({
+      botId: ARCHIVE.id,
+      appAnswer: { blockId: "task-request", action: "continue" },
+      clientNonce: expect.any(String),
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+    }),
+  );
+  fireEvent.click(computerPane.getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(chat.send).toHaveBeenCalledTimes(2));
+  expect(chat.send.mock.calls[1]?.[0]).toEqual(first);
+  expect(input.value).toBe("Keep this unrelated draft.");
+  expect(computer.finishSignIn).not.toHaveBeenCalled();
+  expect(computer.returnControl).not.toHaveBeenCalled();
+});
+
+test.each([
+  { surface: "bar", newerHold: false, refusal: "CONFLICT", expiredPlan: false },
+  { surface: "bar", newerHold: true, refusal: "CONFLICT", expiredPlan: false },
+  { surface: "card", newerHold: false, refusal: "CONFLICT", expiredPlan: false },
+  { surface: "card", newerHold: true, refusal: "CONFLICT", expiredPlan: false },
+  { surface: "bar", newerHold: false, refusal: "SUBSCRIPTION_REQUIRED", expiredPlan: false },
+  { surface: "card", newerHold: false, refusal: "SUBSCRIPTION_REQUIRED", expiredPlan: false },
+  { surface: "bar", newerHold: false, refusal: "LIMIT_REACHED", expiredPlan: false },
+  { surface: "card", newerHold: false, refusal: "LIMIT_REACHED", expiredPlan: false },
+  { surface: "card", newerHold: false, refusal: "SUBSCRIPTION_REQUIRED", expiredPlan: true },
+])(
+  "$surface Done after $refusal releases only its hold (newer: $newerHold, expired plan: $expiredPlan)",
+  async ({ surface, newerHold, refusal, expiredPlan }) => {
+    const signIn = {
+      id: "expired-task-hold",
+      botId: ARCHIVE.id,
+      appId: "linkedin" as const,
+      requestBlockId: "expired-task-request",
+      startedAt: "2026-10-13T00:00:00.000Z",
+    };
+    computer.status.mockResolvedValue({
+      status: { state: "running" },
+      control: { holder: "owner", request: null, signIn },
+    });
+    chat.get.mockResolvedValue({
+      messages: [
+        {
+          ...reply(1),
+          blocks: [
+            {
+              kind: "app",
+              id: signIn.requestBlockId,
+              appId: "linkedin",
+              reason: "Check campaign results.",
+            },
+          ],
+        },
+      ],
+      cursor: 1,
+      run: null,
+      live: null,
+    });
+    chat.send.mockRejectedValue(
+      new ORPCError(refusal, { message: "Continuation is unavailable." }),
+    );
+    if (newerHold) computer.finishSignIn.mockRejectedValue(new ORPCError("CONFLICT"));
+    else computer.finishSignIn.mockResolvedValue({ control: BOT_CONTROL });
+    render(() => (
+      <Home
+        {...HOME_PROPS}
+        me={expiredPlan ? { ...HOME_PROPS.me, subscription: null } : HOME_PROPS.me}
+        onSignOut={() => {}}
+      />
+    ));
+    fireEvent.click(await screen.findByRole("button", { name: "Resume sign-in" }));
+    const pane = within(screen.getByRole("complementary", { name: "Computer" }));
+    if (surface === "card") fireEvent.click(screen.getByRole("button", { name: "Close computer" }));
+    fireEvent.click(
+      surface === "bar"
+        ? pane.getByRole("button", { name: "Done" })
+        : screen.getByRole("button", { name: "Done" }),
+    );
+    await waitFor(() =>
+      expect(computer.finishSignIn).toHaveBeenCalledExactlyOnceWith({
+        botId: ARCHIVE.id,
+        signInId: signIn.id,
+      }),
+    );
+    if (newerHold)
+      expect(
+        await screen.findByText(
+          surface === "bar"
+            ? "Couldn’t finish sign-in. Try again."
+            : "Couldn’t confirm the response.",
+        ),
+      ).toBeTruthy();
+    else await waitFor(() => expect(screen.queryByRole("button", { name: "Done" })).toBeNull());
+    expect(screen.queryByText("Response sent")).toBeNull();
+    expect(computer.returnControl).not.toHaveBeenCalled();
     expect(screen.queryByText("Connected")).toBeNull();
   },
 );

@@ -192,6 +192,7 @@ export function createChatSession(options: ChatSessionOptions): ChatSession {
   const returnHeldControl = () => {
     const botId = heldBotId;
     if (!botId) return;
+    if (untrack(() => store.state.chats[botId]?.control.signIn)) return;
     // Returning to an app request is not the owner's decision to resume checking access.
     // Its validated Continue response performs the handoff on the server.
     const awaitingApp = untrack(() => {

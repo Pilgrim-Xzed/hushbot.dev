@@ -1,10 +1,13 @@
 import type { ConnectionDeps } from "./connections.js";
+import type { CodingDeps } from "./coding.js";
+import { codingAdvanceJob } from "./jobs/coding-advance.js";
 import type { MarketingItem } from "./domain.js";
 import { analyticsPullJob } from "./jobs/analytics-pull.js";
 import { cwvPullJob } from "./jobs/cwv-pull.js";
 import { hnWatchJob, nextHnMetricsAt } from "./jobs/hn-watch.js";
 import { measureItemJob } from "./jobs/measure-item.js";
 import { publishDeliverJob } from "./jobs/publish-deliver.js";
+import { seoRefreshJob } from "./jobs/seo-refresh.js";
 import { siteSnapshotJob } from "./jobs/site-snapshot.js";
 import type { Repos } from "./repos.js";
 import type { SafeFetch } from "./safe-fetch.js";
@@ -25,6 +28,8 @@ export const JOB_NAMES = [
   "publish.deliver",
   "analytics.pull",
   "cwv.pull",
+  "seo.refresh",
+  "coding.advance",
 ] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
@@ -41,6 +46,7 @@ export interface JobQueue {
 }
 
 export interface JobDeps {
+  coding?: CodingDeps | null;
   repos: Repos;
   now: () => Date;
   fetch: SafeFetch;
@@ -57,13 +63,24 @@ export interface JobDeps {
 
 export type JobHandler = (deps: JobDeps, payload: JobPayload) => Promise<void>;
 
+/** Both queue adapters enter here. Paused work waits for a later schedule or ledger scan. */
+function whileWorkEnabled(handler: JobHandler): JobHandler {
+  return async (deps, payload) => {
+    if ((await deps.repos.marketingAutopilot.find(payload.botId))?.workPausedAt) return;
+    await handler(deps, payload);
+  };
+}
+
 export const JOB_HANDLERS: Readonly<Record<JobName, JobHandler>> = {
-  "site.snapshot": siteSnapshotJob,
-  "measure.item": measureItemJob,
-  "hn.watch": hnWatchJob,
-  "publish.deliver": publishDeliverJob,
-  "analytics.pull": analyticsPullJob,
-  "cwv.pull": cwvPullJob,
+  "site.snapshot": whileWorkEnabled(siteSnapshotJob),
+  "measure.item": whileWorkEnabled(measureItemJob),
+  "hn.watch": whileWorkEnabled(hnWatchJob),
+  "publish.deliver": whileWorkEnabled(publishDeliverJob),
+  "analytics.pull": whileWorkEnabled(analyticsPullJob),
+  "cwv.pull": whileWorkEnabled(cwvPullJob),
+  // The service records a pause backoff, so paused rows cannot starve the next scan.
+  "seo.refresh": seoRefreshJob,
+  "coding.advance": codingAdvanceJob,
 };
 
 const JOB_NAME_SET: ReadonlySet<string> = new Set(JOB_NAMES);
@@ -104,6 +121,26 @@ export function connectionLockKey(connectionId: string): string {
 export interface DueJob {
   name: JobName;
   payload: JobPayload;
+}
+
+/** Coding checkpoints outlive queue timers and contain no source or prompt in their payload. */
+export async function dueCodingJobs(deps: Pick<JobDeps, "repos" | "now" | "coding">): Promise<DueJob[]> {
+  if (!deps.coding) return [];
+  return (await deps.repos.coding.due(deps.now(), 20)).map((row) => ({
+    name: "coding.advance", payload: { botId: row.data.botId, itemId: row.data.id },
+  }));
+}
+
+/** Durable PR approvals and lifecycle checks survive either queue restarting. */
+export async function dueSeoJobs(
+  deps: Pick<JobDeps, "repos" | "now" | "connections">,
+): Promise<DueJob[]> {
+  if (!deps.connections) return [];
+  const changes = await deps.repos.seo.pending(new Date(deps.now().getTime() - 300_000), 20);
+  return changes.map(({ data }) => ({
+    name: "seo.refresh",
+    payload: { botId: data.botId, itemId: data.id },
+  }));
 }
 
 /**

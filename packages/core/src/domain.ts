@@ -2,6 +2,7 @@ import type {
   BotCharacter,
   BotTemplateId,
   BotTemplateSetup,
+  ComputerAppId,
   ConnectionKind,
   ConnectionProvider,
   ConnectionStatus,
@@ -44,6 +45,19 @@ export interface Session {
   expiresAt: Date;
 }
 
+/** A private sign-in holds the owner's shared computer. No credentials or account labels. */
+export interface ComputerSignIn {
+  id: string;
+  userId: string;
+  botId: string;
+  appId: ComputerAppId;
+  requestBlockId: string | null;
+  startedAt: Date;
+  /** Timestamps of owner input only. */
+  lastInputAt: Date;
+  remindedAt: Date | null;
+}
+
 export interface Bot {
   id: string;
   userId: string;
@@ -67,7 +81,7 @@ export interface Message {
   runId?: string;
   /** Idempotency key for user sends; absent on bot messages. */
   clientNonce?: string;
-  /** Set only on the user message a schedule fired: the owner did not send it. */
+  /** Scheduled occurrences and owner continuations that retain scheduled permissions. */
   scheduleId?: string;
   /** Recorded on bot messages when written: whether the model ran confidentially. */
   inference?: Inference;
@@ -430,6 +444,8 @@ export interface MarketingAutopilot {
   botId: string;
   /** Set while the owner paused the whole bot: nothing goes out on its own. */
   pausedAt: Date | null;
+  /** All recurring CMO work is paused; individual schedule choices are retained. */
+  workPausedAt: Date | null;
   /** Quiet hours as minutes of the slots' local day, 0 to 1439; equal means none. */
   quietFrom: number;
   quietTo: number;

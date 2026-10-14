@@ -109,6 +109,8 @@ function createHarness(
     computerIdleMs?: number;
     /** Off unless a test drives schedules, so timer counts stay the app's own. */
     scheduleTickMs?: number;
+    /** Off unless a test drives idle sign-ins, for the same reason. */
+    signInSweepMs?: number;
   } = {},
 ) {
   const repos = options.repos ?? createMemoryRepos();
@@ -116,6 +118,7 @@ function createHarness(
     repos,
     secureCookies: options.secureCookies ?? false,
     scheduleTickMs: options.scheduleTickMs ?? 0,
+    signInSweepMs: options.signInSweepMs ?? 0,
     runtime: options.runtime ?? null,
     computers: options.computers ?? null,
     egress: options.egress ?? null,
@@ -3057,6 +3060,63 @@ describe("computer lifecycle", () => {
     ]);
   });
 
+  it("a task session joins its parent's boot instead of starting one", async () => {
+    const held = gate();
+    const { provider, calls } = createGatedProvider(() => held.opened);
+    const { client, repos } = createHarness({ computers: provider });
+    await signIn(client);
+    const { bot: parent } = await client.bots.create({ name: "Scout" });
+    await vi.waitFor(() => expect(calls.ensureRunning).toBe(1));
+
+    const { bot: session } = await client.bots.createSession({
+      botId: parent.id,
+      name: "Sub",
+      task: "Look.",
+    });
+    // Answered from the parent's boot in flight, without asking the provider.
+    const asked = calls.status;
+    expect((await client.computer.status({ botId: session.id })).status).toEqual({
+      state: "starting",
+    });
+    expect(calls.status).toBe(asked);
+
+    held.open();
+    await untilComputer(client, session.id, "running");
+    expect(calls.ensureRunning).toBe(1);
+    // The status read joined the session to the machine, so it heard the boot's end.
+    expect(await computerStatuses(repos, session.id)).toEqual([{ state: "running" }]);
+    expect(await computerStatuses(repos, parent.id)).toEqual([
+      { state: "starting" },
+      { state: "running" },
+    ]);
+  });
+
+  it("a task session on a stopped machine stays off until its run", async () => {
+    const computers = createFakeComputerProvider();
+    const { client } = createHarness({ computers, runtime: createTestRuntime() });
+    await signIn(client);
+    const { bot: parent } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, parent.id, "running");
+    const machine = computers.inspect(await machineOf(client));
+    machine.state = "off";
+
+    const { bot: session } = await client.bots.createSession({
+      botId: parent.id,
+      name: "Sub",
+      task: "Look.",
+    });
+    expect((await client.computer.status({ botId: session.id })).status).toEqual({
+      state: "off",
+    });
+    expect(machine.boots).toHaveLength(1);
+
+    // The run's first tool call boots it; the session's creation did not.
+    await client.chat.send({ botId: session.id, text: "Look around.", clientNonce: "nonce-1" });
+    expect((await consumeRun(client, session.id)).at(-1)?.type).toBe("run.completed");
+    await untilComputer(client, session.id, "running");
+    expect(machine.boots).toHaveLength(2);
+  });
+
   it("creates the bot even when its computer fails to boot", async () => {
     const { provider } = createGatedProvider(async () => {
       throw new Error("No capacity at fictional-region.example.test.");
@@ -3551,6 +3611,14 @@ describe("computer idle stop", () => {
     clock.ms += IDLE_MS * 100;
     await sweep();
     expect(computers.inspect(await machineOf(client)).state).toBe("running");
+  });
+
+  it("signInSweepMs 0 never ticks", () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    createHarness({ computerIdleMs: 0 });
+    expect(vi.getTimerCount()).toBe(0);
+    createHarness({ computerIdleMs: 0, signInSweepMs: IDLE_SWEEP_MS });
+    expect(vi.getTimerCount()).toBe(1);
   });
 });
 

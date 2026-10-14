@@ -5,6 +5,7 @@ import {
   PAGE_BODY_MAX_LENGTH,
   PAGE_DEPTH_MAX,
   PAGE_SEARCH_QUERY_MAX_LENGTH,
+  PAGE_SEARCH_RESULTS_MAX,
   PAGE_TITLE_MAX_LENGTH,
   PAGES_PER_SPACE_MAX,
   postFenceOf,
@@ -34,13 +35,21 @@ import { ExpandGlyph } from "./expand-glyph";
 import type { CmoSpaceData } from "./lib/cmo-space-data";
 import { createCmoSpaceData } from "./lib/cmo-space-data";
 import type { CmoView } from "./lib/cmo-space-view";
-import { CMO_VIEW_NAMES, CMO_VIEWS, cmoPageGroups, isCmoView } from "./lib/cmo-space-view";
+import { CMO_VIEW_NAMES, CMO_VIEWS, isCmoView } from "./lib/cmo-space-view";
 import type { RenderCode } from "./lib/markdown";
 import { Markdown } from "./lib/markdown";
 import type { PageTemplate } from "./lib/page-templates";
 import { PAGE_TEMPLATES } from "./lib/page-templates";
 import { rpc } from "./lib/rpc";
 import { createModalDialog, Keyed } from "./lib/solid";
+import type { LibrarySort } from "./lib/space-library";
+import {
+  LIBRARY_PAGE_SIZE,
+  libraryChildren,
+  libraryFolder,
+  libraryTitleMatches,
+  sortLibraryPages,
+} from "./lib/space-library";
 import { createSpacePreviewReader } from "./lib/space-preview";
 import {
   ancestorIds,
@@ -127,15 +136,7 @@ type Row = {
   editor: string;
   age: string;
   count?: number;
-};
-/** A CMO Space's Pages view: one group per section, then the other root pages. */
-type CmoGroup = {
-  title: string;
-  /** The section's purpose; null for the other pages. */
-  purpose: string | null;
-  /** The section page new pages go under; null for the other pages. */
-  page: PageSummary | null;
-  rows: Row[];
+  folder: boolean;
 };
 
 const DEFAULT_SPACE_NAME = "Notes";
@@ -147,9 +148,9 @@ const LIMIT_COPY: Record<SpacesLimit, string> = {
   sessions: "This bot has reached its task limit.",
 };
 const FILTERS: readonly { value: Filter; label: string }[] = [
-  { value: "anyone", label: "Recent" },
-  { value: "bot", label: "By bots" },
-  { value: "owner", label: "By you" },
+  { value: "anyone", label: "Anyone" },
+  { value: "bot", label: "Bots" },
+  { value: "owner", label: "You" },
 ];
 /** From this many pages, a CMO Space says how full it is. */
 const CMO_CAPACITY_NOTICE = 180;
@@ -263,25 +264,8 @@ function sameRow(shown: Row, next: Row): boolean {
     shown.parent === next.parent &&
     shown.editor === next.editor &&
     shown.age === next.age &&
-    shown.count === next.count
-  );
-}
-
-/** A CMO Space's sections as library rows (`cmoPageGroups`); null without roles (an older API). */
-function cmoGroups(
-  space: Space,
-  pages: readonly PageSummary[],
-  row: (page: PageSummary, collection: string, count: number) => Row,
-): CmoGroup[] | null {
-  return (
-    cmoPageGroups(space, pages)?.map((group) => ({
-      title: group.title,
-      purpose: group.purpose,
-      page: group.section,
-      rows: group.pages.map(({ page, count }) =>
-        row(page, group.section ? group.title : space.name, count),
-      ),
-    })) ?? null
+    shown.count === next.count &&
+    shown.folder === next.folder
   );
 }
 
@@ -304,8 +288,8 @@ function relativeTime(value: string, now = Date.now()): string {
 }
 
 /**
- * Workspace Spaces as a pages library: every page across all spaces in a list or a
- * grid, narrowed by space, by who edited it last, or by a search, with templates
+ * Workspace Spaces as a folder-first library: direct children in a list or a
+ * grid, narrowed by who edited them last or by a scoped search, with templates
  * to start from. A document opens beside the library, or fills compact screens. Edits
  * autosave against the page's revision, so an owner save never overwrites what the
  * bot wrote meanwhile; the conflict is shown instead. Unsaved text lives in memory only.
@@ -318,12 +302,16 @@ export function SpacesView(props: SpacesViewProps) {
   const [loadFailed, setLoadFailed] = createSignal(false);
   const [attempt, setAttempt] = createSignal(0);
   const [tab, setTab] = createSignal<string | null>(null);
+  const [folderId, setFolderId] = createSignal<string | null>(null);
+  const [searchScope, setSearchScope] = createSignal<"folder" | "all">("all");
+  const [sort, setSort] = createSignal<LibrarySort>("recent");
+  const [pageIndex, setPageIndex] = createSignal(0);
   const [filter, setFilter] = createSignal<Filter>("anyone");
   const [layout, setLayout] = createSignal<Layout>(storedLayout());
   const [templatesShown, setTemplatesShown] = createSignal(!storedTemplatesHidden());
   const [templatesExpanded, setTemplatesExpanded] = createSignal(false);
   const [query, setQuery] = createSignal("");
-  /** The last search answer; it stays up while the next one is on its way. */
+  /** Results belong to the current global query only. */
   const [found, setFound] = createSignal<PageSummary[] | "failed" | null>(null);
   const [namingSpace, setNamingSpace] = createSignal(false);
   const [renaming, setRenaming] = createSignal(false);
@@ -371,6 +359,15 @@ export function SpacesView(props: SpacesViewProps) {
     spaceId !== null && (cmoSpaceIds().has(spaceId) || cmoBotOf(spaceId) !== null);
   /** The CMO whose Space is the open tab: its marketing views are offered. */
   const cmoBot = createMemo(() => cmoBotOf(tab()));
+  const contentView = () => cmoBot() !== null && cmoView() === "library";
+  createEffect(
+    on([tab, folderId, filter, query, searchScope, sort, cmoView], () => setPageIndex(0)),
+  );
+  createEffect(() => {
+    const id = folderId();
+    if (pages() && id && !pageList().some((page) => page.id === id && page.spaceId === tab()))
+      setFolderId(null);
+  });
   /**
    * Its Library's data, read only while a marketing view or an item is open:
    * the Pages view reads nothing more than it did.
@@ -611,6 +608,11 @@ export function SpacesView(props: SpacesViewProps) {
     setOpened(null);
     setOpenedItem(null);
     setExpanded(false);
+    if (nextTab !== tab()) {
+      setFolderId(null);
+      setSearchScope(nextTab === null ? "all" : "folder");
+      search("");
+    }
     setTab(nextTab);
     setNotice(null);
     focusSoon(
@@ -619,16 +621,30 @@ export function SpacesView(props: SpacesViewProps) {
   }
 
   function chooseTab(spaceId: string | null) {
-    if (spaceId !== tab()) setOpenedItem(null);
-    setTab(spaceId);
+    closePage(spaceId);
+    setFolderId(null);
+    setSearchScope(spaceId === null ? "all" : "folder");
+    search("");
+    setFilter("anyone");
     setRenaming(false);
     setNotice(null);
   }
 
+  function browseFolder(page: PageSummary) {
+    closePage(page.spaceId);
+    setFolderId(page.id);
+    setSearchScope("folder");
+    search("");
+    setFilter("anyone");
+    chooseView("pages");
+  }
+
   function chooseView(view: CmoView) {
     if (view === "pages") setOpenedItem(null);
+    else setFolderId(null);
     setCmoView(view);
     storeCmoView(view);
+    search("");
   }
 
   /** Opens a Library entry in the pane, leaving any open page (its text saves). */
@@ -669,6 +685,10 @@ export function SpacesView(props: SpacesViewProps) {
   async function showCreated(page: Page, nextMode: "edit" | "preview") {
     listPage(toSummary(page));
     countPages(page.spaceId, 1);
+    setTab(page.spaceId);
+    setFolderId(page.parentId);
+    setSearchScope("folder");
+    search("");
     setMode(nextMode);
     await openPage(page.spaceId, page.id, {
       created: page,
@@ -697,9 +717,14 @@ export function SpacesView(props: SpacesViewProps) {
         setNotice("pages");
         return;
       }
+      const parentId = folderId();
+      if (parentId && pageDepth(pageList(), parentId) >= PAGE_DEPTH_MAX) {
+        setNotice("depth");
+        return;
+      }
       const { page } = await rpc.pages.create({
         spaceId: space.id,
-        parentId: null,
+        parentId,
         ...(template
           ? { title: template.name, body: template.body }
           : { title: DEFAULT_PAGE_TITLE }),
@@ -730,30 +755,6 @@ export function SpacesView(props: SpacesViewProps) {
       const { page } = await rpc.pages.create({
         spaceId: parent.spaceId,
         parentId: parent.id,
-        title: DEFAULT_PAGE_TITLE,
-      });
-      await showCreated(page, "edit");
-    } catch (error) {
-      setNotice(limitOf(error) ?? "failed");
-    } finally {
-      creating = false;
-    }
-  }
-
-  /** A section's `+`: an `Untitled` page at the end of the section, opened in Edit. */
-  async function addToSection(section: PageSummary) {
-    if (creating) return;
-    setNotice(null);
-    const space = spaces()?.find((entry) => entry.id === section.spaceId);
-    if (space && space.pageCount >= PAGES_PER_SPACE_MAX) {
-      setNotice("pages");
-      return;
-    }
-    creating = true;
-    try {
-      const { page } = await rpc.pages.create({
-        spaceId: section.spaceId,
-        parentId: section.id,
         title: DEFAULT_PAGE_TITLE,
       });
       await showCreated(page, "edit");
@@ -798,7 +799,7 @@ export function SpacesView(props: SpacesViewProps) {
       try {
         const { space } = await rpc.spaces.create({ name: trimmed });
         setSpaces((list) => [...(list ?? []), space]);
-        setTab(space.id);
+        chooseTab(space.id);
       } catch (error) {
         setNotice(limitOf(error) ?? "failed");
       }
@@ -877,7 +878,7 @@ export function SpacesView(props: SpacesViewProps) {
     }
     setSpaces((list) => list?.filter((space) => space.id !== spaceId) ?? null);
     unlistPages((page) => page.spaceId === spaceId);
-    if (tab() === spaceId) setTab(null);
+    if (tab() === spaceId) chooseTab(null);
     focusSoon({ kind: "folder" });
   }
 
@@ -916,10 +917,10 @@ export function SpacesView(props: SpacesViewProps) {
     setQuery(value);
     if (searchTimer !== null) clearTimeout(searchTimer);
     searchTimer = null;
+    searchToken += 1;
+    setFound(null);
     const text = value.trim();
-    if (text === "") {
-      searchToken += 1;
-      setFound(null);
+    if (text === "" || contentView() || searchScope() === "folder") {
       return;
     }
     searchTimer = setTimeout(() => {
@@ -929,6 +930,7 @@ export function SpacesView(props: SpacesViewProps) {
   }
 
   async function runSearch(text: string) {
+    if (contentView() || searchScope() === "folder") return;
     const token = ++searchToken;
     try {
       const { pages: matches } = await rpc.pages.search({ query: text });
@@ -1042,6 +1044,8 @@ export function SpacesView(props: SpacesViewProps) {
       (request) => {
         if (!request) return;
         closePage(request.spaceId);
+        setFolderId(null);
+        setSearchScope("folder");
         setFilter("anyone");
         search("");
         setTemplatesExpanded(false);
@@ -1146,11 +1150,27 @@ export function SpacesView(props: SpacesViewProps) {
                           class="spaces-open"
                           data-page={row.page.id}
                           aria-current={opened()?.pageId === row.page.id ? "page" : undefined}
-                          onClick={() => open(row.page)}
+                          aria-label={row.folder ? `Open folder ${row.page.title}` : undefined}
+                          onClick={() => (row.folder ? browseFolder(row.page) : open(row.page))}
                         >
-                          <PageIcon />
+                          <Show when={row.folder} fallback={<PageIcon />}>
+                            <span class="spaces-page-icon">
+                              <FolderGlyph />
+                            </span>
+                          </Show>
                           <span class="spaces-open-title">{row.page.title}</span>
                         </button>
+                        <Show when={row.folder}>
+                          <span class="spaces-parent">{pageCount(row.count ?? 0)}</span>
+                          <button
+                            type="button"
+                            class="spaces-row-preview"
+                            aria-label={`Preview ${row.page.title}`}
+                            onClick={() => open(row.page)}
+                          >
+                            Preview
+                          </button>
+                        </Show>
                         <Show when={row.parent !== null}>
                           <span class="spaces-parent">{row.parent}</span>
                         </Show>
@@ -1174,12 +1194,42 @@ export function SpacesView(props: SpacesViewProps) {
           <For each={props.rows}>
             {(row) => (
               <li>
-                <PageCard
-                  row={row}
-                  selected={opened()?.pageId === row.page.id}
-                  readPreview={readPreview}
-                  onOpen={() => open(row.page)}
-                />
+                <Show
+                  when={row.folder}
+                  fallback={
+                    <PageCard
+                      row={row}
+                      selected={opened()?.pageId === row.page.id}
+                      readPreview={readPreview}
+                      onOpen={() => open(row.page)}
+                    />
+                  }
+                >
+                  <div class="spaces-folder-card">
+                    <button
+                      type="button"
+                      class="spaces-folder-open"
+                      data-page={row.page.id}
+                      aria-label={`Open folder ${row.page.title}`}
+                      onClick={() => browseFolder(row.page)}
+                    >
+                      <span class="spaces-collection-icon">
+                        <SpaceFolderArt />
+                      </span>
+                      <strong>{row.page.title}</strong>
+                      <span>{pageCount(row.count ?? 0)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="spaces-folder-preview"
+                      aria-label={`Preview ${row.page.title}`}
+                      aria-current={opened()?.pageId === row.page.id ? "page" : undefined}
+                      onClick={() => open(row.page)}
+                    >
+                      Preview
+                    </button>
+                  </div>
+                </Show>
               </li>
             )}
           </For>
@@ -1188,173 +1238,169 @@ export function SpacesView(props: SpacesViewProps) {
     );
   }
 
-  /** A CMO Space's sections, each a heading with its purpose, `+` and its pages. */
-  function CmoPagesOverview(props: { groups: readonly CmoGroup[] }) {
-    return (
-      <Index each={props.groups}>
-        {(group) => {
-          const headingId = createUniqueId();
-          return (
-            <section aria-labelledby={headingId}>
-              <div class="spaces-collection-heading">
-                <div class="spaces-heading">
-                  <h2 id={headingId}>{group().title}</h2>
-                  <Show when={group().purpose}>
-                    {(purpose) => <span class="spaces-document-kind">{purpose()}</span>}
-                  </Show>
-                </div>
-                <Show when={group().page}>
-                  {(section) => (
-                    <button
-                      type="button"
-                      class="spaces-icon-btn"
-                      aria-label={`Add page to ${group().title}`}
-                      onClick={() => void addToSection(section())}
-                    >
-                      <PlusGlyph />
-                    </button>
-                  )}
-                </Show>
-              </div>
-              <Rows rows={group().rows} hideSpace />
-            </section>
-          );
-        }}
-      </Index>
-    );
-  }
-
   function Library() {
     const activeSpace = createMemo(() => spaceList().find((space) => space.id === tab()) ?? null);
-    const searching = createMemo(() => query().trim() !== "");
-    /** A CMO's product Space is open: its fixed structure leads, and nothing here deletes it. */
-    const cmoTab = createMemo(() => isCmoSpace(activeSpace()?.id ?? null));
-    /** Its marketing views lead instead of the page filters; search sets them aside. */
-    const views = () => cmoBot() !== null && !searching();
-    /** A marketing view other than Pages is showing, with the data it reads. */
+    const folder = createMemo(() => pageList().find((page) => page.id === folderId()) ?? null);
+    const searching = () => query().trim() !== "";
+    const overview = () => activeSpace() === null && !searching();
+    const cmoTab = () => isCmoSpace(activeSpace()?.id ?? null);
     const home = createMemo(() => {
       const data = cmoData();
       const bot = cmoBot();
       const view = cmoView();
-      if (!views() || view === "pages" || !data || !bot) return null;
-      return { data, bot, view };
+      return bot && data && view !== "pages" ? { data, bot, view } : null;
     });
-    const spacePageCount = createMemo(() => {
-      const active = activeSpace();
-      return active ? pageList().filter((page) => page.spaceId === active.id).length : 0;
+    const trail = createMemo(() => {
+      const current = folder();
+      if (!current) return [];
+      const ids = [...ancestorIds(pageList(), current.id), current.id];
+      return ids.flatMap((id) => pageList().find((page) => page.id === id) ?? []);
     });
-    /** The CMO Space by section; a row whose content is unchanged keeps its element. */
-    const groups = createMemo<CmoGroup[] | null>((previous) => {
+    const counts = createMemo(() => {
+      const result = new Map<string, number>();
+      for (const page of pageList()) {
+        if (page.parentId) result.set(page.parentId, (result.get(page.parentId) ?? 0) + 1);
+      }
+      return result;
+    });
+    const collections = createMemo(() =>
+      [...spaceList()].sort(
+        (a, b) =>
+          (sort() === "name"
+            ? a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })
+            : Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) || a.id.localeCompare(b.id),
+      ),
+    );
+    const rows = createMemo<Row[] | undefined>((previous) => {
       const active = activeSpace();
-      if (!active || !cmoTab() || searching()) return null;
+      const allSearch = searchScope() === "all" || active === null;
+      const matches = found();
+      let source: readonly PageSummary[];
+      if (searching()) {
+        if (allSearch) {
+          if (!Array.isArray(matches)) return undefined;
+          const titles = libraryTitleMatches(pageList(), null, null, query());
+          source = [...new Map([...matches, ...titles].map((page) => [page.id, page])).values()];
+        } else source = libraryTitleMatches(pageList(), active.id, folderId(), query());
+      } else source = active ? libraryChildren(pageList(), active.id, folderId()) : [];
+      const names = new Map(spaceList().map((space) => [space.id, space.name]));
+      const titles = new Map(pageList().map((page) => [page.id, page.title]));
+      const shown = new Map(previous?.map((row) => [row.page.id, row]));
       const now = Date.now();
-      const shown = new Map(
-        (previous ?? []).flatMap((group) => group.rows).map((row) => [row.page.id, row]),
-      );
-      return cmoGroups(active, pageList(), (page, collection, count) => {
+      return sortLibraryPages(
+        source.filter((page) => filter() === "anyone" || page.updatedBy === filter()),
+        counts(),
+        sort(),
+      ).map((page): Row => {
+        const count = counts().get(page.id) ?? 0;
         const row: Row = {
           page,
-          space: collection,
-          parent: null,
+          space: names.get(page.spaceId) ?? "",
+          parent: searching() && page.parentId ? (titles.get(page.parentId) ?? null) : null,
           editor: page.updatedBy === "bot" ? "Bot" : "You",
           age: pageAge(page.updatedAt, now),
-          ...(count > 0 ? { count } : {}),
+          count,
+          folder: libraryFolder(page, count),
         };
         const before = shown.get(page.id);
         return before && sameRow(before, row) ? before : row;
       });
     });
-    /** The rows to show; a row whose content is unchanged keeps its element. */
-    const rows = createMemo<Row[] | undefined>((previous) => {
-      const active = activeSpace();
-      // A CMO Space lists everyone's pages: its structure, not an editor, orders it.
-      const who = cmoTab() ? "anyone" : filter();
-      const names = new Map(spaceList().map((space) => [space.id, space.name]));
-      const titles = new Map(pageList().map((page) => [page.id, page.title]));
-      const matches = found();
-      const source = searching() ? (Array.isArray(matches) ? matches : null) : pageList();
-      if (!source) return undefined;
-      const now = Date.now();
-      const shown = new Map(previous?.map((row) => [row.page.id, row]));
-      return source
-        .filter(
-          (page) =>
-            (active === null || page.spaceId === active.id) &&
-            (who === "anyone" || page.updatedBy === who),
-        )
-        .map((page): Row => {
-          const row: Row = {
-            page,
-            space: names.get(page.spaceId) ?? "",
-            parent: page.parentId === null ? null : (titles.get(page.parentId) ?? null),
-            editor: page.updatedBy === "bot" ? "Bot" : "You",
-            age: pageAge(page.updatedAt, now),
-          };
-          const before = shown.get(page.id);
-          return before && sameRow(before, row) ? before : row;
-        });
-    });
+    const total = () => (overview() ? collections().length : (rows()?.length ?? 0));
+    const lastPage = () => Math.max(0, Math.ceil(total() / LIBRARY_PAGE_SIZE) - 1);
+    const currentPage = () => Math.min(pageIndex(), lastPage());
+    const start = () => currentPage() * LIBRARY_PAGE_SIZE;
+    const visibleRows = () => rows()?.slice(start(), start() + LIBRARY_PAGE_SIZE) ?? [];
+    const visibleSpaces = () => collections().slice(start(), start() + LIBRARY_PAGE_SIZE);
+    const pageScope = () => activeSpace() !== null && !contentView();
+    const changeScope = (scope: "folder" | "all") => {
+      setSearchScope(scope);
+      setFound(null);
+      search(query());
+    };
+    const goPage = (index: number) => {
+      setPageIndex(index);
+      root.querySelector(".spaces-library")?.scrollTo?.({ top: 0 });
+    };
 
     return (
-      <div class="spaces-library">
-        <div class="spaces-content-heading">
-          <div class="spaces-heading">
-            <h1>Spaces</h1>
-            <Show when={rows()}>
-              {(list) => (
-                <span class="spaces-total">
-                  {list().length} {list().length === 1 ? "page" : "pages"}
-                </span>
-              )}
-            </Show>
-          </div>
-          <Menu
-            label="New"
-            text="New"
-            class="spaces-new"
-            icon={<ChevronGlyph />}
-            entries={[
-              { label: "New page", onSelect: () => void newPage(null) },
-              { label: "New space", onSelect: startSpace },
-              ...(cmoTab() ? [] : [{ label: "From template", onSelect: showTemplates }]),
-            ]}
-          />
-        </div>
-        <Show when={spaceList().length > 0 && !searching()}>
-          <section class="spaces-collections" aria-label="Collections">
-            <div class="spaces-collection-heading">
-              <h2>Collections</h2>
-              <Show when={activeSpace()}>
-                <button type="button" class="text-btn" onClick={() => chooseTab(null)}>
-                  All spaces
-                </button>
-              </Show>
-            </div>
-            <div class="spaces-collection-list">
-              <For each={spaceList()}>
-                {(space) => (
-                  <button
-                    type="button"
-                    class="spaces-collection"
-                    aria-label={`Open space ${space.name}`}
-                    aria-pressed={tab() === space.id}
-                    onClick={() => chooseTab(space.id)}
-                  >
-                    <span class="spaces-collection-icon">
-                      <SpaceFolderArt />
-                    </span>
-                    <span class="spaces-collection-copy">
-                      <strong>{space.name}</strong>
-                      <span>
-                        {space.pageCount} {space.pageCount === 1 ? "page" : "pages"}
-                      </span>
-                    </span>
-                  </button>
+      <div class="spaces-library" data-overview={overview() || undefined}>
+        <Show when={activeSpace()}>
+          {(space) => (
+            <nav class="spaces-browser-crumbs" aria-label="Folder breadcrumb">
+              <button type="button" onClick={() => chooseTab(null)}>
+                Spaces
+              </button>
+              <span aria-hidden="true">/</span>
+              <button
+                type="button"
+                aria-current={!folder() ? "page" : undefined}
+                onClick={() => chooseTab(space().id)}
+              >
+                {space().name}
+              </button>
+              <For each={trail()}>
+                {(page) => (
+                  <>
+                    <span aria-hidden="true">/</span>
+                    <button
+                      type="button"
+                      aria-current={page.id === folderId() ? "page" : undefined}
+                      onClick={() => browseFolder(page)}
+                    >
+                      {page.title}
+                    </button>
+                  </>
                 )}
               </For>
-            </div>
-          </section>
+            </nav>
+          )}
         </Show>
+        <div class="spaces-content-heading">
+          <div class="spaces-heading">
+            <h1>{folder()?.title ?? activeSpace()?.name ?? "Spaces"}</h1>
+            <Show when={!home()}>
+              <span class="spaces-total">
+                {total()}{" "}
+                {overview()
+                  ? total() === 1
+                    ? "space"
+                    : "spaces"
+                  : total() === 1
+                    ? "item"
+                    : "items"}
+              </span>
+            </Show>
+          </div>
+          <div class="spaces-heading-actions">
+            <Show when={folder()}>
+              {(page) => (
+                <button
+                  type="button"
+                  class={buttonQuiet}
+                  onClick={() => void openPage(page().spaceId, page().id)}
+                >
+                  Preview folder
+                </button>
+              )}
+            </Show>
+            <Menu
+              label="New"
+              text="New"
+              class="spaces-new"
+              icon={<ChevronGlyph />}
+              entries={[
+                ...(activeSpace()
+                  ? [{ label: "New page", onSelect: () => void newPage(null) }]
+                  : []),
+                { label: "New space", onSelect: startSpace },
+                ...(activeSpace() && !cmoTab()
+                  ? [{ label: "From template", onSelect: showTemplates }]
+                  : []),
+              ]}
+            />
+          </div>
+        </div>
         <div class="spaces-toolbar">
           <div class="spaces-folder">
             <Show
@@ -1368,11 +1414,8 @@ export function SpacesView(props: SpacesViewProps) {
                     value={activeSpace()?.id ?? ""}
                     onChange={(event) => chooseTab(event.currentTarget.value || null)}
                   >
-                    {/* Each option carries its own selectedness: the list is positional, so a
-                        refresh that reorders or drops spaces moves the chosen id without the
-                        select's value binding re-running. The property leaves no attribute. */}
                     <option value="" selected={activeSpace() === null}>
-                      All spaces ({pageList().length})
+                      All spaces ({spaceList().length})
                     </option>
                     <Index each={spaceList()}>
                       {(space) => (
@@ -1415,14 +1458,14 @@ export function SpacesView(props: SpacesViewProps) {
                         setRenaming(true);
                       },
                     },
-                    // A CMO works in its Space: it stays while the CMO does.
                     ...(isCmoSpace(space().id)
                       ? []
                       : [
                           {
                             label: "Delete space",
                             danger: true,
-                            onSelect: () => setConfirm({ kind: "space", spaceId: space().id }),
+                            onSelect: () =>
+                              setConfirm({ kind: "space" as const, spaceId: space().id }),
                           },
                         ]),
                   ]}
@@ -1449,18 +1492,36 @@ export function SpacesView(props: SpacesViewProps) {
               <input
                 ref={searchInput}
                 type="search"
-                aria-label="Search pages"
-                placeholder="Search pages…"
+                aria-label={contentView() ? "Search content" : "Search pages"}
+                placeholder={
+                  contentView()
+                    ? "Search content…"
+                    : pageScope() && searchScope() === "folder"
+                      ? "Search page titles…"
+                      : "Search all pages…"
+                }
                 value={query()}
                 maxlength={PAGE_SEARCH_QUERY_MAX_LENGTH}
                 onInput={(event) => search(event.currentTarget.value)}
                 onKeyDown={(event) => {
-                  if (event.key !== "Escape" || query() === "") return;
-                  event.preventDefault();
-                  search("");
+                  if (event.key === "Escape" && query()) {
+                    event.preventDefault();
+                    search("");
+                  }
                 }}
               />
             </label>
+            <Show when={pageScope()}>
+              <select
+                class="spaces-compact-select"
+                aria-label="Search scope"
+                value={searchScope()}
+                onChange={(event) => changeScope(event.currentTarget.value as "folder" | "all")}
+              >
+                <option value="folder">This folder</option>
+                <option value="all">All spaces</option>
+              </select>
+            </Show>
             <div class="spaces-tools">
               <button
                 type="button"
@@ -1483,7 +1544,7 @@ export function SpacesView(props: SpacesViewProps) {
             </div>
           </div>
         </div>
-        <Show when={views()}>
+        <Show when={cmoBot()}>
           <div class="spaces-document-heading">
             <fieldset class="spaces-quick-filters" aria-label="Marketing views">
               <For each={CMO_VIEWS}>
@@ -1500,29 +1561,49 @@ export function SpacesView(props: SpacesViewProps) {
             </fieldset>
           </div>
         </Show>
-        <Show when={!cmoTab()}>
+        <Show when={!home()}>
           <div class="spaces-document-heading">
-            <fieldset class="spaces-quick-filters" aria-label="Page filters">
-              <For each={FILTERS}>
-                {(option) => (
-                  <button
-                    type="button"
-                    aria-pressed={filter() === option.value}
-                    onClick={() => setFilter(option.value)}
+            <span class="spaces-document-kind">
+              {overview() ? "Your spaces" : searching() ? "Search results" : "In this folder"}
+            </span>
+            <div class="spaces-heading-actions">
+              <Show when={!overview()}>
+                <label class="spaces-sort-label">
+                  Edited by
+                  <select
+                    class="spaces-compact-select"
+                    aria-label="Edited by"
+                    value={filter()}
+                    onChange={(event) => setFilter(event.currentTarget.value as Filter)}
                   >
-                    {option.label}
-                  </button>
-                )}
-              </For>
-            </fieldset>
-            <span class="spaces-document-kind">Documents</span>
+                    <For each={FILTERS}>
+                      {(option) => <option value={option.value}>{option.label}</option>}
+                    </For>
+                  </select>
+                </label>
+              </Show>
+              <label class="spaces-sort-label">
+                Sort
+                <select
+                  class="spaces-compact-select"
+                  aria-label="Sort items"
+                  value={sort()}
+                  onChange={(event) => setSort(event.currentTarget.value as LibrarySort)}
+                >
+                  <option value="recent">Recent</option>
+                  <option value="name">Name</option>
+                </select>
+              </label>
+            </div>
           </div>
         </Show>
         <div class="spaces-scroll">
           <NoticeLine />
-          <Show when={cmoTab() && !home() && spacePageCount() >= CMO_CAPACITY_NOTICE}>
+          <Show
+            when={cmoTab() && !home() && (activeSpace()?.pageCount ?? 0) >= CMO_CAPACITY_NOTICE}
+          >
             <p class="spaces-notice" role="status">
-              This Space holds {spacePageCount()} of {PAGES_PER_SPACE_MAX} pages.
+              This Space holds {activeSpace()?.pageCount} of {PAGES_PER_SPACE_MAX} pages.
             </p>
           </Show>
           <Switch>
@@ -1535,10 +1616,49 @@ export function SpacesView(props: SpacesViewProps) {
                   layout={layout()}
                   selected={openedItem()}
                   onOpen={openItem}
+                  query={query()}
                 />
               )}
             </Match>
-            <Match when={searching() && found() === "failed"}>
+            <Match when={overview()}>
+              <Show
+                when={spaceList().length > 0}
+                fallback={
+                  <div class="spaces-empty">
+                    <FolderGlyph />
+                    <p>No spaces yet.</p>
+                    <button type="button" class="spaces-empty-action" onClick={startSpace}>
+                      <PlusGlyph />
+                      Create a space
+                    </button>
+                  </div>
+                }
+              >
+                <section class="spaces-collections" aria-label="Spaces">
+                  <div class="spaces-collection-list" data-layout={layout()}>
+                    <For each={visibleSpaces()}>
+                      {(space) => (
+                        <button
+                          type="button"
+                          class="spaces-collection"
+                          aria-label={`Open space ${space.name}`}
+                          onClick={() => chooseTab(space.id)}
+                        >
+                          <span class="spaces-collection-icon">
+                            <SpaceFolderArt />
+                          </span>
+                          <span class="spaces-collection-copy">
+                            <strong>{space.name}</strong>
+                            <span>{pageCount(space.pageCount)}</span>
+                          </span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </section>
+              </Show>
+            </Match>
+            <Match when={searching() && searchScope() === "all" && found() === "failed"}>
               <p class="spaces-notice" data-tone="failed" role="alert">
                 Couldn’t search pages.
                 <button
@@ -1555,8 +1675,12 @@ export function SpacesView(props: SpacesViewProps) {
             </Match>
             <Match when={rows()?.length === 0}>
               <div class="spaces-empty">
-                <PageIcon />
-                <p>{searching() || filter() !== "anyone" ? "No pages match." : "No pages yet."}</p>
+                <FolderGlyph />
+                <p>
+                  {searching() || filter() !== "anyone"
+                    ? "No pages match."
+                    : "This folder is empty."}
+                </p>
                 <Show
                   when={!searching() && filter() === "anyone"}
                   fallback={
@@ -1584,10 +1708,47 @@ export function SpacesView(props: SpacesViewProps) {
                 </Show>
               </div>
             </Match>
-            <Match when={groups()}>{(list) => <CmoPagesOverview groups={list()} />}</Match>
-            <Match when={rows()}>{(list) => <Rows rows={list()} />}</Match>
+            <Match when={rows()}>
+              <Show
+                when={
+                  searching() &&
+                  searchScope() === "all" &&
+                  Array.isArray(found()) &&
+                  (found() as PageSummary[]).length >= PAGE_SEARCH_RESULTS_MAX
+                }
+              >
+                <p class="spaces-notice">
+                  Content matches are limited to {PAGE_SEARCH_RESULTS_MAX}. Refine your search to
+                  find more.
+                </p>
+              </Show>
+              <Rows rows={visibleRows()} hideSpace={searchScope() !== "all" || !searching()} />
+            </Match>
           </Switch>
-          <Show when={templatesShown() && !searching() && !cmoTab()}>
+          <Show when={!home() && total() > LIBRARY_PAGE_SIZE}>
+            <nav class="spaces-pagination" aria-label="Library pages">
+              <span>
+                {start() + 1}–{Math.min(start() + LIBRARY_PAGE_SIZE, total())} of {total()}
+              </span>
+              <button
+                type="button"
+                class={buttonQuiet}
+                disabled={currentPage() === 0}
+                onClick={() => goPage(currentPage() - 1)}
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                class={buttonQuiet}
+                disabled={currentPage() === lastPage()}
+                onClick={() => goPage(currentPage() + 1)}
+              >
+                Next
+              </button>
+            </nav>
+          </Show>
+          <Show when={templatesShown() && !searching() && activeSpace() && !cmoTab()}>
             <section class="spaces-templates" aria-labelledby={templatesId}>
               <div class="spaces-section-head">
                 <h3 id={templatesId}>
@@ -1830,14 +1991,14 @@ export function SpacesView(props: SpacesViewProps) {
           <nav class="spaces-crumbs" aria-label="Breadcrumb">
             <ol>
               <li>
-                <button type="button" onClick={() => closePage(null)}>
+                <button type="button" onClick={() => chooseTab(null)}>
                   All
                 </button>
               </li>
               <Show when={space()}>
                 {(entry) => (
                   <li>
-                    <button type="button" onClick={() => closePage(entry().id)}>
+                    <button type="button" onClick={() => chooseTab(entry().id)}>
                       {entry().name}
                     </button>
                   </li>
@@ -2081,34 +2242,11 @@ function SpaceFolderArt() {
   return (
     <svg class="spaces-folder-art" viewBox="0 0 160 122" aria-hidden="true">
       <path
-        class="spaces-folder-back"
-        d="M14 33a8 8 0 0 1 8-8h31l12 12h73a8 8 0 0 1 8 8v57a9 9 0 0 1-9 9H23a9 9 0 0 1-9-9Z"
-      />
-      <rect
-        class="spaces-folder-sheet spaces-folder-sheet-back"
-        x="31"
-        y="33"
-        width="103"
-        height="65"
-        rx="5"
-        transform="rotate(3 82 66)"
-      />
-      <rect
-        class="spaces-folder-sheet"
-        x="25"
-        y="40"
-        width="111"
-        height="62"
-        rx="5"
-        transform="rotate(-2 80 71)"
-      />
-      <path
         class="spaces-folder-front"
-        d="M17 51h126a7 7 0 0 1 7 8l-9 43a10 10 0 0 1-10 8H28a10 10 0 0 1-10-8L10 60a7 7 0 0 1 7-9Z"
+        vector-effect="non-scaling-stroke"
+        d="M18 34a10 10 0 0 1 10-10h28a10 10 0 0 1 7 3l8 8h61a10 10 0 0 1 10 10v48a10 10 0 0 1-10 10H28a10 10 0 0 1-10-10Z"
       />
-      <path class="spaces-folder-edge" d="M20 55h120" />
-      <rect class="spaces-folder-badge" x="63" y="66" width="34" height="32" rx="8" />
-      <path class="spaces-folder-document" d="M75 73h7l5 5v13H74V73Zm8 0v6h4M78 83h5m-5 4h5" />
+      <path class="spaces-folder-edge" vector-effect="non-scaling-stroke" d="M19 48h122" />
     </svg>
   );
 }

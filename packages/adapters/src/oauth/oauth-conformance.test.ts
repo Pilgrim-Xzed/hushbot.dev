@@ -493,93 +493,137 @@ describe("linkedin specifics", () => {
 const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PEM = rsa.privateKey.export({ type: "pkcs1", format: "pem" }).toString();
 const INSTALLATION = "4242";
-// Every mint answers a new token, as GitHub does.
-let githubMinted = 0;
-const githubRespond = (call: Call) => {
-  if (
-    call.url.href === `https://api.github.com/app/installations/${INSTALLATION}/access_tokens` &&
-    call.method === "POST"
-  ) {
-    githubMinted += 1;
-    return json(
-      {
-        token: `ghs_installation_${githubMinted}`,
-        expires_at: new Date(NOW + 3600_000).toISOString(),
-        permissions: { contents: "write", pull_requests: "write", metadata: "read" },
-        repository_selection: "selected",
-      },
-      201,
-    );
-  }
-  if (call.url.href === "https://api.github.com/installation/token" && call.method === "DELETE")
-    return new Response(null, { status: 204 });
-  return null;
+const githubOptions = {
+  appId: "12",
+  privateKey: PEM,
+  slug: "hush-dev",
+  clientId: "github-client-id",
+  clientSecret: "github-client-secret",
+  redirectUri: callback("github"),
 };
-oauthConformance({
-  name: "github app",
-  make: (fetcher) =>
-    createGitHubAppClient({
-      appId: "12",
-      privateKey: PEM,
-      slug: "hush-dev",
-      fetch: fetcher,
-      clock,
-    }),
-  respond: githubRespond,
-  isToken: (url) => url.host === "api.github.com",
-  tokenHost: "api.github.com",
-  code: INSTALLATION,
-  clientAuth: "bearer",
-  challengeInUrl: false,
-  redirectInUrl: false,
-  codeIn: "path",
-  refresh: "mints",
-  revokes: true,
-  expires: true,
-  forbidden: ["ghs_installation", "PRIVATE KEY", LEAK],
-});
+const githubContext = { installationId: INSTALLATION };
 
-describe("github app specifics", () => {
-  const make = (mode: Mode = "ok") => {
-    const { fetcher, calls } = stub(
-      githubRespond,
-      (url) => url.pathname.endsWith("/access_tokens"),
-      mode,
-    );
-    return {
-      client: createGitHubAppClient({
-        appId: "12",
-        privateKey: PEM,
-        slug: "hush-dev",
-        fetch: fetcher,
-        clock,
-      }),
-      calls,
-    };
+function githubFixture(
+  options: {
+    mode?: Mode;
+    failStage?: "user" | "repositories" | "mint";
+    repos?: { id: number; permissions: { push: boolean } }[];
+    expiresIn?: number;
+    refreshable?: boolean;
+    accessToken?: string;
+    permissions?: Record<string, string>;
+  } = {},
+) {
+  let minted = 0;
+  let userTokens = 0;
+  const time = { now: NOW };
+  const repos = options.repos ?? [
+    { id: 11, permissions: { push: true } },
+    { id: 22, permissions: { push: false } },
+  ];
+  const respond = (call: Call) => {
+    if (call.url.href === "https://github.com/login/oauth/access_token") {
+      userTokens += 1;
+      return json({
+        access_token: options.accessToken ?? `github-user-token-${userTokens}`,
+        ...(options.expiresIn ? { expires_in: options.expiresIn } : {}),
+        ...(options.refreshable ? { refresh_token: `github-user-refresh-${userTokens}` } : {}),
+      });
+    }
+    if (call.url.pathname === `/user/installations/${INSTALLATION}/repositories`) {
+      const page = Number(call.url.searchParams.get("page"));
+      return json({
+        total_count: repos.length,
+        repositories: repos.slice((page - 1) * 100, page * 100),
+      });
+    }
+    if (call.url.pathname === `/app/installations/${INSTALLATION}`) {
+      return json({
+        permissions: options.permissions ?? {
+          contents: "write",
+          pull_requests: "write",
+          metadata: "read",
+          checks: "read",
+          statuses: "read",
+        },
+      });
+    }
+    if (call.url.pathname === `/app/installations/${INSTALLATION}/access_tokens`) {
+      minted += 1;
+      const body = JSON.parse(call.body);
+      return json({
+        token: `ghs_installation_${minted}`,
+        expires_at: new Date(time.now + 3600_000).toISOString(),
+        permissions: body.permissions,
+      });
+    }
+    if (call.url.pathname === "/installation/token" && call.method === "DELETE")
+      return new Response(null, { status: 204 });
+    return null;
   };
-  it("sends the owner to the install page with the state", () => {
-    const url = new URL(make().client.authorizeUrl(STATE, CHALLENGE));
+  const { fetcher, calls } = stub(
+    respond,
+    (url) => {
+      if (options.failStage === "repositories") return url.pathname.includes("/repositories");
+      if (options.failStage === "mint") return url.pathname.endsWith("/access_tokens");
+      return url.pathname === "/login/oauth/access_token";
+    },
+    options.mode ?? "ok",
+  );
+  const client = createGitHubAppClient({ ...githubOptions, fetch: fetcher, clock: () => time.now });
+  return { client, calls, repos, time };
+}
+
+describe("github app verified installation", () => {
+  it("sends the owner to the install page with state only", () => {
+    const url = new URL(githubFixture().client.authorizeUrl(STATE, CHALLENGE));
     expect(url.origin + url.pathname).toBe("https://github.com/apps/hush-dev/installations/new");
     expect([...url.searchParams.entries()]).toEqual([["state", STATE]]);
   });
-  it("mints an installation token with a verifiable ten-minute app JWT", async () => {
-    const { client, calls } = make();
-    const grant = await client.exchange(INSTALLATION, "");
-    expect(grant.refreshToken).toBe(INSTALLATION);
-    expect(grant.expiresAt).toEqual(new Date(NOW + 3600_000));
-    expect(grant.scopes).toEqual(["contents:write", "metadata:read", "pull_requests:write"]);
-    const call = calls[0]!;
-    expect(call.headers.get("accept")).toBe("application/vnd.github+json");
-    expect(call.headers.get("x-github-api-version")).toBe("2022-11-28");
-    const jwt = call.headers.get("authorization")!.replace("Bearer ", "");
-    const [header, claims, signature] = jwt.split(".") as [string, string, string];
-    expect(JSON.parse(Buffer.from(header, "base64url").toString())).toEqual({
-      alg: "RS256",
-      typ: "JWT",
+  it("proves writable user repository access before minting a read-only installation token", async () => {
+    const { client, calls } = githubFixture();
+    const grant = await client.exchange("user-code", VERIFIER, githubContext);
+    expect(calls.map((call) => call.url.pathname)).toEqual([
+      "/login/oauth/access_token",
+      `/user/installations/${INSTALLATION}/repositories`,
+      `/app/installations/${INSTALLATION}/access_tokens`,
+    ]);
+    expect(form(calls[0]!)).toEqual(
+      new URLSearchParams({
+        client_id: "github-client-id",
+        client_secret: "github-client-secret",
+        code: "user-code",
+        redirect_uri: callback("github"),
+      }),
+    );
+    expect(calls[1]!.headers.get("authorization")).toBe("Bearer github-user-token-1");
+    expect(JSON.parse(calls[2]!.body)).toEqual({
+      repository_ids: [11],
+      permissions: { contents: "read", metadata: "read" },
     });
+    expect(JSON.parse(grant.refreshToken!)).toMatchObject({
+      version: 1,
+      appId: "12",
+      installationId: INSTALLATION,
+      userAccessToken: "github-user-token-1",
+    });
+    expect(grant.expiresAt).toEqual(new Date(NOW + 3600_000));
+    expect(grant.scopes).toEqual(["contents:read", "metadata:read"]);
+    for (const call of calls) {
+      expect(call.init?.redirect).toBe("error");
+      expect(call.init?.signal).toBeInstanceOf(AbortSignal);
+      for (const secret of [
+        "user-code",
+        "github-client-secret",
+        "github-user-token",
+        "PRIVATE KEY",
+      ])
+        expect(call.url.href).not.toContain(secret);
+    }
+    const jwt = calls[2]!.headers.get("authorization")!.replace("Bearer ", "");
+    const [header, claims, signature] = jwt.split(".") as [string, string, string];
     const payload = JSON.parse(Buffer.from(claims, "base64url").toString());
     expect(payload.iss).toBe("12");
-    expect(payload.iat).toBe(Math.floor(NOW / 1000) - 60);
     expect(payload.exp - payload.iat).toBe(600);
     expect(
       createVerify("RSA-SHA256")
@@ -588,60 +632,168 @@ describe("github app specifics", () => {
         .verify(rsa.publicKey, Buffer.from(signature, "base64url")),
     ).toBe(true);
   });
-  it("refuses anything but an installation id before calling out", async () => {
-    const { client, calls } = make();
-    for (const bad of ["", "abc", "12 34", "../app", "1".repeat(21)]) {
-      await expect(client.exchange(bad, "")).rejects.toThrow(failed("auth"));
-      await expect(client.refresh(bad)).rejects.toThrow(failed("auth"));
+  it("treats a spent OAuth code in a successful HTTP response as authentication failure", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      json({ error: "bad_verification_code", error_description: LEAK }),
+    );
+    const client = createGitHubAppClient({ ...githubOptions, fetch: fetcher });
+    await expect(client.exchange("spent-code", VERIFIER, githubContext)).rejects.toThrow(
+      failed("auth"),
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it("refuses id-only callbacks and legacy refresh credentials before calling out", async () => {
+    const { client, calls } = githubFixture();
+    await expect(client.exchange(INSTALLATION, VERIFIER)).rejects.toThrow(failed("auth"));
+    await expect(client.exchange("", VERIFIER, githubContext)).rejects.toThrow(failed("auth"));
+    for (const installationId of ["", "abc", "12 34", "../app", "1".repeat(21)]) {
+      await expect(client.exchange("code", VERIFIER, { installationId })).rejects.toThrow(
+        failed("auth"),
+      );
+    }
+    for (const refreshToken of [
+      "",
+      INSTALLATION,
+      "{}",
+      JSON.stringify({
+        version: 1,
+        appId: "other",
+        installationId: INSTALLATION,
+        userAccessToken: "token",
+      }),
+    ]) {
+      await expect(client.refresh(refreshToken)).rejects.toThrow(failed("auth"));
+      expect(() => client.validateStoredGrant!({ refreshToken })).toThrow(failed("auth"));
     }
     expect(calls).toHaveLength(0);
   });
-  it("treats a spent quota as a rate limit", async () => {
-    const { fetcher } = stub(
-      () => new Response(LEAK, { status: 403, headers: { "x-ratelimit-remaining": "0" } }),
-      () => false,
-      "ok",
+  it("does not mint for a spoofed installation or a user with no writable repositories", async () => {
+    const foreign = githubFixture();
+    await expect(
+      foreign.client.exchange("code", VERIFIER, { installationId: "9999" }),
+    ).rejects.toThrow();
+    expect(foreign.calls.some((call) => call.url.pathname.endsWith("/access_tokens"))).toBe(false);
+    const readOnly = githubFixture({ repos: [{ id: 11, permissions: { push: false } }] });
+    await expect(readOnly.client.exchange("code", VERIFIER, githubContext)).rejects.toThrow(
+      failed("auth"),
     );
-    const client = createGitHubAppClient({
-      appId: "12",
-      privateKey: PEM,
-      slug: "hush-dev",
-      fetch: fetcher,
-    });
-    const failure = await client.exchange(INSTALLATION, "").catch((error: DeliveryError) => error);
-    expect((failure as DeliveryError).reason).toBe("rate_limit");
+    expect(readOnly.calls).toHaveLength(2);
   });
-  it("accepts a base64 PEM and refuses other keys without echoing them", () => {
+  it.each(["user", "repositories", "mint"] as const)(
+    "fails closed with fixed errors at the %s stage",
+    async (failStage) => {
+      for (const [mode, reason] of Object.entries(FAILURES)) {
+        const f = githubFixture({ mode: mode as Mode, failStage });
+        const error = await f.client
+          .exchange("code", VERIFIER, githubContext)
+          .catch((error: unknown) => error);
+        expect(error).toBeInstanceOf(DeliveryError);
+        expect((error as DeliveryError).reason).toBe(reason);
+        expect(String(error)).toBe(`DeliveryError: ${failed(reason)}`);
+        expect(String(error)).not.toContain(LEAK);
+      }
+    },
+  );
+  it("paginates the user intersection without including read-only repositories", async () => {
+    const repos = Array.from({ length: 101 }, (_, index) => ({
+      id: index + 1,
+      permissions: { push: index === 100 },
+    }));
+    const f = githubFixture({ repos });
+    await f.client.exchange("code", VERIFIER, githubContext);
+    expect(f.calls.filter((call) => call.url.pathname.includes("/repositories"))).toHaveLength(2);
+    expect(JSON.parse(f.calls.at(-1)!.body).repository_ids).toEqual([101]);
+  });
+  it("rejects oversized installations rather than silently granting the first page", async () => {
+    const repos = Array.from({ length: 501 }, (_, index) => ({
+      id: index + 1,
+      permissions: { push: true },
+    }));
+    const f = githubFixture({ repos });
+    await expect(f.client.exchange("code", VERIFIER, githubContext)).rejects.toThrow(
+      failed("provider"),
+    );
+    expect(f.calls.filter((call) => call.url.pathname.includes("/repositories"))).toHaveLength(1);
+    expect(f.calls.some((call) => call.url.pathname.endsWith("/access_tokens"))).toBe(false);
+  });
+  it("rejects an oversized encrypted refresh envelope before minting a token", async () => {
+    const f = githubFixture({ accessToken: "a".repeat(4000) });
+    await expect(f.client.exchange("code", VERIFIER, githubContext)).rejects.toThrow(
+      failed("provider"),
+    );
+    expect(f.calls.some((call) => call.url.pathname.endsWith("/access_tokens"))).toBe(false);
+  });
+  it("refreshes user credentials under the connection grant and rechecks repository permissions", async () => {
+    const f = githubFixture({ expiresIn: 120, refreshable: true });
+    const first = await f.client.exchange("code", VERIFIER, githubContext);
+    expect(first.expiresAt).toEqual(new Date(NOW + 120_000));
+    f.time.now += 100_000;
+    const next = await f.client.refresh(first.refreshToken!);
+    expect(JSON.parse(next.refreshToken!).userRefreshToken).toBe("github-user-refresh-2");
+    expect(form(f.calls[3]!).get("refresh_token")).toBe("github-user-refresh-1");
+    expect(next.accessToken).not.toBe(first.accessToken);
+    f.repos.splice(0, f.repos.length, { id: 11, permissions: { push: false } });
+    await expect(f.client.refresh(next.refreshToken!)).rejects.toThrow(failed("auth"));
+  });
+  it("mints one-repo least-privilege tokens, checks current access, and includes only granted optional read permissions", async () => {
+    const f = githubFixture();
+    const grant = await f.client.exchange("code", VERIFIER, githubContext);
+    await f.client.repositoryToken(grant.refreshToken!, "11", "write");
+    expect(JSON.parse(f.calls.at(-1)!.body)).toEqual({
+      repository_ids: [11],
+      permissions: {
+        metadata: "read",
+        contents: "write",
+        pull_requests: "write",
+        checks: "read",
+        statuses: "read",
+      },
+    });
+    await f.client.repositoryToken(grant.refreshToken!, "11", "read");
+    expect(JSON.parse(f.calls.at(-1)!.body).permissions.contents).toBe("read");
+    await expect(f.client.repositoryToken(grant.refreshToken!, "22", "write")).rejects.toThrow(
+      failed("auth"),
+    );
+    f.repos[0]!.permissions.push = false;
+    await expect(f.client.repositoryToken(grant.refreshToken!, "11", "write")).rejects.toThrow(
+      failed("auth"),
+    );
+  });
+  it("refuses write tokens when the app itself lacks write permissions", async () => {
+    const f = githubFixture({
+      permissions: { contents: "read", pull_requests: "read", metadata: "read" },
+    });
+    const grant = await f.client.exchange("code", VERIFIER, githubContext);
+    await expect(f.client.repositoryToken(grant.refreshToken!, "11", "write")).rejects.toThrow(
+      failed("auth"),
+    );
+    expect(f.calls.filter((call) => call.url.pathname.endsWith("/access_tokens"))).toHaveLength(1);
+  });
+  it("revokes the installation token without exposing it in a URL", async () => {
+    const f = githubFixture();
+    const grant = await f.client.exchange("code", VERIFIER, githubContext);
+    await f.client.revoke!(grant.accessToken);
+    expect(f.calls.at(-1)!.headers.get("authorization")).toBe(`Bearer ${grant.accessToken}`);
+    expect(f.calls.at(-1)!.url.search).toBe("");
+  });
+  it("accepts base64 PEM and rejects wrong keys with fixed configuration errors", () => {
     const base64 = Buffer.from(PEM).toString("base64");
     expect(decodeGitHubPrivateKey(base64)).toBe(PEM.trim());
+    expect(() => createGitHubAppClient({ ...githubOptions, privateKey: base64 })).not.toThrow();
     expect(() =>
-      createGitHubAppClient({ appId: "12", privateKey: base64, slug: "hush-dev" }),
-    ).not.toThrow();
-    const secretish = "not-a-key-at-all-secret";
-    for (const bad of [secretish, Buffer.from(secretish).toString("base64")]) {
-      const failure = (() => {
-        try {
-          createGitHubAppClient({ appId: "12", privateKey: bad, slug: "hush-dev" });
-          return null;
-        } catch (error) {
-          return error as Error;
-        }
-      })();
-      expect(failure?.message).toBe("GitHub App private key must be PEM");
-      expect(String(failure)).not.toContain(secretish);
-    }
+      createGitHubAppClient({ ...githubOptions, privateKey: "private-invalid-value" }),
+    ).toThrow("GitHub App private key must be PEM");
     const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
     expect(() =>
       createGitHubAppClient({
-        appId: "12",
+        ...githubOptions,
         privateKey: ec.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-        slug: "hush-dev",
       }),
     ).toThrow("GitHub App private key must be RSA");
-    expect(() => createGitHubAppClient({ appId: "x", privateKey: PEM, slug: "hush-dev" })).toThrow(
+    expect(() => createGitHubAppClient({ ...githubOptions, appId: "x" })).toThrow(
       "GitHub App id must be a number",
     );
-    expect(() => createGitHubAppClient({ appId: "12", privateKey: PEM, slug: "bad slug" })).toThrow(
+    expect(() => createGitHubAppClient({ ...githubOptions, slug: "bad slug" })).toThrow(
       "GitHub App slug must be a URL slug",
     );
   });

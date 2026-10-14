@@ -1,10 +1,11 @@
 import { CMO_SLOTS, SCHEDULES_PER_BOT_MAX, slotInstruction, slotTime } from "@hush/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cmoTimeZone, ensureCmoSlots, planChannelSkills } from "./cmo-slots.js";
 import type { Bot } from "./domain.js";
 import { createBotLocks } from "./locks.js";
 import { createMemoryRepos } from "./memory.js";
-import { createSchedule } from "./schedules.js";
+import { createSchedule, updateSchedule } from "./schedules.js";
+import { setSkillEnabled } from "./skills.js";
 import { seedEntitlement } from "./test-support.js";
 
 const NOW = new Date("2026-10-11T12:00:00.000Z");
@@ -110,6 +111,72 @@ describe("ensureCmoSlots", () => {
     expect(after.find((schedule) => schedule.slot === "social")).toMatchObject({ enabled: true });
     expect(await repos.skills.find("bot", "reddit")).toMatchObject({ enabled: true });
     expect(await repos.schedules.listByBot("bot")).toHaveLength(CMO_SLOTS.length);
+  });
+
+  it("retries partial initial setup without overwriting the owner's skill or slot changes", async () => {
+    const { repos, deps } = await setup();
+    const create = repos.schedules.create.bind(repos.schedules);
+    let calls = 0;
+    vi.spyOn(repos.schedules, "create").mockImplementation(async (schedule) => {
+      calls += 1;
+      if (calls === 2) throw new Error("Second slot write failed");
+      return create(schedule);
+    });
+    const initial = { preserveExisting: true };
+    await expect(ensureCmoSlots(deps, bot, ["x", "reddit"], "UTC", initial)).rejects.toThrow(
+      "Second slot write failed",
+    );
+    const [first] = await repos.schedules.listByBot(bot.id);
+    expect(first).toMatchObject({ slot: "measure", enabled: true });
+    expect(await repos.schedules.listByBot(bot.id)).toHaveLength(1);
+    // The plan receipt has not committed. The owner changes the effects
+    // that already exist before the agent retries presenting that plan.
+    const ownerSlot = await updateSchedule(deps, {
+      userId: bot.userId,
+      botId: bot.id,
+      scheduleId: first!.id,
+      enabled: false,
+      days: ["fri"],
+      time: "17:30",
+      timeZone: "Asia/Tokyo",
+      instruction: "Keep this owner instruction.",
+      useComputer: false,
+      freshStart: false,
+      effort: "high",
+      model: "example/owner-model",
+    });
+    const ownerSkill = await setSkillEnabled(deps, {
+      userId: bot.userId,
+      botId: bot.id,
+      skillId: "x",
+      enabled: false,
+    });
+    const unchangedReddit = await repos.skills.find(bot.id, "reddit");
+    const recovered = await ensureCmoSlots(deps, bot, ["x", "reddit"], "UTC", initial);
+    expect(recovered).toHaveLength(CMO_SLOTS.length);
+    expect(recovered.find((schedule) => schedule.id === first!.id)).toEqual(ownerSlot);
+    expect(await repos.skills.find(bot.id, "x")).toEqual(ownerSkill);
+    expect(await repos.skills.find(bot.id, "reddit")).toEqual(unchangedReddit);
+    expect(recovered.find((schedule) => schedule.slot === "social")).toMatchObject({
+      enabled: false,
+      nextRunAt: null,
+    });
+    expect(recovered.find((schedule) => schedule.slot === "communities")).toMatchObject({
+      enabled: true,
+    });
+    expect(await ensureCmoSlots(deps, bot, ["x", "reddit"], "Europe/London", initial)).toEqual(
+      recovered,
+    );
+    // A fresh, explicit owner confirmation retains the established behavior.
+    const confirmed = await ensureCmoSlots(deps, bot, ["x"], "Europe/London");
+    expect(await repos.skills.find(bot.id, "x")).toMatchObject({ enabled: true });
+    expect(confirmed.find((schedule) => schedule.slot === "social")).toMatchObject({
+      enabled: true,
+      timeZone: "Europe/London",
+    });
+    expect(confirmed.find((schedule) => schedule.slot === "communities")).toMatchObject({
+      enabled: false,
+    });
   });
 
   it("falls back to UTC for an unknown zone, and slots sit outside the owner's cap", async () => {

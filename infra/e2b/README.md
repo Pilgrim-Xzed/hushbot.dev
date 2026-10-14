@@ -16,17 +16,21 @@ are optional: leave `HUSH_COMPUTER_CLOUD` unset (or `none`) and no bot has one.
    pnpm computer:e2b-template [<image>] [<template>]
    ```
 
-   The default template is `hush-computer`, and the default image is pinned by digest:
-   `docker.io/xzed/hush-computer:v0.0.7@sha256:1f924ff0a7125d7ec55908a9e1c56b73e7b498bf3c651d060e4d4b8498b69ddd`.
+   The default template is `hush-computer`, and the default image is pinned by digest as
+   `COMPUTER_IMAGE` in `packages/adapters/scripts/computer-image.ts` (the one pin both
+   cloud templates share; "Image version" in `infra/computer/README.md` says when it moves).
    Pass your own image by digest too. It must be `linux/amd64` (`pnpm computer:publish`
    builds that). The template runs as user `hush` in `/home/hush` with 4 CPUs and 8 GiB
    (the most a Hobby team can give a template), room for several bots' screens and browsers.
    It has no start command: hush boots each sandbox's desktop itself, with that machine's own
    control token. Rerunning the script rebuilds the template; sandboxes created afterwards
-   get the new one. The script overlays the checkout's public control files and Chromium
-   policy onto that image. Existing sandboxes, including paused ones, retain their runtime
-   until an operator updates it; rebuilding a template does not replace their files or memory.
-   The script prints only the template's id and name.
+   get the new one. The script overlays the checkout's public control files and `desktop/`
+   tree (Chromium policy, native-host manifest and the hush extension) onto that image and
+   reruns the image's own install step (`infra/computer/install.sh`), so the template carries
+   the checkout's hands-off gate before the next image is published. Existing sandboxes,
+   including paused ones, retain their runtime until an operator updates it; rebuilding a
+   template does not replace their files or memory. The script prints only the template's id
+   and name.
 3. **Point hush at it.** In the API environment set `HUSH_COMPUTER_CLOUD=e2b` plus
    `E2B_API_KEY` and `E2B_CONTROL_SECRET` (generate it with `openssl rand -hex 32`; each
    machine's control token is derived from it). `E2B_TEMPLATE` defaults to `hush-computer`.
@@ -57,7 +61,9 @@ going through the proxy, so keep the proxy up until then ("Turning it off" in
   control token.
 - Stopping a computer pauses its sandbox, for every bot on it. Paused sandboxes keep
   memory and disk, are not billed for compute, and resume in about a second. A sandbox also
-  pauses when its session times out (30 minutes by default).
+  pauses when its session times out (30 minutes by default). Work on the machine keeps
+  its session alive; a screen or status read extends it only when the API has to
+  reconnect.
 - Deleting a sandbox (for example from the E2B dashboard) destroys its files for good.
 - Sandboxes from before bots shared a machine (one per bot, tagged `hushBotId`) are left as
   they were, files included. hush no longer uses them and never deletes them; delete them

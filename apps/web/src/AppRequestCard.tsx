@@ -1,4 +1,4 @@
-import type { AppAnswer, AppRequestBlock } from "@hush/contracts";
+import type { AppAnswer, AppRequestBlock, ComputerSignInState } from "@hush/contracts";
 import { COMPUTER_APPS } from "@hush/contracts";
 import { createSignal, createUniqueId, Show } from "solid-js";
 import { AppGlyph } from "./ConnectApps";
@@ -28,6 +28,7 @@ type AppRequestCardProps = {
   state: QuestionState;
   disabled?: boolean;
   computerAvailable?: boolean;
+  signIn?: ComputerSignInState | undefined;
   working?: AppRequestState;
   onOpen: () => Promise<boolean>;
   onRespond: (answer: AppAnswer, clientNonce: string) => Promise<boolean>;
@@ -44,6 +45,8 @@ export function AppRequestCard(props: AppRequestCardProps) {
   const [pending, setPending] = local.pending;
   const app = () => COMPUTER_APPS.find((entry) => entry.id === props.block.appId);
   const name = () => app()?.name ?? props.block.appId;
+  const privateSignIn = () => props.signIn?.requestBlockId === props.block.id;
+  const wasOpened = () => privateSignIn() || opened();
   const current = () => props.state === "open" && !props.block.response;
   const locked = () => !current() || props.disabled === true || opening() || phase() !== "idle";
   const status = () => {
@@ -52,7 +55,8 @@ export function AppRequestCard(props: AppRequestCardProps) {
     if (phase() === "sent") return "Response sent";
     if (props.state === "passed") return "Earlier request";
     if (opening()) return "Opening sign-in…";
-    if (opened()) return "Sign in, then continue here.";
+    if (privateSignIn()) return "Private sign-in";
+    if (opened()) return "Choose Done to check access.";
     return "Access needed";
   };
   const open = async () => {
@@ -73,7 +77,10 @@ export function AppRequestCard(props: AppRequestCardProps) {
     try {
       const sent = await props.onRespond(attempt.answer, attempt.nonce);
       setPhase(sent ? "sent" : "idle");
-      if (!sent) setPending(undefined);
+      if (!sent) {
+        setPending(undefined);
+        setOpened(false);
+      }
     } catch {
       // A lost response may already be saved. Retry only the same decision and nonce.
       setPhase("retry");
@@ -113,19 +120,19 @@ export function AppRequestCard(props: AppRequestCardProps) {
                 <div class="app-request-action-row">
                   <button
                     type="button"
-                    class={opened() ? "btn quiet" : "btn"}
+                    class={wasOpened() ? "btn quiet" : "btn"}
                     disabled={locked() || props.computerAvailable === false}
                     onClick={() => void open()}
                   >
-                    {opening() ? "Opening…" : `${opened() ? "Reopen" : "Open"} ${name()}`}
+                    {opening() ? "Opening…" : wasOpened() ? "Open computer" : "Sign in"}
                   </button>
                   <button
                     type="button"
-                    class={opened() ? "btn" : "btn quiet"}
+                    class={wasOpened() ? "btn" : "btn quiet"}
                     disabled={locked() || props.computerAvailable === false}
                     onClick={() => answer("continue")}
                   >
-                    {opened() ? "Continue" : "Already signed in"}
+                    {wasOpened() ? "Done" : "Already signed in"}
                   </button>
                 </div>
                 <button

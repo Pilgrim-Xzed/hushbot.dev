@@ -214,18 +214,52 @@ describe("CmoLibrary", () => {
     expect(screen.getByRole("button", { name: "All channels" })).toBeTruthy();
   });
 
-  it("shows twelve per group, then the rest on Show more", async () => {
-    // S§2.3 fixes the number; the constant may not drift from it.
+  it("previews four per group and browses the full collection in bounded pages", async () => {
     expect(GROUP_PAGE).toBe(12);
     const many = Array.from({ length: GROUP_PAGE + 2 }, (_, index) =>
       ledgerItem({ id: `many-${index}`, title: `Post ${index}`, createdAt: NOW.toISOString() }),
     );
     rpc.feed.get.mockResolvedValue(feedOf({ needsYou: many }));
     await renderLibrary();
+    expect(group("Needs you").getAllByRole("article")).toHaveLength(4);
+    fireEvent.click(group("Needs you").getByRole("button", { name: "View all needs you" }));
     expect(group("Needs you").getAllByRole("article")).toHaveLength(GROUP_PAGE);
-    fireEvent.click(group("Needs you").getByRole("button", { name: "Show 2 more" }));
-    expect(group("Needs you").getAllByRole("article")).toHaveLength(GROUP_PAGE + 2);
-    expect(group("Needs you").queryByRole("button", { name: /^Show/ })).toBeNull();
+    expect(
+      group("Needs you").getByRole("button", { name: "Previous" }).hasAttribute("disabled"),
+    ).toBe(true);
+    fireEvent.click(group("Needs you").getByRole("button", { name: "Next" }));
+    expect(group("Needs you").getAllByRole("article")).toHaveLength(2);
+    expect(group("Needs you").getByRole("status").textContent).toBe("13–14 of 14");
+    expect(group("Needs you").getByRole("button", { name: "Next" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    fireEvent.click(group("Needs you").getByRole("button", { name: "Previous" }));
+    expect(group("Needs you").getAllByRole("article")).toHaveLength(GROUP_PAGE);
+  });
+
+  it("searches content inside the library and resets its page when the query changes", async () => {
+    const many = Array.from({ length: GROUP_PAGE + 2 }, (_, index) =>
+      ledgerItem({
+        id: `search-${index}`,
+        title: `Post ${String(index).padStart(2, "0")}`,
+        body: index === 13 ? "A distinctive audience insight" : "A launch draft",
+      }),
+    );
+    rpc.feed.get.mockResolvedValue(feedOf({ needsYou: many }));
+    await renderLibrary();
+    fireEvent.click(group("Needs you").getByRole("button", { name: "View all needs you" }));
+    fireEvent.click(group("Needs you").getByRole("button", { name: "Next" }));
+    fireEvent.input(screen.getByRole("searchbox", { name: "Search content" }), {
+      target: { value: "distinctive" },
+    });
+    await flush(5);
+    expect(cardTitles()).toEqual(["Post 13"]);
+    expect(rpc.pages.search).not.toHaveBeenCalled();
+    fireEvent.input(screen.getByRole("searchbox", { name: "Search content" }), {
+      target: { value: "" },
+    });
+    await flush(5);
+    expect(group("Needs you").getByRole("status").textContent).toBe("1–12 of 14");
   });
 
   it("keeps Archived folded behind its toggle until it is opened or chosen", async () => {

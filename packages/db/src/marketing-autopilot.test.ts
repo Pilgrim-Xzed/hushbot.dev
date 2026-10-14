@@ -16,6 +16,7 @@ const at = (offset: number) => new Date(createdAt.getTime() + offset);
 const settings = (over: Partial<MarketingAutopilot> = {}): MarketingAutopilot => ({
   botId: "bot-a",
   pausedAt: null,
+  workPausedAt: null,
   quietFrom: QUIET_FROM_DEFAULT,
   quietTo: QUIET_TO_DEFAULT,
   discloseAi: false,
@@ -47,6 +48,7 @@ async function migrated(): Promise<PGlite> {
 const COLUMNS = [
   "botId",
   "pausedAt",
+  "workPausedAt",
   "quietFrom",
   "quietTo",
   "discloseAi",
@@ -54,7 +56,7 @@ const COLUMNS = [
   "createdAt",
   "updatedAt",
 ] as const;
-const TIMESTAMPS = new Set(["pausedAt", "createdAt", "updatedAt"]);
+const TIMESTAMPS = new Set(["pausedAt", "workPausedAt", "createdAt", "updatedAt"]);
 
 type Row = Record<string, unknown>;
 
@@ -147,6 +149,27 @@ for (const [name, make] of [
   ["Prisma/PostgreSQL", () => databaseRepo()],
 ] as const) {
   describe(`${name} autopilot settings`, () => {
+    it("persists independent work and publishing pauses across reads", async () => {
+      const repo = await make();
+      const created = await repo.save(
+        settings({ pausedAt: createdAt, workPausedAt: at(HOUR) }),
+        null,
+      );
+      expect(await repo.find("bot-a")).toEqual(created);
+      const resumed = await repo.save({ ...created, workPausedAt: null }, created.version);
+      expect(await repo.find("bot-a")).toMatchObject({
+        pausedAt: createdAt,
+        workPausedAt: null,
+        version: 2,
+      });
+      await repo.save({ ...resumed, pausedAt: null, workPausedAt: at(2 * HOUR) }, resumed.version);
+      expect(await repo.find("bot-a")).toMatchObject({
+        pausedAt: null,
+        workPausedAt: at(2 * HOUR),
+        version: 3,
+      });
+    });
+
     it("creates with null at version 1, and refuses a second create", async () => {
       const repo = await make();
       expect(await repo.find("bot-a")).toBeNull();

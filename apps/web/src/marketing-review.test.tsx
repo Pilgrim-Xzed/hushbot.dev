@@ -422,7 +422,8 @@ test("a pane that opened on its own goes quietly when the layout narrows under i
   composer.focus();
   auto("first");
   expect(screen.getByRole("complementary")).toBeTruthy();
-  observer.resize(600);
+  observer.resize(800);
+  // A manual panel would still fit, but automatic work leaves the conversation room.
   // No modal over the owner's typing, and focus stays where it was.
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(view.review.activeId()).toBeUndefined();
@@ -577,7 +578,7 @@ test("a panel keeps today's sidebar and header, with nothing to expand", () => {
   );
 });
 
-test("a document splits from 780px of layout, a panel from 900px; narrower, both open as a dialog", async () => {
+test("documents and panels split from 780px of layout; narrower, both open as a dialog", async () => {
   const observer = observeWidth();
   mountReview();
   const close = async () => {
@@ -590,8 +591,8 @@ test("a document splits from 780px of layout, a panel from 900px; narrower, both
   expect(screen.queryByRole("dialog")).toBeNull();
   await close();
   fireEvent.click(screen.getByRole("button", { name: "Open workflow" }));
-  expect(screen.getByRole("dialog", { name: "Read acme.example" })).toBeTruthy();
-  expect(layout().hasAttribute("data-split")).toBe(false);
+  expect(screen.getByRole("complementary", { name: "Read acme.example" })).toBeTruthy();
+  expect(layout().hasAttribute("data-split")).toBe(true);
   await close();
 
   observer.resize(700);

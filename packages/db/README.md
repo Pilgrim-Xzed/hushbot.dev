@@ -97,6 +97,20 @@ workspace deletion, hierarchy cascades, empty databases, invalid legacy data rol
 retry. No running database, network connection, or real credentials are needed. Test your
 own database copy as well, since local schema drift is specific to each deployment.
 
+### Repository SEO workflow
+
+`20261013030000_seo_workflow` adds `SeoBinding` and `SeoChange`. These tables keep the
+selected repository, bounded before/after patches, exact-version approval, retry state,
+weekly PR reservations and provider receipts. Credentials remain in the encrypted vault;
+no provider profile or contact columns are added. Bot deletion cascades to its SEO work.
+
+Apply the committed migration with `pnpm db:migrate` for databases using this repository's
+migration history. For a legacy database without that history, the reviewed transactional
+[`prisma/upgrades/seo-workflow.sql`](prisma/upgrades/seo-workflow.sql) creates these tables
+once. Follow the backup, test-copy and stopped-writer procedure above, then regenerate the
+Prisma client. Memory repositories require no upgrade. Offline tests cover schema
+creation, ownership isolation, version conflicts, pending-work selection and cascades.
+
 ### Bot task sessions
 
 `Bot.parentBotId` and `Bot.task` are nullable additions. Existing bots keep their original
@@ -325,3 +339,37 @@ that reads these columns deploys. It runs once in a transaction that gives up af
 seconds of lock contention; a repeated run fails without modifying stored rows. Offline
 PGlite tests cover preservation, every constraint, the settings row's defaults and cascade,
 both scripts building the same shape, and retry.
+
+### Pause recurring CMO work
+
+`20261013010000_cmo_work_pause` adds the nullable `MarketingAutopilot.workPausedAt` timestamp.
+It pauses scheduled preparation and automatic publishing independently of `pausedAt`, which
+continues to pause publishing only. Existing rows start with no work pause. Resuming work
+preserves individual schedule choices and any separate publishing pause; missed occurrences
+do not catch up in a burst. An external action already in flight can still finish.
+
+Apply the migration before starting the updated API and worker, then regenerate the Prisma
+client. For databases without migration history, use
+[`prisma/upgrades/cmo-work-pause.sql`](prisma/upgrades/cmo-work-pause.sql) after the existing
+marketing-autopilot upgrade, with writers stopped and a tested backup. The script is one-time
+and transactional. The memory adapter needs no migration.
+
+### Private computer sign-in
+
+`20261013020000_computer_sign_in` adds `ComputerSignIn`, with at most one active row per
+owner. The row protects the shared computer across bots and API/worker restarts. It stores
+opaque IDs, a catalog app ID and a timestamp; no credentials or browser contents. Only an
+explicit completion naming the current hold may delete it. A foreign key prevents deleting
+the originating bot while its sign-in remains active.
+
+Apply this migration and regenerate the Prisma client before starting the updated API and
+worker together. Mixed versions cannot enforce the new computer boundary. For installations
+without migration history, use [`prisma/upgrades/computer-sign-in.sql`](prisma/upgrades/computer-sign-in.sql)
+with writers stopped after testing a restorable backup. The script is one-time and
+transactional. Offline tests exercise both scripts and stale completion against the real
+repository over PostgreSQL, plus the memory implementation.
+
+`20261014020000_computer_sign_in_idle` adds `lastInputAt` and `remindedAt` (timestamps only).
+Existing holds get `lastInputAt = startedAt`. Without migration history:
+`pnpm --filter @hush/db exec prisma db execute --file prisma/upgrades/computer-sign-in-idle.sql`,
+then `pnpm db:generate`.

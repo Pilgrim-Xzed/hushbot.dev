@@ -643,6 +643,15 @@ export function repoProviderConformance(name: string, make: Make<ConformanceTarg
     it("hands out a clone credential as an opaque ref with an expiry", async () => {
       const target = await make();
       const repo = await repoOf(target);
+      if (target.publisher.provider === "github_app") {
+        // GitHub uses scoped broker operations; installation tokens never leave the adapter.
+        await expectFailure(
+          target.publisher.cloneCredential(target.connection, repo.id),
+          "provider",
+          target.secret,
+        );
+        return;
+      }
       const credential = await target.publisher.cloneCredential(target.connection, repo.id);
       expect(credential.credential.id.length).toBeGreaterThan(0);
       expect(Number.isNaN(credential.expiresAt.getTime())).toBe(false);

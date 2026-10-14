@@ -22,7 +22,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
 import type * as AutopilotService from "./autopilot-service.js";
-import { autopilotView, regateReturned } from "./autopilot-service.js";
+import { autopilotView, pauseAutopilot, regateReturned } from "./autopilot-service.js";
 import {
   enqueueUserMessage,
   getChat,
@@ -35,15 +35,17 @@ import type { ChatImageStore } from "./chat-images.js";
 import { validateChatImage } from "./chat-images.js";
 import { cmoPageId } from "./cmo-structure.js";
 import type { Computer, ComputerAction, ComputerChallenge, ComputerProvider } from "./computer.js";
-import { sharedMachineId } from "./computer.js";
+import { ComputerChallengeError, sharedMachineId } from "./computer.js";
 import type { ComputerBoots } from "./computer-boot.js";
 import { createComputerBoots } from "./computer-boot.js";
 import type { ComputerControl } from "./computer-control.js";
 import { createComputerControl } from "./computer-control.js";
+import { beginComputerSignIn, PRIVATE_SIGN_IN_NOTICE } from "./computer-signin.js";
 import {
   CHALLENGE_ACT_REFUSAL,
   CHALLENGE_OBSERVE_NOTICE,
   computerToolDefs,
+  HANDS_OFF_UPDATE_REFUSAL,
   HUMAN_CHECK_REASON,
   OBSERVE_BEFORE_ACTING,
 } from "./computer-tools.js";
@@ -948,6 +950,39 @@ describe("streaming blocks and explicit screenshots", () => {
     expect(persisted).not.toContain("echo");
   });
 
+  it("rolls back an explicit screenshot when the durable access post-check fails", async () => {
+    const images = imageStore();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield* callTool(execute, results, "computer_observe", { share: true });
+        yield { type: "done", text: "The capture was not shared." };
+      }),
+      fakeProvider(sharedComputer()),
+      { images },
+    );
+    const readHold = vi.spyOn(fixture.repos.computerSignIns, "findByUserId");
+    vi.mocked(images.put).mockImplementationOnce(async (image) => {
+      readHold.mockRejectedValueOnce(new Error("Privacy state unavailable"));
+      return { id: "00000000-0000-4000-8000-000000000001", ...validateChatImage(image) };
+    });
+    const runId = await startTestRun(fixture);
+    await fixture.executor.wait(runId);
+    expect(results[0]?.isError).toBe(true);
+    expect(results[0]?.parts.some((part) => part.type === "image")).toBe(false);
+    expect(images.delete).toHaveBeenCalledWith("bot-1", "00000000-0000-4000-8000-000000000001");
+    expect(
+      (await fixture.repos.messages.listByBot("bot-1"))
+        .flatMap((message) => message.blocks)
+        .some((block) => block.kind === "image"),
+    ).toBe(false);
+    expect(
+      fixture
+        .liveEvents()
+        .some((event) => event.type === "block.updated" && event.block.kind === "image"),
+    ).toBe(false);
+  });
+
   it.each(["absent", "failure", "invalid"] as const)(
     "truthfully rejects sharing when the store is %s",
     async (mode) => {
@@ -1158,6 +1193,39 @@ function toolResultText(result: AgentToolResult | undefined): string {
     .map((part) => (part.type === "text" ? part.text : ""))
     .filter(Boolean)
     .join("\n");
+}
+
+/**
+ * A boot registry whose boots wait: `entered` resolves once a boot has been
+ * asked for, and no boot proceeds until `proceed` is resolved.
+ */
+function heldBoots() {
+  const entered = deferred();
+  const proceed = deferred();
+  const boots = ({ events, control }: { events: BotEvents; control: ComputerControl }) => {
+    const registry = createComputerBoots({ events, control });
+    return {
+      ...registry,
+      async start(botId, target) {
+        entered.resolve();
+        await proceed.promise;
+        return registry.start(botId, target);
+      },
+    } satisfies ComputerBoots;
+  };
+  return { boots, entered, proceed };
+}
+
+/** Starts a private sign-in for bot-1's owner and waits for its durable hold row. */
+async function beginSignIn(fixture: Awaited<ReturnType<typeof setup>>): Promise<void> {
+  const begun = beginComputerSignIn(
+    { ...fixture.deps, control: fixture.control },
+    { userId: "user-1", botId: "bot-1", appId: "linkedin" },
+  );
+  await vi.waitFor(async () =>
+    expect(await fixture.repos.computerSignIns.findByUserId("user-1")).not.toBeNull(),
+  );
+  await begun;
 }
 
 describe("run executor", () => {
@@ -1657,7 +1725,9 @@ describe("run executor", () => {
     // The second bot's run asks for the machine while the first bot's boot is in flight.
     const second = await send("bot-2");
     executor.start(second.runId);
-    while (starts.length < 2) await sleep(1);
+    // Boots run outside the owner lock: the second run asks the registry while
+    // the first boot is in flight, joins it, and reuses the same machine.
+    await vi.waitFor(() => expect(starts).toHaveLength(2));
     open();
     await Promise.all([executor.wait(first.runId), executor.wait(second.runId)]);
 
@@ -1680,9 +1750,264 @@ describe("run executor", () => {
         )
         .map((event) => event.status.state);
     expect(await statuses("bot-1")).toEqual(["starting", "running"]);
-    // The second bot joined mid-boot: it hears the boot's outcome.
+    // The second bot reuses the running shared machine.
     expect(await statuses("bot-2")).toEqual(["running"]);
     for (const runId of [first.runId, second.runId]) {
+      expect((await repos.runs.findById(runId))?.status).toBe("done");
+    }
+  });
+
+  it("runs two bots' shell commands of one owner at the same time", async () => {
+    const machines = machineProvider();
+    const machineId = sharedMachineId("user-1");
+    const entered = new Set<string>();
+    const proceed = deferred();
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        const computer = machines.provider.computer(screen);
+        return {
+          ...computer,
+          async exec(command) {
+            entered.add(String(screen.screenId));
+            await proceed.promise;
+            return computer.exec(command);
+          },
+        };
+      },
+    };
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      await executeTool("shell", { command: "ls" });
+      yield { type: "done", text: "ok" };
+    });
+    const { repos, bot, executor, deps } = await setup(runtime, provider);
+    await seedOtherBot(repos, bot);
+    const runIds: string[] = [];
+    for (const botId of ["bot-1", "bot-2"]) {
+      const { runId } = await sendMessage(deps, {
+        userId: "user-1",
+        botId,
+        text: "go",
+        clientNonce: "n1",
+      });
+      executor.start(runId);
+      runIds.push(runId);
+    }
+
+    // Both commands are in flight before either has returned.
+    await vi.waitFor(() => expect([...entered].sort()).toEqual(["bot-1", "bot-2"]));
+    proceed.resolve();
+    await Promise.all(runIds.map((runId) => executor.wait(runId)));
+    expect(
+      [...machines.execs].sort((a, b) => String(a.screenId).localeCompare(String(b.screenId))),
+    ).toEqual([
+      { machineId, screenId: "bot-1", command: "ls" },
+      { machineId, screenId: "bot-2", command: "ls" },
+    ]);
+    for (const runId of runIds) {
+      expect((await repos.runs.findById(runId))?.status).toBe("done");
+    }
+  });
+
+  it("boots outside the owner lock: a sign-in begun during the boot refuses the tool", async () => {
+    const held = heldBoots();
+    const computer = sharedComputer();
+    computer.observe = vi.fn(computer.observe);
+    const images = imageStore();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield* callTool(execute, results, "computer_observe", { share: true });
+        yield { type: "done", text: "No look." };
+      }),
+      fakeProvider(computer),
+      { images, boots: held.boots },
+    );
+    const runId = await startTestRun(fixture);
+    await held.entered.promise;
+    // The boot holds no lock: the owner's private sign-in begins meanwhile.
+    await beginSignIn(fixture);
+    held.proceed.resolve();
+    await fixture.executor.wait(runId);
+
+    expect(results[0]?.isError).toBe(true);
+    expect(toolResultText(results[0])).toContain(PRIVATE_SIGN_IN_NOTICE);
+    expect(computer.observe).not.toHaveBeenCalled();
+    expect(images.put).not.toHaveBeenCalled();
+    expect(
+      (await fixture.repos.messages.listByBot("bot-1"))
+        .flatMap((message) => message.blocks)
+        .some((block) => block.kind === "image"),
+    ).toBe(false);
+    expect((await fixture.repos.runs.findById(runId))?.status).toBe("done");
+  });
+
+  it("boots outside the owner lock: a scheduled run meeting a sign-in after its boot needs the owner", async () => {
+    const held = heldBoots();
+    const computer = sharedComputer();
+    computer.observe = vi.fn(computer.observe);
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield* callTool(execute, results, "computer_observe", {});
+        yield { type: "done", text: "No look." };
+      }),
+      fakeProvider(computer),
+      { boots: held.boots },
+    );
+    const at = now();
+    await fixture.repos.schedules.create({
+      id: "schedule-1",
+      botId: "bot-1",
+      instruction: "Check the harbour.",
+      days: ["mon"],
+      time: "09:00",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastOutcome: null,
+      ...SCHEDULE_OPTION_DEFAULTS,
+      createdAt: at,
+      updatedAt: at,
+    });
+    const { runId } = await enqueueUserMessage(fixture.deps, {
+      bot: fixture.bot,
+      text: "Check the harbour.",
+      clientNonce: "sched:schedule-1:1",
+      scheduleId: "schedule-1",
+    });
+    fixture.executor.start(runId);
+    await held.entered.promise;
+    // The hold row was absent before the boot; it appears while the boot runs.
+    await beginSignIn(fixture);
+    held.proceed.resolve();
+    await fixture.executor.wait(runId);
+
+    expect(results.map((result) => result.isError)).toEqual([true]);
+    expect(toolResultText(results[0])).toContain(PRIVATE_SIGN_IN_NOTICE);
+    expect(computer.observe).not.toHaveBeenCalled();
+    expect((await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe(
+      "needs_owner",
+    );
+    expect((await fixture.repos.runs.findById(runId))?.status).toBe("done");
+  });
+
+  it("boots outside the owner lock: a takeover during the boot fails the tool", async () => {
+    const held = heldBoots();
+    const computer = sharedComputer();
+    computer.observe = vi.fn(computer.observe);
+    const images = imageStore();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield* callTool(execute, results, "computer_observe", { share: true });
+        yield { type: "done", text: "No look." };
+      }),
+      fakeProvider(computer),
+      { images, boots: held.boots },
+    );
+    const runId = await startTestRun(fixture);
+    await held.entered.promise;
+    await fixture.control.takeOver("bot-1");
+    await fixture.control.returnControl("bot-1");
+    held.proceed.resolve();
+    await fixture.executor.wait(runId);
+
+    expect(results[0]?.isError).toBe(true);
+    expect(toolResultText(results[0])).toBe(
+      "Your owner used the desktop. Observe the screen before continuing.",
+    );
+    expect(computer.observe).not.toHaveBeenCalled();
+    expect(images.put).not.toHaveBeenCalled();
+  });
+
+  it("asks the owner only after a boot outside the lock, and not once a sign-in holds", async () => {
+    const held = heldBoots();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield* callTool(execute, results, "ask_owner", { reason: "Sign in to the mail account." });
+        yield { type: "done", text: "No ask." };
+      }),
+      fakeProvider(fakeComputer({ execs: [], actions: [] })),
+      { boots: held.boots },
+    );
+    const requestOwner = vi.spyOn(fixture.control, "requestOwner");
+    const runId = await startTestRun(fixture);
+    await held.entered.promise;
+    await beginSignIn(fixture);
+    held.proceed.resolve();
+    await fixture.executor.wait(runId);
+
+    expect(requestOwner).not.toHaveBeenCalled();
+    expect(results[0]?.isError).toBe(true);
+    expect(toolResultText(results[0])).toBe(PRIVATE_SIGN_IN_NOTICE);
+    expect((await fixture.repos.runs.findById(runId))?.status).toBe("done");
+  });
+
+  it("runs one computer task per bot at a time, while other bots' tasks overlap", async () => {
+    const machines = machineProvider();
+    const looks: { screen: string; release: () => void }[] = [];
+    const screens = () => looks.map((look) => look.screen);
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer(screen) {
+        const computer = machines.provider.computer(screen);
+        return {
+          ...computer,
+          async observe() {
+            const gate = deferred();
+            looks.push({ screen: String(screen.screenId), release: gate.resolve });
+            await gate.promise;
+            return computer.observe();
+          },
+        };
+      },
+    };
+    const results: AgentToolResult[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      // Two looks issued at once: the second must wait for the first's result.
+      const first = executeTool("computer_observe", {});
+      const second = executeTool("computer_observe", {});
+      results.push(...(await Promise.all([first, second])));
+      yield { type: "done", text: "ok" };
+    });
+    const { repos, bot, executor, deps } = await setup(runtime, provider);
+    await seedOtherBot(repos, bot);
+    const send = async (botId: string) => {
+      const { runId } = await sendMessage(deps, {
+        userId: "user-1",
+        botId,
+        text: "go",
+        clientNonce: "n1",
+      });
+      executor.start(runId);
+      return runId;
+    };
+    const first = await send("bot-1");
+    const second = await send("bot-2");
+
+    // Each bot's first look is in flight; neither bot's second has started.
+    await vi.waitFor(() => expect(screens().sort()).toEqual(["bot-1", "bot-2"]));
+    const bot1First = looks.findIndex((look) => look.screen === "bot-1");
+    const bot2First = looks.findIndex((look) => look.screen === "bot-2");
+    looks[bot2First]?.release();
+    await vi.waitFor(() => expect(screens()).toHaveLength(3));
+    expect(screens()[2]).toBe("bot-2");
+    looks[2]?.release();
+    await executor.wait(second);
+    // Bot 2 finished both looks while bot 1's first still runs: its second has not started.
+    expect(screens().filter((screen) => screen === "bot-1")).toEqual(["bot-1"]);
+    looks[bot1First]?.release();
+    await vi.waitFor(() => expect(screens()).toHaveLength(4));
+    expect(screens()[3]).toBe("bot-1");
+    looks[3]?.release();
+    await executor.wait(first);
+
+    expect(results).toHaveLength(4);
+    expect(results.every((result) => !result.isError)).toBe(true);
+    for (const runId of [first, second]) {
       expect((await repos.runs.findById(runId))?.status).toBe("done");
     }
   });
@@ -1931,6 +2256,62 @@ describe("run executor", () => {
     expect(results[5]?.isError).toBeFalsy();
     // Only the act after the clean look reached the desktop.
     expect(log.actions).toEqual([[{ type: "click", x: 20, y: 40, button: "left", double: false }]]);
+  });
+
+  it("ends a batch the computer itself refused for a human check, and lets the next clean look act again", async () => {
+    const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
+    const base = fakeComputer(log);
+    let calls = 0;
+    const computer: Computer = {
+      ...base,
+      async act(actions, options) {
+        // The machine sees the check first: its screenshot never showed one.
+        calls += 1;
+        if (calls === 1) {
+          throw new ComputerChallengeError(
+            { kind: "cloudflare", origin: "https://example.test" },
+            0,
+          );
+        }
+        await base.act(actions, options);
+      },
+    };
+    const results: AgentToolResult[] = [];
+    const act = { actions: [{ type: "click", x: 10, y: 20 }], observe: false };
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      results.push(await executeTool("computer_observe", {}));
+      results.push(await executeTool("computer_act", act));
+      // Until a look shows the check gone, the harness refuses without asking
+      // the machine.
+      results.push(await executeTool("computer_act", act));
+      results.push(await executeTool("computer_observe", {}));
+      results.push(await executeTool("computer_act", act));
+      yield { type: "done", text: "ok" };
+    });
+    const { executor, deps, repos } = await setup(runtime, fakeProvider(computer));
+    const { runId } = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "go",
+      clientNonce: "n1",
+    });
+    executor.start(runId);
+    await executor.wait(runId);
+
+    expect(toolResultText(results[0])).toBe("Screenshot 800x500.");
+    expect(results[1]?.isError).toBe(true);
+    expect(toolResultText(results[1])).toBe(CHALLENGE_ACT_REFUSAL);
+    expect(results[2]?.isError).toBe(true);
+    expect(toolResultText(results[2])).toBe(CHALLENGE_ACT_REFUSAL);
+    // The fake's next look reports no check, so it is clean and acting resumes.
+    expect(results[3]?.isError).toBeFalsy();
+    expect(toolResultText(results[3])).toBe("Screenshot 800x500.");
+    expect(results[4]?.isError).toBeFalsy();
+    expect(toolResultText(results[4])).toBe("Performed 1 action.");
+    // The machine heard the refused click and the one after the clean look.
+    expect(calls).toBe(2);
+    expect(log.actions).toEqual([[{ type: "click", x: 20, y: 40, button: "left", double: false }]]);
+    expect(await repos.runs.findById(runId)).toMatchObject({ status: "done" });
   });
 
   it("asks the owner to pass a human check in fixed words when the model gives none", async () => {
@@ -2879,35 +3260,57 @@ describe("run executor — the hands-off gate", () => {
     expect(current.options.exec).toEqual([{ timeoutMs: 60_000, unattended: true }]);
   });
 
-  it("marks Auto approve unattended without the update gate, and leaves Ask first as it was", async () => {
-    for (const autoApprove of [true, false]) {
-      const results: AgentToolResult[] = [];
-      // An older image: Auto approve still works on it, as before.
-      const gated = gatedComputer();
-      const fixture = await setup(lookAround(results), fakeProvider(gated.computer));
-      const { runId } = await sendMessage(fixture.deps, {
-        userId: "user-1",
-        botId: "bot-1",
-        text: "Look around.",
-        clientNonce: `look-${autoApprove}`,
-      });
-      fixture.executor.start(runId, autoApprove ? { autoApprove: true } : {});
-      await fixture.executor.wait(runId);
+  /** An owner-message run in Auto approve or Ask first; its results in order. */
+  async function ownerRun(autoApprove: boolean, handsOff?: boolean) {
+    const results: AgentToolResult[] = [];
+    const gated = gatedComputer(handsOff);
+    const fixture = await setup(lookAround(results), fakeProvider(gated.computer));
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Look around.",
+      clientNonce: `look-${autoApprove}-${handsOff}`,
+    });
+    fixture.executor.start(runId, autoApprove ? { autoApprove: true } : {});
+    await fixture.executor.wait(runId);
+    return { results, ...gated };
+  }
 
-      expect(outcomes(results)).toEqual([
-        [false, "Performed 1 action."],
-        [false, "Screenshot 800x500."],
-        [false, "Performed 1 action."],
-        [false, "exit code: 0\nstdout:\nran: ls"],
-      ]);
-      expect(gated.log.actions).toHaveLength(2);
-      expect(gated.options.act).toEqual(
-        autoApprove ? [{ unattended: true }, { unattended: true }] : [undefined, undefined],
-      );
-      expect(gated.options.exec).toEqual([
-        autoApprove ? { timeoutMs: 60_000, unattended: true } : { timeoutMs: 60_000 },
-      ]);
-    }
+  it("holds Auto approve to the update gate like a scheduled run, and leaves Ask first as it was", async () => {
+    // An older image says nothing: nobody reviews Auto approve, so it may
+    // look and use the shell, never act.
+    const old = await ownerRun(true);
+    expect(outcomes(old.results)).toEqual([
+      [true, OBSERVE_BEFORE_ACTING],
+      [false, "Screenshot 800x500."],
+      [true, HANDS_OFF_UPDATE_REFUSAL],
+      [false, "exit code: 0\nstdout:\nran: ls"],
+    ]);
+    expect(old.log.actions).toEqual([]);
+    expect(old.options.act).toEqual([]);
+    expect(old.options.exec).toEqual([{ timeoutMs: 60_000, unattended: true }]);
+
+    const current = await ownerRun(true, true);
+    expect(outcomes(current.results)).toEqual([
+      [true, OBSERVE_BEFORE_ACTING],
+      [false, "Screenshot 800x500."],
+      [false, "Performed 1 action."],
+      [false, "exit code: 0\nstdout:\nran: ls"],
+    ]);
+    expect(current.log.actions).toHaveLength(1);
+    expect(current.options.act).toEqual([{ unattended: true }]);
+
+    // Ask first: the owner reviews each step, so the gate does not apply.
+    const asked = await ownerRun(false);
+    expect(outcomes(asked.results)).toEqual([
+      [false, "Performed 1 action."],
+      [false, "Screenshot 800x500."],
+      [false, "Performed 1 action."],
+      [false, "exit code: 0\nstdout:\nran: ls"],
+    ]);
+    expect(asked.log.actions).toHaveLength(2);
+    expect(asked.options.act).toEqual([undefined, undefined]);
+    expect(asked.options.exec).toEqual([{ timeoutMs: 60_000 }]);
   });
 });
 
@@ -3578,7 +3981,7 @@ describe("run executor — the owner's model, effort and approval", () => {
     expect(plain).not.toContain("request_app for app sign-ins");
     const full = agentInstructions(bot, { computer: true, appRequests: true, autoApprove: true });
     expect(full).toContain(
-      "Still call ask_owner for passwords, codes and human checks, and call request_app for app sign-ins.",
+      "Still call ask_owner for human checks, and call request_app for app sign-ins.",
     );
     expect(agentInstructions(bot, { computer: true })).not.toContain("chose not to wait");
   });
@@ -3857,6 +4260,7 @@ describe("run executor — schedule model, metering and the CMO brief", () => {
         computer: false,
         local: false,
         delegate: true,
+        seo: true,
         skills: await enabledSkillsOf(fixture.repos, cmo.id),
         template: {
           id: "cmo",
@@ -3877,7 +4281,7 @@ describe("run executor — schedule model, metering and the CMO brief", () => {
 
 describe("run executor — the CMO ledger tools", () => {
   const LEDGER = ["items_list", "site_snapshot"];
-  const RECEIPTS = ["items_list", "item_update", "site_snapshot"];
+  const RECEIPTS = ["items_list", "item_get", "item_update", "site_snapshot"];
 
   /** The CMO bot of bot-1's owner, with its template Space ready. */
   async function cmoBot(fixture: Awaited<ReturnType<typeof setup>>): Promise<Bot> {
@@ -4266,6 +4670,7 @@ describe("run executor — proposals into the Feed", () => {
     bot: Bot,
     slot: string,
     nonce: string,
+    useComputer = false,
   ): Promise<string> {
     if (!(await fixture.repos.schedules.findById(bot.id, slot))) {
       await fixture.repos.schedules.create({
@@ -4279,7 +4684,7 @@ describe("run executor — proposals into the Feed", () => {
         nextRunAt: null,
         lastRunAt: null,
         lastOutcome: null,
-        useComputer: false,
+        useComputer,
         freshStart: true,
         effort: "medium",
         slot,
@@ -4343,6 +4748,79 @@ describe("run executor — proposals into the Feed", () => {
     // The Measure slot proposes nothing, so it reads no digest.
     await fireSlot(fixture, bot, "measure", "1");
     expect(requests[3]?.prompt).toBe(`${SCHEDULED_PROMPT_PREFIX}Slot measure.`);
+  });
+
+  it("settles a slot with nothing due without any model call or computer hold", async () => {
+    const called = vi.fn();
+    const hold = vi.fn();
+    const runtime = scriptedRuntime(async function* () {
+      called();
+      yield { type: "done", text: "Should not run" };
+    });
+    const computer = fakeComputer({ execs: [], actions: [] });
+    const ensureRunning = vi.spyOn(computer, "ensureRunning");
+    const fixture = await setup(runtime, fakeProvider(computer), {
+      boots: (deps) => ({ ...createComputerBoots(deps), hold }),
+    });
+    const bot = await cmoBot(fixture);
+    for (const skillId of ["x", "linkedin"] as const) {
+      const skill = (await fixture.repos.skills.find(bot.id, skillId))!;
+      await fixture.repos.skills.upsert({ ...skill, enabled: false });
+    }
+    const runId = await fireSlot(fixture, bot, "social", "empty", true);
+    expect(called).not.toHaveBeenCalled();
+    expect(hold).not.toHaveBeenCalled();
+    expect(ensureRunning).not.toHaveBeenCalled();
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      steps: 0,
+      tokens: 0,
+    });
+    const reply = await fixture.repos.messages.findLatestByBot(bot.id);
+    expect(reply?.blocks).toEqual([
+      expect.objectContaining({ kind: "text", text: "Nothing due. No model or computer used." }),
+    ]);
+  });
+
+  it("does not launch queued CMO work after all recurring work was paused", async () => {
+    const called = vi.fn();
+    const runtime = scriptedRuntime(async function* () {
+      called();
+      yield { type: "done", text: "Should not run" };
+    });
+    const fixture = await setup(runtime, null);
+    const bot = await cmoBot(fixture);
+    await pauseAutopilot(fixture.deps, { userId: "user-1", botId: bot.id, work: "all" });
+    const runId = await fireSlot(fixture, bot, "measure", "paused");
+    expect(called).not.toHaveBeenCalled();
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      steps: 0,
+      tokens: 0,
+    });
+    expect((await fixture.repos.messages.findLatestByBot(bot.id))?.blocks).toEqual([
+      expect.objectContaining({ text: "Recurring work is paused. Nothing ran." }),
+    ]);
+  });
+
+  it("fails a due-state read honestly instead of guessing work or consuming the model", async () => {
+    const called = vi.fn();
+    const runtime = scriptedRuntime(async function* () {
+      called();
+      yield { type: "done", text: "Should not run" };
+    });
+    const fixture = await setup(runtime, null);
+    const bot = await cmoBot(fixture);
+    fixture.repos.marketingItems.listByBot = async () => {
+      throw new Error("storage unavailable");
+    };
+    const runId = await fireSlot(fixture, bot, "social", "failed-read");
+    expect(called).not.toHaveBeenCalled();
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "failed",
+      steps: 0,
+      tokens: 0,
+    });
   });
 
   it("counts an owner's own schedule's proposals in the owner's day, the CMO slots' zone", async () => {

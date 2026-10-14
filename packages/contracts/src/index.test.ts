@@ -22,6 +22,7 @@ import {
   ChatPreviewSchema,
   CheckoutResultSchema,
   COMPUTER_HANDOFF_REASON_MAX_LENGTH,
+  ComputerControlSchema,
   ComputerInputInput,
   ComputerStatusSchema,
   CreateBotInput,
@@ -707,6 +708,18 @@ describe("computer surface", () => {
     });
     expect(local.type === "computer.control" && local.surface).toBe("local");
   });
+
+  it("computer.control parses with and without notice, and rejects other notices", () => {
+    expect(ComputerControlSchema.parse(BOT_CONTROL)).toEqual(BOT_CONTROL);
+    for (const notice of ["sign-in-idle", "sign-in-ended"] as const) {
+      const control = { ...BOT_CONTROL, notice };
+      expect(ComputerControlSchema.parse(control)).toEqual(control);
+      const event = { type: "computer.control", seq: 5, surface: "own", control };
+      expect(BotEventSchema.parse(event)).toEqual(event);
+    }
+    expect(ComputerControlSchema.safeParse({ ...BOT_CONTROL, notice: "idle" }).success).toBe(false);
+    expect(ComputerControlSchema.safeParse({ ...BOT_CONTROL, notice: null }).success).toBe(false);
+  });
 });
 
 describe("space.changed event", () => {
@@ -1188,6 +1201,7 @@ describe("appContract", () => {
       "items",
       "feed",
       "autopilot",
+      "seo",
       "marketingSpace",
       "connections",
       "grants",
@@ -1264,6 +1278,7 @@ describe("appContract", () => {
       "openRequestedApp",
       "takeOver",
       "returnControl",
+      "finishSignIn",
       "input",
       "allowLocal",
       "revokeLocal",
@@ -1324,6 +1339,7 @@ describe("appContract", () => {
       appContract.events.subscribe,
       appContract.computer.status,
       appContract.computer.takeOver,
+      appContract.computer.finishSignIn,
       appContract.schedules.list,
       appContract.schedules.delete,
       appContract.spaces.list,

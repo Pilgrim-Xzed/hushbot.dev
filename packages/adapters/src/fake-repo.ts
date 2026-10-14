@@ -1,5 +1,12 @@
 import type { DeliveryFailure } from "@hush/contracts";
-import type { RepoFile, RepoProvider, RepoSummary, SecretRef, SecretVault } from "@hush/core";
+import type {
+  RepoFile,
+  RepoProvider,
+  RepoSeoProvider,
+  RepoSummary,
+  SecretRef,
+  SecretVault,
+} from "@hush/core";
 import { DeliveryError, readConnectionToken } from "@hush/core";
 import { createReceipts, sha256Hex } from "./publisher-http.js";
 
@@ -49,8 +56,56 @@ export function createFakeRepoProvider(options: {
     if (repoId !== FAKE_REPO.id) throw new DeliveryError("provider");
   }
   const branchSha = (branch: string) => sha256Hex(JSON.stringify(branches.get(branch) ?? []));
+  const snapshots = new Map<string, RepoFile[]>();
+  const seo: RepoSeoProvider = {
+    async readSource({ connection, repoId, ref, paths }) {
+      await call(connection);
+      requireRepo(repoId);
+      const files = branches.get(ref) ?? snapshots.get(ref);
+      if (!files) throw new DeliveryError("provider");
+      const sourceSha = sha256Hex(JSON.stringify(files));
+      snapshots.set(sourceSha, structuredClone(files));
+      return {
+        sourceSha,
+        paths: files.map((file) => file.path),
+        truncated: false,
+        files: structuredClone(files.filter((file) => paths.includes(file.path))),
+      };
+    },
+    async commitFiles({ connection, repoId, base, branch, expectedBaseSha, files }) {
+      await call(connection);
+      requireRepo(repoId);
+      if (
+        branch === base ||
+        branch === FAKE_REPO.defaultBranch ||
+        branchSha(base) !== expectedBaseSha
+      )
+        throw new DeliveryError("provider");
+      const merged = new Map((branches.get(base) ?? []).map((file) => [file.path, file]));
+      for (const file of files) merged.set(file.path, file);
+      const contents = [...merged.values()];
+      if (branches.has(branch) && JSON.stringify(branches.get(branch)) !== JSON.stringify(contents))
+        throw new DeliveryError("provider");
+      branches.set(branch, structuredClone(contents));
+      return { headSha: branchSha(branch) };
+    },
+    async inspectPullRequest(connection, repoId, number) {
+      await call(connection);
+      requireRepo(repoId);
+      const pr = pullRequests.find((entry) => entry.number === number);
+      if (!pr) throw new DeliveryError("provider");
+      return {
+        state: pr.state,
+        headSha: pr.headSha,
+        mergeSha: pr.state === "merged" ? pr.headSha : null,
+        checks: "pending",
+        deployment: null,
+      };
+    },
+  };
   return {
     provider: "fake",
+    seo,
     installUrl(state) {
       return `https://fake.invalid/install?state=${encodeURIComponent(state)}`;
     },

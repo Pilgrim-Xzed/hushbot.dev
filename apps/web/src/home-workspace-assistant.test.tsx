@@ -343,6 +343,8 @@ test.each([
 
     view.setProps({ me: ENTITLED_ME });
     await waitFor(() => expect(start.disabled).toBe(false));
+    // The unlock with the pane open on an off computer starts nothing.
+    expect(rpc.computer.start).not.toHaveBeenCalled();
     expect(input.value).toBe("Keep this draft until I subscribe.");
     expect(send.disabled).toBe(false);
   },

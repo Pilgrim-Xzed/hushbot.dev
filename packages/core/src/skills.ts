@@ -32,7 +32,7 @@ export type AddedSkill = Omit<AddSkillResult, "skill"> & { skill: BotSkill };
  * A starter kit is created through the schedule and space services, which
  * take their own `schedules:` and `spaces:` keys inside it, so no key nests.
  */
-function skillsLock(botId: string): string {
+export function skillsLock(botId: string): string {
   return `skills:${botId}`;
 }
 

@@ -29,6 +29,22 @@ test.each(TYPOGRAPHIES)("restores the saved %s typography before rendering", (ty
   expect(document.documentElement.dataset.typography).toBe(typography);
 });
 
+test("Claude Code is an opt-in preset that retains the owner's theme and accent", () => {
+  expect(TYPOGRAPHIES).toContain("claude-code");
+  localStorage.setItem("hush-theme", "light");
+  localStorage.setItem("hush-accent", "rose");
+  const listener = vi.fn();
+  const unsubscribe = subscribeTypography(listener);
+  expect(setTypographyPreference("claude-code")).toBe(true);
+  expect(typographyPreference()).toBe("claude-code");
+  expect(document.documentElement.dataset.typography).toBe("claude-code");
+  expect(localStorage.getItem("hush-typography")).toBe("claude-code");
+  expect(localStorage.getItem("hush-theme")).toBe("light");
+  expect(localStorage.getItem("hush-accent")).toBe("rose");
+  expect(listener).toHaveBeenCalledOnce();
+  unsubscribe();
+});
+
 test("missing or unsupported preferences keep Hush's existing typography", () => {
   expect(typographyPreference()).toBe("hush");
   localStorage.setItem("hush-theme", "dark");

@@ -9,6 +9,7 @@ import type {
   MessageBlock,
   QuestionBlock,
   ScheduleEffort,
+  SeoBlock,
   SiteBlock,
   Skill,
   TextBlock,
@@ -17,6 +18,7 @@ import type {
   WorkflowPhase,
 } from "@hush/contracts";
 import {
+  cmoSetupInstruction,
   destinationAcceptsChannel,
   findCmoSlot,
   isAutopilotScope,
@@ -31,7 +33,7 @@ import {
 } from "@hush/contracts";
 import type { AgentHistoryMessage, AgentRuntime, AgentToolResult } from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
-import { storedAppAnswer } from "./app-answer.js";
+import { appRequestTask, pendingAppRequestForSchedule, storedAppAnswer } from "./app-answer.js";
 import { appRequestToolDefs, normalizeAppRequest, REQUEST_APP_TOOL } from "./app-request-tool.js";
 import type { AutopilotDeps } from "./autopilot-service.js";
 import { autopilotView, regateReturned } from "./autopilot-service.js";
@@ -40,13 +42,37 @@ import { botTemplateContext, isBriefUnset } from "./bot-templates.js";
 import { historyText, messageText, wireMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { CHAT_IMAGE_MAX_BYTES } from "./chat-images.js";
+import { cmoAutopilotSetup, savedSetupPage } from "./cmo-autopilot-setup.js";
 import type { DigestAutopilot } from "./cmo-digest.js";
-import { slotDigest } from "./cmo-digest.js";
-import { cmoTimeZone } from "./cmo-slots.js";
+import { slotWork } from "./cmo-digest.js";
+import { cmoTimeZone, ensureCmoSlots, planChannelSkills } from "./cmo-slots.js";
+import {
+  CodingWorkflowError,
+  cancelCodingTask,
+  getCodingTask,
+  getCodingWorkspace,
+  startCodingTask,
+} from "./coding.js";
+import type { CodingRunner } from "./coding-runner.js";
+import {
+  CODE_TASK_TOOL,
+  CodeCancelInput,
+  CodeStatusInput,
+  CodeTaskInput,
+  codingTaskReceipt,
+  codingToolDefs,
+} from "./coding-tools.js";
 import type { BotComputer, ComputerAction, ComputerProvider } from "./computer.js";
 import { botComputerFor, isComputerGone, localComputerFor } from "./computer.js";
 import type { ComputerBoots } from "./computer-boot.js";
 import type { ComputerControl } from "./computer-control.js";
+import {
+  ComputerSignInRequiredError,
+  effectiveComputerControl,
+  finishComputerSignIn,
+  PRIVATE_SIGN_IN_NOTICE,
+  withComputerAccess,
+} from "./computer-signin.js";
 import type { ComputerToolSession } from "./computer-tools.js";
 import {
   ASK_OWNER_TOOL,
@@ -89,9 +115,11 @@ import {
   isItemToolName,
   itemToolDefs,
 } from "./item-tools.js";
+import { siteSnapshotJob } from "./jobs/site-snapshot.js";
 import type { LiveRuns } from "./live-runs.js";
 import { isLocalGrantActive } from "./local-grant.js";
 import type { BotLocks } from "./locks.js";
+import { createBotLocks } from "./locks.js";
 import { executeMailTool, isMailToolName, mailToolDefs } from "./mail-tools.js";
 import { activeStandingGrants, brandFromMessages } from "./marketing-items.js";
 import { isMarketingToolName, marketingToolDefs, normalizeMarketing } from "./marketing-tool.js";
@@ -110,6 +138,14 @@ import {
 } from "./research.js";
 import type { SafeFetch } from "./safe-fetch.js";
 import { MISSED_GRACE_MS, previousOccurrence } from "./schedules.js";
+import { seoScheduleId } from "./seo-schedule.js";
+import {
+  executeSeoTool,
+  isSeoToolName,
+  PRESENT_SEO_TOOL,
+  PresentSeoInput,
+  seoToolDefs,
+} from "./seo-tools.js";
 import { executeSkillTool, isSkillToolName, skillToolDefs } from "./skill-tools.js";
 import { enabledSkills } from "./skills.js";
 import type { SpaceToolRun } from "./space-tools.js";
@@ -193,6 +229,7 @@ export interface ExecutorDeps {
   fetch?: SafeFetch | null;
   /** The connections hub, for the autopilot gate; absent or null where none runs. */
   connections?: ConnectionDeps | null;
+  codingRunner?: CodingRunner | null;
 }
 
 /**
@@ -244,6 +281,10 @@ interface ActiveRun {
 
 export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
   const active = new Map<string, ActiveRun>();
+  // One computer task per bot at a time, as one screen takes one driver. A
+  // bot's run lives in this one process (`active`), so an in-process lock is
+  // the whole truth; the owner's key in `deps.locks` spans processes.
+  const computerTurns = createBotLocks();
   const finishedByRun = new Map<string, Promise<void>>();
   /** Sub tasks each run delegated and still waits on, by run id, so stops cascade. */
   const children = new Map<string, Set<string>>();
@@ -343,6 +384,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     const scheduleId = promptMessage?.scheduleId;
     // A schedule fired this run on its own: nobody is there to watch or answer.
     const scheduled = scheduleId !== undefined;
+    const autopilotSetup = !scheduled && cmoAutopilotSetup(all, bot);
+    let setupComplete = false;
+    let presentingMarketing = false;
+    const seoScheduled = scheduled && scheduleId === seoScheduleId(bot.parentBotId ?? botId);
     // The schedule's run options as they stand now (scoped to the root bot,
     // whose schedule a sub task inherits); the defaults when it was deleted
     // since it fired. Null for the owner's runs.
@@ -385,7 +430,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
 
     // A scheduled run told to leave the computer alone never sees or boots it.
     // The bot's own screen, on the machine it shares with its owner's other bots.
-    const own = options?.useComputer === false ? null : botComputerFor(deps.computers, bot);
+    const own =
+      seoScheduled || options?.useComputer === false ? null : botComputerFor(deps.computers, bot);
     const ownComputer = own?.computer ?? null;
     // Additive to the bot's own screen: the owner's own machine, gated by
     // an active grant. Null when the host is off or the bot has no grant — the
@@ -415,6 +461,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       botId,
       runId: run.id,
       writes: 0,
+      savedPages: new Map(),
     };
     // Loaded once: a skill turned on or off mid-run takes effect from the next run.
     const skills = await enabledSkills(deps, botId).catch(() => [] as Skill[]);
@@ -423,7 +470,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     // Only a root bot delegates: a sub task of a sub task is refused anyway.
     // A scheduled run's children inherit its schedule, so they run unattended
     // too, on a share of its budget, at most SCHEDULED_DELEGATES_MAX of them.
-    const delegation = !bot.parentBotId;
+    const delegation = !bot.parentBotId && !seoScheduled;
     // An owner who chose not to wait gets neither a question nor a review:
     // the bot decides those itself. Sign-ins still go to them.
     const autoApprove = !scheduled && started.autoApprove === true;
@@ -432,13 +479,23 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     // client that shows the question, too.
     const asking = !bot.parentBotId && !scheduled && started.questions === true && !autoApprove;
     const appRequests =
-      !bot.parentBotId && !scheduled && started.appRequests === true && ownComputer !== null;
+      !bot.parentBotId &&
+      ownComputer !== null &&
+      ((!scheduled && started.appRequests === true) ||
+        (scheduled &&
+          bot.templateId === "cmo" &&
+          options !== null &&
+          "id" in options &&
+          options.enabled));
     const marketing =
       !bot.parentBotId &&
       !scheduled &&
       !autoApprove &&
       started.marketingCards === true &&
       skills.some((skill) => skill.id === "product_marketing");
+    const seo = !bot.parentBotId && bot.templateId === "cmo";
+    const seoPresent = seo && (started.marketingCards === true || Boolean(scheduled));
+    const attendedBrowserPosts = seo && marketing && ownComputer !== null;
     // A scheduled run's own effort; otherwise the owner's pick for this reply, if any.
     const effort = options ? options.effort : started.effort;
     // The step budget: a scheduled sub task's share from its parent, else the effort's.
@@ -458,7 +515,13 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     // A slot's schedule as it stands: the owner's zone counts the propose tools' days.
     const slotSchedule = options && "slot" in options && options.slot ? options : null;
     // A question or marketing card is the one terminal interaction for this reply.
-    let interaction: "ask" | "present_marketing" | "request_app" | null = null;
+    let interaction:
+      | "ask"
+      | "present_marketing"
+      | "request_app"
+      | "present_seo"
+      | "code_task"
+      | null = null;
 
     // Concurrent tool calls share one boot of the bot's own machine, and join a
     // boot another bot on it began. A failed boot is retried once per run;
@@ -488,6 +551,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       own: deps.control.generation(botId, "own"),
       local: deps.control.generation(botId, "local"),
     };
+    let computerEventSeq = 0;
     const makeSession = (surface: ComputerSurface): ComputerToolSession => {
       const toolSession = createComputerToolSession();
       toolSession.onActions = async (actions) => {
@@ -638,6 +702,47 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         card,
         criticMemory,
       );
+    const computerAccess = async (
+      work: () => Promise<AgentToolResult>,
+    ): Promise<AgentToolResult> => {
+      let addedImages: typeof imageBlocks = [];
+      try {
+        // One computer task per bot at a time, inside the owner's shared key:
+        // other bots' tasks run alongside; a private sign-in drains them all.
+        return await computerTurns.withLock(botId, () =>
+          withComputerAccess(deps, bot.userId, async () => {
+            // A private hold may have begun and ended in other API processes
+            // between tools. Its persisted event invalidates old screenshots even
+            // after the live hold row is gone; read only the new event suffix.
+            const events = await deps.events.listSince(botId, computerEventSeq);
+            for (const event of events) {
+              computerEventSeq = Math.max(computerEventSeq, event.seq);
+              if (event.type === "computer.control" && event.control.signIn) {
+                observedGeneration.own = -1;
+                observedGeneration.local = -1;
+              }
+            }
+            const before = new Set(imageBlocks.map((image) => image.id));
+            try {
+              return await work();
+            } finally {
+              addedImages = imageBlocks.filter((image) => !before.has(image.id));
+            }
+          }),
+        );
+      } catch (error) {
+        // A failed durable post-check rejects the whole observation, including
+        // an explicit screenshot provisionally attached inside the operation.
+        for (const image of addedImages) {
+          const index = imageBlocks.findIndex((block) => block.id === image.id);
+          if (index >= 0) imageBlocks.splice(index, 1);
+          sharedImageCount = Math.max(0, sharedImageCount - 1);
+          await deps.images?.delete(botId, image.imageId).catch(() => {});
+        }
+        if (error instanceof ComputerSignInRequiredError && scheduled) blocked = "needs_owner";
+        return failure(errorText(error));
+      }
+    };
     const askOwner = async (target: BotComputer, input: unknown): Promise<AgentToolResult> => {
       // A human check on the bot's screen is the owner's to pass: the request
       // says so, and the model need not find words for it.
@@ -656,8 +761,15 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         if (!parsed.success) return invalid(parsed.error);
         reason = parsed.data.reason;
       }
+      // The boot runs outside the lock; asking observes nothing, so one hold
+      // check after it stands in for the access boundary.
       const unbooted = await bootFailure(target);
       if (unbooted) return unbooted;
+      if (
+        (await effectiveComputerControl(deps, { userId: bot.userId, botId, surface: "own" })).signIn
+      ) {
+        return failure(PRIVATE_SIGN_IN_NOTICE);
+      }
       try {
         const outcome = await deps.control.requestOwner(
           botId,
@@ -689,14 +801,191 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
 
     const executeTool = async (name: string, input: unknown): Promise<AgentToolResult> => {
       if (signal.aborted) return stopped();
+      if (
+        seoScheduled &&
+        (!(await deps.repos.seo.binding(bot.parentBotId ?? botId))?.data.autopilot.enabled ||
+          !(await deps.repos.schedules.findById(bot.parentBotId ?? botId, scheduleId))?.enabled)
+      ) {
+        active.get(botId)?.controller.abort();
+        return stopped();
+      }
+      if (
+        ledger &&
+        scheduled &&
+        (await deps.repos.marketingAutopilot.find(bot.parentBotId ?? botId))?.workPausedAt
+      ) {
+        active.get(botId)?.controller.abort();
+        return stopped();
+      }
       if (interaction) return failure("Your owner has a review on screen; end your reply.");
+      if (presentingMarketing)
+        return failure("Wait for the marketing card to finish before continuing.");
+      if ([CODE_TASK_TOOL, "code_status", "code_cancel"].includes(name)) {
+        if (bot.parentBotId || seoScheduled)
+          return failure("Use the main bot chat for repository tasks.");
+        const codingDeps = {
+          repos: deps.repos,
+          now: deps.now,
+          locks: deps.locks,
+          connections: deps.connections ?? null,
+          runner: deps.codingRunner ?? null,
+          ...(deps.jobs ? { queue: deps.jobs } : {}),
+          onChanged: async (targetBotId: string, taskId: string, version: number) => {
+            await deps.events.append(targetBotId, (seq) => ({
+              type: "coding.changed",
+              seq,
+              taskId,
+              version,
+            }));
+          },
+        };
+        try {
+          if (name === CODE_TASK_TOOL) {
+            const parsed = CodeTaskInput.safeParse(input);
+            if (!parsed.success)
+              return failure(
+                "Choose a mode, title and precise instruction. Only review takes a pull request number.",
+              );
+            const task = await startCodingTask(
+              codingDeps,
+              bot.userId,
+              { ...parsed.data, botId, requestId: run.id },
+              { authority: scheduled ? "scheduled" : "agent" },
+            );
+            closeText();
+            const block = { kind: "coding" as const, id: randomUUID(), taskId: task.id };
+            blocks.push(block);
+            await persist();
+            publishBlock(block);
+            interaction = "code_task";
+            return { parts: [{ type: "text", text: JSON.stringify(codingTaskReceipt(task)) }] };
+          }
+          if (name === "code_status") {
+            const parsed = CodeStatusInput.safeParse(input);
+            if (!parsed.success) return failure("Supply a saved taskId or no arguments.");
+            const value = parsed.data.taskId
+              ? codingTaskReceipt(
+                  await getCodingTask(codingDeps, bot.userId, {
+                    botId,
+                    taskId: parsed.data.taskId,
+                  }),
+                )
+              : await getCodingWorkspace(codingDeps, bot.userId, botId);
+            return { parts: [{ type: "text", text: JSON.stringify(value) }] };
+          }
+          const parsed = CodeCancelInput.safeParse(input);
+          if (!parsed.success) return failure("Supply the saved taskId to stop.");
+          const task = await getCodingTask(codingDeps, bot.userId, {
+            botId,
+            taskId: parsed.data.taskId,
+          });
+          return {
+            parts: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  codingTaskReceipt(
+                    await cancelCodingTask(codingDeps, bot.userId, {
+                      botId,
+                      taskId: task.id,
+                      expectedVersion: task.version,
+                    }),
+                  ),
+                ),
+              },
+            ],
+          };
+        } catch (error) {
+          return failure(
+            error instanceof CodingWorkflowError
+              ? `Coding work needs attention (${error.reason}). Use the coding card to continue.`
+              : "Coding work could not be started. Check its saved status before retrying.",
+          );
+        }
+      }
+      if (isSeoToolName(name)) {
+        if (!seo) return failure(`Unknown tool: ${name}`);
+        return executeSeoTool(
+          {
+            repos: deps.repos,
+            now: deps.now,
+            locks: deps.locks,
+            connections: deps.connections ?? null,
+            fetch: deps.fetch,
+          },
+          bot,
+          name,
+          input,
+        );
+      }
+      if (name === PRESENT_SEO_TOOL) {
+        if (!seoPresent) return failure(`Unknown tool: ${name}`);
+        const parsed = PresentSeoInput.safeParse(input);
+        if (!parsed.success)
+          return failure(
+            "Choose connect, review with a saved changeId, or status. Never supply approval or repository settings.",
+          );
+        interaction = "present_seo";
+        if (parsed.data.changeId && !(await deps.repos.seo.change(botId, parsed.data.changeId))) {
+          interaction = null;
+          return failure("Read seo_get and choose a saved change from this product.");
+        }
+        // Scheduled research reuses the existing access card until the owner connects.
+        const alreadyRequested =
+          scheduled &&
+          parsed.data.purpose === "connect" &&
+          !(await deps.repos.seo.binding(botId)) &&
+          all.some((message) =>
+            message.blocks.some((block) => block.kind === "seo" && block.purpose === "connect"),
+          );
+        if (!alreadyRequested) {
+          closeText();
+          const block: SeoBlock = { kind: "seo", id: randomUUID(), ...parsed.data };
+          blocks.push(block);
+          await persist();
+          publishBlock(block);
+        }
+        if (scheduled && parsed.data.purpose === "connect") blocked = "needs_owner";
+        return {
+          parts: [
+            {
+              type: "text",
+              text: "The repository review is available in chat. End your reply now. The saved server record determines approval and PR status.",
+            },
+          ],
+        };
+      }
       if (name === REQUEST_APP_TOOL) {
         if (!appRequests) return failure(`Unknown tool: ${name}`);
         const parsed = normalizeAppRequest(input);
         if (!parsed.ok) return failure(parsed.error);
+        if (scheduled && scheduleId) {
+          const pending = await pendingAppRequestForSchedule(deps, botId, scheduleId);
+          if (pending)
+            return failure("This scheduled task already has an app request waiting for its owner.");
+        }
+        const schedule =
+          scheduled && scheduleId ? await deps.repos.schedules.findById(botId, scheduleId) : null;
+        if (
+          scheduled &&
+          (!schedule?.enabled ||
+            !options ||
+            !("id" in options) ||
+            appRequestTask(schedule, run.id).fingerprint !==
+              appRequestTask(options, run.id).fingerprint)
+        ) {
+          return failure("This scheduled task changed. Wait for its next occurrence.");
+        }
+        if (interaction) return failure("Your owner has a review on screen; end your reply.");
         interaction = "request_app";
         closeText();
-        const block: AppRequestBlock = { kind: "app", id: randomUUID(), ...parsed.request };
+        const block: AppRequestBlock = {
+          kind: "app",
+          id: randomUUID(),
+          ...parsed.request,
+          ...(schedule ? { task: appRequestTask(schedule, run.id) } : {}),
+        };
+        if (scheduled) blocked = "needs_owner";
         blocks.push(block);
         await persist();
         publishBlock(block);
@@ -728,6 +1017,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           input,
           {
             update: receipts,
+            attendedBrowserPosts,
             drafts: drafts.length > 0,
             propose,
             ...(proposeZone ? { timeZone: proposeZone } : {}),
@@ -773,6 +1063,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         );
       }
       if (isMailToolName(name)) {
+        if (seoScheduled) return failure(`Unknown tool: ${name}`);
         const result = await executeMailTool(
           { repos: deps.repos, mailProvider: deps.mailProvider ?? null },
           botId,
@@ -803,57 +1094,111 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       }
       if (isMarketingToolName(name)) {
         if (!marketing) return failure(`Unknown tool: ${name}`);
-        const parsed = normalizeMarketing(input, {
-          voice: { neverSay: template?.neverSay ?? [] },
-          ...(template?.facts ? { facts: template.facts } : {}),
-          brand: lintBrand,
-        });
-        if (!parsed.ok) return failure(parsed.error);
-        // A second reader for publish copy, once per copy: a flag sends the
-        // card back with reasons; the same copy again, or no critic, goes on.
-        if (parsed.card.type === "publish") {
-          const reviewed = await reviewCopy(parsed.card, "present");
-          if (signal.aborted) return stopped();
-          if (interaction) return failure("Your owner has a review on screen; end your reply.");
-          if (!reviewed.ok) return failure(reviewed.error);
-        }
-        interaction = "present_marketing";
-        closeText();
-        // The owner hears what happened before the document: the bot's own
-        // words right before this call (a runtime may report the call before
-        // or after running it), or else its intro.
-        const call = blocks.findLastIndex(
-          (candidate) =>
-            candidate.kind === "tool" && candidate.name === name && candidate.status === "running",
+        const parsed = normalizeMarketing(
+          input,
+          {
+            voice: { neverSay: template?.neverSay ?? [] },
+            ...(template?.facts ? { facts: template.facts } : {}),
+            brand: lintBrand,
+          },
+          { attendedBrowserPosts },
         );
-        const before = blocks[(call === -1 ? blocks.length : call) - 1];
-        if (!(before?.kind === "text" && before.text.trim())) {
-          const intro: TextBlock = {
-            kind: "text",
+        if (!parsed.ok) return failure(parsed.error);
+        presentingMarketing = true;
+        try {
+          let auto: MarketingBlock["auto"];
+          if (
+            autopilotSetup &&
+            !setupComplete &&
+            (parsed.card.type === "brief" || parsed.card.type === "plan")
+          ) {
+            const page = await savedSetupPage(deps, bot, parsed.card.type, spaceRun.savedPages!);
+            if (!page)
+              return failure(
+                "Save this card’s bound Product brief or Campaign page successfully at its current revision before presenting it. Autopilot has not accepted this card.",
+              );
+            if (signal.aborted) return stopped();
+            if (parsed.card.type === "plan") {
+              const channels = parsed.card.channels;
+              const activated = await deps.locks.withLock(botId, async () => {
+                if (
+                  signal.aborted ||
+                  (await deps.repos.marketingAutopilot.find(botId))?.workPausedAt
+                )
+                  return false;
+                await ensureCmoSlots(deps, bot, planChannelSkills(channels), undefined, {
+                  preserveExisting: true,
+                });
+                return true;
+              });
+              if (!activated)
+                return failure(
+                  "Marketing work is paused. Keep the saved plan; the owner can resume work when ready.",
+                );
+            }
+            auto = {
+              by: "autopilot",
+              at: deps.now().toISOString(),
+              page,
+              ...(parsed.card.type === "plan" ? { workMode: "recurring" as const } : {}),
+            };
+          }
+          // A second reader for publish copy, once per copy: a flag sends the
+          // card back with reasons; the same copy again, or no critic, goes on.
+          if (parsed.card.type === "publish") {
+            const reviewed = await reviewCopy(parsed.card, "present");
+            if (signal.aborted) return stopped();
+            if (interaction) return failure("Your owner has a review on screen; end your reply.");
+            if (!reviewed.ok) return failure(reviewed.error);
+          }
+          if (!auto) interaction = "present_marketing";
+          closeText();
+          // The owner hears what happened before the document: the bot's own
+          // words right before this call (a runtime may report the call before
+          // or after running it), or else its intro.
+          const call = blocks.findLastIndex(
+            (candidate) =>
+              candidate.kind === "tool" &&
+              candidate.name === name &&
+              candidate.status === "running",
+          );
+          const before = blocks[(call === -1 ? blocks.length : call) - 1];
+          if (!(before?.kind === "text" && before.text.trim())) {
+            const intro: TextBlock = {
+              kind: "text",
+              id: randomUUID(),
+              text: parsed.intro,
+              status: "done",
+            };
+            blocks.push(intro);
+            publishBlock(intro);
+          }
+          const block: MarketingBlock = {
+            kind: "marketing",
             id: randomUUID(),
-            text: parsed.intro,
-            status: "done",
+            version: parsed.version,
+            card: parsed.card,
+            ...(auto ? { auto } : {}),
           };
-          blocks.push(intro);
-          publishBlock(intro);
+          blocks.push(block);
+          await persist();
+          publishBlock(block);
+          if (auto && parsed.card.type === "plan") setupComplete = true;
+          return {
+            parts: [
+              {
+                type: "text",
+                text: auto
+                  ? parsed.card.type === "brief"
+                    ? "The brief is saved and in use under the owner’s Autopilot setup choice. Continue now: save and present the initial campaign plan. Do not ask for review."
+                    : "The plan is saved and recurring preparation is configured, preserving existing schedule choices. Give a concise update and continue useful work. Publishing and repository actions still need their existing permissions."
+                  : "Your marketing card is on screen. End your reply now; your owner's response arrives as their next message.",
+              },
+            ],
+          };
+        } finally {
+          presentingMarketing = false;
         }
-        const block: MarketingBlock = {
-          kind: "marketing",
-          id: randomUUID(),
-          version: parsed.version,
-          card: parsed.card,
-        };
-        blocks.push(block);
-        await persist();
-        publishBlock(block);
-        return {
-          parts: [
-            {
-              type: "text",
-              text: "Your marketing card is on screen. End your reply now; your owner's response arrives as their next message.",
-            },
-          ],
-        };
       }
       if (!(isComputerToolName(name) || name === ASK_OWNER_TOOL)) {
         return failure(`Unknown tool: ${name}`);
@@ -868,6 +1213,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       const surface: ComputerSurface =
         name === "computer_observe" || name === "computer_act" ? computerToolTarget(input) : "own";
 
+      if ((await effectiveComputerControl(deps, { userId: bot.userId, botId, surface })).signIn) {
+        if (scheduled) blocked = "needs_owner";
+        return failure(PRIVATE_SIGN_IN_NOTICE);
+      }
       if (surface === "local") {
         if (!localComputer) return failure("Your owner's computer isn't connected.");
         // Non-blocking, unlike the bot's own desktop: the bot drives the
@@ -878,29 +1227,36 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           );
         }
         const generation = deps.control.generation(botId, "local");
+        // The start runs outside the lock, like the bot's own boot.
         try {
           await requireEntitlement(deps, bot.userId, { kind: "start_computer" });
           await localComputer.ensureRunning();
-          if (!desktopCurrent("local", generation)) return desktopChanged();
-          if (
-            name === "computer_act" &&
-            observedGeneration.local !== deps.control.generation(botId, "local")
-          ) {
-            return failure(
-              "Your owner used their computer since you last looked. Observe it before acting.",
-            );
-          }
-          // Only observe/act set surface "local", so name is one of those two.
-          const result = await executeComputerTool(
-            localComputer,
-            name as "computer_observe" | "computer_act",
-            input,
-            sessions.local,
-          );
-          return await acceptComputerResult(name, input, result, "local", generation);
         } catch (error) {
           return failure(errorText(error));
         }
+        return computerAccess(async () => {
+          if (!desktopCurrent("local", generation)) return desktopChanged();
+          try {
+            if (
+              name === "computer_act" &&
+              observedGeneration.local !== deps.control.generation(botId, "local")
+            ) {
+              return failure(
+                "Your owner used their computer since you last looked. Observe it before acting.",
+              );
+            }
+            // Only observe/act set surface "local", so name is one of those two.
+            const result = await executeComputerTool(
+              localComputer,
+              name as "computer_observe" | "computer_act",
+              input,
+              sessions.local,
+            );
+            return await acceptComputerResult(name, input, result, "local", generation);
+          } catch (error) {
+            return failure(errorText(error));
+          }
+        });
       }
 
       if (!own || !ownComputer) return failure("Your own computer isn't connected.");
@@ -910,38 +1266,45 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           return failure("The owner is using the computer right now.");
         }
       } else if (!(await waitForDesktop())) {
-        return stopped();
+        return signal.aborted ? stopped() : failure(PRIVATE_SIGN_IN_NOTICE);
       }
       if (name === ASK_OWNER_TOOL) return askOwner(own, input);
+      // The boot runs outside the lock: a cold machine delays no other bot and
+      // no owner action. A hold that begins meanwhile is caught by the access
+      // check, a takeover by the generation.
       const generation = deps.control.generation(botId, "own");
       const unbooted = await bootFailure(own);
       if (unbooted) return unbooted;
-      if (!desktopCurrent("own", generation)) return desktopChanged();
-      try {
-        if (
-          name === "computer_act" &&
-          observedGeneration.own !== deps.control.generation(botId, "own")
-        ) {
-          return failure(
-            "Your owner used the desktop since you last looked. Observe the screen before acting.",
-          );
+      return computerAccess(async () => {
+        if (!desktopCurrent("own", generation)) return desktopChanged();
+        try {
+          if (
+            name === "computer_act" &&
+            observedGeneration.own !== deps.control.generation(botId, "own")
+          ) {
+            return failure(
+              "Your owner used the desktop since you last looked. Observe the screen before acting.",
+            );
+          }
+          // An unattended run (scheduled, or Auto approve) acts only on a computer
+          // that keeps its hands off the owner's accounts, as an observe this run
+          // has shown; before its first look it is told to look, not that the
+          // computer is old.
+          if (name === "computer_act" && sessions.own.unattended && !sessions.own.handsOffSeen) {
+            return failure(
+              sessions.own.observed ? HANDS_OFF_UPDATE_REFUSAL : OBSERVE_BEFORE_ACTING,
+            );
+          }
+          const result = await executeComputerTool(ownComputer, name, input, sessions.own);
+          if (scheduled && sessions.own.challenge) blocked = "human_check";
+          return await acceptComputerResult(name, input, result, "own", generation);
+        } catch (error) {
+          // Only a computer that went away is worth checking on again; a failed
+          // command leaves the boot as it is.
+          if (isComputerGone(error)) boot = null;
+          return failure(errorText(error));
         }
-        // A scheduled run acts only on a computer that keeps its hands off the
-        // owner's accounts, as an observe this run has shown; before its first
-        // look it is told to look, not that the computer is old. Auto approve
-        // on an older image goes on as before.
-        if (name === "computer_act" && scheduled && !sessions.own.handsOffSeen) {
-          return failure(sessions.own.observed ? HANDS_OFF_UPDATE_REFUSAL : OBSERVE_BEFORE_ACTING);
-        }
-        const result = await executeComputerTool(ownComputer, name, input, sessions.own);
-        if (scheduled && sessions.own.challenge) blocked = "human_check";
-        return await acceptComputerResult(name, input, result, "own", generation);
-      } catch (error) {
-        // Only a computer that went away is worth checking on again; a failed
-        // command leaves the boot as it is.
-        if (isComputerGone(error)) boot = null;
-        return failure(errorText(error));
-      }
+      });
     };
 
     // The reply grows in `blocks`, shared by the stored message and the live
@@ -1124,7 +1487,12 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       blocks.push(...imageBlocks);
       // The owner's review stays last, after any attachment or completed tool.
       const review = blocks.findIndex(
-        (block) => block.kind === "question" || block.kind === "marketing" || block.kind === "app",
+        (block) =>
+          block.kind === "question" ||
+          (block.kind === "marketing" && !block.auto) ||
+          block.kind === "app" ||
+          block.kind === "seo" ||
+          block.kind === "coding",
       );
       if (review >= 0) blocks.push(...blocks.splice(review, 1));
       if (status === "done" && blocks.length === 0) {
@@ -1191,21 +1559,62 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
 
     // A live run is using its own computer: it is never stopped as idle
     // meanwhile. The host (local) computer is never in the boot registry.
-    const release = own ? deps.boots.hold(botId, own) : undefined;
+    let release: (() => void) | undefined;
     try {
       // Resolve inside the failure boundary: unavailable storage must never leave
       // a running reply behind or silently open workspace-wide document access.
+      computerEventSeq = await deps.events.latestSeq(botId);
       template = await botTemplateContext(deps, bot);
       if (template) spaceRun.templateSpaceId = template.spaceId;
       ledger = template?.id === "cmo";
-      receipts = ledger && !bot.parentBotId && (options ? options.useComputer : true);
+      const appContinuation = promptMessage
+        ? await storedAppAnswer(deps, botId, promptMessage)
+        : null;
+      // Only the exact hold captured by the durable Continue receipt can end.
+      // Missing/older receipts never return ordinary or newer owner control.
+      if (appContinuation?.response.action === "continue" && !signal.aborted) {
+        if (appContinuation.signInId) {
+          await finishComputerSignIn(deps, {
+            userId: bot.userId,
+            botId,
+            signInId: appContinuation.signInId,
+            requestBlockId: appContinuation.block.id,
+          });
+        }
+        observedGeneration.own = -1;
+        observedGeneration.local = -1;
+      }
+      if (
+        ledger &&
+        scheduled &&
+        !bot.parentBotId &&
+        (!options ||
+          !("id" in options) ||
+          !options.enabled ||
+          (!appContinuation && instruction !== options.instruction))
+      ) {
+        await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
+        await finalize("done", "This scheduled task changed. No model or computer used.");
+        return;
+      }
+      if (
+        ledger &&
+        scheduled &&
+        (await deps.repos.marketingAutopilot.find(bot.parentBotId ?? botId))?.workPausedAt
+      ) {
+        await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
+        await finalize("done", "Recurring work is paused. Nothing ran.");
+        return;
+      }
+      receipts =
+        ledger && !seoScheduled && !bot.parentBotId && (options ? options.useComputer : true);
       // Drafts under a grant go out only from a scheduled root run: an
       // attended one shows a card instead.
       drafts =
-        ledger && scheduled && !bot.parentBotId
+        ledger && scheduled && !seoScheduled && !bot.parentBotId
           ? (await draftGrantDestinations(deps, botId).catch(() => [])).map((entry) => entry.name)
           : [];
-      propose = ledger && scheduled && !bot.parentBotId;
+      propose = ledger && scheduled && !seoScheduled && !bot.parentBotId;
       // One owner day for every run that proposes (R7): the CMO slots' zone,
       // the one the autopilot gate and its view count in too (an owner's own
       // schedule, or a slot moved to another zone, never splits it), else
@@ -1239,6 +1648,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       // lets posts go out (R10), read on the root bot that holds it.
       const liveMandate =
         ledger &&
+        !seoScheduled &&
         (
           await activeStandingGrants(deps, bot.parentBotId ?? botId, deps.now()).catch(() => [])
         ).some((grant) => isAutopilotScope(grant.scope));
@@ -1277,12 +1687,24 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         });
       }
       const autopilot = autopilotSummary(autopilotOn);
-      // What is due since the slot last ran, built by code; a failed read leaves it out.
+      if (
+        scheduled &&
+        scheduleId &&
+        !appContinuation &&
+        (await pendingAppRequestForSchedule(deps, botId, scheduleId))
+      ) {
+        blocked = "needs_owner";
+        await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
+        await finalize("done", "Waiting for your app request. No model or computer used.");
+        return;
+      }
+      // What is due since the slot last ran, built by code; a failed read stops the run.
+      // Measure always has housekeeping to queue, so only channel slots can be empty.
       const slot = propose && slotSchedule?.slot ? findCmoSlot(slotSchedule.slot) : null;
-      const digest =
+      const work =
         slot && slotSchedule && slot.skills.length > 0
           ? await (async () =>
-              slotDigest(deps, {
+              slotWork(deps, {
                 bot,
                 slot,
                 enabledSkills: skills.map((skill) => skill.id),
@@ -1295,17 +1717,15 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
                 // The day the propose tools count in, so the digest and the tools agree.
                 timeZone: proposeZone ?? slotSchedule.timeZone,
                 ...(digestAutopilot.length > 0 ? { autopilot: digestAutopilot } : {}),
-              }))().catch(() => "")
-          : "";
-      if (promptMessage) {
-        const app = await storedAppAnswer(deps, botId, promptMessage);
-        // A durable explicit Continue returns this screen exactly when its queued
-        // run starts. Replaying a completed run never changes current control.
-        if (app?.response.action === "continue" && !signal.aborted) {
-          await deps.control.returnControl(botId, "own");
-          observedGeneration.own = -1;
-        }
+              }))()
+          : null;
+      const digest = work?.digest ?? "";
+      if (work && !work.due && !appContinuation) {
+        await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
+        await finalize("done", "Nothing due. No model or computer used.");
+        return;
       }
+      release = own ? deps.boots.hold(botId, own) : undefined;
       await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
       // The pages the server read for a research run; null when it never tried.
       let pages: ResearchPage[] | null = null;
@@ -1371,6 +1791,19 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
               today: deps.now().toISOString().slice(0, 10),
             }
           : undefined;
+      // A dedicated SEO run starts from fresh public evidence without booting a computer.
+      if (scheduled && scheduleId === seoScheduleId(botId) && deps.fetch) {
+        const repository = await deps.repos.seo.binding(botId);
+        if (repository?.data.autopilot.enabled && !signal.aborted) {
+          await siteSnapshotJob(
+            { repos: deps.repos, now: deps.now, fetch: deps.fetch, connections: deps.connections },
+            {
+              botId,
+              url: repository.data.siteUrl,
+            },
+          ).catch(() => {});
+        }
+      }
       const request = {
         runId: run.id,
         system: agentInstructions(bot, {
@@ -1379,7 +1812,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           skills,
           ...(template ? { template } : {}),
           rules: rules.map(({ action, policy }) => ({ action, policy })),
-          mail: Boolean(deps.mailProvider),
+          mail: Boolean(deps.mailProvider) && !seoScheduled,
           delegate: delegation,
           ...(scheduled ? { scheduled } : {}),
           ...(drafts.length > 0 ? { drafts } : {}),
@@ -1389,13 +1822,23 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           ...(destinations.length > 0 ? { destinations } : {}),
           ask: asking,
           marketing,
+          autopilotSetup,
+          attendedBrowserPosts,
+          seo,
           appRequests,
           autoApprove,
           ...(opening ? { opening } : {}),
         }),
         history,
         prompt: researchUrl
-          ? researchPrompt(researchUrl, pages, researchBrief)
+          ? [
+              researchPrompt(researchUrl, pages, researchBrief, autopilotSetup),
+              ...(promptMessage?.blocks ?? []).flatMap((block) =>
+                block.kind === "text" && block.cmoSetupIntent
+                  ? [cmoSetupInstruction(block.cmoSetupIntent)]
+                  : [],
+              ),
+            ].join("\n\n")
           : digest
             ? `${prompt}\n\n${digest}`
             : prompt,
@@ -1403,10 +1846,12 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           ...spaceToolDefs(),
           ...skillToolDefs(skills),
           ...(ledger ? itemToolDefs({ update: receipts, drafts: drafts.length > 0, propose }) : []),
-          ...(deps.mailProvider ? mailToolDefs() : []),
+          ...(deps.mailProvider && !seoScheduled ? mailToolDefs() : []),
           ...(delegation ? delegateToolDefs(bot) : []),
           ...questionToolDefs({ enabled: asking }),
-          ...marketingToolDefs({ enabled: marketing }),
+          ...marketingToolDefs({ enabled: marketing, autopilotSetup }),
+          ...seoToolDefs({ enabled: seo, present: seoPresent }),
+          ...(!bot.parentBotId && !seoScheduled ? codingToolDefs() : []),
           ...appRequestToolDefs({ enabled: appRequests }),
           ...(ownComputer || localComputer
             ? computerToolDefs({ local: localComputer !== null })

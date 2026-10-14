@@ -110,7 +110,7 @@ export function isOwnSiteChannel(channel: string): boolean {
   return OWN_SITE.has(channel);
 }
 
-/** Social networks: their sites ban scripted posting, so items reach them by API or the owner's hands, never the bot's browser. */
+/** Social channels have stricter posting and receipt rules than owned sites. */
 export const SOCIAL_CHANNELS = ["x", "linkedin", "reddit", "hacker_news"] as const;
 const SOCIAL: ReadonlySet<string> = new Set(SOCIAL_CHANNELS);
 export function isSocialChannel(channel: string): boolean {

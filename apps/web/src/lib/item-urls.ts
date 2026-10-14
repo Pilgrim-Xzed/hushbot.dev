@@ -50,7 +50,7 @@ export function channelName(channel: MarketingItemChannel): string {
 export const PATH_NAMES: Record<MarketingItemPath, string> = {
   handoff: "You post it",
   browser: "Bot posts it",
-  api: "Sent for you",
+  api: "Connected app",
 };
 
 export function pathName(path: MarketingItemPath): string {

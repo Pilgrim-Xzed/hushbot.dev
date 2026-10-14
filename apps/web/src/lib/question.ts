@@ -46,7 +46,7 @@ export function openQuestion(
 /**
  * A bot's preview shows it waiting on its owner's answer. A new bot's opening
  * question is an invitation, not a request: it never needs anyone. Nor does a
- * card the bot decided as it showed it (a newer server marks it with `auto`).
+ * internal artifact the bot saved under the owner's autopilot setup.
  */
 export function awaitsAnswer(preview: ChatPreview | undefined): boolean {
   if (!preview || isRunActive({ run: preview.run, live: null })) return false;
@@ -56,7 +56,7 @@ export function awaitsAnswer(preview: ChatPreview | undefined): boolean {
     preview.message?.blocks.some(
       (block) =>
         (block.kind === "app" && !block.response) ||
-        (block.kind === "marketing" && !block.response && !("auto" in block)),
+        (block.kind === "marketing" && !block.response && !block.auto),
     ) === true
   );
 }
@@ -107,6 +107,8 @@ export function messageText(
           return [block.url];
         case "workflow":
           return [workflowSummary(block)];
+        case "coding":
+          return ["Repository work"];
         default:
           return [];
       }
@@ -135,6 +137,7 @@ export function messageSummary(message: Message, active = false): string {
   if (marketing) return marketingSummary(marketing);
   const app = blocks.find((block) => block.kind === "app");
   if (app) return appRequestSummary(app);
+  if (blocks.some((block) => block.kind === "coding")) return "Repository work";
   const workflow = blocks.find((block) => block.kind === "workflow");
   return workflow ? workflowSummary(workflow) : "";
 }

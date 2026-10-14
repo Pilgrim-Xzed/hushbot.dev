@@ -54,6 +54,69 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+/* Saved setup documents stay readable together, with context before opening. */
+.marketing-row[data-saved] {
+  align-items: start;
+  gap: var(--space-3);
+  inline-size: min(100%, 520px);
+  margin-block: var(--space-2);
+  padding: var(--space-4);
+  border-radius: var(--radius-small);
+}
+.marketing-row-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--space-8);
+  block-size: var(--space-8);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink-muted);
+}
+.marketing-row-icon > svg {
+  inline-size: var(--space-4);
+  block-size: var(--space-4);
+}
+.marketing-row-document {
+  display: grid;
+  flex: 1;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+.marketing-row-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+}
+.marketing-row[data-saved] .marketing-row-title {
+  white-space: normal;
+}
+.marketing-row[data-saved] .marketing-row-version,
+.marketing-row-context {
+  color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.marketing-row-description,
+.marketing-row-context {
+  display: -webkit-box;
+  min-inline-size: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.marketing-row-description {
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-line-clamp: 2;
+}
+.marketing-row-context {
+  -webkit-line-clamp: 1;
+}
+.marketing-row[data-saved] > .marketing-row-arrow {
+  margin-block-start: var(--space-1);
+}
 .marketing-document :is(h3, h4, p, dl, dd) {
   margin: 0;
 }
@@ -676,4 +739,40 @@ a.marketing-fix-url:focus-visible {
 .marketing-document-head > .serp-mode-switch button {
   min-block-size: 22px;
   padding-block: 0;
+}
+
+.marketing-work-mode {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3) 0 0;
+  border: 0;
+  border-block-start: 1px solid var(--line);
+}
+.marketing-work-mode legend {
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+}
+.marketing-work-mode > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-block: var(--space-2);
+}
+.marketing-work-mode label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+.marketing-work-mode input {
+  accent-color: var(--ink);
+}
+.marketing-work-mode p {
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: 1.5;
+  margin: var(--space-2) 0 0;
+}
+.marketing-plan > .marketing-work-mode {
+  margin-inline: var(--space-4);
+  margin-block-end: var(--space-3);
 }

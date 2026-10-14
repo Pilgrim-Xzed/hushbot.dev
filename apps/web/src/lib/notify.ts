@@ -219,6 +219,11 @@ export function showAutopilotNotice(body: string, onOpen: () => void): Notificat
   return showNotice(body, "hush-autopilot", onOpen);
 }
 
+/** The owner's private sign-in has waited 15 minutes; a click opens that bot's computer. */
+export function showSignInIdle(onOpen: () => void): Notification | null {
+  return showNotice("Bots are waiting on your sign-in", "hush-sign-in", onOpen);
+}
+
 function showNotice(body: string, tag: string, onOpen: () => void): Notification | null {
   if (notifyPermission() !== "granted") return null;
   try {

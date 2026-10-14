@@ -8,6 +8,7 @@ import {
   AutopilotViewSchema,
   autopilotErrors,
   MandateRequestSchema,
+  PauseAutopilotInput,
   ResumeAutopilotInput,
   SetAutopilotInput,
   TurnOffAutopilotInput,
@@ -26,6 +27,18 @@ function errorsOf(procedure: unknown) {
 }
 const issuePaths = (result: z.ZodSafeParseResult<unknown>) =>
   result.success ? [] : result.error.issues.map((issue) => issue.path);
+
+it("keeps publishing and all-work pause explicit and disallows a mixed resume", () => {
+  expect(PauseAutopilotInput.parse({ botId: "b" })).toEqual({ botId: "b" });
+  expect(PauseAutopilotInput.parse({ botId: "b", work: "all" })).toEqual({
+    botId: "b",
+    work: "all",
+  });
+  expect(
+    ResumeAutopilotInput.safeParse({ botId: "b", work: "all", scope: "x_posts" }).success,
+  ).toBe(false);
+  expect(ResumeAutopilotInput.parse({ botId: "b", work: "all" }).work).toBe("all");
+});
 
 const AT = "2026-10-12T09:00:00.000Z";
 const x = {
@@ -163,6 +176,23 @@ describe("autopilot inputs", () => {
 });
 
 describe("autopilot view", () => {
+  it("carries scheduled preparation independently from publishing state", () => {
+    const work = { enabledSchedules: 2, nextRunAt: "2026-10-13T09:00:00.000Z" };
+    expect(AutopilotViewSchema.parse({ ...view, rows: [], work }).work).toEqual(work);
+    expect(
+      AutopilotViewSchema.safeParse({ ...view, work: { enabledSchedules: -1, nextRunAt: null } })
+        .success,
+    ).toBe(false);
+    for (const setupPending of [true, false])
+      expect(AutopilotViewSchema.parse({ ...view, work: { ...work, setupPending } }).work).toEqual({
+        ...work,
+        setupPending,
+      });
+    expect(
+      AutopilotViewSchema.safeParse({ ...view, work: { ...work, setupPending: "yes" } }).success,
+    ).toBe(false);
+  });
+
   it("parses every row state", () => {
     expect(AUTOPILOT_ROW_STATES).toEqual(["off", "on", "paused", "reconnect", "ended"]);
     expect(AutopilotViewSchema.parse(view)).toEqual(view);

@@ -10,6 +10,7 @@
  * their text as data.
  */
 
+import { pageReferenceId } from "./page-reference.js";
 import { isPostInfo } from "./post-fence.js";
 
 export type MarkdownInline =
@@ -17,7 +18,14 @@ export type MarkdownInline =
   | { kind: "code"; at: number; text: string }
   | { kind: "strong"; at: number; children: MarkdownInline[] }
   | { kind: "em"; at: number; children: MarkdownInline[] }
-  | { kind: "link"; at: number; href: string | null; children: MarkdownInline[] };
+  | {
+      kind: "link";
+      at: number;
+      href: string | null;
+      /** App-only reference: external renderers keep the label and never emit a URL. */
+      pageId?: string;
+      children: MarkdownInline[];
+    };
 
 export type MarkdownListItem = {
   at: number;
@@ -353,13 +361,16 @@ function parseInline(text: string, depth = 0): MarkdownInline[] {
         flush();
         // An image is only ever its alt text: nothing is fetched.
         if (image) nodes.push({ kind: "text", at: index, text: link.label });
-        else
+        else {
+          const pageId = pageReferenceId(link.destination);
           nodes.push({
             kind: "link",
             at: index,
             href: safeHref(link.destination),
+            ...(pageId === null ? {} : { pageId }),
             children: parseInline(link.label, depth + 1),
           });
+        }
         index = link.end;
         continue;
       }
