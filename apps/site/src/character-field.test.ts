@@ -252,6 +252,7 @@ describe("glyphs", () => {
     const random = mulberry32(5);
     const counts = new Map<string, number>();
     let empty = 0;
+    let highest = -1;
     const draws = 60000;
     for (let n = 0; n < draws; n += 1) {
       const index = glyphFrom(random(), random());
@@ -259,10 +260,12 @@ describe("glyphs", () => {
         empty += 1;
         continue;
       }
-      expect(index).toBeLessThan(LETTERS.length);
+      highest = Math.max(highest, index);
       const kind = /[a-z]/.test(LETTERS[index] ?? "") ? "lower" : "other";
       counts.set(kind, (counts.get(kind) ?? 0) + 1);
     }
+    // One assertion after the loop: an expect per draw takes seconds on CI and times out.
+    expect(highest).toBeLessThan(LETTERS.length);
     expect(empty / draws).toBeCloseTo(EMPTY_SHARE, 1);
     const lowerPerChar = (counts.get("lower") ?? 0) / 26;
     const otherPerChar = (counts.get("other") ?? 0) / (LETTERS.length - 26);
