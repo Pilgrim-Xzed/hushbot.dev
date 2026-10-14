@@ -168,8 +168,16 @@ export function createGitHubAppClient(options: GitHubAppOptions): GitHubAppClien
     });
     return userCredential(renewed, value.installationId);
   }
-  /** The user endpoint returns only the intersection of user and installation access. */
-  async function accessibleRepositories(value: Credential, mode: "read" | "write"): Promise<number[]> {
+  /**
+   * The user endpoint returns only the intersection of user and installation
+   * access, so a spoofed installation id lists nothing the user can reach.
+   * In "write" mode read-only repositories are dropped, and an empty result
+   * fails closed as "auth" in either mode.
+   */
+  async function accessibleRepositories(
+    value: Credential,
+    mode: "read" | "write",
+  ): Promise<number[]> {
     if (value.userExpiresAt && value.userExpiresAt <= now()) throw new DeliveryError("auth");
     const ids = new Set<number>();
     for (let page = 1; page <= REPOSITORIES_MAX / 100; page += 1) {
@@ -220,8 +228,16 @@ export function createGitHubAppClient(options: GitHubAppOptions): GitHubAppClien
         .slice(0, 20),
     };
   }
+  /**
+   * The connection grant: a read-only installation token scoped to the
+   * repositories the user can write to, proven against the user token every
+   * time it is minted, so a refresh re-verifies access before minting again.
+   */
   const discoveryToken = async (value: Credential) =>
-    mint(value, await accessibleRepositories(value, "read"), { contents: "read", metadata: "read" });
+    mint(value, await accessibleRepositories(value, "write"), {
+      contents: "read",
+      metadata: "read",
+    });
   return {
     provider: "github",
     authorizeUrl(state) {
@@ -254,7 +270,8 @@ export function createGitHubAppClient(options: GitHubAppOptions): GitHubAppClien
       if (!INSTALLATION_ID.test(repoId) || !Number.isSafeInteger(id) || id < 1) {
         throw new DeliveryError("auth");
       }
-      if (!(await accessibleRepositories(value, mode)).includes(id)) throw new DeliveryError("auth");
+      if (!(await accessibleRepositories(value, mode)).includes(id))
+        throw new DeliveryError("auth");
       const installation = await providerRequest(
         fetcher,
         {
