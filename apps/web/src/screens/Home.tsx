@@ -33,7 +33,6 @@ import { BotStatusViewer } from "../BotStatusViewer";
 import { ChatTopbar } from "../ChatTopbar";
 import { cmoReady } from "../CmoSpaceEntry";
 import { CommandPalette } from "../CommandPalette";
-import { ComputerAccount } from "../ComputerAccount";
 import { ComputerResizeHandle, ComputerSidePanel } from "../ComputerPanel";
 import { ConnectApps } from "../ConnectApps";
 import { BOT_PINS_STORAGE_KEY, loadPinnedBots, storePinnedBots } from "../lib/bot-pins";
@@ -2232,15 +2231,6 @@ export function Home(rawProps: HomeProps) {
                   <ComputerSidePanel
                     botId={botId}
                     botName={bot().name}
-                    account={
-                      <ComputerAccount
-                        bot={selectedParent() ?? bot()}
-                        bots={bots()}
-                        model={workspaceCards}
-                        onCards={() => setResources(true)}
-                        onMailbox={() => setArea("mailbox")}
-                      />
-                    }
                     surface={localActive() ? "local" : "own"}
                     localAvailable={hostAvailable() && localConnected()}
                     localLabel={localDeviceLabel()}

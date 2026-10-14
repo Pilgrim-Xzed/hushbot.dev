@@ -7,13 +7,13 @@ import type {
 } from "@hush/contracts";
 import { COMPUTER_APPS, COMPUTER_INPUT_MAX_ACTIONS } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import type { Accessor, JSX } from "solid-js";
+import type { Accessor } from "solid-js";
 import {
-  children,
   createEffect,
   createMemo,
   createSignal,
   createUniqueId,
+  Index,
   mergeProps,
   on,
   onCleanup,
@@ -23,9 +23,10 @@ import {
 } from "solid-js";
 import { ComputerBoot } from "./ComputerBoot";
 import { AppGlyph } from "./ConnectApps";
+import { DeskCard } from "./DeskCard";
 import { ComputerGlyph } from "./icons";
 import { activeStepIndex } from "./lib/boot-progress";
-import type { ComputerPointer } from "./lib/chat-state";
+import type { ComputerActionKind, ComputerPointer } from "./lib/chat-state";
 import {
   accumulateWheel,
   createHoverThrottle,
@@ -40,6 +41,7 @@ import {
   BOOT_STEP_LABELS,
   COMPUTER_CONNECTING_LABEL,
   COMPUTER_RECONNECTING_LABEL,
+  computerStateLabel,
 } from "./lib/computer-labels";
 import {
   COMPUTER_SHARE_DEFAULT,
@@ -93,6 +95,69 @@ function ScreenStatus(props: { label: string | null }) {
   );
 }
 
+/** How many of the bot's latest actions the activity strip keeps. */
+const ACTIVITY_TICKS = 28;
+
+const ACTION_VERBS: Record<ComputerActionKind, string> = {
+  move: "Moving",
+  click: "Clicking",
+  scroll: "Scrolling",
+  type: "Typing",
+  key: "Typing",
+};
+
+/** The bot's latest actions as a strip of ticks, newest at the end; empty slots wait at the start. */
+function ActivityStrip(props: { ticks: readonly ComputerActionKind[]; live: boolean }) {
+  const slots = () => [
+    ...Array<ComputerActionKind | null>(Math.max(0, ACTIVITY_TICKS - props.ticks.length)).fill(
+      null,
+    ),
+    ...props.ticks,
+  ];
+  return (
+    <span class="desk-activity" data-live={props.live || undefined} aria-hidden="true">
+      <Index each={slots()}>{(kind) => <i data-kind={kind() ?? undefined} />}</Index>
+    </span>
+  );
+}
+
+type ActivityInput = {
+  state: ComputerState | null;
+  control: ComputerControl;
+  runActive: boolean;
+};
+
+/** The bot is at work on its running computer, and holds it. */
+function computerWorking(input: ActivityInput): boolean {
+  return input.state === "running" && input.runActive && input.control.holder === "bot";
+}
+
+/** What is happening on the computer right now, in a word or two. */
+function computerActivity(input: ActivityInput, last: ComputerActionKind | undefined): string {
+  if (input.control.signIn) return "Signing in";
+  if (input.state === "running" && input.control.holder === "owner") return "You’re driving";
+  if (input.state === "starting") return "Starting";
+  if (!computerWorking(input)) return "Idle";
+  return last ? ACTION_VERBS[last] : "Working";
+}
+
+function CloudGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M7 18h10a4 4 0 0 0 .6-8 6 6 0 0 0-11.4 1.6A3.2 3.2 0 0 0 7 18Z" />
+    </svg>
+  );
+}
+
+function LaptopGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="5" y="5" width="14" height="10" rx="1.5" />
+      <path d="M3 19h18" />
+    </svg>
+  );
+}
+
 /** The control bar's room, held while the state is unknown so the screen keeps its size. */
 function ComputerBarSpacer() {
   return (
@@ -106,8 +171,6 @@ function ComputerBarSpacer() {
 type ComputerSidePanelProps = {
   botId: string;
   botName: string;
-  /** Account resources belong to the parent bot and remain below the compact preview. */
-  account?: JSX.Element;
   /** Which computer the pane shows: the bot's own (default) or the owner's own machine. */
   surface?: "own" | "local";
   /** The owner's own machine is granted, so the pane offers a tab for it. */
@@ -169,7 +232,6 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
     },
     rawProps,
   );
-  const account = children(() => props.account);
   const [localExpanded, setLocalExpanded] = createSignal(false);
   const expanded = () => props.expanded ?? localExpanded();
   const setExpanded = (next: boolean) => {
@@ -322,10 +384,36 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
   const screenEnabled = () =>
     props.state === "running" || (props.state === null && props.screenHint);
 
+  // The bot's recent actions on the shown computer, for the activity strip.
+  const [ticks, setTicks] = createSignal<readonly ComputerActionKind[]>([]);
+  createEffect(
+    on(
+      () => props.pointer?.seq,
+      (seq) => {
+        const kind = props.pointer?.kind;
+        if (seq === undefined || !kind) return;
+        setTicks((current) => [...current, kind].slice(-ACTIVITY_TICKS));
+      },
+    ),
+  );
+  createEffect(
+    on(
+      () => props.surface,
+      () => setTicks([]),
+      { defer: true },
+    ),
+  );
+  const working = () => computerWorking(props);
+  const nowLabel = () => computerActivity(props, ticks().at(-1));
+  const bootMeta = () => {
+    const progress = props.progress;
+    if (!progress || progress.steps.length === 0) return undefined;
+    return `${Math.min(activeStepIndex(progress) + 1, progress.steps.length)} of ${progress.steps.length}`;
+  };
+
   return (
     <aside
       class="computer-side"
-      data-companion={account() ? "true" : undefined}
       data-open={props.open ? "true" : undefined}
       data-expanded={expanded() ? "true" : undefined}
       aria-label="Computer"
@@ -335,6 +423,23 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
       <Show when={props.open}>
         <div class="computer-side-inner">
           <div class="computer-side-head">
+            {/* Unknown says nothing here: the screen's own pill says it is connecting. */}
+            <div class="computer-side-status">
+              <Show when={props.state}>
+                {(state) => (
+                  <span class="computer-side-state" data-state={state()}>
+                    <i aria-hidden="true" />
+                    {computerStateLabel(state())}
+                  </span>
+                )}
+              </Show>
+              <Show when={props.state === "running"}>
+                <span class="desk-now" data-live={working() || undefined}>
+                  {nowLabel()}
+                </span>
+                <ActivityStrip ticks={ticks()} live={working()} />
+              </Show>
+            </div>
             <div class="computer-side-actions">
               <Show
                 when={props.surface === "own" && (props.state === "off" || props.state === "error")}
@@ -400,34 +505,36 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                 role="tab"
                 aria-selected={props.surface === "own"}
                 class="computer-tab"
-                data-active={props.surface === "own" ? "true" : undefined}
+                data-selected={props.surface === "own" ? "true" : undefined}
                 tabindex={props.surface === "own" ? 0 : -1}
                 onKeyDown={(event) => {
-                  if (!["ArrowLeft", "ArrowRight", "End"].includes(event.key)) return;
+                  if (!["ArrowDown", "ArrowRight", "End"].includes(event.key)) return;
                   event.preventDefault();
                   props.onSurfaceChange?.("local");
                   (event.currentTarget.nextElementSibling as HTMLButtonElement | null)?.focus();
                 }}
                 onClick={() => props.onSurfaceChange?.("own")}
               >
-                {props.botName}’s computer
+                <CloudGlyph />
+                <span>{props.botName}’s computer</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={props.surface === "local"}
                 class="computer-tab"
-                data-active={props.surface === "local" ? "true" : undefined}
+                data-selected={props.surface === "local" ? "true" : undefined}
                 tabindex={props.surface === "local" ? 0 : -1}
                 onKeyDown={(event) => {
-                  if (!["ArrowLeft", "ArrowRight", "Home"].includes(event.key)) return;
+                  if (!["ArrowUp", "ArrowLeft", "Home"].includes(event.key)) return;
                   event.preventDefault();
                   props.onSurfaceChange?.("own");
                   (event.currentTarget.previousElementSibling as HTMLButtonElement | null)?.focus();
                 }}
                 onClick={() => props.onSurfaceChange?.("local")}
               >
-                {props.localLabel}
+                <LaptopGlyph />
+                <span>{props.localLabel}</span>
               </button>
             </div>
           </Show>
@@ -609,18 +716,6 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                   : "Couldn’t confirm control. Try again."}
               </p>
             </Show>
-            <Show when={props.state === "starting"}>
-              <details class="computer-boot-details">
-                <summary>
-                  Startup details
-                  <svg class="computer-details-chevron" viewBox="0 0 20 20" aria-hidden="true">
-                    <path d="m6 8 4 4 4-4" />
-                  </svg>
-                </summary>
-                <ComputerBoot progress={props.progress} />
-              </details>
-            </Show>
-            <Show when={!expanded()}>{account()}</Show>
             <Show when={interactive()}>
               <p class="computer-input-hint">
                 <Show
@@ -634,6 +729,11 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                   Only you can use this computer until you choose Done.
                 </Show>
               </p>
+            </Show>
+            <Show when={props.state === "starting"}>
+              <DeskCard title="Startup" meta={bootMeta()} folded>
+                <ComputerBoot progress={props.progress} />
+              </DeskCard>
             </Show>
           </div>
         </div>
@@ -933,19 +1033,6 @@ export function ComputerScreen(rawProps: ComputerScreenProps) {
   );
 }
 
-/** The bot's click ripple; a repeated click at one spot replays it, as a remount under a new key did. */
-function CursorRipple(props: { seq: number }) {
-  let ripple!: HTMLSpanElement;
-  createEffect(
-    on(
-      () => props.seq,
-      () => restartAnimation(ripple),
-      { defer: true },
-    ),
-  );
-  return <span ref={ripple} class="computer-cursor-ripple" />;
-}
-
 type ComputerResizeHandleProps = {
   /** Percentage of the workspace the computer takes. */
   share: number;
@@ -1019,4 +1106,17 @@ export function ComputerResizeHandle(props: ComputerResizeHandleProps) {
       }}
     />
   );
+}
+
+/** The bot's click ripple; a repeated click at one spot replays it, as a remount under a new key did. */
+function CursorRipple(props: { seq: number }) {
+  let ripple!: HTMLSpanElement;
+  createEffect(
+    on(
+      () => props.seq,
+      () => restartAnimation(ripple),
+      { defer: true },
+    ),
+  );
+  return <span ref={ripple} class="computer-cursor-ripple" />;
 }

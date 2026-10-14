@@ -10,6 +10,12 @@ the latest release names the next version; without one, a release is the next pa
 - Settings → Bots’ computer: restart the desktop, sign out of every site, or reset the computer to a fresh machine. Reset asks you to type the word, because files and sign-ins on the computer are lost.
 - These wait while a bot's desktop is in use or a private sign-in is open, and a reset waits for your bots to finish.
 
+## 0.6.2
+
+- The computer pane now shows just the screen, with your bot's state and what it's doing (clicking, typing, idle) at the top.
+- Cards and Mailbox left the computer pane: find cards under Connect apps, and Mailbox in the left rail.
+
+
 ## 0.6.1
 
 - Schedule, Feed, Spaces and Mailbox now sit in the left rail beside Home and Teams.

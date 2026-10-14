@@ -1,0 +1,264 @@
+/* The computer's sidebar is a desk of soft cards under the live screen. Each folds
+   from its title, and its meta stays readable while folded. */
+
+/* The computers the stage can show, as soft pills under its head. */
+.computer-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 12px 8px;
+}
+
+.computer-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  max-inline-size: 50%;
+  padding: 5px 10px 5px 8px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+  cursor: pointer;
+  transition:
+    background var(--duration),
+    color var(--duration);
+}
+
+.computer-tab > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.computer-tab svg {
+  flex-shrink: 0;
+  inline-size: 14px;
+  block-size: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.computer-tab:hover,
+.computer-tab[data-selected] {
+  color: var(--ink);
+  background: var(--emphasis);
+}
+
+.computer-tab:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: -2px;
+}
+
+.desk-card {
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: transparent;
+}
+
+.desk-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-block-size: 40px;
+  padding: 8px 12px;
+  list-style: none;
+  cursor: pointer;
+  border-radius: var(--radius-card);
+  user-select: none;
+}
+
+.desk-card-head::-webkit-details-marker {
+  display: none;
+}
+
+.desk-card-head:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: -2px;
+}
+
+.desk-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  font-weight: 500;
+}
+
+.desk-card-title svg {
+  inline-size: 14px;
+  block-size: 14px;
+  fill: none;
+  stroke: var(--ink-muted);
+  stroke-width: 1.5;
+  rotate: -90deg;
+  transition: rotate var(--duration) var(--ease-out);
+}
+
+.desk-card[open] .desk-card-title svg {
+  rotate: 0deg;
+}
+
+.desk-card-meta {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-card-body {
+  display: grid;
+  gap: 2px;
+  padding: 0 8px 10px;
+}
+
+/* What the bot is doing right now; a soft pulse while it works. */
+.desk-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.desk-now[data-live]::before {
+  content: "";
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  animation: desk-pulse 1.6s var(--ease) infinite;
+}
+
+/* The bot's latest actions as ticks, newest at the end: taller for a click than a glide. */
+.desk-activity {
+  display: grid;
+  grid-template-columns: repeat(28, minmax(0, 1fr));
+  align-items: end;
+  gap: 2px;
+  block-size: 20px;
+  margin: 6px 4px 0;
+}
+
+.desk-activity i {
+  block-size: 3px;
+  border-radius: 1px;
+  background: var(--line);
+  transition:
+    block-size var(--duration) var(--ease-out),
+    background var(--duration);
+}
+
+.desk-activity i[data-kind] {
+  background: var(--ink-muted);
+}
+
+.desk-activity i[data-kind="move"] {
+  block-size: 30%;
+}
+
+.desk-activity i[data-kind="scroll"] {
+  block-size: 50%;
+}
+
+.desk-activity i:is([data-kind="type"], [data-kind="key"]) {
+  block-size: 70%;
+}
+
+.desk-activity i[data-kind="click"] {
+  block-size: 100%;
+}
+
+.desk-activity i[data-kind]:last-child {
+  background: var(--accent);
+}
+
+.desk-activity[data-live] i[data-kind]:last-child {
+  animation: desk-pulse 1.6s var(--ease) infinite;
+}
+
+/* The head reads the computer at a glance: its state, what the bot is doing, and
+   the ticks of its latest actions, beside the stage's own actions. */
+.computer-side-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.computer-side-status .desk-now {
+  color: var(--ink);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+  white-space: nowrap;
+}
+
+.computer-side-status .desk-activity {
+  flex: 1;
+  max-inline-size: 168px;
+  margin: 0;
+}
+
+.computer-side-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+  white-space: nowrap;
+}
+
+.computer-side-state i {
+  flex-shrink: 0;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--line-strong);
+}
+
+.computer-side-state[data-state="running"] i {
+  background: var(--success);
+}
+
+.computer-side-state[data-state="starting"] i {
+  background: var(--warning);
+  animation: desk-pulse 1.6s var(--ease) infinite;
+}
+
+.computer-side-state[data-state="error"] i {
+  background: var(--danger);
+}
+
+@keyframes desk-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desk-card-title svg,
+  .desk-activity i {
+    transition: none;
+  }
+
+  .desk-now[data-live]::before,
+  .desk-activity[data-live] i[data-kind]:last-child,
+  .computer-side-state[data-state="starting"] i {
+    animation: none;
+  }
+}
