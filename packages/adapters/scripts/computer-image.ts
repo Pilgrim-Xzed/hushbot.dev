@@ -1,6 +1,6 @@
 /**
  * The published desktop image both cloud templates boot from, pinned by digest.
- * v0.0.7 is unpublished: see infra/computer/README.md.
+ * Moving it is a release step: see infra/computer/README.md, "Image version".
  */
 export const COMPUTER_IMAGE =
-  "docker.io/xzed/hush-computer:v0.0.6@sha256:81ad34fa77d0c098240d64203dda83bbcfbaf47aad955e88c47c8922e2f961df";
+  "docker.io/xzed/hush-computer:v0.0.7@sha256:e8bb5bdde68ca1ce9e7d1ba5cf37e20c945964165de77c3f72c3779d8eca1fd8";

@@ -912,6 +912,15 @@ M = 1–2 weeks, L = 3–5 weeks, XL = a quarter. Every item must keep the AGENT
 
 #### W1-03 Computer image and hands-off gate hardening
 
+- **Status (2026-10-14, branch `shared-computer`):** done, with two changes to the plan.
+  `infra/computer/install.sh` is the image's install step and the E2B overlay in one, so the
+  template carries the gate before and after a publish; v0.0.7 is published and pinned in
+  `packages/adapters/scripts/computer-image.ts`, and the E2B template was rebuilt. The
+  navigation guard (item 5) was dropped and the profile denial (item 6) covers the file
+  tools only: bot shells share uid 1000 with the displays, the cookie-bridge socket and the
+  profiles, so the gate is a guard against a run's mistakes, not a boundary against the
+  model, until a uid split lands (recorded in `infra/computer/README.md`). Daytona is not in
+  use; its snapshot was not rebuilt.
 - **What:**
   1. Publish v0.0.7 and pin it in both the E2B template and the Daytona snapshot. Until then,
      the E2B overlay copies the extension to `/usr/share/chromium/extensions/hush`.
@@ -975,6 +984,11 @@ M = 1–2 weeks, L = 3–5 weeks, XL = a quarter. Every item must keep the AGENT
 
 #### W1-05 Computer lifecycle
 
+- **Status (2026-10-14, branch `shared-computer`):** done. Boot on intent: bot create still
+  boots in the background; task sessions and page visits never do; opening the pane on an
+  off or failed machine starts it once per opening. Both adapters report real steps through
+  `packages/adapters/src/boot-progress.ts`; E2B's session is re-armed by real work at most once
+  per five minutes, never by frames, streams or status.
 - **What:** Extend the E2B session on tool activity. Report boot progress from E2B and Daytona
   (`onProgress`). Boot on intent (first computer tool call, or opening the pane), not on every
   Home visit.

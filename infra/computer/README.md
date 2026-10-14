@@ -38,13 +38,13 @@ Which machines have it:
 uses the shell but performs no computer action**: observe never says `handsOff`, and the app
 refuses to act without it.
 
-**v0.0.7, not yet published.** It adds `git`, `ffmpeg`, `jq` and `python3-bs4` for the CMO
-bot's channel skills (site fixes as pull requests, video crops and captions, JSON in the
-shell, and parsing the pages it fetches) and the gate above. Until it is published, the
-default image stays `docker.io/xzed/hush-computer:v0.0.6@sha256:81ad34fa…`, pinned once in
-`packages/adapters/scripts/computer-image.ts` (`COMPUTER_IMAGE`), which both
-`build-e2b-template.ts` and `build-daytona-snapshot.ts` read. A bot on a v0.0.6 machine lacks
-the four tools, so a playbook must not assume them until the pin moves.
+**v0.0.7 is the published image** (`docker.io/xzed/hush-computer:v0.0.7@sha256:e8bb5bdd…`,
+pinned once in `packages/adapters/scripts/computer-image.ts` as `COMPUTER_IMAGE`, which both
+`build-e2b-template.ts` and `build-daytona-snapshot.ts` read). It adds `git`, `ffmpeg`, `jq`
+and `python3-bs4` for the CMO bot's channel skills (site fixes as pull requests, video crops
+and captions, JSON in the shell, and parsing the pages it fetches) and the gate above. The E2B
+template was rebuilt from it on 2026-10-14; a machine created before that keeps v0.0.6, which
+lacks the four tools and the gate, until it is recreated.
 
 Publishing is a deliberate step, never part of a merge:
 
@@ -64,9 +64,8 @@ Rollout of the gate, in order:
    and paused ones keep the old runtime, and an unattended run on them looks but does not
    act until they are recreated.
 3. Same release: `pnpm computer:publish docker.io/xzed/hush-computer:v0.0.7`, move
-   `COMPUTER_IMAGE`, and rerun both `pnpm computer:e2b-template` and
-   `pnpm computer:daytona-snapshot`. Until this lands, Auto approve on Daytona observes and
-   shells but performs no action.
+   `COMPUTER_IMAGE`, and rerun `pnpm computer:e2b-template` (done 2026-10-14). Daytona is not
+   in use; its snapshot would need `pnpm computer:daytona-snapshot` the same way.
 
 ## What is in it
 
