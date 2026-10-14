@@ -63,7 +63,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && mv /usr/bin/xdotool /opt/hush/libexec/xdotool \
   && groupadd --gid 1000 hush \
   && useradd --uid 1000 --gid hush --create-home --home-dir /home/hush --shell /bin/bash hush
-# The chmod in the RUN below normalizes modes: a restrictive host umask would
+# The chmod in install.sh normalizes modes: a restrictive host umask would
 # otherwise leave these unreadable to uid 1000 at runtime. COPY --chmod would
 # do the same but needs BuildKit, and the adapter's auto-build uses the
 # classic builder. The sed strips CR so shebangs work even if the build
@@ -71,7 +71,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # host of the hush extension (desktop/extension), which carries sign-ins
 # between screens (browser.py) and loads from Debian's own extension
 # directory, so no flag of ours can be overridden; the unit tests stay out.
-COPY start.sh /opt/hush/start.sh
+# install.sh is also what the E2B template runs over the published image, so
+# the two never drift.
+COPY start.sh install.sh /opt/hush/
 COPY control.py browser.py cookies.py cookie-host.py egress.py /opt/hush/
 COPY desktop/ /opt/hush/desktop/
 COPY --from=builder /out/ /opt/hush/desktop/
@@ -79,22 +81,7 @@ COPY --from=builder /out/ /opt/hush/desktop/
 # so nothing per-user can be baked into the image. The managed Chromium policy
 # keeps an owner sign-in during Take over from persisting a recoverable
 # password or card into the bot-readable home.
-RUN sed -i 's/\r$//' /opt/hush/start.sh /opt/hush/control.py /opt/hush/browser.py \
-    /opt/hush/cookies.py /opt/hush/cookie-host.py /opt/hush/egress.py \
-  && find /opt/hush/desktop -type f ! -name '*.png' -exec sed -i 's/\r$//' {} + \
-  && chmod 755 /opt/hush/start.sh /opt/hush/control.py /opt/hush/cookie-host.py \
-  && chmod -R a+rX /opt/hush \
-  && mkdir -p /etc/gtk-2.0 /etc/gtk-3.0 /etc/fonts /etc/chromium.d /etc/chromium/policies/managed \
-    /etc/chromium/native-messaging-hosts \
-  && cp /opt/hush/desktop/etc/gtk-2.0/gtkrc /etc/gtk-2.0/gtkrc \
-  && cp /opt/hush/desktop/etc/gtk-3.0/settings.ini /etc/gtk-3.0/settings.ini \
-  && cp /opt/hush/desktop/etc/fonts/local.conf /etc/fonts/local.conf \
-  && cp /opt/hush/desktop/etc/chromium.d/90-hush /etc/chromium.d/90-hush \
-  && cp /opt/hush/desktop/etc/chromium-policies.json /etc/chromium/policies/managed/hush.json \
-  && cp /opt/hush/desktop/etc/native-messaging-hosts/com.hush.cookies.json \
-    /etc/chromium/native-messaging-hosts/com.hush.cookies.json \
-  && mkdir -p /usr/share/chromium/extensions \
-  && cp -r /opt/hush/desktop/extension /usr/share/chromium/extensions/hush
+RUN sed -i 's/\r$//' /opt/hush/install.sh && bash /opt/hush/install.sh
 ENV DISPLAY=:1 \
     HOME=/home/hush \
     LANG=C.UTF-8

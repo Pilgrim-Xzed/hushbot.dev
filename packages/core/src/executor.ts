@@ -1286,11 +1286,11 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
               "Your owner used the desktop since you last looked. Observe the screen before acting.",
             );
           }
-          // A scheduled run acts only on a computer that keeps its hands off the
-          // owner's accounts, as an observe this run has shown; before its first
-          // look it is told to look, not that the computer is old. Auto approve
-          // on an older image goes on as before.
-          if (name === "computer_act" && scheduled && !sessions.own.handsOffSeen) {
+          // An unattended run (scheduled, or Auto approve) acts only on a computer
+          // that keeps its hands off the owner's accounts, as an observe this run
+          // has shown; before its first look it is told to look, not that the
+          // computer is old.
+          if (name === "computer_act" && sessions.own.unattended && !sessions.own.handsOffSeen) {
             return failure(
               sessions.own.observed ? HANDS_OFF_UPDATE_REFUSAL : OBSERVE_BEFORE_ACTING,
             );

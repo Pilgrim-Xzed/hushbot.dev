@@ -17,17 +17,34 @@ is for; `infra/e2b/README.md` and `infra/daytona/README.md` say how to serve it.
 
 ## Image version
 
-The next image also carries the hands-off gate: an unattended `/v1/act` is refused on social,
-mail and ads sites (`HANDS_OFF_HOSTS` in control.py), and an unattended `/v1/shell` gets no
-display. A scheduled run on an older machine may look but not act.
+This checkout carries the hands-off gate: an unattended `/v1/act` is refused on social, mail,
+ads, publishing, CRM and chat sites (`HANDS_OFF_HOSTS` in control.py, 38 hosts mirrored in
+`packages/core/src/computer-tools.ts`), and refused with 409 `challenge` while the screen's
+browser reports a human check (the owner's takeover, `holder:"owner"`, passes); the Chromium
+profile directories are closed to the file routes; an unattended `/v1/shell` gets no display.
+It is a guard against a run's mistakes, not a boundary against the model: the shell shares
+uid 1000 with the displays, the bridge socket and the profiles.
+
+Which machines have it:
+
+- E2B: the template overlays this checkout's control files and `desktop/` on the published
+  image and reruns `install.sh`, the image's own last step, so sandboxes created after
+  `pnpm computer:e2b-template` is rerun carry the gate. Existing and paused sandboxes keep
+  the runtime they were created with.
+- Daytona: a snapshot is the published image as is, so it carries the gate only from
+  v0.0.7.
+
+**On a machine without the gate, an unattended run (scheduled or Auto approve) looks and
+uses the shell but performs no computer action**: observe never says `handsOff`, and the app
+refuses to act without it.
 
 **v0.0.7, not yet published.** It adds `git`, `ffmpeg`, `jq` and `python3-bs4` for the CMO
-bot's channel skills: site fixes as pull requests, video crops and captions, JSON in the
-shell, and parsing the pages it fetches. Until it is published, the default image stays
-`docker.io/xzed/hush-computer:v0.0.6@sha256:81ad34fa…`, pinned in
-`packages/adapters/scripts/build-e2b-template.ts` and `build-daytona-snapshot.ts` and quoted
-in `infra/e2b/README.md` and `infra/daytona/README.md`. A bot on a v0.0.6 machine lacks the
-four tools, so a playbook must not assume them until the pins move.
+bot's channel skills (site fixes as pull requests, video crops and captions, JSON in the
+shell, and parsing the pages it fetches) and the gate above. Until it is published, the
+default image stays `docker.io/xzed/hush-computer:v0.0.6@sha256:81ad34fa…`, pinned once in
+`packages/adapters/scripts/computer-image.ts` (`COMPUTER_IMAGE`), which both
+`build-e2b-template.ts` and `build-daytona-snapshot.ts` read. A bot on a v0.0.6 machine lacks
+the four tools, so a playbook must not assume them until the pin moves.
 
 Publishing is a deliberate step, never part of a merge:
 
@@ -36,9 +53,20 @@ pnpm computer:publish docker.io/<namespace>/hush-computer:v0.0.7
 ```
 
 It builds for `linux/amd64`, pushes, and prints the digest-pinned reference. Put that
-reference in the four places above, then rebuild the E2B template or Daytona snapshot
+reference in `computer-image.ts`, then rebuild the E2B template or Daytona snapshot
 (`pnpm computer:e2b-template`, `pnpm computer:daytona-snapshot`). Machines created
 afterwards get the new image; existing ones keep theirs.
+
+Rollout of the gate, in order:
+
+1. Merge.
+2. Rerun `pnpm computer:e2b-template`: sandboxes created afterwards carry the gate; existing
+   and paused ones keep the old runtime, and an unattended run on them looks but does not
+   act until they are recreated.
+3. Same release: `pnpm computer:publish docker.io/xzed/hush-computer:v0.0.7`, move
+   `COMPUTER_IMAGE`, and rerun both `pnpm computer:e2b-template` and
+   `pnpm computer:daytona-snapshot`. Until this lands, Auto approve on Daytona observes and
+   shells but performs no action.
 
 ## What is in it
 

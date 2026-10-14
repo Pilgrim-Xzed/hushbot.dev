@@ -35,7 +35,7 @@ import type { ChatImageStore } from "./chat-images.js";
 import { validateChatImage } from "./chat-images.js";
 import { cmoPageId } from "./cmo-structure.js";
 import type { Computer, ComputerAction, ComputerChallenge, ComputerProvider } from "./computer.js";
-import { sharedMachineId } from "./computer.js";
+import { ComputerChallengeError, sharedMachineId } from "./computer.js";
 import type { ComputerBoots } from "./computer-boot.js";
 import { createComputerBoots } from "./computer-boot.js";
 import type { ComputerControl } from "./computer-control.js";
@@ -45,6 +45,7 @@ import {
   CHALLENGE_ACT_REFUSAL,
   CHALLENGE_OBSERVE_NOTICE,
   computerToolDefs,
+  HANDS_OFF_UPDATE_REFUSAL,
   HUMAN_CHECK_REASON,
   OBSERVE_BEFORE_ACTING,
 } from "./computer-tools.js";
@@ -2257,6 +2258,62 @@ describe("run executor", () => {
     expect(log.actions).toEqual([[{ type: "click", x: 20, y: 40, button: "left", double: false }]]);
   });
 
+  it("ends a batch the computer itself refused for a human check, and lets the next clean look act again", async () => {
+    const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
+    const base = fakeComputer(log);
+    let calls = 0;
+    const computer: Computer = {
+      ...base,
+      async act(actions, options) {
+        // The machine sees the check first: its screenshot never showed one.
+        calls += 1;
+        if (calls === 1) {
+          throw new ComputerChallengeError(
+            { kind: "cloudflare", origin: "https://example.test" },
+            0,
+          );
+        }
+        await base.act(actions, options);
+      },
+    };
+    const results: AgentToolResult[] = [];
+    const act = { actions: [{ type: "click", x: 10, y: 20 }], observe: false };
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      results.push(await executeTool("computer_observe", {}));
+      results.push(await executeTool("computer_act", act));
+      // Until a look shows the check gone, the harness refuses without asking
+      // the machine.
+      results.push(await executeTool("computer_act", act));
+      results.push(await executeTool("computer_observe", {}));
+      results.push(await executeTool("computer_act", act));
+      yield { type: "done", text: "ok" };
+    });
+    const { executor, deps, repos } = await setup(runtime, fakeProvider(computer));
+    const { runId } = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "go",
+      clientNonce: "n1",
+    });
+    executor.start(runId);
+    await executor.wait(runId);
+
+    expect(toolResultText(results[0])).toBe("Screenshot 800x500.");
+    expect(results[1]?.isError).toBe(true);
+    expect(toolResultText(results[1])).toBe(CHALLENGE_ACT_REFUSAL);
+    expect(results[2]?.isError).toBe(true);
+    expect(toolResultText(results[2])).toBe(CHALLENGE_ACT_REFUSAL);
+    // The fake's next look reports no check, so it is clean and acting resumes.
+    expect(results[3]?.isError).toBeFalsy();
+    expect(toolResultText(results[3])).toBe("Screenshot 800x500.");
+    expect(results[4]?.isError).toBeFalsy();
+    expect(toolResultText(results[4])).toBe("Performed 1 action.");
+    // The machine heard the refused click and the one after the clean look.
+    expect(calls).toBe(2);
+    expect(log.actions).toEqual([[{ type: "click", x: 20, y: 40, button: "left", double: false }]]);
+    expect(await repos.runs.findById(runId)).toMatchObject({ status: "done" });
+  });
+
   it("asks the owner to pass a human check in fixed words when the model gives none", async () => {
     const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
     const base = fakeComputer(log);
@@ -3203,35 +3260,57 @@ describe("run executor — the hands-off gate", () => {
     expect(current.options.exec).toEqual([{ timeoutMs: 60_000, unattended: true }]);
   });
 
-  it("marks Auto approve unattended without the update gate, and leaves Ask first as it was", async () => {
-    for (const autoApprove of [true, false]) {
-      const results: AgentToolResult[] = [];
-      // An older image: Auto approve still works on it, as before.
-      const gated = gatedComputer();
-      const fixture = await setup(lookAround(results), fakeProvider(gated.computer));
-      const { runId } = await sendMessage(fixture.deps, {
-        userId: "user-1",
-        botId: "bot-1",
-        text: "Look around.",
-        clientNonce: `look-${autoApprove}`,
-      });
-      fixture.executor.start(runId, autoApprove ? { autoApprove: true } : {});
-      await fixture.executor.wait(runId);
+  /** An owner-message run in Auto approve or Ask first; its results in order. */
+  async function ownerRun(autoApprove: boolean, handsOff?: boolean) {
+    const results: AgentToolResult[] = [];
+    const gated = gatedComputer(handsOff);
+    const fixture = await setup(lookAround(results), fakeProvider(gated.computer));
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Look around.",
+      clientNonce: `look-${autoApprove}-${handsOff}`,
+    });
+    fixture.executor.start(runId, autoApprove ? { autoApprove: true } : {});
+    await fixture.executor.wait(runId);
+    return { results, ...gated };
+  }
 
-      expect(outcomes(results)).toEqual([
-        [false, "Performed 1 action."],
-        [false, "Screenshot 800x500."],
-        [false, "Performed 1 action."],
-        [false, "exit code: 0\nstdout:\nran: ls"],
-      ]);
-      expect(gated.log.actions).toHaveLength(2);
-      expect(gated.options.act).toEqual(
-        autoApprove ? [{ unattended: true }, { unattended: true }] : [undefined, undefined],
-      );
-      expect(gated.options.exec).toEqual([
-        autoApprove ? { timeoutMs: 60_000, unattended: true } : { timeoutMs: 60_000 },
-      ]);
-    }
+  it("holds Auto approve to the update gate like a scheduled run, and leaves Ask first as it was", async () => {
+    // An older image says nothing: nobody reviews Auto approve, so it may
+    // look and use the shell, never act.
+    const old = await ownerRun(true);
+    expect(outcomes(old.results)).toEqual([
+      [true, OBSERVE_BEFORE_ACTING],
+      [false, "Screenshot 800x500."],
+      [true, HANDS_OFF_UPDATE_REFUSAL],
+      [false, "exit code: 0\nstdout:\nran: ls"],
+    ]);
+    expect(old.log.actions).toEqual([]);
+    expect(old.options.act).toEqual([]);
+    expect(old.options.exec).toEqual([{ timeoutMs: 60_000, unattended: true }]);
+
+    const current = await ownerRun(true, true);
+    expect(outcomes(current.results)).toEqual([
+      [true, OBSERVE_BEFORE_ACTING],
+      [false, "Screenshot 800x500."],
+      [false, "Performed 1 action."],
+      [false, "exit code: 0\nstdout:\nran: ls"],
+    ]);
+    expect(current.log.actions).toHaveLength(1);
+    expect(current.options.act).toEqual([{ unattended: true }]);
+
+    // Ask first: the owner reviews each step, so the gate does not apply.
+    const asked = await ownerRun(false);
+    expect(outcomes(asked.results)).toEqual([
+      [false, "Performed 1 action."],
+      [false, "Screenshot 800x500."],
+      [false, "Performed 1 action."],
+      [false, "exit code: 0\nstdout:\nran: ls"],
+    ]);
+    expect(asked.log.actions).toHaveLength(2);
+    expect(asked.options.act).toEqual([undefined, undefined]);
+    expect(asked.options.exec).toEqual([{ timeoutMs: 60_000 }]);
   });
 });
 

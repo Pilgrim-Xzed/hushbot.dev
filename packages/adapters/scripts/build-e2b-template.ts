@@ -17,16 +17,15 @@
  */
 import { fileURLToPath } from "node:url";
 import { Template } from "e2b";
+import { COMPUTER_IMAGE } from "./computer-image.ts";
 
-const DEFAULT_IMAGE =
-  "docker.io/xzed/hush-computer:v0.0.6@sha256:81ad34fa77d0c098240d64203dda83bbcfbaf47aad955e88c47c8922e2f961df";
 const DEFAULT_TEMPLATE = "hush-computer";
 // Room for several bots' screens and browsers at once; 8 GiB is the most a
 // Hobby team may give a template.
 const CPU_COUNT = 4;
 const MEMORY_MB = 8192;
 
-const [image = DEFAULT_IMAGE, name = DEFAULT_TEMPLATE] = process.argv.slice(2);
+const [image = COMPUTER_IMAGE, name = DEFAULT_TEMPLATE] = process.argv.slice(2);
 const apiKey = process.env.E2B_API_KEY;
 if (!apiKey) {
   console.error("Set E2B_API_KEY to build the template.");
@@ -37,17 +36,30 @@ if (!apiKey) {
 // Otherwise rebuilding the template silently keeps the published image's old
 // control protocol even after the app and adapters have been upgraded. 90-hush
 // passes each screen's egress port to Chromium, so it travels with egress.py.
+// The overlay is the image's own install step (install.sh) run again over this
+// checkout's files, so a published image built from this checkout makes it a
+// no-op: same files, same contents, same modes. The SDK tars the context like
+// Docker's COPY and honours infra/computer/.dockerignore.
 const template = Template({
   fileContextPath: fileURLToPath(new URL("../../../infra/computer/", import.meta.url)),
 })
   .fromImage(image)
   .setUser("root")
   .copy(
-    ["start.sh", "control.py", "browser.py", "cookies.py", "cookie-host.py", "egress.py"],
+    [
+      "start.sh",
+      "install.sh",
+      "control.py",
+      "browser.py",
+      "cookies.py",
+      "cookie-host.py",
+      "egress.py",
+    ],
     "/opt/hush/",
-    { mode: 0o755, user: "root" },
+    { user: "root" },
   )
-  .copy("desktop/etc/chromium.d/90-hush", "/etc/chromium.d/", { mode: 0o644, user: "root" })
+  .copy("desktop/", "/opt/hush/desktop/", { user: "root" })
+  .runCmd("sed -i 's/\\r$//' /opt/hush/install.sh && bash /opt/hush/install.sh", { user: "root" })
   .setUser("hush")
   .setWorkdir("/home/hush");
 

@@ -117,6 +117,13 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' \
   -X POST --data '{"path":"../etc/passwd"}' "$BASE/v1/fs/read" 2>/dev/null)
 [[ "$code" == "400" ]]; report "fs escape rejected" $?
 
+# The browsers' profiles (the owner's sessions) are no file route's to read,
+# write or list.
+code=$(curl -sS -o /dev/null -w '%{http_code}' \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -X POST --data '{"path":".config/chromium-screens/smoke-a"}' "$BASE/v1/fs/list" 2>/dev/null)
+[[ "$code" == "400" ]]; report "profile paths refused" $?
+
 # Named screens: a bot's own display with the same desktop, started on first
 # use. The id is validated before anything starts.
 code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
@@ -205,6 +212,24 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 report "chromium starts on a named screen" "$ok"
+
+# The hands-off gate reaches the installed extension: an unattended key on a
+# new tab (no origin) is let through once the native host has joined, which
+# proves the extension answers "active". A 409 hands_off before it joins is
+# expected, so the act itself is polled.
+ok=1
+for _ in $(seq 1 40); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" -X POST \
+    --data '{"screen":"smoke-a","unattended":true,"actions":[{"type":"move","x":300,"y":300},{"type":"key","keys":"ctrl+l"}]}' \
+    "$BASE/v1/act" 2>/dev/null)
+  if [[ "$code" == "200" ]]; then
+    ok=0
+    break
+  fi
+  sleep 0.5
+done
+report "unattended act answered by the gate" "$ok"
 out=$(req /v1/shell '{"screen":"smoke-b","command":"/opt/hush/libexec/xdotool search --class chromium"}' 2>/dev/null)
 echo "$out" | grep -q '"exitCode":1'; report "screens keep their own windows" $?
 
@@ -228,6 +253,31 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 report "sign-in reaches another screen" "$ok"
+
+# A human check on a screen (the extension recognises Cloudflare's title)
+# refuses the bot's input with 409 challenge; the owner's takeover passes.
+req /v1/fs/write '{"path":"smoke/www/check-page.html","content":"<title>Just a moment...</title>"}' >/dev/null 2>&1
+req /v1/shell '{"screen":"smoke-a","command":"setsid chromium http://127.0.0.1:8765/check-page.html >/dev/null 2>&1 &"}' >/dev/null 2>&1
+ok=1
+for _ in $(seq 1 60); do
+  out=$(curl -s -H "Authorization: Bearer $TOKEN" "$BASE/v1/challenge?screen=smoke-a" 2>/dev/null)
+  if echo "$out" | grep -q '"kind":"cloudflare"'; then
+    ok=0
+    break
+  fi
+  sleep 0.5
+done
+if [[ "$ok" -eq 0 ]]; then
+  out=$(curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    -X POST --data '{"screen":"smoke-a","actions":[{"type":"move","x":300,"y":300}]}' "$BASE/v1/act" 2>/dev/null)
+  echo "$out" | grep -q '"error":"challenge"' || ok=1
+  out=$(curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    -X POST --data '{"screen":"smoke-a","holder":"owner","actions":[{"type":"move","x":300,"y":300}]}' "$BASE/v1/act" 2>/dev/null)
+  echo "$out" | grep -q '"ok":true' || ok=1
+fi
+report "human check refuses the bot and not the owner" "$ok"
+# The owner closes the check's tab, which leaves the screen clean.
+req /v1/act '{"screen":"smoke-a","holder":"owner","actions":[{"type":"key","keys":"ctrl+w"}]}' >/dev/null 2>&1
 
 # Egress: the first login turns it on (this container booted without
 # HUSH_EGRESS). Open browsers close; then a browser started on a screen

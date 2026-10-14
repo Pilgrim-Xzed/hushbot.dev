@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -2026,5 +2027,63 @@ describe("e2b computer default SDK seam", () => {
     expect(error?.message).toContain("E2B list failed: upstream echoed [redacted]");
     expect(error?.message).not.toContain(API_KEY);
     expect(error?.message).not.toContain(CONTROL_SECRET);
+  });
+});
+
+describe("e2b template overlay", () => {
+  // The template cannot run the Dockerfile, so it overlays the checkout's
+  // files and reruns the image's own install step. These cases read the two
+  // sources and hold them to each other: the build itself is the operator's.
+  const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const e2bScript = read("../scripts/build-e2b-template.ts");
+  const daytonaScript = read("../scripts/build-daytona-snapshot.ts");
+  const dockerfile = read("../../../infra/computer/Dockerfile");
+  const INSTALL_STEP = "sed -i 's/\\r$//' /opt/hush/install.sh && bash /opt/hush/install.sh";
+
+  it("overlays the checkout's control files and desktop and re-runs the image's install step", () => {
+    // The Dockerfile's COPY sources, less the builder stage (--from) and the
+    // desktop tree, which the template copies whole in its own step.
+    const dockerfileSources = new Set(
+      dockerfile
+        .split("\n")
+        .filter((line) => line.startsWith("COPY ") && !line.includes("--from"))
+        .flatMap((line) => line.trim().split(/\s+/).slice(1, -1))
+        .filter((source) => !source.startsWith("desktop/")),
+    );
+    const copyList = /\.copy\(\s*\[([^\]]*)\]/.exec(e2bScript)?.[1] ?? "";
+    const scriptSources = new Set([...copyList.matchAll(/"([^"]+)"/g)].map((match) => match[1]));
+    expect(scriptSources).toEqual(dockerfileSources);
+    expect(scriptSources.has("install.sh")).toBe(true);
+
+    const copyAt = e2bScript.indexOf(".copy(");
+    const desktopAt = e2bScript.indexOf('.copy("desktop/", "/opt/hush/desktop/"');
+    const installAt = e2bScript.indexOf(
+      `.runCmd(${JSON.stringify(INSTALL_STEP)}, { user: "root" })`,
+    );
+    const userAt = e2bScript.indexOf('.setUser("hush")');
+    expect(copyAt).toBeGreaterThan(-1);
+    expect(desktopAt).toBeGreaterThan(copyAt);
+    expect(installAt).toBeGreaterThan(desktopAt);
+    expect(userAt).toBeGreaterThan(installAt);
+    expect(dockerfile).toContain(INSTALL_STEP);
+  });
+
+  it("pins one image for both templates", () => {
+    for (const script of [e2bScript, daytonaScript]) {
+      expect(script).toContain('from "./computer-image.ts"');
+      expect(script).not.toContain("docker.io/");
+    }
+    const pin = read("../scripts/computer-image.ts");
+    const digests = pin.match(/"(docker\.io\/[a-z0-9/-]+:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64})"/g);
+    expect(digests).toHaveLength(1);
+    // The READMEs point at the pin rather than quoting it, so moving the
+    // image is one edit.
+    for (const readme of [
+      "../../../infra/computer/README.md",
+      "../../../infra/e2b/README.md",
+      "../../../infra/daytona/README.md",
+    ]) {
+      expect(read(readme)).not.toMatch(/@sha256:[0-9a-f]{64}/);
+    }
   });
 });

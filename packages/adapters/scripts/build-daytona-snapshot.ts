@@ -7,7 +7,8 @@
  * runners refuse any other architecture. Every sandbox runs the snapshot's
  * entrypoint (start.sh) on every start. No token is baked in: each sandbox
  * carries its own machine's control token as a sandbox env var, which
- * start.sh reads.
+ * start.sh reads. No overlay: a Daytona snapshot is the published image as
+ * is, so it carries the hands-off gate only from v0.0.7.
  *
  * Talks to Daytona's REST API directly, without the SDK, so nothing opens a
  * WebSocket or sends telemetry. Reads DAYTONA_API_KEY, which needs
@@ -20,9 +21,8 @@
  * snapshot's id, name, and state.
  */
 import { setTimeout as sleep } from "node:timers/promises";
+import { COMPUTER_IMAGE } from "./computer-image.ts";
 
-const DEFAULT_IMAGE =
-  "docker.io/xzed/hush-computer:v0.0.6@sha256:81ad34fa77d0c098240d64203dda83bbcfbaf47aad955e88c47c8922e2f961df";
 const DEFAULT_NAME = "hush-computer";
 const DEFAULT_API_URL = "https://app.daytona.io/api";
 // Every sandbox gets the snapshot's resources. One sandbox serves all of an
@@ -51,7 +51,7 @@ interface Snapshot {
   disk?: number;
 }
 
-const [image = DEFAULT_IMAGE, name = DEFAULT_NAME] = process.argv.slice(2);
+const [image = COMPUTER_IMAGE, name = DEFAULT_NAME] = process.argv.slice(2);
 const apiKey = process.env.DAYTONA_API_KEY;
 if (!apiKey) {
   console.error("Set DAYTONA_API_KEY (a key with write:snapshots) to build the snapshot.");

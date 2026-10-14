@@ -16,17 +16,21 @@ are optional: leave `HUSH_COMPUTER_CLOUD` unset (or `none`) and no bot has one.
    pnpm computer:e2b-template [<image>] [<template>]
    ```
 
-   The default template is `hush-computer`, and the default image is pinned by digest:
-   `docker.io/xzed/hush-computer:v0.0.6@sha256:81ad34fa77d0c098240d64203dda83bbcfbaf47aad955e88c47c8922e2f961df`.
+   The default template is `hush-computer`, and the default image is pinned by digest as
+   `COMPUTER_IMAGE` in `packages/adapters/scripts/computer-image.ts` (the one pin both
+   cloud templates share; "Image version" in `infra/computer/README.md` says when it moves).
    Pass your own image by digest too. It must be `linux/amd64` (`pnpm computer:publish`
    builds that). The template runs as user `hush` in `/home/hush` with 4 CPUs and 8 GiB
    (the most a Hobby team can give a template), room for several bots' screens and browsers.
    It has no start command: hush boots each sandbox's desktop itself, with that machine's own
    control token. Rerunning the script rebuilds the template; sandboxes created afterwards
-   get the new one. The script overlays the checkout's public control files and Chromium
-   policy onto that image. Existing sandboxes, including paused ones, retain their runtime
-   until an operator updates it; rebuilding a template does not replace their files or memory.
-   The script prints only the template's id and name.
+   get the new one. The script overlays the checkout's public control files and `desktop/`
+   tree (Chromium policy, native-host manifest and the hush extension) onto that image and
+   reruns the image's own install step (`infra/computer/install.sh`), so the template carries
+   the checkout's hands-off gate before the next image is published. Existing sandboxes,
+   including paused ones, retain their runtime until an operator updates it; rebuilding a
+   template does not replace their files or memory. The script prints only the template's id
+   and name.
 3. **Point hush at it.** In the API environment set `HUSH_COMPUTER_CLOUD=e2b` plus
    `E2B_API_KEY` and `E2B_CONTROL_SECRET` (generate it with `openssl rand -hex 32`; each
    machine's control token is derived from it). `E2B_TEMPLATE` defaults to `hush-computer`.

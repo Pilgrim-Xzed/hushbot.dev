@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import queue
+import re
 import subprocess
 import tempfile
 import threading
@@ -88,7 +89,7 @@ class InputLatencyTests(unittest.TestCase):
     def test_long_typing_fits_batch_and_control_request_budgets(self):
         # 3,500 characters at the former 35ms delay exceeded the adapters'
         # 120s deadline while the batch guard accepted it. No real typing here.
-        screen = SimpleNamespace(input_lock=threading.Lock(), env=self.env, broadcast=Mock())
+        screen = SimpleNamespace(id=None, input_lock=threading.Lock(), env=self.env, broadcast=Mock())
         for length in (3500, control.MAX_TEXT_LEN):
             with self.subTest(length=length), patch.object(control, "screen_for", return_value=screen):
                 actions = [{"type": "type", "text": "x" * length}]
@@ -131,7 +132,7 @@ class InputLatencyTests(unittest.TestCase):
         self.inject.assert_not_called()
 
     def test_batch_wakes_capture_even_when_input_fails(self):
-        screen = SimpleNamespace(input_lock=threading.Lock(), env=self.env, broadcast=Mock())
+        screen = SimpleNamespace(id=None, input_lock=threading.Lock(), env=self.env, broadcast=Mock())
         self.inject.side_effect = RuntimeError("synthetic input failure")
         with patch.object(control, "screen_for", return_value=screen):
             with self.assertRaisesRegex(RuntimeError, "^action 0 failed$"):
@@ -853,6 +854,10 @@ class HandsOffTests(unittest.TestCase):
         self.answers = [(True, None)]
         self.asked = []
         self.browser = True
+        # The human check the screen's browser reports (pushed, never asked
+        # for): the real accessor answers None with no peers, so the patch
+        # pins it and counts the reads.
+        self.challenge = None
 
         def active_origin(screen_id):
             self.asked.append(screen_id)
@@ -866,14 +871,21 @@ class HandsOffTests(unittest.TestCase):
             patcher = patch.object(target, name, side_effect=value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = patch.object(
+            control.BRIDGE_SERVER, "challenge", side_effect=lambda _screen_id: self.challenge
+        )
+        self.challenge_read = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def site(self, origin):
         self.answers[:] = [(True, origin)]
 
-    def act(self, actions, unattended=True):
+    def act(self, actions, unattended=True, holder=None):
         body = {"screen": "bot-one", "actions": actions}
         if unattended is not None:
             body["unattended"] = unattended
+        if holder is not None:
+            body["holder"] = holder
         status, reply = _post("/v1/act", body)
         return status, json.loads(reply)
 
@@ -948,6 +960,135 @@ class HandsOffTests(unittest.TestCase):
         ):
             with self.subTest(origin=origin):
                 self.assertFalse(control.hands_off_host(origin))
+
+    def test_the_new_hosts_are_covered(self):
+        for origin in (
+            "https://publish.buffer.com",
+            "https://app.hubspot.com",
+            "https://myteam.slack.com",
+            "https://outlook.office365.com",
+            "https://outlook.cloud.microsoft",
+            "https://web.whatsapp.com",
+            "https://github.com",
+            "https://mysite.wordpress.com",
+            "https://admin.shopify.com",
+            "https://mail.proton.me",
+        ):
+            with self.subTest(origin=origin):
+                self.assertTrue(control.hands_off_host(origin))
+        for origin in (
+            # Reading resources, parents of a gated host and storefronts.
+            "https://hubspot.com",
+            "https://blog.hubspot.com",
+            "https://telegram.org",
+            "https://proton.me",
+            "https://myshop.myshopify.com",
+            "https://cloud.microsoft",
+        ):
+            with self.subTest(origin=origin):
+                self.assertFalse(control.hands_off_host(origin))
+        self.assertEqual(len(control.HANDS_OFF_HOSTS), 38)
+
+    def test_the_app_mirrors_this_list(self):
+        # The reverse of core's computer-tools.test.ts: either suite fails
+        # when one side moves. Non-greedy, so the capture stops at the
+        # array's own `];`.
+        tools = Path(__file__).resolve().parents[2] / "packages/core/src/computer-tools.ts"
+        match = re.search(r"HANDS_OFF_HOSTS: readonly string\[\] = \[([\s\S]*?)\];", tools.read_text())
+        self.assertIsNotNone(match)
+        hosts = re.findall(r'"([^"]+)"', match.group(1))
+        self.assertEqual(len(hosts), len(control.HANDS_OFF_HOSTS))
+        self.assertEqual(set(hosts), set(control.HANDS_OFF_HOSTS))
+
+    def test_a_human_check_refuses_the_bots_input_at_its_index(self):
+        report = {"kind": "cloudflare", "origin": "https://example.test"}
+        refused = {"error": "challenge", "challenge": report, "performed": 0}
+        self.challenge = report
+        self.site("https://example.com")
+        # Attended: the check holds the bot whatever the site.
+        self.assertEqual(self.act([self.CLICK, self.TYPE], False), (409, refused))
+        self.inject.assert_not_called()
+        self.assertEqual(self.asked, [])
+        # The contract's "none": moves, waits and the keys that only leave a
+        # page wait for the owner too.
+        for action in (
+            {"type": "move", "x": 1, "y": 2},
+            {"type": "wait", "ms": 1},
+            {"type": "key", "keys": "ctrl+w"},
+            {"type": "key", "keys": "Escape"},
+        ):
+            with self.subTest(action=action):
+                self.assertEqual(self.act([action], False), (409, refused))
+        self.inject.assert_not_called()
+        # Unattended on an open site: the check, not the gate, answers.
+        status, reply = _post(
+            "/v1/act", {"screen": "bot-one", "actions": [self.CLICK], "unattended": True}
+        )
+        self.assertEqual((status, json.loads(reply)), (409, refused))
+        # Nothing on the wire beyond the report's own origin.
+        self.assertNotIn(b"example.com", reply)
+        self.assertEqual(self.asked, [])
+        self.screen.broadcast.wake.assert_called()
+        # On the owner's own account too the check answers first, before the
+        # gate asks the browser for the site.
+        self.site("https://x.com")
+        self.assertEqual(self.act([self.CLICK]), (409, refused))
+        self.assertEqual(self.asked, [])
+        # A check that comes up mid-batch refuses at its index: the input
+        # before it ran.
+        self.challenge_read.side_effect = [None, report]
+        self.assertEqual(self.act([self.CLICK, self.TYPE], False), (409, {**refused, "performed": 1}))
+        self.assertEqual(self.inject.call_count, 1)
+
+    def test_owner_input_passes_a_human_check_and_never_asks_the_site(self):
+        self.challenge = {"kind": "cloudflare", "origin": "https://example.test"}
+        self.site("https://x.com")
+        # The owner's takeover: no challenge read, no gate, no browser call.
+        self.assertEqual(self.act([self.CLICK, self.TYPE], None, holder="owner"), (200, {"ok": True}))
+        self.assertEqual(self.act([self.CLICK], False, holder="owner"), (200, {"ok": True}))
+        self.assertEqual(self.inject.call_count, 3)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.challenge_read.call_count, 0)
+        invalid = (400, {"error": "invalid holder"})
+        self.assertEqual(self.act([self.CLICK], True, holder="owner"), invalid)
+        self.assertEqual(self.act([self.CLICK], None, holder="bot"), invalid)
+        self.assertEqual(self.act([self.CLICK], None, holder=True), invalid)
+        self.assertEqual(self.inject.call_count, 3)
+
+    def test_the_profile_directories_are_no_bots_files(self):
+        # HOME is the image's /home/hush; on a host whose /home is a firmlink
+        # (macOS) realpath leaves it, so the test gives the server a real home.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.realpath(tmp)
+            with patch.object(control, "HOME", home), \
+                 patch.object(control, "PROFILE_DIR", home + "/.config/chromium"):
+                for path in (
+                    ".config/chromium",
+                    ".config/chromium/Default/Cookies",
+                    ".config/chromium-screens/bot-one",
+                    "./.config/../.config/chromium-screens/x",
+                    # The prefix is deliberate: any chromium* sibling too.
+                    ".config/chromiumx",
+                ):
+                    with self.subTest(path=path):
+                        with self.assertRaises(control.RequestError) as caught:
+                            control.resolve_home_path(path)
+                        self.assertEqual(str(caught.exception), "path is a browser profile")
+                self.assertEqual(control.resolve_home_path(".config"), home + "/.config")
+                self.assertEqual(control.resolve_home_path("smoke/hello.txt"), home + "/smoke/hello.txt")
+                # Every file route, attended and unattended, with no path in
+                # the reply. realpath covers symlinks, not hard links: a
+                # link made from the shell is reachable (README).
+                refused = {"error": "path is a browser profile"}
+                for route in ("/v1/fs/read", "/v1/fs/write", "/v1/fs/list"):
+                    for unattended in (None, False, True):
+                        with self.subTest(route=route, unattended=unattended):
+                            body = {"path": ".config/chromium-screens/bot-one", "content": "x"}
+                            if unattended is not None:
+                                body["unattended"] = unattended
+                            status, reply = _post(route, body)
+                            self.assertEqual((status, json.loads(reply)), (400, refused))
+                            self.assertNotIn(b"chromium", reply)
 
     def test_a_browser_that_does_not_answer_is_refused(self):
         self.answers[:] = [(False, None)]
@@ -1054,6 +1195,25 @@ class HandsOffMachineTests(unittest.TestCase):
             control._xdotool(["key", "Return"], {"DISPLAY": ":7"})
         self.assertEqual(run.call_args.args[0], [control.XDOTOOL, "key", "Return"])
         self.assertNotIn('"xdotool"', Path(__file__).with_name("control.py").read_text())
+
+    def test_install_script_is_the_images_one_install_step(self):
+        # A text test: it holds the two callers (the Dockerfile and the E2B
+        # template) to one script; `docker build` and smoke's "chromium policy
+        # installed" prove the script works.
+        dockerfile = Path(__file__).with_name("Dockerfile").read_text()
+        self.assertIn("COPY start.sh install.sh /opt/hush/", dockerfile)
+        self.assertIn("bash /opt/hush/install.sh", dockerfile)
+        self.assertNotIn("cp -r /opt/hush/desktop/extension", dockerfile)
+        script = Path(__file__).with_name("install.sh").read_text()
+        self.assertIn("set -euo pipefail", script)
+        self.assertIn("/opt/hush/desktop/extension/manifest.json", script)
+        for destination in (
+            "/etc/chromium.d/90-hush",
+            "/etc/chromium/policies/managed/hush.json",
+            "/etc/chromium/native-messaging-hosts/com.hush.cookies.json",
+            "/usr/share/chromium/extensions/hush",
+        ):
+            self.assertIn(destination, script)
 
     def test_a_screen_has_a_browser_when_a_chromium_carries_its_display_or_id(self):
         environs = {

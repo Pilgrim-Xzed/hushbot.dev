@@ -36,9 +36,9 @@ export const HUMAN_CHECK_EXHAUSTED = "This site keeps asking for human checks. S
 /** An unattended run's input the computer refused on its owner's account (ComputerHandsOffError). */
 export const HANDS_OFF_ACT_REFUSAL =
   "Your owner's accounts on this site are theirs to use: read and scroll, but don't click or type here. Go back or close the tab.";
-/** A scheduled run's computer_act after it looked and its computer did not say it keeps hands off. */
+/** An unattended run's computer_act after it looked and its computer did not say it keeps hands off. */
 export const HANDS_OFF_UPDATE_REFUSAL = "This computer needs an update before it works on its own.";
-/** A scheduled run's computer_act before it has looked at the screen at all. */
+/** An unattended run's computer_act before it has looked at the screen at all. */
 export const OBSERVE_BEFORE_ACTING = "Observe the screen before acting.";
 
 /**
@@ -72,6 +72,19 @@ export const HANDS_OFF_HOSTS: readonly string[] = [
   "outlook.office.com",
   "ads.google.com",
   "ads.microsoft.com",
+  "github.com",
+  "wordpress.com",
+  "shopify.com",
+  "buffer.com",
+  "app.hubspot.com",
+  "slack.com",
+  "outlook.office365.com",
+  "outlook.cloud.microsoft",
+  "mail.yahoo.com",
+  "mail.proton.me",
+  "web.whatsapp.com",
+  "web.telegram.org",
+  "messenger.com",
 ];
 
 const relativePath = z
