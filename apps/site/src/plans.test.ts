@@ -25,12 +25,12 @@ test("the site renders the catalog's announced monthly prices", () => {
   expect(html).not.toContain("Price not announced yet");
 });
 
-test("every plan includes the same confidential computer and nothing is locked", () => {
+test("every plan includes the same cloud computer and nothing is locked", () => {
   for (const plan of PLANS) {
     expect(cardHtml(plan.id)).toContain(COMPUTER_LINE);
     expect(cardHtml(plan.id)).not.toContain("i-lock");
   }
-  expect(COMPUTER_LINE).toBe("Confidential AI and cloud computer");
+  expect(COMPUTER_LINE).toBe("A cloud computer for your bots");
   expect(everyPlanComputersHtml()).toContain(COMPUTER_LINE);
 });
 

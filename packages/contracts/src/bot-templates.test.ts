@@ -1,3 +1,8 @@
+import { readFileSync } from "node:fs";
+import {
+  BLANK_BOT_OPTION as SUBPATH_BLANK_BOT_OPTION,
+  BOT_TEMPLATES as SUBPATH_BOT_TEMPLATES,
+} from "@hush/contracts/templates";
 import { describe, expect, it } from "vitest";
 import {
   BLANK_BOT_OPTION,
@@ -196,5 +201,16 @@ describe("first-party bot templates", () => {
     for (const option of options) expect(QuestionOptionSchema.parse(option)).toEqual(option);
     expect(options[0]).not.toBe(botTypeOptions()[0]);
     expect(options.at(-1)).not.toBe(BLANK_BOT_OPTION);
+  });
+
+  it("is importable as a zod-free subpath", () => {
+    expect(SUBPATH_BOT_TEMPLATES).toBe(BOT_TEMPLATES);
+    expect(SUBPATH_BLANK_BOT_OPTION).toBe(BLANK_BOT_OPTION);
+    // Only type imports and type re-exports: anything else could pull zod in at runtime.
+    const source = readFileSync(new URL("./bot-templates.ts", import.meta.url), "utf8");
+    const links =
+      source.match(/^(?:(?:import|export)\b[^;"'`]*?\bfrom\s*|import\s*)["'][^"']+["']/gm) ?? [];
+    expect(links.length).toBeGreaterThan(0);
+    expect(links.filter((link) => !/^(?:import|export) type\b/.test(link))).toEqual([]);
   });
 });

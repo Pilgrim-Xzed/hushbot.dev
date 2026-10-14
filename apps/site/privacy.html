@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en" data-theme="light" class="launch-document">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="How Hush handles your data: what it keeps, what it never asks for, and who else sees it." />
+    <meta name="color-scheme" content="light" />
+    <title>Hush · Privacy</title>
+    <link rel="icon" type="image/svg+xml" href="/assets/brand/app-icon.svg?v=quiet-fold" />
+    <script>document.documentElement.classList.add("js");</script>
+    <link rel="preload" href="/assets/fonts/onsell/geist-mono-latin-797e433a.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/src/site.css" />
+    <link rel="stylesheet" href="/src/landing.css" />
+    <link rel="stylesheet" href="/src/prose.css" />
+    <link rel="stylesheet" href="/src/legal.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body class="launch-page legal-page privacy-page">
+    <a class="skip-link" href="#main">Skip to content</a>
+    <site-header></site-header>
+    <site-icons></site-icons>
+    <main id="main">
+      <section class="launch-hero legal-hero" aria-labelledby="privacy-title">
+        <div class="wrap hero-content">
+          <a class="hero-kicker" href="#changes"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg> Last updated <time datetime="2026-10-14">14 October 2026</time></a>
+          <h1 id="privacy-title">Privacy policy</h1>
+          <p class="hero-description">What Hush keeps, what it never asks for, and who else sees your work.</p>
+        </div>
+        <div class="wrap foundation-strip"><a href="#signup"><svg class="icon" aria-hidden="true"><use href="#i-people"/></svg> No email at signup</a><a href="#account-number"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg> Hashed account number</a><a href="#analytics"><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg> No analytics</a><a href="#payments"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg> Nothing renews</a></div>
+      </section>
+
+      <section class="legal-summary" aria-labelledby="summary-title">
+        <div class="wrap">
+          <div class="section-heading"><span class="section-label">IN PLAIN WORDS</span><h2 id="summary-title">The short version.</h2><p>Three lists. The policy below has the rest.</p></div>
+          <div class="feature-grid legal-facts">
+            <article class="feature-card">
+              <svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>
+              <h3>What Hush keeps.</h3>
+              <ul class="legal-list">
+                <li>Your bots, chats, Spaces and schedules.</li>
+                <li>A hash of your account number. Never the number.</li>
+                <li>Keys to services you connect, encrypted.</li>
+              </ul>
+              <a class="text-link" href="#what-we-keep">What we keep <span aria-hidden="true">↗</span></a>
+            </article>
+            <article class="feature-card">
+              <svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg>
+              <h3>What it never asks.</h3>
+              <dl class="legal-never">
+                <div><dt>Name</dt><dd><span class="redacted" role="img" aria-label="Never collected">Your Name</span></dd></div>
+                <div><dt>Email</dt><dd><span class="redacted" role="img" aria-label="Never collected">you@example.com</span></dd></div>
+                <div><dt>Phone</dt><dd><span class="redacted" role="img" aria-label="Never collected">000 000 0000</span></dd></div>
+                <div><dt>Card</dt><dd><span class="redacted" role="img" aria-label="Never collected">0000 0000 0000</span></dd></div>
+              </dl>
+              <a class="text-link" href="#never">Never collected <span aria-hidden="true">↗</span></a>
+            </article>
+            <article class="feature-card">
+              <svg class="icon" aria-hidden="true"><use href="#i-people"/></svg>
+              <h3>Who else sees it.</h3>
+              <ul class="legal-list">
+                <li>An AI gateway and model provider: what a run sends.</li>
+                <li>E2B: your bots’ computer.</li>
+                <li>Google Cloud and Cloudflare: hosting.</li>
+              </ul>
+              <a class="text-link" href="#third-parties">Who and why <span aria-hidden="true">↗</span></a>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="prose-section" aria-label="Privacy policy">
+        <div class="wrap legal-layout">
+          <nav class="legal-toc" aria-label="Contents">
+            <span class="section-label">CONTENTS</span>
+            <ol>
+              <li><a href="#who-we-are">Who we are</a></li>
+              <li><a href="#signup">Signing up</a></li>
+              <li><a href="#account-number">Your account number</a></li>
+              <li><a href="#what-we-keep">What we keep</a></li>
+              <li><a href="#never">What we never collect</a></li>
+              <li><a href="#use">How we use it</a></li>
+              <li><a href="#third-parties">Who else sees it</a></li>
+              <li><a href="#payments">Payments</a></li>
+              <li><a href="#analytics">Analytics, cookies and logs</a></li>
+              <li><a href="#retention">How long we keep it</a></li>
+              <li><a href="#security">Security</a></li>
+              <li><a href="#choices">Your choices</a></li>
+              <li><a href="#children">Children</a></li>
+              <li><a href="#changes">Changes</a></li>
+              <li><a href="#contact">Contact</a></li>
+            </ol>
+          </nav>
+          <article class="prose">
+            <h2 id="who-we-are">Who we are</h2>
+            <p>Hush is a hosted service: AI bots that work on a cloud computer, for you and your team. It is run by <span class="legal-blank">[Company legal name]</span>, <span class="legal-blank">[Registered address]</span> (“Hush”, “we”).</p>
+            <p>This policy covers the Hush app, on the web and on Mac, and this website. The <a href="/terms.html">terms of service</a> cover the rest.</p>
+
+            <h2 id="signup">Signing up</h2>
+            <p>Signup asks nothing about you: no name, no email, no phone. Hush makes a random account number, and that number is how you sign in.</p>
+            <p>Signup may also ask for an access code. It is checked, not stored.</p>
+
+            <h2 id="account-number">Your account number</h2>
+            <ul>
+              <li>It is 24 characters made from 120 random bits. Hush shows it once, when you sign up.</li>
+              <li>We store only a SHA-256 hash of it. We cannot show it again, reset it or recover it, and there is no email to send it to.</li>
+              <li>Signing in starts a session. Your browser keeps the session cookie; we keep only a hash of its token.</li>
+              <li>A session ends 30 days after it was last renewed, and using Hush renews it at most once a day. Expired sessions are deleted within the hour. Signing out deletes yours at once.</li>
+            </ul>
+
+            <h2 id="what-we-keep">What we keep</h2>
+            <p>To run your bots, we store what you and they make:</p>
+            <ul>
+              <li><strong>Bots:</strong> name, description, character, template and task.</li>
+              <li><strong>Chats:</strong> your messages, your bots’ replies, and each run’s status and steps. Live screen events, which note where the pointer went and never what was typed, are deleted when the run ends.</li>
+              <li><strong>Screenshots shared in a chat:</strong> the newest 20 per bot, up to 40 MB. Older ones are deleted.</li>
+              <li><strong>Spaces and pages, schedules and rules.</strong> A schedule keeps the time zone it runs in.</li>
+              <li><strong>Your team:</strong> its name, members and invites. Invite links are stored as hashes and expire after 7 days.</li>
+              <li><strong>Marketing and site work:</strong> drafts and posts your bot prepares, changes it proposes, their ids on each platform, your site’s address, and a few readings of how they did.</li>
+              <li><strong>Connected services:</strong> status, scopes, and the names of the repos, blogs and sites your bot can reach there. A GitHub repo’s name includes its owner’s username. These names stay after you revoke. The key itself is encrypted (see <a href="#connections">Services you connect</a>).</li>
+              <li><strong>Through your Mac:</strong> a random id for the Mac you turned it on from. It stays after you turn it off.</li>
+              <li><strong>Your plan:</strong> which plan, its term and when it ends.</li>
+            </ul>
+            <p>This content is stored as written so your bots can use it. It is not end-to-end encrypted, and anything you write in it may identify you.</p>
+
+            <h2 id="never">What we never collect</h2>
+            <ul>
+              <li>Your name, email address or phone number. Hush has nowhere to put them.</li>
+              <li>Your IP address. To limit signup and sign-in attempts, the server counts requests under a keyed hash of it, held in memory for the current minute and never written down. Hosting providers still see addresses in transit (see <a href="#third-parties">Who else sees it</a>).</li>
+              <li>Card numbers or other payment details. If you type one on your bots’ computer, it passes through to the computer and Hush doesn’t save it.</li>
+              <li>Analytics or telemetry of any kind.</li>
+            </ul>
+
+            <h2 id="use">How we use it</h2>
+            <p>Only to run Hush for you: to sign you in, run your bots and their schedules, deliver what you approve, apply your plan, and keep the service secure and working.</p>
+            <p>We don’t sell your data, use it for ads or build a profile of you. Hush does not train AI models on it.</p>
+
+            <h2 id="third-parties">Who else sees it</h2>
+            <p>Hush runs on other companies’ services. Each one handles what its part needs, under its own privacy terms, and some may handle it outside your country.</p>
+            <h3 id="models">AI models</h3>
+            <p>Your bots think with third-party AI models, reached through the Vercel AI Gateway. Today the default is DeepSeek V4.1 Flash, and Xiaomi MiMo can be picked instead. The gateway passes each request to a provider that serves the model.</p>
+            <p>A run sends what the model needs: the conversation, pages your bot reads, results of its tools, text from web pages, and screenshots of its screen. Copy your bot prepares to publish also gets a second read by the model. These are ordinary cloud AI requests, not sealed from the gateway or the provider. What they keep, and for how long, is set by their terms.</p>
+            <h3 id="computer">Your bots’ computer</h3>
+            <p>Your bots share one cloud computer, run by E2B. Its files, memory, screens and browser sign-ins live there, and E2B can read them. Its browser is set never to save passwords or cards.</p>
+            <p>After 30 idle minutes it pauses, with its memory and disk kept. Hush does not delete it today. Its screen is sent to you live and not stored.</p>
+            <h3 id="hosting">Hosting</h3>
+            <p>Hush’s servers, database and disks run on Google Cloud in its us-central1 region (Iowa, United States), with seven daily database backups in the same region. Server logs go to Google Cloud Logging. The server that carries your bots’ browsing runs in us-west1 (Oregon). Mac app downloads come from Google Cloud Storage in the EU.</p>
+            <h3 id="cloudflare">Cloudflare</h3>
+            <p>Cloudflare sits in front of Hush and this website. It decrypts traffic to pass it on, so it sees your IP address, everything you send and everything Hush sends back: your session, your account number when you sign up and each time you sign in, your chats, your bots’ screens, and what you type on their computer, private sign-ins included. What Cloudflare keeps is set by its terms.</p>
+            <h3 id="websites">Websites your bots visit</h3>
+            <p>Your bots’ browsers reach sites from Hush’s own fixed address, not yours. If you turn on Through your Mac for a bot, its browser uses your Mac’s address instead; Hush’s relay holds that address in memory only, while your Mac is linked. Commands a bot runs in its terminal reach sites from E2B’s shared addresses. Sites receive whatever your bot or you send them.</p>
+            <p>When you give Hush your site’s address, Hush fetches the site and its icon, and may send the address to Google PageSpeed Insights for an audit.</p>
+            <p>A day, a week and a month after your bot publishes a post, Hush’s servers check that it is still up. For a Hacker News post, they also read its points and comments from Algolia’s public Hacker News API.</p>
+            <h3 id="connections">Services you connect</h3>
+            <p>You can connect services such as Google Search Console and Google Analytics (read only), X, LinkedIn, WordPress, Webflow, Ghost and GitHub. Which ones are offered can change. Each receives what your bot delivers there with your approval, like posts, articles and pull requests.</p>
+            <p>Their tokens and keys are stored encrypted (AES-256-GCM) under a key kept apart from the database, and are never logged. Revoking a connection asks the service to cancel the token where it can, deletes the stored copy, and ends your bot’s standing grants there.</p>
+
+            <h2 id="payments">Payments</h2>
+            <p>Hush takes no payments yet and uses no payment processor. When your team has a plan, we store which plan, its term and when it ends. Nothing else.</p>
+            <p>Plans never renew, so there is no card on file to charge again. Before Hush takes a payment, this policy will name who processes it.</p>
+
+            <h2 id="analytics">Analytics, cookies and logs</h2>
+            <ul>
+              <li><strong>No analytics.</strong> No analytics, tracking or telemetry in the app, the Mac app or this website.</li>
+              <li><strong>One cookie.</strong> The app sets one cookie: your session. This website sets none and loads nothing from other sites.</li>
+              <li><strong>On your device.</strong> The app keeps preferences, like language, time zone and pinned bots, in your browser’s storage.</li>
+              <li><strong>Logs.</strong> Our servers are built to log startup lines and short failure notices only, never your requests, content or credentials. Load balancer request logs are off, this website keeps no access log, and the server that carries your bots’ browsing logs nothing about it.</li>
+            </ul>
+            <h3 id="mac-app">The Mac app</h3>
+            <ul>
+              <li>It checks for updates at launch, about every six hours and when your Mac wakes, and installs only when you say so.</li>
+              <li>Update checks carry no install id: every copy sends the same one, all zeros. Like any download, the server still sees an IP address.</li>
+              <li>It keeps a random device id on your Mac and sends it to Hush when it opens, when your Mac wakes and when your session changes, so Hush can tell whether Through your Mac is on for it. Hush stores the id only when you turn Through your Mac on, and keeps it after you turn it off.</li>
+            </ul>
+
+            <h2 id="retention">How long we keep it</h2>
+            <ul>
+              <li><strong>Sessions:</strong> until they expire or you sign out.</li>
+              <li><strong>Team invites:</strong> they work for 7 days. Their hashed records stay.</li>
+              <li><strong>Live screen events:</strong> until the run ends.</li>
+              <li><strong>Shared screenshots:</strong> the newest 20 per bot.</li>
+              <li><strong>Everything else,</strong> including your bots, chats and computer: until it is deleted. Some of it you can delete yourself (see <a href="#choices">Your choices</a>).</li>
+              <li><strong>Backups:</strong> deleted data can stay in database backups for up to seven days.</li>
+            </ul>
+            <p>If you lose your account number and your last session ends, no one can reach the account, but its data stays stored.</p>
+
+            <h2 id="security">Security</h2>
+            <ul>
+              <li>Account numbers, session tokens and invite links are stored only as hashes.</li>
+              <li>Keys to connected services are encrypted, as above.</li>
+              <li>Traffic to Hush is encrypted in transit, the database accepts only encrypted connections, and Google Cloud encrypts what it stores.</li>
+              <li>When a site needs your password, you type it yourself in a private sign-in, and your bot stays off the computer until you finish or an hour passes with no typing. What you type passes through Cloudflare and Hush’s servers to the computer, and Hush doesn’t save it. Bots are told never to type passwords, codes or payment details.</li>
+              <li>A run nobody watches, on a schedule or in Auto approve, can read social, mail and ad sites but cannot click or type on them.</li>
+            </ul>
+            <p>No system is perfectly secure. To report a security issue, see <a href="#contact">Contact</a>.</p>
+
+            <h2 id="choices">Your choices</h2>
+            <ul>
+              <li>Delete schedules, Spaces, pages and rules, apart from a few a template sets up.</li>
+              <li>Remove skills from a bot.</li>
+              <li>Revoke a connected service, a standing grant or a team invite.</li>
+              <li>Take down an X post or a live article your bot published through a connection.</li>
+              <li>Sign out to end your session.</li>
+              <li>Turn Through your Mac off.</li>
+              <li>Clear this site’s data in your browser to remove its local preferences.</li>
+            </ul>
+            <p>The app cannot yet delete your account, a bot, a chat or the computer, or export your data. To ask about those, see <a href="#contact">Contact</a>.</p>
+
+            <h2 id="children">Children</h2>
+            <p>Hush is not made for children, and we don’t knowingly serve them. Signup asks for no age, name or contact details, so Hush holds nothing that says who uses an account.</p>
+
+            <h2 id="changes">Changes</h2>
+            <p>When this policy changes, we update it here and change the date at the top. We won’t collect a new kind of data, or share it with a new kind of company, without updating this page first.</p>
+
+            <h2 id="contact">Contact</h2>
+            <p>Questions, requests and security reports: <span class="legal-blank">[Contact]</span>.</p>
+            <p><span class="legal-blank">[Company legal name]</span>, <span class="legal-blank">[Registered address]</span>.</p>
+            <p>Hush has no email address for you, so we can’t write to you first.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="bot-invitation" aria-label="Explore Hush plans"><div class="invitation-inner"><img src="/assets/hush.png" width="254" height="280" alt="" loading="lazy" /><div><h2>Pick your clearance.</h2><p>Plans open soon. None of them renew.</p></div><a class="btn" href="/pricing.html">Explore plans</a></div></section>
+    </main>
+    <site-footer></site-footer>
+  </body>
+</html>

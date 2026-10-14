@@ -1,0 +1,442 @@
+/* The skills and bot templates pages, rendered from the app's own catalogs. Chips are
+   the soft pills; sections sit under a hairline, as the changelog's releases do. */
+.resources-page .soft-pill {
+  gap: 5px;
+}
+.resources-page .soft-pill .icon {
+  inline-size: 12px;
+  block-size: 12px;
+  stroke-width: 1.75;
+}
+
+/* Skills: the key to the chips sits under the hero, like the changelog's fact strip. */
+.skills-page .skills-hero .hero-content {
+  padding-block-end: 8px;
+}
+.skill-key-section {
+  padding-block: 26px 44px;
+}
+.skill-key {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px 28px;
+  margin: 0;
+}
+.skill-key > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.skill-key dd {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.skills-section .text-link {
+  margin-block-start: 14px;
+  font-size: 11px;
+}
+/* Two columns of cards, one ruled row each: an open playbook only lengthens its row. */
+.skill-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 56px;
+  margin: 34px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.skill-card {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  min-inline-size: 0;
+  padding-block: 26px 28px;
+  border-block-start: 1px solid var(--line);
+  transition: border-color 140ms;
+}
+.skill-card:target {
+  border-block-start-color: var(--ink);
+}
+.launch-page .skill-card h3 {
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+/* The name links to its own card, with the changelog version's hover mark (landing.css). */
+.skill-card h3 a {
+  text-decoration: none;
+}
+.skill-card > p:first-of-type {
+  margin-block: 8px 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.skill-uses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.skill-kit {
+  margin-block-start: 14px;
+  font-size: 11px;
+}
+.skill-kit > span {
+  margin-inline-end: 6px;
+  color: var(--muted);
+}
+.skill-playbook {
+  align-self: stretch;
+  margin-block-start: 16px;
+}
+.skill-playbook summary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+  text-underline-offset: 4px;
+}
+.skill-playbook summary::-webkit-details-marker {
+  display: none;
+}
+.skill-playbook summary:hover {
+  text-decoration: underline;
+}
+.skill-playbook summary > span {
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1;
+  transition: transform 140ms;
+}
+.skill-playbook[open] summary > span {
+  transform: rotate(45deg);
+}
+/* The playbook is the bot's own text, so it reads as a sheet set apart from the page. */
+.skills-page .skill-playbook .prose {
+  margin-block-start: 16px;
+  padding: 20px 22px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--site-surface);
+  font-size: 12px;
+  line-height: 1.8;
+  /* Playbooks hold long slash-joined runs ("audience/problem/value/…"); a narrow card
+     may break them anywhere rather than overflow. */
+  overflow-wrap: anywhere;
+}
+.skills-page .skill-playbook .prose > * + * {
+  margin-block-start: 14px;
+}
+.skills-page .skill-playbook .prose > :first-child {
+  margin-block-start: 0;
+}
+.skills-page .skill-playbook .prose h4 {
+  margin-block-start: 26px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+.skills-page .skill-playbook .prose h5 {
+  margin-block: 20px 0;
+  font-size: 12px;
+  font-weight: 500;
+}
+.skills-page .skill-playbook .prose > :is(h4, h5) + * {
+  margin-block-start: 8px;
+}
+.skills-page .skill-playbook .prose code {
+  font-size: 11px;
+}
+
+/* Templates: the app's type question under the hero, its rows a jump to each answer. */
+.templates-page .templates-hero .hero-content {
+  padding-block-end: 8px;
+}
+.type-question-section {
+  padding-block: 26px 64px;
+}
+.type-question {
+  display: grid;
+  gap: 2px;
+  max-inline-size: 520px;
+  margin: 0 auto;
+  padding: 6px;
+  border-radius: 20px;
+  background: var(--site-paper);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 12px 35px color-mix(in srgb, var(--site-button) 8%, transparent);
+  list-style: none;
+}
+.type-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 14px 11px 12px;
+  border-radius: 14px;
+  color: var(--ink);
+  text-decoration: none;
+  transition: background 140ms;
+}
+.type-row:hover {
+  background: var(--site-subtle);
+}
+/* The row's number, as the app's keycap shows it. */
+.type-key {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  inline-size: 22px;
+  block-size: 22px;
+  border-radius: 6px;
+  background: var(--site-subtle);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+.type-row:hover .type-key {
+  background: var(--site-paper);
+}
+.type-copy {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.type-label {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.type-description {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+/* The answer is further down this page. */
+.type-arrow {
+  inline-size: 15px;
+  block-size: 15px;
+  margin-inline-start: auto;
+  color: var(--muted);
+  rotate: 90deg;
+  transition:
+    color 140ms,
+    translate 140ms;
+}
+.type-row:hover .type-arrow {
+  color: var(--ink);
+  translate: 0 2px;
+}
+
+/* One row per answer, its identity held beside the details as a release's version is
+   on the changelog. */
+.launch-page .template {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  column-gap: 56px;
+}
+.template-meta {
+  position: sticky;
+  inset-block-start: 24px;
+  align-self: start;
+}
+.template-mark {
+  display: grid;
+  place-items: center;
+  inline-size: 72px;
+  block-size: 72px;
+  margin-block-end: 22px;
+  border-radius: 18px;
+  background: var(--site-subtle);
+  color: var(--ink);
+}
+.template-mark .pixel-text {
+  inline-size: 51px;
+}
+.template-mark img {
+  inline-size: 44px;
+  block-size: 48px;
+  object-fit: contain;
+}
+.template-pitch {
+  margin-block-start: 14px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.template-description {
+  margin-block-start: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.template-body > .section-label {
+  margin-block-end: 14px;
+}
+.template-body > .section-label ~ .section-label {
+  margin-block-start: 40px;
+}
+.template-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.template-skills .soft-pill {
+  text-decoration: none;
+  transition:
+    background 140ms,
+    color 140ms;
+}
+.template-skills .soft-pill:hover {
+  background: var(--line);
+  color: var(--ink);
+}
+/* The Space as the owner first sees it: its sections, each holding its pages. */
+.space-section {
+  padding-block: 18px 22px;
+  border-block-start: 1px solid var(--line);
+}
+.space-section:last-child {
+  padding-block-end: 0;
+}
+.space-title {
+  display: inline;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.space-section > p {
+  display: inline;
+  margin-inline-start: 10px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.space-pages {
+  display: grid;
+  gap: 12px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.space-pages li {
+  display: grid;
+  grid-template-columns: 28px 122px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: baseline;
+}
+.page-index {
+  color: var(--muted);
+  font-size: 10px;
+}
+.page-title {
+  font-size: 12px;
+  font-weight: 500;
+}
+.page-purpose {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.template-note {
+  font-size: 13px;
+  line-height: 1.7;
+}
+.template-body .text-link {
+  margin-block-start: 16px;
+  font-size: 11px;
+}
+
+@media (max-width: 850px) {
+  .skill-grid {
+    column-gap: 36px;
+  }
+  .launch-page .template {
+    grid-template-columns: 200px minmax(0, 1fr);
+    column-gap: 36px;
+  }
+  .space-pages li {
+    grid-template-columns: 28px minmax(0, 1fr);
+  }
+  .page-purpose {
+    grid-column: 2;
+    margin-block-start: 2px;
+  }
+}
+@media (max-width: 600px) {
+  .skill-key-section {
+    padding-block: 21px 32px;
+  }
+  .skill-key {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+    justify-content: center;
+    gap: 10px 16px;
+  }
+  .skill-key > div {
+    flex-direction: column;
+    gap: 4px;
+  }
+  .skill-key dd {
+    font-size: 10px;
+  }
+  .skill-grid {
+    grid-template-columns: minmax(0, 1fr);
+    margin-block-start: 23px;
+  }
+  .skill-card {
+    padding-block: 22px 24px;
+  }
+  .skills-page .skill-playbook .prose {
+    padding: 16px;
+  }
+  .type-question-section {
+    padding-block: 21px 44px;
+  }
+  .type-question {
+    padding: 4px;
+    border-radius: 17px;
+  }
+  .type-row {
+    gap: 12px;
+    padding: 10px;
+    border-radius: 13px;
+  }
+  .launch-page .template {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 32px;
+  }
+  .template-meta {
+    position: static;
+  }
+  .template-mark {
+    inline-size: 64px;
+    block-size: 64px;
+    margin-block-end: 18px;
+    border-radius: 16px;
+  }
+  .space-section > p {
+    display: block;
+    margin: 4px 0 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skill-card,
+  .skill-playbook summary > span,
+  .type-row,
+  .type-arrow,
+  .template-skills .soft-pill {
+    transition: none;
+  }
+}

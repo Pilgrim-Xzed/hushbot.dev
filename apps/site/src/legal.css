@@ -1,0 +1,191 @@
+/* The privacy policy and terms. Their text is styled by prose.css; this holds only what
+   the legal pages add to it: the plain-words summary, a contents list that stays beside
+   the text on wide screens, numbered sections and the owner's blanks. */
+
+/* A hero with a fact strip keeps it clear of the summary's hairline, as on the changelog,
+   and the strip keeps to the changelog's narrower column (landing.css). */
+.legal-hero:has(> .foundation-strip) {
+  padding-block-end: 44px;
+}
+.legal-hero:has(> .foundation-strip) .hero-content {
+  padding-block-end: 8px;
+}
+
+/* The summary: three cards on the index page's feature grid. */
+.legal-summary {
+  padding-block: 37px 46px;
+  border-block-start: 1px solid var(--line);
+}
+.legal-list {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 21px;
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+  list-style: none;
+}
+.legal-list li {
+  position: relative;
+  padding-inline-start: 16px;
+}
+/* The square bullet is prose.css's, in this list's own padding. */
+.legal-list li::before {
+  inset: 0.8em auto auto 0;
+}
+/* What signup never asks for: a form with every value blacked out. */
+.legal-never {
+  display: grid;
+  gap: 10px;
+  inline-size: 100%;
+  margin-block: 14px 23px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.legal-never > div {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding-block-end: 10px;
+  border-block-end: 1px solid var(--line);
+}
+.legal-never dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+.legal-never dd {
+  margin: 0;
+  overflow: hidden;
+}
+.legal-never .redacted {
+  max-inline-size: 100%;
+  white-space: nowrap;
+}
+
+/* Contents beside the text on wide screens; above it, in two columns, below 1100px. */
+.legal-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 600px) minmax(0, 1fr);
+  column-gap: 40px;
+}
+.legal-layout > .prose {
+  grid-column: 2;
+  grid-row: 1;
+  max-inline-size: none;
+  margin-inline: 0;
+}
+.legal-toc {
+  position: sticky;
+  inset-block-start: 24px;
+  grid-column: 1;
+  grid-row: 1;
+  align-self: start;
+}
+.legal-toc ol {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  counter-reset: legal-toc;
+  list-style: none;
+}
+.legal-toc li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: baseline;
+  counter-increment: legal-toc;
+}
+.legal-toc li::before {
+  color: var(--muted);
+  font-size: 10px;
+  content: counter(legal-toc, decimal-leading-zero);
+}
+/* 24px tall at least, so a finger finds one link in the two-column list. */
+.legal-toc a {
+  padding-block: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  text-decoration: none;
+}
+.legal-toc a:hover {
+  color: var(--ink);
+}
+
+/* Each section's number sits over its heading, as the contents count them. */
+.legal-page .prose {
+  counter-reset: legal-section;
+}
+.legal-page .prose h2 {
+  counter-increment: legal-section;
+}
+.legal-page .prose h2::before {
+  display: block;
+  margin-block-end: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 450;
+  letter-spacing: 0;
+  content: counter(legal-section, decimal-leading-zero);
+}
+
+/* A fact only the owner can supply, left visible until it is. */
+.legal-blank {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--site-subtle);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+@media (max-width: 1100px) {
+  .legal-layout {
+    grid-template-columns: minmax(0, 600px);
+    justify-content: center;
+  }
+  .legal-layout > .prose {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .legal-toc {
+    position: static;
+    margin-block-end: 44px;
+    padding-block-end: 28px;
+    border-block-end: 1px solid var(--line);
+  }
+  /* Columns, not grid rows, so the numbers read down. */
+  .legal-toc ol {
+    display: block;
+    columns: 2;
+    column-gap: 24px;
+  }
+  .legal-toc li {
+    break-inside: avoid;
+  }
+}
+
+@media (max-width: 600px) {
+  .legal-hero:has(> .foundation-strip) {
+    padding-block-end: 32px;
+  }
+  .legal-summary {
+    padding-block: 28px 32px;
+  }
+  /* Lists read from the left, so these cards keep their text there on phones. */
+  .legal-facts .feature-card,
+  .legal-facts .feature-card:first-child,
+  .legal-facts .feature-card:last-child {
+    align-items: start;
+    padding-inline: 0;
+    text-align: start;
+  }
+  .legal-toc {
+    margin-block-end: 36px;
+    padding-block-end: 22px;
+  }
+  .legal-toc ol {
+    column-gap: 16px;
+  }
+}

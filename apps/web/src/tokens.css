@@ -309,6 +309,8 @@
   --site-button: #111111;
   --site-banner: #262626;
   --site-banner-muted: #a3a3a3;
+  /* The landing hero's character field: its ground, and the panel's color without it. */
+  --site-field: #101010;
   --site-shadow: #1717170a;
   --site-chat: #c76c33;
   --site-chat-soft: #fff0e5;

@@ -21,7 +21,7 @@ export const SIGNUP_URL: string | null = null;
 export const FREE_MONTHS = 12 - YEAR_PRICE_MONTHS;
 
 /** What every plan's bots run on; plans differ only in room for bots and price. */
-export const COMPUTER_LINE = "Confidential AI and cloud computer";
+export const COMPUTER_LINE = "A cloud computer for your bots";
 
 /** The bots a plan's crew row shows, in the app's character order, with their art sizes. */
 const CREW = [
@@ -94,7 +94,7 @@ export function termToggleHtml(): string {
 </fieldset>`;
 }
 
-/** Up to four of the plan's bots, blindfolded: every bot is confidential. */
+/** Up to four of the plan's bots, in the blindfolded art every plan shares. */
 function crewHtml(plan: Plan): string {
   const shown = CREW.slice(0, Math.min(plan.maxBots, CREW.length));
   const faces = shown

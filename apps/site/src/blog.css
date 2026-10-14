@@ -1,0 +1,81 @@
+/* The blog: the post list on /blog.html and each post's hero and sign-off on
+   /blog/<slug>.html. The list sits on the changelog's timeline (landing.css), dates on
+   the left. The post text itself is styled by prose.css. */
+.post-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.entry-day {
+  display: block;
+  white-space: nowrap;
+}
+.entry-year {
+  display: block;
+}
+.launch-page .entry-title {
+  margin-block-start: 8px;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.entry-title a {
+  text-decoration: none;
+  text-underline-offset: 4px;
+}
+.entry-title a:hover {
+  text-decoration: underline;
+}
+.entry-summary {
+  max-inline-size: 60ch;
+  margin-block-start: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+/* The whole page when nothing is out yet. */
+.posts-empty {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+}
+
+/* A post: back to the blog, its date and length, and a sign-off under the text. */
+.post-hero .hero-kicker .icon {
+  transform: rotate(180deg);
+}
+.post-facts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-block-start: 22px;
+}
+.post-end {
+  max-inline-size: 600px;
+  margin: 48px auto 0;
+  padding-block-start: 24px;
+  border-block-start: 1px solid var(--line);
+}
+.post-end .text-link {
+  margin-inline-start: auto;
+  font-size: 11px;
+}
+
+@media (max-width: 600px) {
+  .entry-date {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 10px;
+  }
+  .entry-body {
+    padding-block-start: 6px;
+  }
+  .post-end {
+    flex-wrap: wrap;
+    margin-block-start: 40px;
+  }
+}
