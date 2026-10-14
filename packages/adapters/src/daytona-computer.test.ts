@@ -2,6 +2,8 @@ import { createHmac } from "node:crypto";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { BootProgress } from "@hush/contracts";
+import { BootProgressSchema } from "@hush/contracts";
 import type {
   Computer,
   ComputerAction,
@@ -112,6 +114,23 @@ async function rejection(promise: Promise<unknown>): Promise<Error | undefined> 
     () => undefined,
     (cause: unknown) => cause as Error,
   );
+}
+
+/** Collects a boot's progress reports, each checked against the contract. */
+function bootProgress() {
+  const payloads: BootProgress[] = [];
+  return {
+    payloads,
+    onProgress: (progress: BootProgress) => {
+      BootProgressSchema.parse(progress);
+      // The payload as sent, not the parse's copy: parsing strips unknown
+      // keys, which would hide a leaked id from the checks below.
+      payloads.push(progress);
+    },
+    /** Each report as its step ids and the active index. */
+    sequence: () =>
+      payloads.map((progress) => [progress.steps.map((step) => step.id), progress.active]),
+  };
 }
 
 interface FakeSandbox {
@@ -1262,6 +1281,130 @@ describe("daytona computer provider", () => {
       expect(harness.fake.sandboxes).toHaveLength(1);
       expect(await computer.status()).toBe("running");
       expect(harness.seen.at(-1)?.sandboxId).toBe(harness.fake.sandboxes[0]?.id);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("reports pull then verify on create, boot then verify on start, verify alone when started", async () => {
+    const harness = await startHarness();
+    try {
+      const created = bootProgress();
+      await harness.provider.computer(screenOn("m-progress-create")).ensureRunning(created);
+      expect(created.sequence()).toEqual([
+        [["pull", "verify"], 0],
+        [["pull", "verify"], 1],
+      ]);
+
+      const started = bootProgress();
+      harness.fake.seedFor("m-progress-start", { state: "stopped" });
+      await harness.provider.computer(screenOn("m-progress-start")).ensureRunning(started);
+      expect(started.sequence()).toEqual([
+        [["boot", "verify"], 0],
+        [["boot", "verify"], 1],
+      ]);
+
+      const running = bootProgress();
+      harness.fake.seedFor("m-progress-running", { state: "started", booted: true });
+      await harness.provider.computer(screenOn("m-progress-running")).ensureRunning(running);
+      expect(running.sequence()).toEqual([[["verify"], 0]]);
+
+      // Only step ids and times cross: never a sandbox id or a preview token.
+      const reported = JSON.stringify([created.payloads, started.payloads, running.payloads]);
+      expect(reported).not.toContain("sbx-");
+      for (const sandbox of harness.fake.sandboxes) {
+        expect(reported).not.toContain(sandbox.previewToken);
+      }
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("slots boot after pull when another process wins the create and its sandbox is still starting", {
+    timeout: 10_000,
+  }, async () => {
+    const machineId = "m-race-starting";
+    const harness = await startHarness({
+      wrapApi: (fake) => ({
+        ...fake.api,
+        async create(options) {
+          // The winner's sandbox is still starting when this process looks again.
+          fake.seedFor(machineId, {
+            state: "started",
+            booted: true,
+            transient: { state: "starting", reads: 1 },
+          });
+          return fake.api.create(options);
+        },
+      }),
+    });
+    try {
+      const progress = bootProgress();
+      await harness.provider.computer(screenOn(machineId)).ensureRunning(progress);
+      expect(progress.sequence()).toEqual([
+        [["pull", "verify"], 0],
+        [["pull", "boot", "verify"], 1],
+        [["pull", "boot", "verify"], 2],
+      ]);
+      expect(callsOf(harness.fake, "create")).toHaveLength(1);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("reports boot once through a transition wait", { timeout: 10_000 }, async () => {
+    const harness = await startHarness();
+    try {
+      harness.fake.seedFor("m-settling-progress", {
+        state: "stopped",
+        transient: { state: "stopping", reads: 1 },
+      });
+      const progress = bootProgress();
+      await harness.provider.computer(screenOn("m-settling-progress")).ensureRunning(progress);
+      // The wait reports boot; the start it leads to does not report it again.
+      expect(progress.sequence()).toEqual([
+        [["boot", "verify"], 0],
+        [["boot", "verify"], 1],
+      ]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("appends start when a started sandbox's desktop is restarted", async () => {
+    const harness = await startHarness();
+    const machineId = "m-dead-desktop-progress";
+    harness.fake.seedFor(machineId, { state: "started", booted: false });
+    const progress = bootProgress();
+    // How many stops the fake had seen when start was reported.
+    let stopsAtStart: number | undefined;
+    // As above: the second health probe is past the restart grace period.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    harness.hooks.onRequest = (pathname) => {
+      if (pathname === "/healthz") vi.setSystemTime(Date.now() + 10_000);
+    };
+    try {
+      await harness.provider.computer(screenOn(machineId)).ensureRunning({
+        onProgress: (report) => {
+          progress.onProgress(report);
+          if (report.steps[report.active]?.id === "start") {
+            stopsAtStart = callsOf(harness.fake, "stop").length;
+          }
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+      harness.hooks.onRequest = undefined;
+    }
+    try {
+      // The restarted desktop's health wait reads as start: verify never returns.
+      expect(progress.sequence()).toEqual([
+        [["verify"], 0],
+        [["verify", "start"], 1],
+      ]);
+      // Reported ahead of the stop, so the pane shows it through the restart.
+      expect(stopsAtStart).toBe(0);
+      expect(callsOf(harness.fake, "start")).toHaveLength(1);
     } finally {
       await harness.cleanup();
     }

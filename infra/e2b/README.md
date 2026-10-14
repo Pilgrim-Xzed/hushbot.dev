@@ -57,7 +57,9 @@ going through the proxy, so keep the proxy up until then ("Turning it off" in
   control token.
 - Stopping a computer pauses its sandbox, for every bot on it. Paused sandboxes keep
   memory and disk, are not billed for compute, and resume in about a second. A sandbox also
-  pauses when its session times out (30 minutes by default).
+  pauses when its session times out (30 minutes by default). Work on the machine keeps
+  its session alive; a screen or status read extends it only when the API has to
+  reconnect.
 - Deleting a sandbox (for example from the E2B dashboard) destroys its files for good.
 - Sandboxes from before bots shared a machine (one per bot, tagged `hushBotId`) are left as
   they were, files included. hush no longer uses them and never deletes them; delete them

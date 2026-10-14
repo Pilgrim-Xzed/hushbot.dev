@@ -58,6 +58,7 @@ const computer = vi.hoisted(() => ({
   input: vi.fn(),
   takeOver: vi.fn(),
   returnControl: vi.fn(),
+  openApp: vi.fn(),
   revokeLocal: vi.fn(),
   allowEgress: vi.fn(),
   initializeEgress: vi.fn(),
@@ -1336,20 +1337,19 @@ test("a newly created unavailable computer stays closed until explicitly opened"
   expect(computer.start).not.toHaveBeenCalled();
 });
 
-test("a newly created Off computer starts immediately after status without opening", async () => {
-  vi.useFakeTimers();
+test("a newly created Off computer stays off until it is opened or messaged", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
   render(() => (
     <Home {...HOME_PROPS} initialBotId={EXISTING_BOT.id} initialComputerOpen onSignOut={() => {}} />
   ));
-  await flushAsyncWork();
+  await findComputerToggle("Off");
+  await settle();
   expect(screen.getByRole("textbox", { name: `Message ${EXISTING_BOT.name}` })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
   expect(computer.status).toHaveBeenCalledOnce();
-  expect(computerToggle("Running")).toBeTruthy();
   expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
-  expect(computer.start).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id });
+  expect(computer.start).not.toHaveBeenCalled();
 });
 
 test("the chat renders and streams before the computer's status answers", async () => {
@@ -1634,22 +1634,23 @@ test("computer expansion keeps one live screen and restores the chat draft and f
   expect(document.activeElement).toBe(computerToggle("Running"));
 });
 
-test("an automatically starting computer stays closed and offers no control before it is running", async () => {
+test("opening an Off computer starts it and offers no control before it is running", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
   // A boot in progress: the result resyncs the chip, control waits for "running".
   computer.start.mockResolvedValue({ status: { state: "starting" } });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
+  await findComputerToggle("Off");
+  expect(computer.start).not.toHaveBeenCalled();
+  await openComputer();
   await waitFor(() => expect(computer.start).toHaveBeenCalledWith({ botId: EXISTING_BOT.id }));
-  expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
-  fireEvent.click(await findComputerToggle("Starting…"));
   expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
-  expect(computerToggle("Starting…").getAttribute("data-state")).toBe("starting");
+  expect((await findComputerToggle("Starting…")).getAttribute("data-state")).toBe("starting");
 });
 
 test.each(["off", "error"] as const)(
-  "focusing a paid %s computer starts it once without opening a viewer or looping after failure",
+  "opening a paid %s computer starts it once and never loops after failure",
   async (state) => {
     bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
     const answer = heldStatuses();
@@ -1657,19 +1658,23 @@ test.each(["off", "error"] as const)(
     computer.start.mockRejectedValue(new Error("Startup unavailable"));
     render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
     await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
-    expect(computer.start).not.toHaveBeenCalled();
     await answer(EXISTING_BOT.id, { state });
+    expect(computer.start).not.toHaveBeenCalled();
+    await openComputer();
     await waitFor(() =>
       expect(computer.start).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id }),
     );
-    expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn’t start the computer. Try again.",
+    );
     expect(screen.queryByRole("img", { name: "Computer screen" })).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
 
     await emit({ type: "computer.status", surface: "own", seq: 1, status: { state: "error" } });
     await emit({ type: "computer.status", surface: "own", seq: 2, status: { state: "off" } });
     expect(computer.start).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
+    expect(screen.getByRole("complementary", { name: "Computer" })).toBeTruthy();
+    expect(fetch).not.toHaveBeenCalled();
   },
 );
 
@@ -1684,23 +1689,77 @@ test("a locked focused computer never starts in the background", async () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
-test("switching focus prepares each paid bot once per visit without opening its computer", async () => {
+test("switching focus never starts a computer; an open pane starts each bot it shows once", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
-  await waitFor(() => expect(computer.start).toHaveBeenCalledTimes(1));
+  await findComputerToggle("Off");
   const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
-  await waitFor(() => expect(computer.start).toHaveBeenCalledTimes(2));
+  await findComputerToggle("Off");
+  await settle();
+  expect(computer.start).not.toHaveBeenCalled();
+  expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
+
+  await openComputer();
+  await waitFor(() => expect(computer.start).toHaveBeenCalledTimes(1));
   fireEvent.click(navigation.getByRole("button", { name: EXISTING_BOT.name }));
-  await waitFor(() => expect(computer.start).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(computer.start).toHaveBeenCalledTimes(2));
   expect(computer.start.mock.calls.map(([request]) => request.botId)).toEqual([
-    EXISTING_BOT.id,
     SAVED_BOT.id,
     EXISTING_BOT.id,
   ]);
-  expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
-  expect(fetch).not.toHaveBeenCalled();
+  expect(screen.getByRole("complementary", { name: "Computer" })).toBeTruthy();
+});
+
+test("a pane left open through an idle stop never restarts the computer", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await findComputerToggle("Running");
+  await openComputer();
+  await emit({ type: "computer.status", surface: "own", seq: 1, status: { state: "off" } });
+  expect(computerToggle("Off")).toBeTruthy();
+  const panel = within(screen.getByRole("complementary", { name: "Computer" }));
+  expect(panel.getByRole("button", { name: "Start" })).toBeTruthy();
+  expect(computer.start).not.toHaveBeenCalled();
+  await emit({ type: "computer.status", surface: "own", seq: 2, status: { state: "error" } });
+  expect(computer.start).not.toHaveBeenCalled();
+  fireEvent.click(panel.getByRole("button", { name: "Start" }));
+  expect(computer.start).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id });
+});
+
+test("an opening or a Start click while an app is opening never starts the computer", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
+  let finish: (result: { status: { state: "running" }; control: ComputerControl }) => void =
+    () => {};
+  computer.openApp.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await findComputerToggle("Off");
+  fireEvent.click(screen.getByRole("button", { name: "Connect apps" }));
+  fireEvent.click(screen.getByRole("button", { name: "Connect Gmail" }));
+  await settle();
+  expect(computer.openApp).toHaveBeenCalledExactlyOnceWith({
+    botId: EXISTING_BOT.id,
+    appId: "gmail",
+  });
+  // openApp owns the boot: the pane's opening on an off computer asks for nothing.
+  const panel = within(screen.getByRole("complementary", { name: "Computer" }));
+  expect(computer.start).not.toHaveBeenCalled();
+  fireEvent.click(panel.getByRole("button", { name: "Start" }));
+  await settle();
+  expect(computer.start).not.toHaveBeenCalled();
+  computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  finish({ status: { state: "running" }, control: BOT_CONTROL });
+  await findComputerToggle("Running");
+  expect(computer.start).not.toHaveBeenCalled();
 });
 
 test("a delayed computer start cannot overwrite the next bot's computer status", async () => {
@@ -1719,8 +1778,8 @@ test("a delayed computer start cannot overwrite the next bot's computer status",
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const computerButton = await findComputerToggle("Off");
   await waitFor(() => expect(computerButton.getAttribute("data-state")).toBe("off"));
+  // The opening's start is the pending one.
   fireEvent.click(computerButton);
-  fireEvent.click(screen.getByRole("button", { name: "Start" }));
   expect(computer.start).toHaveBeenCalledExactlyOnceWith({ botId: EXISTING_BOT.id });
 
   fireEvent.click(
@@ -2026,7 +2085,7 @@ test("switching bots preserves manually opened computer visibility even when una
   expect(computerToggle("Connecting…").getAttribute("aria-pressed")).toBe("true");
   expect(screen.queryByRole("img", { name: "Computer screen" })).toBeNull();
 
-  // The next bot starts in the background while the manually opened pane stays open.
+  // The open pane starts the next bot it shows.
   await answer(SAVED_BOT.id, { state: "off" });
   const panel = screen.getByRole("complementary", { name: "Computer" });
   expect(panel.querySelector(".computer-title")).toBeNull();
@@ -3405,29 +3464,29 @@ test("a computer start refused for the plan says so in the panel", async () => {
   computer.start.mockRejectedValueOnce(planRefusal("expired"));
   render(() => <Home {...HOME_PROPS} onRefreshMe={onRefreshMe} onSignOut={() => {}} />);
 
-  await waitFor(() => expect(onRefreshMe).toHaveBeenCalledOnce());
   fireEvent.click(await findComputerToggle("Off"));
-
   expect(computer.start).toHaveBeenCalledWith({ botId: EXISTING_BOT.id });
   expect((await screen.findByRole("alert")).textContent).toBe(
     "Subscribe to start the computer.See plans",
   );
-  expect(onRefreshMe).toHaveBeenCalledOnce();
+  await waitFor(() => expect(onRefreshMe).toHaveBeenCalledOnce());
 });
 
 test("a computer startup failure reaches the panel and can be retried", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
   computer.start
-    .mockRejectedValueOnce(new Error("Background startup failed"))
+    .mockRejectedValueOnce(new Error("Opening startup failed"))
     .mockRejectedValueOnce(new Error("Manual startup failed"));
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
-  await waitFor(() => expect(computer.start).toHaveBeenCalledOnce());
-  await flushAsyncWork();
   fireEvent.click(await findComputerToggle("Off"));
+  await settle();
+  expect(computer.start).toHaveBeenCalledOnce();
+  expect(screen.getByRole("alert").textContent).toBe("Couldn’t start the computer. Try again.");
   fireEvent.click(screen.getByRole("button", { name: "Start" }));
   await settle();
   expect(screen.getByRole("alert").textContent).toBe("Couldn’t start the computer. Try again.");
+  expect(computer.start).toHaveBeenCalledTimes(2);
   fireEvent.click(screen.getByRole("button", { name: "Start" }));
   await settle();
   expect(computer.start).toHaveBeenCalledTimes(3);
@@ -5403,7 +5462,7 @@ test("desktop initialization precedes the first bot even when creation races set
   expect(computer.allowEgress).not.toHaveBeenCalled();
 });
 
-test("a first send and background boot share initialization and wait for it", async () => {
+test("a first send waits for initialization and never starts the computer itself", async () => {
   installEgressDesktop();
   offerEgress();
   let finish: (result: { ok: true }) => void = () => {};
@@ -5426,11 +5485,11 @@ test("a first send and background boot share initialization and wait for it", as
   expect(computer.start).not.toHaveBeenCalled();
   finish({ ok: true });
   await waitFor(() => expect(chat.send).toHaveBeenCalledOnce());
-  await waitFor(() => expect(computer.start).toHaveBeenCalledOnce());
   expect(chat.send).toHaveBeenCalledWith(
     expect.objectContaining({ questions: true, text: "Open the project notes." }),
   );
   expect(computer.initializeEgress).toHaveBeenCalledOnce();
+  expect(computer.start).not.toHaveBeenCalled();
 });
 
 test("workspace assistant provisioning also waits for the default connection", async () => {

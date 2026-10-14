@@ -449,7 +449,10 @@ focused on the current account, workspace, plan or bot choice.
 - The owner's cloud machine is shared by all their bots: the pane shows the bot's own
   screen, while the state word is the machine's: `Start` on one bot starts it for all of them, a bot
   whose computer is already running joins it without a second boot, and taking over one
-  bot's screen leaves the others working.
+  bot's screen leaves the others working. A bot's machine boots when the bot is created,
+  when its computer pane opens on an off or failed machine, when an app is opened for it,
+  and on a run's first computer tool call; task sessions, plain visits and a pane left
+  open never boot it.
 - The live screen is a streamed desktop in a rounded frame on `--canvas`. While the bot
   works, a small cursor with an `--accent` halo shows where it last pointed; it never
   shows what the bot typed. Under the frame, one control bar carries the whole handoff:

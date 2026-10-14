@@ -339,7 +339,6 @@ export function Home(rawProps: HomeProps) {
   const [chatAttempt, setChatAttempt] = createSignal(0);
   // Starting a computer never opens it. Only an explicit viewer action does.
   const [panelOpen, setPanelOpen] = createSignal(false);
-  let computerFocus: { botId: string; attempted: boolean } | null = null;
   const [computerExpanded, setComputerExpanded] = createSignal(false);
   // How much of the workspace the open computer takes; remembered per device.
   const [computerShare, setComputerShare] = createSignal(storedShare() ?? COMPUTER_SHARE_DEFAULT);
@@ -849,37 +848,6 @@ export function Home(rawProps: HomeProps) {
       SPACES_REFRESH_MS,
     );
     onCleanup(() => window.clearInterval(timer));
-  });
-
-  // Prepare the focused bot in the background, once per visit. A later idle
-  // shutdown or failed boot waits for a new visit or an explicit retry.
-  createEffect(() => {
-    const current = selected();
-    if (
-      !props.active ||
-      !visible() ||
-      area() !== "bots" ||
-      creating() ||
-      !current ||
-      chatFailed()
-    ) {
-      computerFocus = null;
-      return;
-    }
-    if (computerFocus?.botId !== current.id) {
-      computerFocus = { botId: current.id, attempted: false };
-    }
-    const focus = computerFocus;
-    const state = computerState();
-    if (focus.attempted || locked() || state === null) return;
-    focus.attempted = true;
-    // Connecting an app already owns the boot and takeover sequence.
-    const connection = appConnection();
-    if (connection?.botId === current.id && connection.phase === "opening") return;
-    if (state !== "off" && state !== "error") return;
-    void startComputer(current.id).catch(() => {
-      // The computer's real status remains available from its manual viewer.
-    });
   });
 
   // Cmd/Ctrl+K opens the workspace search while the screen is in front.
@@ -2270,7 +2238,16 @@ export function Home(rawProps: HomeProps) {
                     onStop={stop}
                     locked={locked()}
                     onPlans={() => props.onPlans()}
-                    onStart={() => (locked() ? Promise.resolve() : startComputer(botId))}
+                    onStart={() => {
+                      // Connecting an app already owns the boot and takeover sequence (openApp pre-boots).
+                      const connection = appConnection();
+                      if (
+                        locked() ||
+                        (connection?.botId === botId && connection.phase === "opening")
+                      )
+                        return Promise.resolve();
+                      return startComputer(botId);
+                    }}
                     connectionError={
                       egressInitializationFailed()
                         ? "Couldn’t prepare your Mac connection. Try starting again."

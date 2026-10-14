@@ -3057,6 +3057,63 @@ describe("computer lifecycle", () => {
     ]);
   });
 
+  it("a task session joins its parent's boot instead of starting one", async () => {
+    const held = gate();
+    const { provider, calls } = createGatedProvider(() => held.opened);
+    const { client, repos } = createHarness({ computers: provider });
+    await signIn(client);
+    const { bot: parent } = await client.bots.create({ name: "Scout" });
+    await vi.waitFor(() => expect(calls.ensureRunning).toBe(1));
+
+    const { bot: session } = await client.bots.createSession({
+      botId: parent.id,
+      name: "Sub",
+      task: "Look.",
+    });
+    // Answered from the parent's boot in flight, without asking the provider.
+    const asked = calls.status;
+    expect((await client.computer.status({ botId: session.id })).status).toEqual({
+      state: "starting",
+    });
+    expect(calls.status).toBe(asked);
+
+    held.open();
+    await untilComputer(client, session.id, "running");
+    expect(calls.ensureRunning).toBe(1);
+    // The status read joined the session to the machine, so it heard the boot's end.
+    expect(await computerStatuses(repos, session.id)).toEqual([{ state: "running" }]);
+    expect(await computerStatuses(repos, parent.id)).toEqual([
+      { state: "starting" },
+      { state: "running" },
+    ]);
+  });
+
+  it("a task session on a stopped machine stays off until its run", async () => {
+    const computers = createFakeComputerProvider();
+    const { client } = createHarness({ computers, runtime: createTestRuntime() });
+    await signIn(client);
+    const { bot: parent } = await client.bots.create({ name: "Scout" });
+    await untilComputer(client, parent.id, "running");
+    const machine = computers.inspect(await machineOf(client));
+    machine.state = "off";
+
+    const { bot: session } = await client.bots.createSession({
+      botId: parent.id,
+      name: "Sub",
+      task: "Look.",
+    });
+    expect((await client.computer.status({ botId: session.id })).status).toEqual({
+      state: "off",
+    });
+    expect(machine.boots).toHaveLength(1);
+
+    // The run's first tool call boots it; the session's creation did not.
+    await client.chat.send({ botId: session.id, text: "Look around.", clientNonce: "nonce-1" });
+    expect((await consumeRun(client, session.id)).at(-1)?.type).toBe("run.completed");
+    await untilComputer(client, session.id, "running");
+    expect(machine.boots).toHaveLength(2);
+  });
+
   it("creates the bot even when its computer fails to boot", async () => {
     const { provider } = createGatedProvider(async () => {
       throw new Error("No capacity at fictional-region.example.test.");

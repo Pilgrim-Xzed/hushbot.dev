@@ -197,6 +197,23 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
       setStarting(false);
     }
   };
+  // Opening the pane is the intent to use the computer: the first state it shows,
+  // if off or failed, starts it once per opening. Later states never do (an idle
+  // stop or a failure waits for Start, so a pane left open never restarts a machine
+  // nobody uses), nor does a plan that unlocks meanwhile. The panel is keyed by
+  // bot, so a switch is a fresh opening.
+  let attempted = false;
+  createEffect(() => {
+    if (!props.open) {
+      attempted = false;
+      return;
+    }
+    const state = props.state;
+    if (attempted || state === null) return;
+    attempted = true;
+    if (props.locked || props.surface !== "own") return;
+    if (state === "off" || state === "error") void start();
+  });
   createEffect(() => {
     if (props.state === "running" || props.state === "starting") {
       setStartFailed(false);

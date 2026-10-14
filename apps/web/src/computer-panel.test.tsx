@@ -193,7 +193,7 @@ test("an unavailable computer remains discoverable without offering fake start o
   expect(callbacks.onInput).not.toHaveBeenCalled();
 });
 
-test("start failures distinguish subscription refusal from a retryable startup failure", async () => {
+test("an opening's refusal reads as the plan's; a retry's failure as retryable", async () => {
   const callbacks = handlers();
   callbacks.onStart
     .mockRejectedValueOnce(
@@ -202,8 +202,9 @@ test("start failures distinguish subscription refusal from a retryable startup f
     .mockRejectedValueOnce(new Error("Offline start failure"));
   render(() => <Harness state="off" callbacks={callbacks} />);
 
-  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  // The opening consumed the 402.
   await settle();
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
   expect(screen.getByRole("alert").textContent).toBe("Subscribe to start the computer.See plans");
 
   fireEvent.click(screen.getByRole("button", { name: "Start" }));
@@ -213,7 +214,7 @@ test("start failures distinguish subscription refusal from a retryable startup f
   expect(screen.getByRole("alert").textContent).toBe("Couldn’t start the computer. Try again.");
 });
 
-test("a pending start is visible and cannot be submitted again before it settles", async () => {
+test("an opening's pending start is visible and cannot be submitted again before it settles", async () => {
   const callbacks = handlers();
   let finish: () => void = () => {};
   callbacks.onStart.mockImplementation(
@@ -222,15 +223,83 @@ test("a pending start is visible and cannot be submitted again before it settles
         finish = resolve;
       }),
   );
-  render(() => <Harness state="off" callbacks={callbacks} />);
-  fireEvent.click(screen.getByRole("button", { name: "Start" }));
-  const pending = screen.getByRole<HTMLButtonElement>("button", { name: "Starting…" });
-  expect(pending.disabled).toBe(true);
-  fireEvent.click(pending);
+  const { setProps } = renderWithProps(Harness, { state: "off", open: false, callbacks });
+  expect(callbacks.onStart).not.toHaveBeenCalled();
+  setProps({ open: true });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Starting…" }).disabled).toBe(true);
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Starting…" }));
   expect(callbacks.onStart).toHaveBeenCalledOnce();
   finish();
   await settle();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Start" }).disabled).toBe(false);
+});
+
+test("opening on an off or failed computer starts it once; later states never do", async () => {
+  const callbacks = handlers();
+  callbacks.onStart.mockRejectedValue(new Error("Offline start failure"));
+  const { setProps } = renderWithProps<HarnessProps>(Harness, {
+    state: null,
+    open: false,
+    callbacks,
+  });
+  setProps({ open: true });
+  await settle();
+  // An unknown state is not the opening's answer yet.
+  expect(callbacks.onStart).not.toHaveBeenCalled();
+  setProps({ state: "off" });
+  await settle();
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
+  expect(screen.getByRole("alert").textContent).toBe("Couldn’t start the computer. Try again.");
+  setProps({ state: "error" });
+  await settle();
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
+  setProps({ state: "running" });
+  await settle();
+  // An idle stop, then a failure, with the pane left open.
+  setProps({ state: "off" });
+  await settle();
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
+  setProps({ state: "error" });
+  await settle();
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
+  // Closing and reopening is a fresh opening.
+  setProps({ open: false });
+  setProps({ open: true });
+  await settle();
+  expect(callbacks.onStart).toHaveBeenCalledTimes(2);
+});
+
+test("a plan unlocking, or the local tab, never starts the computer", async () => {
+  const callbacks = handlers();
+  const { setProps } = renderWithProps(Harness, { state: "off", locked: true, callbacks });
+  await settle();
+  expect(callbacks.onStart).not.toHaveBeenCalled();
+  setProps({ locked: false });
+  await settle();
+  expect(callbacks.onStart).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  expect(callbacks.onStart).toHaveBeenCalledOnce();
+  cleanup();
+
+  const local = handlers();
+  render(() => (
+    <ComputerSidePanel
+      botId="test-bot"
+      botName="Archive"
+      surface="local"
+      localAvailable
+      localLabel="This device"
+      state="off"
+      control={BOT_CONTROL}
+      pointer={null}
+      open
+      runActive={false}
+      {...local}
+    />
+  ));
+  await settle();
+  expect(local.onStart).not.toHaveBeenCalled();
 });
 
 test.each(["off", "error"] as const)(

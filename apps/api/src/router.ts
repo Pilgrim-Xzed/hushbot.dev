@@ -830,7 +830,7 @@ export function createRouter({
           createBotSession({ ...services, locks }, { ...input, userId: context.user.id }),
         );
         events.publishBot(bot);
-        autoStart(bot);
+        // A task session shares its parent's machine: its first tool call or status read joins any boot in flight.
         return { bot: wireBot(bot) };
       }),
       rename: authed.bots.rename.handler(async ({ context, input }) => {
