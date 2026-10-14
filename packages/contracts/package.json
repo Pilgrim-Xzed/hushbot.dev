@@ -18,6 +18,11 @@
       "types": "./src/skills-catalog.ts",
       "development": "./src/skills-catalog.ts",
       "default": "./src/skills-catalog.ts"
+    },
+    "./templates": {
+      "types": "./src/bot-templates.ts",
+      "development": "./src/bot-templates.ts",
+      "default": "./src/bot-templates.ts"
     }
   },
   "scripts": {

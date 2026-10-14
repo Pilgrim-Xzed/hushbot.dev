@@ -31,11 +31,12 @@ test("without a release, Download for Mac stays a disabled button with no captio
   expect(html).not.toContain("href=");
 });
 
-test("with a release, it links to the stable download address and names the version", () => {
+test("with a release, it links to the stable download address with no caption", () => {
   const html = macDownloadHtml(publishedRelease(ORIGIN, "0.1.5"));
   expect(html).toContain(`href="${ORIGIN}/desktop/download/mac"`);
   expect(html).not.toContain("disabled");
-  expect(html).toContain("v0.1.5 · macOS 13 or later");
+  expect(html).not.toContain("download-status");
+  expect(html).not.toContain("v0.1.5");
 });
 
 test("both FAQ answers flip with the release, and say coming soon until then", () => {
