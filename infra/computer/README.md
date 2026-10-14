@@ -42,14 +42,17 @@ refuses to act without it.
 pinned once in `packages/adapters/scripts/computer-image.ts` as `COMPUTER_IMAGE`, which both
 `build-e2b-template.ts` and `build-daytona-snapshot.ts` read). It adds `git`, `ffmpeg`, `jq`
 and `python3-bs4` for the CMO bot's channel skills (site fixes as pull requests, video crops
-and captions, JSON in the shell, and parsing the pages it fetches) and the gate above. The E2B
-template was rebuilt from it on 2026-10-14; a machine created before that keeps v0.0.6, which
-lacks the four tools and the gate, until it is recreated.
+and captions, JSON in the shell, and parsing the pages it fetches) and the gate above. v0.0.7 was first
+published on 2026-10-13 (digest `1f924ff0…`: the four tools, the hands-off gate) and republished
+on 2026-10-14 (digest `e8bb5bdd…`: plus `install.sh`, the 409 challenge, the profile denial and
+thirteen more gated hosts); the pin and the pilot's E2B template follow the 2026-10-14 build.
+A machine created before 2026-10-14 keeps the build it was created with until it is recreated:
+the 2026-10-13 one lacks the hardening above, v0.0.6 also lacks the four tools and the gate.
 
 Publishing is a deliberate step, never part of a merge:
 
 ```sh
-pnpm computer:publish docker.io/<namespace>/hush-computer:v0.0.7
+pnpm computer:publish docker.io/<namespace>/hush-computer:v0.0.8
 ```
 
 It builds for `linux/amd64`, pushes, and prints the digest-pinned reference. Put that
