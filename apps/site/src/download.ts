@@ -50,7 +50,7 @@ export function macDownloadHtml(release: PublishedRelease | null): string {
   if (release === null) {
     return `<div class="hero-download"><button class="btn btn-secondary mac-download" type="button" disabled>${icon} Download for Mac</button></div>`;
   }
-  return `<div class="hero-download"><a class="btn btn-secondary mac-download" href="${downloadUrl(release)}" aria-describedby="mac-download-status">${icon} Download for Mac</a><span class="download-status" id="mac-download-status">v${escapeHtml(release.version)} · macOS 13 or later</span></div>`;
+  return `<div class="hero-download"><a class="btn btn-secondary mac-download" href="${downloadUrl(release)}">${icon} Download for Mac</a></div>`;
 }
 
 /** The landing's answer to "Is Hush available yet?". */

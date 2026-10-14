@@ -26,7 +26,7 @@
   gap: 26px;
 }
 .launch-page :where(.site-nav) a,
-.launch-page .nav-product summary {
+.launch-page .nav-menu summary {
   color: var(--ink);
 }
 .launch-page .btn {
@@ -99,7 +99,6 @@
   align-items: flex-start;
 }
 .hero-download {
-  position: relative;
   display: flex;
   justify-content: center;
 }
@@ -120,13 +119,6 @@
   transform: none;
   background: var(--site-paper);
 }
-.download-status {
-  position: absolute;
-  inset-block-start: calc(100% + 7px);
-  color: var(--site-muted);
-  font-size: 10px;
-  line-height: 14px;
-}
 .showcase {
   position: relative;
   display: grid;
@@ -136,7 +128,8 @@
   overflow: hidden;
   border-radius: 24px;
   color: var(--site-paper);
-  background: var(--site-banner);
+  /* The character field's own ground: what shows before it draws, or without script. */
+  background: var(--site-field);
 }
 .showcase-art {
   position: absolute;
@@ -144,8 +137,6 @@
   inset: 0;
   inline-size: 100%;
   block-size: 100%;
-  object-fit: cover;
-  object-position: center 70%;
 }
 .showcase-label {
   position: absolute;
@@ -439,7 +430,7 @@
   padding-block: 0 22px;
 }
 .launch-page .footer-top {
-  align-items: center;
+  align-items: start;
   padding-block: 26px;
   border-block-start: 1px solid var(--line);
 }
@@ -453,7 +444,7 @@
 .launch-page .foot-row {
   font-size: 10px;
 }
-/* Parts shared by the changelog and pricing pages. */
+/* Parts shared by the inner pages: changelog, pricing, blog, skills, templates and legal. */
 .invitation-inner :focus-visible {
   outline-color: var(--site-paper);
 }
@@ -473,7 +464,108 @@
   line-height: 1.4;
   white-space: nowrap;
 }
+/* A section under a hairline. */
+:is(.releases, .posts, .prose-section, .skills-section, .template-section) {
+  padding-block: 56px 64px;
+  border-block-start: 1px solid var(--line);
+}
+/* The narrower column a timeline, a template, or a text-only hero's fact strip keeps to. */
+.launch-page
+:is(
+  .changelog-hero .foundation-strip,
+  .legal-hero .foundation-strip,
+  .releases-wrap,
+  .posts-wrap,
+  .template
+) {
+  inline-size: min(100% - 56px, 860px);
+}
+/* A heading that links to itself shows a hash on hover: a release's version, a skill's name. */
+:is(.release-hash, .skill-hash) {
+  margin-inline-start: 8px;
+  color: var(--line-strong);
+  opacity: 0;
+  transition: opacity 140ms;
+}
+:is(.release-version, .skill-card h3) a:is(:hover, :focus-visible) :is(.release-hash, .skill-hash) {
+  opacity: 1;
+}
+/* The timeline the changelog and the blog share: a label column on the left, a hairline
+   rail with a node per entry (the newest filled), the entry on the right, and Hush where
+   the rail begins. */
+:is(.release, .post-entry) {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+}
+:is(.release-meta, .entry-meta) {
+  padding-inline-end: 28px;
+}
+.launch-page :is(.release-version, .entry-day) {
+  font-size: 29px;
+  font-weight: 450;
+  line-height: 1.1;
+  letter-spacing: -0.045em;
+}
+:is(.release-platform, .entry-year) {
+  margin-block-start: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+:is(.release-body, .entry-body) {
+  position: relative;
+  padding-block-end: 56px;
+  padding-inline-start: 36px;
+  border-inline-start: 1px solid var(--line);
+}
+:is(.release-body, .entry-body)::before {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-start: -5px;
+  inline-size: 9px;
+  block-size: 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--site-paper);
+  content: "";
+}
+:is(.is-current, .is-newest) :is(.release-body, .entry-body)::before {
+  border-color: var(--ink);
+  background: var(--ink);
+  box-shadow: 0 0 0 4px var(--site-subtle);
+}
+:is(.release, .post-entry):last-child :is(.release-body, .entry-body) {
+  padding-block-end: 40px;
+}
+:is(.release-count, .entry-length) {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 29px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+/* Hush signing off: where the rail begins, an empty blog, the end of a post. */
+:is(.release-start, .posts-start, .post-end) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+:is(.release-start, .posts-start) {
+  margin-inline-start: calc(170px - 22px);
+}
+:is(.release-start, .posts-start, .posts-empty, .post-end) img {
+  inline-size: 44px;
+  block-size: 48px;
+  object-fit: contain;
+}
+.launch-page :is(.release-start, .posts-start, .posts-empty, .post-end) p {
+  color: var(--muted);
+  font-size: 11px;
+}
 @media (max-width: 850px) {
+  .launch-page .site-nav {
+    gap: 16px;
+  }
   .foundation-strip {
     gap: 17px;
     padding-inline: 0;
@@ -666,17 +758,75 @@
     padding-block: 25px 35px;
   }
   .launch-page .footer-top {
+    align-items: center;
     text-align: center;
     gap: 22px;
-  }
-  .launch-page .footer-top nav {
-    justify-content: center;
-    gap: 20px;
   }
   .launch-page .foot-row {
     justify-content: center;
     text-align: center;
     font-size: 9px;
+  }
+  :is(.releases, .posts, .prose-section, .skills-section, .template-section) {
+    padding-block: 36px 44px;
+  }
+  .launch-page
+    :is(
+      .changelog-hero .foundation-strip,
+      .legal-hero .foundation-strip,
+      .releases-wrap,
+      .posts-wrap,
+      .template
+    ) {
+    inline-size: calc(100% - 36px);
+  }
+  /* The rail moves onto the entry, and its label sits in a row above it. */
+  :is(.release, .post-entry) {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+    margin-inline-start: 12px;
+    padding-inline-start: 24px;
+    border-inline-start: 1px solid var(--line);
+  }
+  :is(.release, .post-entry)::before {
+    position: absolute;
+    inset-block-start: 10px;
+    inset-inline-start: -5px;
+    inline-size: 9px;
+    block-size: 9px;
+    border: 1px solid var(--line-strong);
+    border-radius: 50%;
+    background: var(--site-paper);
+    content: "";
+  }
+  :is(.release.is-current, .post-entry.is-newest)::before {
+    border-color: var(--ink);
+    background: var(--ink);
+    box-shadow: 0 0 0 4px var(--site-subtle);
+  }
+  :is(.release-meta, .entry-meta) {
+    padding: 0;
+  }
+  .launch-page :is(.release-version, .entry-day) {
+    font-size: 25px;
+  }
+  :is(.release-platform, .entry-year) {
+    margin: 0;
+  }
+  :is(.release-body, .entry-body) {
+    padding-block-end: 40px;
+    padding-inline-start: 0;
+    border: 0;
+  }
+  :is(.release-body, .entry-body)::before {
+    content: none;
+  }
+  :is(.release-start, .posts-start) {
+    margin-inline-start: calc(12px - 18px);
+  }
+  :is(.release-start, .posts-start, .posts-empty, .post-end) img {
+    inline-size: 36px;
+    block-size: 40px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

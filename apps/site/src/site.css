@@ -105,6 +105,11 @@ a {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+/* Brand glyphs are filled shapes, not strokes. */
+.icon-brand {
+  fill: currentColor;
+  stroke: none;
+}
 .visually-hidden,
 .sr-only {
   position: absolute;
@@ -230,10 +235,10 @@ a {
 .site-nav a[aria-current] {
   color: var(--ink);
 }
-.nav-product {
+.nav-menu {
   position: relative;
 }
-.nav-product summary {
+.nav-menu summary {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -241,14 +246,14 @@ a {
   cursor: pointer;
   list-style: none;
 }
-.nav-product summary::-webkit-details-marker {
+.nav-menu summary::-webkit-details-marker {
   display: none;
 }
-.nav-product :where(summary:hover),
-.nav-product:where([open]) summary {
+.nav-menu :where(summary:hover),
+.nav-menu:where([open]) summary {
   color: var(--ink);
 }
-.nav-product summary svg {
+.nav-menu summary svg {
   inline-size: 12px;
   block-size: 12px;
   fill: none;
@@ -371,17 +376,48 @@ a {
   color: var(--muted);
   font-size: 11px;
 }
-.footer-top nav {
+.social-links {
   display: flex;
-  flex-wrap: wrap;
-  gap: 26px;
+  gap: 2px;
+  margin-block-start: 14px;
+  margin-inline-start: -8px;
+}
+.social-links a {
+  display: grid;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+.social-links a:hover {
+  background: var(--site-subtle);
+  color: var(--ink);
+}
+.social-links .icon {
+  inline-size: 16px;
+  block-size: 16px;
+}
+.footer-top nav {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 56px;
   font-size: 12px;
+}
+.footer-group {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+.footer-top nav .section-label {
+  margin-block-end: 2px;
 }
 .footer-top nav a {
   color: var(--muted);
   text-decoration: none;
 }
-.footer-top nav a:hover {
+.footer-top nav a:hover,
+.footer-top nav a[aria-current] {
   color: var(--ink);
 }
 .foot-row {
@@ -445,8 +481,8 @@ a {
     gap: 16px;
     font-size: 11px;
   }
-  .site-nav > a[href="/#ask"] {
-    display: none;
+  .footer-top nav {
+    gap: 40px;
   }
   .faq-grid {
     grid-template-columns: 0.75fr 1.25fr;
@@ -497,9 +533,6 @@ a {
   .site-nav a,
   .site-nav summary {
     padding: 10px 8px;
-  }
-  .site-nav > a[href="/#ask"] {
-    display: block;
   }
   .nav-dropdown {
     position: static;
@@ -558,9 +591,16 @@ a {
     gap: 26px;
     padding-block-end: 26px;
   }
+  /* Three centered columns; a narrow gap keeps "Bot templates" on one line at 320px. */
   .footer-top nav {
-    gap: 22px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    inline-size: 100%;
+    gap: 8px;
     font-size: 11px;
+  }
+  .social-links {
+    justify-content: center;
+    margin-inline-start: 0;
   }
   .foot-row {
     font-size: 9px;
