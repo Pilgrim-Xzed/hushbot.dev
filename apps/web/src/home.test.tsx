@@ -1321,7 +1321,7 @@ test("a newly created bot keeps chat visible until its computer is opened manual
     control: BOT_CONTROL,
   });
   await settle();
-  fireEvent.click(panel.getByText("Startup details"));
+  fireEvent.click(panel.getByText("Startup"));
   expect(panel.getByRole("progressbar", { name: "Booting the machine" })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: `Message ${EXISTING_BOT.name}` })).toBe(input);
   expect(computer.start).not.toHaveBeenCalled();
@@ -1427,7 +1427,7 @@ test("stream events that land before the status answer win over it", async () =>
   });
   expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
   await openComputer();
-  fireEvent.click(screen.getByText("Startup details"));
+  fireEvent.click(screen.getByText("Startup"));
   expect(screen.getByRole("progressbar", { name: "Booting the machine" })).toBeTruthy();
   await emit({
     type: "computer.control",
@@ -1464,7 +1464,7 @@ test("a starting computer's status is re-read every 3s, only while the tab is vi
     expect(computer.status).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
     fireEvent.click(computerDp());
-    fireEvent.click(screen.getByText("Startup details"));
+    fireEvent.click(screen.getByText("Startup"));
     // A provider that reports no steps boots behind a moving bar.
     expect(screen.getByRole("progressbar", { name: "Starting…" })).toBeTruthy();
 

@@ -3,7 +3,6 @@ import { ORPCError } from "@orpc/client";
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { beforeEach, expect, test, vi } from "vitest";
 import { AgentResources } from "./AgentResources";
-import { ComputerAccount } from "./ComputerAccount";
 import { ConnectApps } from "./ConnectApps";
 import { createWorkspaceCards } from "./lib/workspace-cards";
 
@@ -68,13 +67,6 @@ function ResourceHarness(props: { onClose?: () => void }) {
   const cards = createWorkspaceCards(() => OWNER);
   return (
     <>
-      <ComputerAccount
-        bot={ROOT}
-        bots={bots}
-        model={cards}
-        onCards={() => {}}
-        onMailbox={() => {}}
-      />
       <AgentResources bots={bots} cards={cards} onClose={() => props.onClose?.()} />
     </>
   );
@@ -246,8 +238,7 @@ test("workspace cards can be assigned to several roots and left workspace-only",
       botIds: [ROOT.id, OTHER.id].sort(),
     }),
   );
-  await screen.findByText("Across 1 assigned card");
-  fireEvent.click(screen.getByRole("button", { name: "Assign bots to card 4242" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Assign bots to card 4242" }));
   fireEvent.click(screen.getByRole("button", { name: "Keep workspace only" }));
   fireEvent.click(screen.getByRole("button", { name: "Save assignment" }));
   await waitFor(() =>
@@ -315,7 +306,7 @@ test("configured credentials without hosted setup cannot activate cards or promi
   expect(rpc.agentCards.create).not.toHaveBeenCalled();
 });
 
-test("sandbox starts once, shows preparation, then shares a workspace card with the sidebar", async () => {
+test("sandbox starts once, shows preparation, then lists its workspace card", async () => {
   rpc.agentCards.status.mockResolvedValue({
     ...STATUS,
     setupConfigured: false,
@@ -333,14 +324,10 @@ test("sandbox starts once, shows preparation, then shares a workspace card with 
   rpc.agentCards.list.mockResolvedValue({ cards: [card] });
   renderResources();
   await screen.findByText("Preparing your test card…");
-  expect(screen.getByText("Preparing sandbox card…")).toBeTruthy();
   expect(rpc.agentCards.list).not.toHaveBeenCalled();
   expect(rpc.agentCards.ensureSandbox).toHaveBeenCalledOnce();
   finish({ card });
-  await screen.findByText("1 workspace card available");
-  expect(
-    within(screen.getByRole("region", { name: "Scout account" })).queryByText("$100.00"),
-  ).toBeNull();
+  expect(await screen.findByRole("button", { name: "Assign bots to card 4242" })).toBeTruthy();
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(rpc.agentCards.list).toHaveBeenCalledOnce();
   expect(rpc.agentCards.ensureSandbox).toHaveBeenCalledOnce();
@@ -405,9 +392,6 @@ test("provider sandbox setup pending never implies an issued card", async () => 
     "Agentcard hasn’t approved sandbox verification yet. No card has been issued.",
   );
   expect(screen.getByRole("heading", { name: "Sandbox verification pending" })).toBeTruthy();
-  expect(screen.getByRole("region", { name: "Scout account" }).textContent).toContain(
-    "Sandbox verification pending",
-  );
   expect(rpc.agentCards.list).not.toHaveBeenCalled();
   expect(screen.queryByText(/4242/)).toBeNull();
 });
