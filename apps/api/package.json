@@ -18,7 +18,8 @@
     "@orpc/server": "1.15.0",
     "dotenv": "17.4.2",
     "hono": "4.13.7",
-    "tsx": "4.23.13"
+    "tsx": "4.23.13",
+    "zod": "4.6.2"
   },
   "devDependencies": {
     "@orpc/client": "1.15.0",

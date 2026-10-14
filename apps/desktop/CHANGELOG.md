@@ -5,6 +5,15 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
+## 0.6.0
+
+- Your bots now work side by side on one shared computer, each on its own screen. One bot's long task no longer makes the others wait.
+- The computer starts when a bot needs it, and when you open its panel, with each step shown. Visiting the app no longer starts it.
+- Sign in to a site once and every bot can use it. While you sign in, your bots wait; if you step away, Hush reminds you after 15 minutes and hands the screen back after an hour.
+- When a site asks whether you're human, your bot stops and leaves the check to you; your own clicks go through.
+- On a schedule or in Auto approve, bots keep their hands off your accounts on more sites, including publishing, CRM, chat and mail tools.
+- A working bot keeps its cloud session alive; an idle one still stops to save cost.
+
 ## 0.5.0
 
 - Meet the CMO, a bot that runs your marketing. Hand it your website and it drafts your product brief, showing each step beside the chat.
