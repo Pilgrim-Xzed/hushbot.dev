@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { CMO_CHANGED_HEADING } from "@hush/contracts";
 import type { Page } from "../domain.js";
 import { sectionLines } from "../draft-lint.js";
 import type { HtmlSummary } from "../html.js";
-import { summarizeHtml } from "../html.js";
+import { summarizeHtml, tokenizeHtml } from "../html.js";
 import type { JobDeps, JobPayload } from "../jobs.js";
 import { expireMarketingItems } from "../marketing-items.js";
 import type { SafeFetch, SafeFetchResult } from "../safe-fetch.js";
@@ -46,7 +47,101 @@ export interface PageRecord {
   parts: string[];
 }
 
-const PART_NAMES = ["title", "meta", "h1", "canonical"] as const;
+const PART_NAMES = ["title", "meta", "h1", "canonical", "content"] as const;
+/** More than a prompt excerpt, still bounded per public page; raw text is never persisted. */
+export const SITE_CONTENT_TEXT_MAX = 64 * 1024;
+const CONTENT_OMIT = new Set([
+  "head",
+  "title",
+  "script",
+  "style",
+  "svg",
+  "template",
+  "noscript",
+  "iframe",
+  "object",
+  "canvas",
+  "nav",
+  "footer",
+]);
+const CONTENT_LINES = new Set([
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "p",
+  "div",
+  "li",
+  "ul",
+  "ol",
+  "dl",
+  "dt",
+  "dd",
+  "br",
+  "hr",
+  "tr",
+  "td",
+  "th",
+  "table",
+  "section",
+  "article",
+  "aside",
+  "header",
+  "main",
+  "blockquote",
+  "pre",
+  "figure",
+  "figcaption",
+  "form",
+  "fieldset",
+  "legend",
+  "details",
+  "summary",
+]);
+const VOID_ELEMENTS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+
+/** Stable visible-text evidence, not a semantic interpretation or rendered-browser diff. */
+export function siteContentFingerprint(html: string): string {
+  let content = "";
+  const omitted: string[] = [];
+  for (const token of tokenizeHtml(html.slice(0, SITE_SNAPSHOT_PAGE_BYTES))) {
+    if (token.type === "text") {
+      if (omitted.length === 0) content += token.text.replace(/\s+/g, " ");
+    } else if (token.type === "open") {
+      const hidden = "hidden" in token.attrs || token.attrs["aria-hidden"] === "true";
+      if (omitted.length > 0 || CONTENT_OMIT.has(token.name) || hidden) {
+        if (!token.selfClosing && !VOID_ELEMENTS.has(token.name)) omitted.push(token.name);
+      } else if (CONTENT_LINES.has(token.name)) content += " ";
+    } else if (omitted.length > 0) {
+      const at = omitted.lastIndexOf(token.name);
+      if (at >= 0) omitted.splice(at);
+    } else if (CONTENT_LINES.has(token.name)) content += " ";
+    // Collapse across markup too: cosmetic wrapping and whitespace do not create a change.
+    if (content.length >= SITE_CONTENT_TEXT_MAX) {
+      content = content.replace(/\s+/g, " ");
+      if (content.length >= SITE_CONTENT_TEXT_MAX) break;
+    }
+  }
+  const normalized = content.replace(/\s+/g, " ").trim().slice(0, SITE_CONTENT_TEXT_MAX);
+  return `v1:${createHash("sha256").update(normalized).digest("hex")}`;
+}
 
 export interface SiteFiles {
   robots: boolean;
@@ -62,10 +157,10 @@ function recordOf(url: string, result: SafeFetchResult | null): PageRecord {
   if (!result) return { url, parts: ["unreachable"] };
   if (!fetchOk(result)) return { url, parts: [`status ${result.status}`] };
   const summary = summarizeHtml(result.text, result.finalUrl);
-  return { url, parts: partsOf(summary, result.finalUrl) };
+  return { url, parts: partsOf(summary, result.finalUrl, result.text) };
 }
 
-function partsOf(summary: HtmlSummary, finalUrl: string): string[] {
+function partsOf(summary: HtmlSummary, finalUrl: string, html: string): string[] {
   const canonical =
     summary.canonical === null ? "missing" : summary.canonical === finalUrl ? "ok" : "differs";
   return [
@@ -73,6 +168,7 @@ function partsOf(summary: HtmlSummary, finalUrl: string): string[] {
     `meta ${summary.description?.length ?? 0}`,
     `h1 ${summary.h1.length}`,
     `canonical ${canonical}`,
+    `content ${siteContentFingerprint(html)}`,
   ];
 }
 
@@ -114,7 +210,10 @@ export async function crawlSite(fetch: SafeFetch, startUrl: string): Promise<Sit
   ]);
   return {
     files: { robots, llms },
-    pages: [{ url: rootUrl.href, parts: partsOf(rootSummary, root.finalUrl) }, ...others],
+    pages: [
+      { url: rootUrl.href, parts: partsOf(rootSummary, root.finalUrl, root.text) },
+      ...others,
+    ],
   };
 }
 
@@ -191,7 +290,10 @@ export function snapshotChanges(previous: SiteSnapshot, next: SiteSnapshot): str
     }
     const reasons = page.parts
       .map((part, index): string | null =>
-        part === old[index] ? null : (PART_NAMES[index] ?? "line"),
+        // An older metadata-only snapshot establishes a content baseline on this run.
+        part === old[index] || (index === 4 && old[index] === undefined)
+          ? null
+          : (PART_NAMES[index] ?? "line"),
       )
       .filter((reason): reason is string => reason !== null);
     if (reasons.length > 0) lines.push(`- Changed: ${page.url} (${reasons.join(", ")})`);

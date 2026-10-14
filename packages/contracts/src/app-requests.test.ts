@@ -6,6 +6,7 @@ import {
   AppRequestBlockSchema,
   AppRequestInputSchema,
   appAnswerText,
+  appRequestIsPending,
   appRequestText,
   OpenRequestedAppInput,
 } from "./app-requests.js";
@@ -33,6 +34,8 @@ describe("contextual browser app requests", () => {
       { token: "fixture" },
       { response: { action: "continue" } },
       { id: "model-id" },
+      { task: { scheduleId: "slot", runId: "run", fingerprint: "a".repeat(64) } },
+      { signInId: "hold" },
     ])
       expect(
         AppRequestInputSchema.safeParse({ appId: block.appId, reason: block.reason, ...change })
@@ -85,5 +88,46 @@ describe("contextual browser app requests", () => {
       botId: "bot",
       appRequests: true,
     });
+  });
+  it("keeps a source-bound scheduled request pending across later work, but never after a durable answer", () => {
+    const task = { scheduleId: "slot", runId: "run", fingerprint: "a".repeat(64) };
+    const scheduled = AppRequestBlockSchema.parse({ ...block, task });
+    const messages = [
+      { id: "source", seq: 1, role: "user", runId: "run", scheduleId: "slot", blocks: [] },
+      { id: "request-message", seq: 2, role: "bot", runId: "run", blocks: [scheduled] },
+      { id: "status", seq: 3, role: "user", blocks: [] },
+    ];
+    expect(appRequestIsPending(messages, "request-message", block.id)).toBe(true);
+    expect(appRequestIsPending(messages.slice(1), "request-message", block.id)).toBe(false);
+    expect(
+      appRequestIsPending(
+        messages.map((message) =>
+          message.id === "request-message" ? { ...message, blocks: [block] } : message,
+        ),
+        "request-message",
+        block.id,
+      ),
+    ).toBe(false);
+    const receipt = AppReceiptSchema.parse({
+      blockId: block.id,
+      appId: block.appId,
+      response: { action: "continue" },
+      signInId: "hold",
+    });
+    expect(
+      appRequestIsPending(
+        [
+          ...messages,
+          {
+            id: "owner-response",
+            seq: 4,
+            role: "user",
+            blocks: [{ kind: "text", appReceipt: receipt }],
+          },
+        ],
+        "request-message",
+        block.id,
+      ),
+    ).toBe(false);
   });
 });

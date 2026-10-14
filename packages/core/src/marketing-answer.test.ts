@@ -11,8 +11,11 @@ import {
   sendMessage,
 } from "./chat.js";
 import { createBotEvents } from "./events.js";
+import { executeItemTool } from "./item-tools.js";
 import { createLiveRuns } from "./live-runs.js";
 import { createBotLocks } from "./locks.js";
+import { marketingAnswerBlockId } from "./marketing-answer.js";
+import { marketingBodyHash } from "./marketing-items.js";
 import { createMemoryRepos } from "./memory.js";
 import { seedEntitlement } from "./test-support.js";
 
@@ -90,6 +93,201 @@ async function setup(proposal = card) {
 }
 
 describe("native marketing owner responses", () => {
+  const browserCard: MarketingBlock = {
+    kind: "marketing",
+    id: "browser-card",
+    version: 1,
+    card: {
+      type: "publish",
+      objective: "Publish the approved launch note",
+      items: [
+        {
+          id: "linkedin-post",
+          kind: "post",
+          channel: "linkedin",
+          title: "Launch note",
+          body: "A fictional launch note.",
+          path: "browser",
+        },
+      ],
+    },
+  };
+
+  it("carries the owner's exact browser authorization through the ledger and live receipt", async () => {
+    const f = await setup(browserCard);
+    expect(await f.repos.marketingItems.listByBot("bot")).toEqual([]);
+    const body = "The owner's exact approved wording.\n\nOne LinkedIn post.";
+    await f.send({
+      marketingAnswer: {
+        blockId: browserCard.id,
+        version: 1,
+        action: "authorize",
+        selectedIds: ["linkedin-post"],
+        edits: [{ id: "linkedin-post", body }],
+      },
+    });
+    const [item] = await f.repos.marketingItems.listByBot("bot");
+    expect(item).toMatchObject({
+      status: "authorized",
+      path: "browser",
+      body,
+      bodyHash: marketingBodyHash(body),
+      blockId: browserCard.id,
+    });
+    expect(item?.remoteId).toBeUndefined();
+    expect(await f.repos.standingGrants.listByBot("bot")).toEqual([]);
+    const bot = (await f.repos.bots.findById("bot"))!;
+    const toolDeps = { ...f.deps, jobs: null };
+    const scope = { update: true, attendedBrowserPosts: true };
+    const read = await executeItemTool(
+      toolDeps,
+      bot,
+      "item_get",
+      { id: item!.id, version: 1 },
+      scope,
+    );
+    const text = read.parts[0];
+    expect(text?.type === "text" ? JSON.parse(text.text) : null).toMatchObject({
+      body,
+      version: 1,
+    });
+    const receipt = await executeItemTool(
+      toolDeps,
+      bot,
+      "item_update",
+      {
+        id: item!.id,
+        version: 1,
+        status: "published",
+        remoteId: "urn:li:share:1234567890",
+      },
+      scope,
+    );
+    expect(receipt.isError).toBeUndefined();
+    expect(await f.repos.marketingItems.findById(item!.id)).toMatchObject({
+      status: "published",
+      body,
+      remoteId: "urn:li:share:1234567890",
+    });
+  });
+
+  it("rejects an owner edit exceeding the browser post bound before saving authority", async () => {
+    const f = await setup(browserCard);
+    await expect(
+      f.send({
+        marketingAnswer: {
+          blockId: browserCard.id,
+          version: 1,
+          action: "authorize",
+          selectedIds: ["linkedin-post"],
+          edits: [{ id: "linkedin-post", body: "x".repeat(3001) }],
+        },
+      }),
+    ).rejects.toBeInstanceOf(MarketingAnswerError);
+    expect(await f.repos.marketingItems.listByBot("bot")).toEqual([]);
+    expect((await f.storedCard()).response).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    "recovers a historical browser receipt without changing today's execution scope (completed: %s)",
+    async (completed) => {
+      const historical: MarketingBlock = {
+        kind: "marketing",
+        id: "legacy-browser",
+        version: 1,
+        card: {
+          type: "publish",
+          objective: "An old browser decision",
+          items: [
+            {
+              id: "legacy-reply",
+              kind: "reply",
+              channel: "reddit",
+              title: "Historical reply",
+              body: "Previously authorized copy.",
+              path: "browser",
+              rule: "Historical rule",
+            },
+          ],
+        },
+      };
+      const decision: MarketingAnswer = {
+        blockId: historical.id,
+        version: 1,
+        action: "authorize",
+        selectedIds: ["legacy-reply"],
+      };
+      const response = validateMarketingAnswer(historical, decision)!;
+      const f = await setup(completed ? { ...historical, response } : historical);
+      await f.repos.messages.append("bot", (seq) => ({
+        id: "legacy-owner-decision",
+        botId: "bot",
+        seq,
+        role: "user",
+        clientNonce: "decision-nonce",
+        runId: "legacy-run",
+        createdAt: now(),
+        blocks: [
+          {
+            kind: "text",
+            id: marketingAnswerBlockId(decision),
+            text: marketingAnswerText(historical, decision),
+            marketingReceipt: { blockId: historical.id, response },
+          },
+        ],
+      }));
+      if (completed)
+        await f.repos.runs.create({
+          id: "legacy-run",
+          botId: "bot",
+          status: "done",
+          createdAt: now(),
+          finishedAt: now(),
+        });
+      const snapshot = await getChat(f.deps, { userId: "owner", botId: "bot" });
+      expect((snapshot.messages[0]!.blocks[0] as MarketingBlock).response).toEqual(response);
+      expect(await f.send({ marketingAnswer: decision })).toEqual({
+        runId: "legacy-run",
+        replayed: true,
+      });
+      await expect(
+        f.send({
+          marketingAnswer: {
+            ...decision,
+            edits: [{ id: "legacy-reply", body: "Changed old copy" }],
+          },
+        }),
+      ).rejects.toBeInstanceOf(MarketingAnswerError);
+      const items = await f.repos.marketingItems.listByBot("bot");
+      // A completed receipt is history, never a command to regenerate effects.
+      expect(items).toHaveLength(completed ? 0 : 1);
+      if (!completed) {
+        const bot = (await f.repos.bots.findById("bot"))!;
+        const scope = { update: true, attendedBrowserPosts: true };
+        const deps = { ...f.deps, jobs: null };
+        expect(
+          (await executeItemTool(deps, bot, "item_get", { id: items[0]!.id, version: 1 }, scope))
+            .isError,
+        ).toBe(true);
+        expect(
+          (
+            await executeItemTool(
+              deps,
+              bot,
+              "item_update",
+              { id: items[0]!.id, version: 1, status: "published", remoteId: "abc123" },
+              scope,
+            )
+          ).isError,
+        ).toBe(true);
+      }
+      const fresh = await setup(historical);
+      await expect(fresh.send({ marketingAnswer: decision })).rejects.toBeInstanceOf(
+        MarketingAnswerError,
+      );
+    },
+  );
+
   it("persists an exact review snapshot and canonical owner text without publication authority", async () => {
     const f = await setup();
     const result = await f.send();

@@ -1,7 +1,13 @@
 import type { Message, MessageBlock } from "@hush/contracts";
 
 /** Tools that hand the reply to the owner: the bot's words before them are its lead-in, not narration. */
-const INTERACTION_TOOLS = new Set(["ask", "present_marketing", "request_app"]);
+const INTERACTION_TOOLS = new Set([
+  "ask",
+  "present_marketing",
+  "request_app",
+  "present_seo",
+  "present_coding",
+]);
 
 /**
  * Where the bot's narration ends: the index of its last working tool call.

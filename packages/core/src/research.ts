@@ -35,7 +35,9 @@ import { mediaType } from "./safe-fetch.js";
  * reply's workflow block); the page texts live in memory for that one
  * prompt and never in a block, a page, a log or an event.
  */
-export function productResearchPrompt(url: string): string {
+export function productResearchPrompt(url: string, autopilotSetup = false): string {
+  if (autopilotSetup)
+    return `Research my product website: ${url}\n\nRead the public pages, save and use our product brief with sources, then save a focused marketing plan and start recurring preparation. Keep assumptions explicit and continue without brief or plan review. If you cannot access the site, ask me for its content.`;
   return `Research my product website: ${url}\n\nRead the public pages, prepare our product brief with sources, and bring it to me for review. Recommend the most useful next marketing action. If you cannot access the site, ask me for its content.`;
 }
 
@@ -101,7 +103,7 @@ export interface ResearchPage {
  * the facts come first (its own computer, or the owner), never invented. A
  * brief already set is read once and updated.
  */
-function briefSteps(brief: ResearchBrief, read: boolean): string {
+function briefSteps(brief: ResearchBrief, read: boolean, autopilotSetup = false): string {
   if (!brief.unset) {
     return `Read the Product brief once (page ${brief.id}), update what the site changed while keeping the owner's edits, then present it.`;
   }
@@ -110,7 +112,9 @@ function briefSteps(brief: ResearchBrief, read: boolean): string {
     `The Space is new: Product brief (page ${brief.id}, revision ${brief.revision}), Campaign and Results are still templates, so there is nothing to read there.`,
     read ? `Do this in two steps: ${write}` : `Once you have the site's facts, ${write}`,
     read
-      ? "Don't search or read the Space, don't read a playbook, and don't open the site in your browser or shell unless something essential is missing below; if it is, say what and ask after the review."
+      ? autopilotSetup
+        ? "For the brief, use the site evidence below without repeating the crawl or reading a playbook. Then read the Campaign page and save the initial plan."
+        : "Don't search or read the Space, don't read a playbook, and don't open the site in your browser or shell unless something essential is missing below; if it is, say what and ask after the review."
       : "Don't search or read the Space, and don't read a playbook.",
   ].join(" ");
 }
@@ -126,11 +130,16 @@ export function researchPrompt(
   url: string,
   pages: readonly ResearchPage[] | null,
   brief?: ResearchBrief,
+  autopilotSetup = false,
 ): string {
   const read = pages !== null && pages.length > 0;
-  const parts = [productResearchPrompt(url)];
+  const parts = [productResearchPrompt(url, autopilotSetup)];
   if (read) parts.push(RESEARCH_READ_NOTE);
-  if (brief) parts.push(briefSteps(brief, read));
+  if (brief) parts.push(briefSteps(brief, read, autopilotSetup));
+  if (autopilotSetup)
+    parts.push(
+      "Autopilot setup: use these site facts to save and present the brief, then continue directly to saving and presenting the initial campaign plan. The brief and plan are saved receipts, not requests for review. Start the delegated recurring preparation without waiting for an owner reply.",
+    );
   if (read) {
     const sections = pages.map((page) => `### ${page.path} — ${page.title}\n${page.text}`);
     parts.push(`${RESEARCH_PAGES_HEADING}\n\n${sections.join("\n\n")}`);

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   AppAnswer,
+  CmoSetupIntent,
   LiveRun,
   MarketingAnswer,
   MessageBlock,
@@ -13,6 +14,8 @@ import {
   appRequestSummary,
   appRequestText,
   BOT_TASK_MAX_LENGTH,
+  CmoSetupIntentSchema,
+  cmoSetupInstruction,
   DEFAULT_TASK_SESSION_NAME,
   introductionBlocks,
   marketingSummary,
@@ -84,6 +87,17 @@ export class SiteUrlError extends Error {
   }
 }
 
+// Keep exact retries of setup messages stored before automatic brief/plan setup.
+const LEGACY_AUTOPILOT_SETUP =
+  "Prepare my product brief and an ongoing marketing plan for review. Help me set up autopilot for suitable channels. Before anything publishes, let me confirm the destination and publishing limits.";
+
+export class CmoSetupError extends Error {
+  constructor() {
+    super("That setup choice is unavailable. Refresh and try again.");
+    this.name = "CmoSetupError";
+  }
+}
+
 /** The one block a site message holds. */
 export const SITE_BLOCK_ID = "site";
 
@@ -148,7 +162,11 @@ export function messageText(message: Pick<Message, "blocks">): string {
             ? [marketingSummary(block)]
             : block.kind === "app"
               ? [appRequestSummary(block)]
-              : [],
+              : block.kind === "coding"
+                ? ["Repository coding task"]
+                : block.kind === "seo"
+                ? ["Repository SEO review"]
+                : [],
     )
     .join("\n\n")
     .trim();
@@ -171,7 +189,13 @@ export function historyText(message: Pick<Message, "blocks">): string {
               ? [marketingText(block)]
               : block.kind === "app"
                 ? [appRequestText(block)]
-                : [],
+                : block.kind === "coding"
+                  ? [`Coding task ${block.taskId}. Read code_status for current progress and verified results; this card is not approval.`]
+                  : block.kind === "seo"
+                  ? [
+                      `Repository SEO ${block.purpose}${block.changeId ? `: ${block.changeId}` : ""}. Read seo_get for current status; this card is not approval.`,
+                    ]
+                  : [],
     )
     .join("\n\n")
     .trim();
@@ -304,6 +328,7 @@ export async function sendMessage(
     clientNonce: string;
     /** The website the owner hands their bot; stored as a site block instead of the text. */
     site?: string;
+    setupIntent?: CmoSetupIntent;
     answering?: QuestionAnswer;
     marketingAnswer?: MarketingAnswer;
     appAnswer?: AppAnswer;
@@ -316,6 +341,7 @@ export async function sendMessage(
     text: input.text,
     clientNonce: input.clientNonce,
     ...(input.site !== undefined ? { site: input.site } : {}),
+    ...(input.setupIntent ? { setupIntent: input.setupIntent } : {}),
     ...(input.answering ? { answering: input.answering } : {}),
     ...(input.marketingAnswer ? { marketingAnswer: input.marketingAnswer } : {}),
     ...(input.appAnswer ? { appAnswer: input.appAnswer } : {}),
@@ -447,6 +473,7 @@ export async function enqueueUserMessage(
     clientNonce: string;
     scheduleId?: string;
     site?: string;
+    setupIntent?: CmoSetupIntent;
     answering?: QuestionAnswer;
     marketingAnswer?: MarketingAnswer;
     appAnswer?: AppAnswer;
@@ -458,6 +485,17 @@ export async function enqueueUserMessage(
   // against concurrent sends and the executor's claim.
   return deps.locks.withLock(bot.id, async () => {
     await requireEntitlement(deps, bot.userId, { kind: "send" });
+    if (
+      input.setupIntent !== undefined &&
+      (!CmoSetupIntentSchema.safeParse(input.setupIntent).success ||
+        bot.templateId !== "cmo" ||
+        bot.parentBotId ||
+        input.scheduleId ||
+        input.answering ||
+        input.marketingAnswer ||
+        input.appAnswer)
+    )
+      throw new CmoSetupError();
     if (
       input.appAnswer &&
       (input.answering ||
@@ -476,6 +514,21 @@ export async function enqueueUserMessage(
         : acceptedSiteUrl(bot, input.site, input.scheduleId !== undefined);
     const existing = await deps.repos.messages.findByClientNonce(bot.id, input.clientNonce);
     if (existing?.runId) {
+      const setup = existing.blocks.find((block) => block.kind === "text" && block.cmoSetupIntent);
+      const storedIntent = setup?.kind === "text" ? setup.cmoSetupIntent : undefined;
+      if (storedIntent !== input.setupIntent) throw new CmoSetupError();
+      if (storedIntent) {
+        const original = existing.blocks[0];
+        if (
+          setup?.kind !== "text" ||
+          (setup.text !== cmoSetupInstruction(storedIntent) &&
+            !(storedIntent === "autopilot" && setup.text === LEGACY_AUTOPILOT_SETUP)) ||
+          (site
+            ? original?.kind !== "site" || original.url !== site
+            : original?.kind !== "text" || original.text !== input.text)
+        )
+          throw new CmoSetupError();
+      }
       const marketing = await replayMarketingAnswer(deps, bot.id, existing, input.marketingAnswer);
       const app = await replayAppAnswer(deps, bot.id, existing, input.appAnswer);
       await initializeSessionFromMessage(deps, bot, existing);
@@ -484,10 +537,11 @@ export async function enqueueUserMessage(
       // beside another active run: the claim would refuse the newcomer and
       // leave it queued, blocking every later send.
       const run = await deps.repos.runs.findById(existing.runId);
-      if ((marketing || app) && !run) {
+      if ((marketing || app || storedIntent) && !run) {
         const latest = await deps.repos.messages.findLatestByBot(bot.id);
         if (latest?.id !== existing.id) {
           if (app) throw new AppAnswerError();
+          if (storedIntent) throw new CmoSetupError();
           throw new MarketingAnswerError();
         }
       }
@@ -512,6 +566,11 @@ export async function enqueueUserMessage(
       return { runId: existing.runId, replayed: run !== null };
     }
     if (await deps.repos.runs.findActiveByBot(bot.id)) throw new RunActiveError();
+    if (
+      input.setupIntent &&
+      (await deps.repos.messages.listByBot(bot.id)).some((message) => message.role === "user")
+    )
+      throw new CmoSetupError();
     // A fresh send only: a replay's answer was recorded when it first arrived.
     // Found now, while the question is still the latest message, and marked
     // only once the owner's message and its run are stored: a send that fails
@@ -553,15 +612,29 @@ export async function enqueueUserMessage(
                   blockId: app.block.id,
                   appId: app.block.appId,
                   response: structuredClone(app.response),
+                  ...(app.signInId ? { signInId: app.signInId } : {}),
                 },
               }
             : site
               ? { kind: "site", id: SITE_BLOCK_ID, url: site }
               : { kind: "text", text: input.text },
+        ...(input.setupIntent
+          ? [
+              {
+                kind: "text" as const,
+                text: cmoSetupInstruction(input.setupIntent),
+                cmoSetupIntent: input.setupIntent,
+              },
+            ]
+          : []),
       ],
       runId,
       clientNonce: input.clientNonce,
-      ...(input.scheduleId ? { scheduleId: input.scheduleId } : {}),
+      ...(app?.block.task
+        ? { scheduleId: app.block.task.scheduleId }
+        : input.scheduleId
+          ? { scheduleId: input.scheduleId }
+          : {}),
       createdAt,
     }));
     await initializeSessionFromMessage(deps, bot, message);

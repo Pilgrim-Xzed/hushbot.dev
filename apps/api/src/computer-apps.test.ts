@@ -14,7 +14,7 @@ import { computerAppCommand } from "./computer-apps.js";
 const NOW = new Date("2026-03-01T00:00:00.000Z");
 const OWNER_CONTROL = { holder: "owner", request: null } as const;
 
-function connect(app: Hono) {
+function connect(app: Hono | (() => Hono)) {
   let cookie = "";
   const client: ContractRouterClient<typeof appContract> = createORPCClient(
     new RPCLink({
@@ -22,7 +22,7 @@ function connect(app: Hono) {
       async fetch(input, init) {
         const request = new Request(input, init);
         if (cookie) request.headers.set("cookie", cookie);
-        const response = await app.request(request);
+        const response = await (typeof app === "function" ? app() : app).request(request);
         const saved = response.headers.getSetCookie().at(-1);
         if (saved !== undefined) cookie = saved.split(";", 1)[0] ?? "";
         return response;
@@ -62,7 +62,11 @@ function harness(
         async exec(command, options) {
           trace.push({ step: "exec", screen });
           const events = await repos.events.listSince("test-bot", 0);
-          expect(events.at(-1)).toMatchObject({
+          expect(
+            events.findLast(
+              (event) => event.type === "computer.control" && event.surface === "own",
+            ),
+          ).toMatchObject({
             type: "computer.control",
             surface: "own",
             control: OWNER_CONTROL,
@@ -75,16 +79,18 @@ function harness(
     },
   };
   const optionsForHarness = options;
-  const app = createApp({
-    repos,
-    now: () => NOW,
-    secureCookies: false,
-    computers: options.available === false ? null : provider,
-    localComputers: host,
-    computerIdleMs: 0,
-    scheduleTickMs: 0,
-  });
-  const client = connect(app);
+  const buildApp = () =>
+    createApp({
+      repos,
+      now: () => NOW,
+      secureCookies: false,
+      computers: options.available === false ? null : provider,
+      localComputers: host,
+      computerIdleMs: 0,
+      scheduleTickMs: 0,
+    });
+  let app = buildApp();
+  const client = connect(() => app);
   async function setup(plan = true) {
     await client.auth.onboard();
     const { team } = await client.teams.create({ name: "Example workspace" });
@@ -102,7 +108,18 @@ function harness(
     await repos.bots.create(bot);
     return { bot, team, screen: botScreen(bot) };
   }
-  return { app, repos, fake, host, trace, client, setup };
+  return {
+    app,
+    repos,
+    fake,
+    host,
+    trace,
+    client,
+    setup,
+    restart: () => {
+      app = buildApp();
+    },
+  };
 }
 
 async function expire(repos: Repos, teamId: string) {
@@ -118,13 +135,16 @@ describe("computer.openApp", () => {
     const h = harness();
     const { bot, screen } = await h.setup();
     for (const app of COMPUTER_APPS) {
-      expect(await h.client.computer.openApp({ botId: bot.id, appId: app.id })).toEqual({
+      const opened = await h.client.computer.openApp({ botId: bot.id, appId: app.id });
+      expect(opened).toMatchObject({
         status: { state: "running" },
         control: OWNER_CONTROL,
       });
       expect(h.fake.inspect(screen.machineId).screens.get(bot.id)?.execs.at(-1)).toBe(
         computerAppCommand(app.id),
       );
+      expect(opened.control.signIn).toMatchObject({ botId: bot.id, appId: app.id });
+      await h.client.computer.finishSignIn({ botId: bot.id, signInId: opened.control.signIn!.id });
     }
     expect(h.trace.map((entry) => entry.step)).toEqual([
       "boot",
@@ -281,9 +301,10 @@ describe("computer.openApp", () => {
         code: failure === "gone" ? "CONFLICT" : "INTERNAL_SERVER_ERROR",
       });
       expect(String(error)).not.toContain("fixture-private-browser-detail");
-      expect((await h.client.computer.status({ botId: "test-bot" })).control).toEqual(
-        OWNER_CONTROL,
-      );
+      expect((await h.client.computer.status({ botId: "test-bot" })).control).toMatchObject({
+        ...OWNER_CONTROL,
+        signIn: { botId: "test-bot", appId: "gmail" },
+      });
       for (const log of logs) expect(log).not.toHaveBeenCalled();
     },
   );
@@ -314,7 +335,7 @@ describe("computer.openRequestedApp", () => {
     const h = harness();
     const { screen } = await h.setup();
     const message = await seedRequest(h.repos);
-    expect(await h.client.computer.openRequestedApp(target)).toEqual({
+    expect(await h.client.computer.openRequestedApp(target)).toMatchObject({
       status: { state: "running" },
       control: OWNER_CONTROL,
     });
@@ -440,6 +461,85 @@ describe("computer.openRequestedApp", () => {
       code: "CONFLICT",
     });
     expect(h.trace.map((entry) => entry.step)).toEqual(["boot"]);
-    expect((await h.client.computer.status({ botId: "test-bot" })).control).toEqual(OWNER_CONTROL);
+    expect((await h.client.computer.status({ botId: "test-bot" })).control).toMatchObject(
+      OWNER_CONTROL,
+    );
+  });
+});
+
+describe("durable private sign-in", () => {
+  it("allows the owner to finish private sign-in after computer entitlement expires", async () => {
+    const h = harness();
+    const { bot, team } = await h.setup();
+    const opened = await h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    await expire(h.repos, team.id);
+    expect(
+      (await h.client.computer.finishSignIn({ botId: bot.id, signInId: opened.control.signIn!.id }))
+        .control,
+    ).toEqual(BOT_CONTROL);
+    expect(await h.repos.computerSignIns.findByUserId(bot.userId)).toBeNull();
+  });
+
+  it("survives restart and stopped machines, blocks generic return, and only ends on exact Done", async () => {
+    const h = harness();
+    const { bot, screen } = await h.setup();
+    const opened = await h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    const signInId = opened.control.signIn!.id;
+    expect(
+      (await h.client.computer.openApp({ botId: bot.id, appId: "gmail" })).control.signIn?.id,
+    ).toBe(signInId);
+    h.restart();
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(opened.control);
+    expect(
+      (await h.client.chat.previews()).previews.find((preview) => preview.botId === bot.id)
+        ?.control,
+    ).toEqual(opened.control);
+    await expect(h.client.computer.returnControl({ botId: bot.id })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await expect(
+      h.client.computer.finishSignIn({ botId: bot.id, signInId: "old-hold" }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    const other = connect(h.app);
+    await other.auth.onboard();
+    await expect(other.computer.finishSignIn({ botId: bot.id, signInId })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    await h.fake.computer(screen).stop();
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(opened.control);
+    expect((await h.client.computer.finishSignIn({ botId: bot.id, signInId })).control).toEqual(
+      BOT_CONTROL,
+    );
+    const newer = await h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    expect(newer.control.signIn?.id).not.toBe(signInId);
+    await expect(h.client.computer.finishSignIn({ botId: bot.id, signInId })).rejects.toMatchObject(
+      { code: "CONFLICT" },
+    );
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(newer.control);
+  });
+
+  it("projects the hold onto every owner bot and surface without allowing another bot to end it", async () => {
+    const h = harness();
+    const { bot } = await h.setup();
+    await h.repos.bots.create({ ...bot, id: "second-bot" });
+    const opened = await h.client.computer.openApp({ botId: bot.id, appId: "gmail" });
+    for (const surface of ["own", "local"] as const) {
+      expect((await h.client.computer.status({ botId: "second-bot", surface })).control).toEqual(
+        opened.control,
+      );
+      await expect(
+        h.client.computer.returnControl({ botId: "second-bot", surface }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+    }
+    await expect(
+      h.client.computer.openApp({ botId: "second-bot", appId: "gmail" }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(
+      h.client.computer.finishSignIn({ botId: "second-bot", signInId: opened.control.signIn!.id }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(
+      h.client.computer.input({ botId: "second-bot", actions: [{ type: "key", keys: "ESC" }] }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await h.client.computer.status({ botId: bot.id })).control).toEqual(opened.control);
   });
 });

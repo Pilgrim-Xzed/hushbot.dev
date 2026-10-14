@@ -159,9 +159,9 @@
 .msg-bot .msg-bubble {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
+  gap: var(--space-3);
   max-inline-size: min(100%, var(--workspace-column));
-  padding: 8px 12px;
+  padding: var(--space-3) var(--space-4);
   border: 1px solid color-mix(in srgb, var(--accent-line) 38%, transparent);
   border-radius: var(--radius-small);
   background: var(--primary-soft);
@@ -256,29 +256,45 @@ a.msg-site:focus-visible {
   line-height: var(--type-chat-leading);
 }
 
+.msg-bot .msg-text {
+  line-height: var(--type-body-leading);
+}
+
 .msg-markdown {
   min-inline-size: 0;
   white-space: normal;
 }
 
 .msg-markdown .markdown > * + * {
-  margin-block-start: 8px;
+  margin-block-start: var(--space-3);
 }
 
 .msg-markdown .markdown :is(h2, h3, h4) {
   font-size: var(--type-chat-size);
-  line-height: var(--type-chat-leading);
+  line-height: var(--type-body-leading);
   font-weight: 600;
   letter-spacing: normal;
 }
 
-.msg-markdown .markdown :is(ul, ol) {
-  padding-inline-start: 20px;
+.msg-markdown .markdown > * + :is(h2, h3, h4) {
+  margin-block-start: var(--space-4);
 }
 
-.msg-markdown .markdown li + li,
+.msg-markdown .markdown > :is(h2, h3, h4) + * {
+  margin-block-start: var(--space-2);
+}
+
+.msg-markdown .markdown :is(ul, ol) {
+  padding-inline-start: var(--space-5);
+}
+
+.msg-markdown .markdown li + li {
+  margin-block-start: var(--space-2);
+}
+
+.msg-markdown .markdown li li + li,
 .msg-markdown .markdown li > :is(ul, ol) {
-  margin-block-start: 2px;
+  margin-block-start: var(--space-1);
 }
 
 .msg-markdown .markdown a {
@@ -289,6 +305,106 @@ a.msg-site:focus-visible {
 
 .msg-markdown .markdown a:hover {
   text-decoration-color: var(--ink);
+}
+
+.chat-document-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  max-inline-size: 100%;
+  padding: 1px 6px;
+  margin-inline: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--primary-soft);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  line-height: inherit;
+  text-align: start;
+  vertical-align: baseline;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.chat-document-link:hover,
+.chat-document-link[aria-expanded="true"] {
+  background: var(--emphasis);
+  border-color: var(--ink-muted);
+}
+
+.chat-document-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.chat-document-link .spaces-page-icon,
+.chat-document-link svg {
+  inline-size: 14px;
+  block-size: 14px;
+  flex: 0 0 14px;
+  align-self: center;
+}
+
+.chat-document-link-arrow {
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+}
+
+/* A document leading a list item reads as a title, with its explanation below. */
+.chat-document-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.chat-document-link.chat-document-link-row {
+  display: flex;
+  align-items: start;
+  gap: var(--space-2);
+  inline-size: fit-content;
+  min-block-size: var(--space-8);
+  margin: 0;
+  padding: var(--space-1) 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+}
+
+.chat-document-link-row .chat-document-link-title {
+  min-inline-size: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.chat-document-link-row:hover .chat-document-link-title,
+.chat-document-link-row[aria-expanded="true"] .chat-document-link-title {
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: var(--space-1);
+}
+
+.chat-document-link-row .spaces-page-icon,
+.chat-document-link-row svg {
+  flex-basis: var(--space-4);
+  align-self: start;
+  inline-size: var(--space-4);
+  block-size: var(--space-4);
+  margin-block-start: var(--space-1);
+}
+
+.chat-document-link-row .chat-document-link-arrow {
+  flex: none;
+  margin-inline-start: var(--space-1);
+}
+
+.chat-document-description {
+  min-inline-size: 0;
+  padding-inline-start: var(--space-6);
+  color: var(--ink);
+  font: inherit;
+  overflow-wrap: anywhere;
 }
 
 .msg-markdown .markdown pre {
@@ -472,6 +588,83 @@ a.msg-site:focus-visible {
 /* The work card opens the reply; what follows it keeps its distance. */
 .msg-bot .workflow-card + :not(.msg-footer) {
   margin-block-start: 6px;
+}
+
+/* Claude Code is an opt-in reading preset; other conversation styles retain
+   their own rhythm. Publication and platform previews keep their palettes. */
+:root[data-typography="claude-code"] .thread-content {
+  gap: var(--chat-turn-gap);
+}
+:root[data-typography="claude-code"] .msg-bot .msg-bubble {
+  gap: var(--chat-item-gap);
+}
+:root[data-typography="claude-code"] :is(.msg-text, .message-composer-input) {
+  color: var(--chat-ink);
+  font-size: var(--type-chat-size);
+  line-height: var(--type-chat-leading);
+  font-weight: var(--chat-weight-regular);
+  font-feature-settings: "dlig" 0;
+  letter-spacing: normal;
+}
+:root[data-typography="claude-code"] .msg-markdown .markdown :is(h2, h3, h4) {
+  color: var(--chat-ink-strong);
+  line-height: var(--type-chat-leading);
+  font-weight: var(--chat-weight-semibold);
+}
+:root[data-typography="claude-code"] .msg-markdown .markdown strong {
+  color: var(--chat-ink-strong);
+  font-weight: var(--chat-weight-bold);
+}
+:root[data-typography="claude-code"] .msg-markdown .markdown > * + *,
+:root[data-typography="claude-code"] .msg-markdown .markdown li + li,
+:root[data-typography="claude-code"] .msg-markdown .markdown blockquote p + p {
+  margin-block-start: var(--chat-prose-gap);
+}
+:root[data-typography="claude-code"] .msg-markdown .markdown > * + :is(h2, h3, h4) {
+  margin-block-start: var(--chat-turn-gap);
+}
+:root[data-typography="claude-code"] .msg-markdown .markdown li li + li,
+:root[data-typography="claude-code"] .msg-markdown .markdown li > :is(ul, ol) {
+  margin-block-start: calc(var(--chat-prose-gap) / 2);
+}
+:root[data-typography="claude-code"] .msg-markdown .markdown :is(a, code),
+:root[data-typography="claude-code"] :is(.chat-document-link, .msg-site) {
+  color: var(--chat-ink-strong);
+}
+:root[data-typography="claude-code"] .chat-document-link {
+  font-weight: var(--chat-weight-medium);
+}
+:root[data-typography="claude-code"] .msg-markdown .markdown blockquote,
+:root[data-typography="claude-code"] .chat-document-description {
+  color: var(--chat-ink-secondary);
+}
+:root[data-typography="claude-code"]
+  :is(.msg-meta, .thread-day-label, .thread-stopped, .chat-document-link-arrow),
+:root[data-typography="claude-code"] .msg-markdown .markdown li::marker {
+  color: var(--chat-ink-muted);
+}
+:root[data-typography="claude-code"] .msg-meta {
+  font-weight: var(--chat-weight-regular);
+}
+:root[data-typography="claude-code"] .msg-markdown .markdown code {
+  font-size: 0.928571em;
+}
+:root[data-typography="claude-code"] .msg-markdown .markdown :not(pre) > code {
+  color: var(--chat-code-ink);
+}
+:root[data-typography="claude-code"] .msg-markdown .markdown pre {
+  font-size: var(--type-ui-size);
+  line-height: var(--type-chat-leading);
+}
+:root[data-typography="claude-code"] .msg-markdown .markdown pre code {
+  font-size: inherit;
+}
+:root[data-typography="claude-code"] .msg-bot .msg-bubble + .msg-bubble,
+:root[data-typography="claude-code"] .msg-bot .msg-bubble + .chat-image,
+:root[data-typography="claude-code"] .msg-bot .chat-image + .msg-bubble,
+:root[data-typography="claude-code"] .msg-bot .chat-image + .chat-image,
+:root[data-typography="claude-code"] .msg-bot .workflow-card + :not(.msg-footer) {
+  margin-block-start: calc(var(--chat-item-gap) - 2px);
 }
 .chat-image-open {
   position: relative;

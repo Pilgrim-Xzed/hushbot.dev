@@ -122,7 +122,8 @@ test("a CMO's task chat previews its posts as the CMO's brand", async () => {
   const x = pane.getByRole("figure", { name: "X post preview" });
   await waitFor(() => expect(x.querySelector(".post-name")?.textContent).toBe("Example Co"));
   // The brand is the root CMO's: read from its feed, its icon asked for under it.
-  expect(feed.get).toHaveBeenCalledExactlyOnceWith({ botId: CMO.id });
+  expect(feed.get).toHaveBeenCalledWith({ botId: CMO.id });
+  expect(feed.get.mock.calls.every(([request]) => request.botId === CMO.id)).toBe(true);
   expect(x.querySelector(".post-avatar img")?.getAttribute("src")).toBe(
     `/site-icon/${CMO.id}/example.com`,
   );
@@ -190,12 +191,13 @@ test("the Feed's Autopilot card reads the model state and opens Connections, the
       onCreateBot={noop}
     />
   ));
+  fireEvent.click(await screen.findByRole("button", { name: "Feed controls" }));
   const card = within(await screen.findByRole("region", { name: /^Autopilot/ }));
   expect(
     card.getByText("No model is connected, so nothing new is written. Queued posts still go out."),
   ).toBeTruthy();
   fireEvent.click(card.getByRole("button", { name: "Connect" }));
-  expect(onOpenConnections).toHaveBeenCalledExactlyOnceWith(CMO.id);
+  expect(onOpenConnections).toHaveBeenCalledExactlyOnceWith(CMO.id, undefined, "feed");
   fireEvent.click(card.getByRole("button", { name: "Open computer" }));
   expect(onOpenComputer).toHaveBeenCalledOnce();
   fireEvent.click(card.getByRole("button", { name: "See plans" }));

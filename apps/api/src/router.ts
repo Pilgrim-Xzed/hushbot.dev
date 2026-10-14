@@ -1,3 +1,5 @@
+import type { CodingRunner } from "@hush/core";
+import { createCodingRouter } from "./coding-router.js";
 import { randomUUID } from "node:crypto";
 import type { ComputerEgress } from "@hush/adapters";
 import { relayDesktopPasswordFor } from "@hush/adapters";
@@ -36,6 +38,7 @@ import type {
   Page,
   Repos,
   RunExecutor,
+  SafeFetch,
   Schedule,
   SpaceWithCount,
   Team,
@@ -48,9 +51,14 @@ import {
   authenticate,
   autopilotView,
   BotNotFoundError,
+  beginComputerSignIn,
   botComputerFor,
+  CmoSetupError,
+  ComputerSignInConflictError,
+  ComputerSignInRequiredError,
   claimForRunNow,
   cmoKeyOf,
+  computerOwnerLock,
   confirmBackup,
   createBot,
   createBotSession,
@@ -66,11 +74,13 @@ import {
   deleteSpace,
   dismissMarketingItem,
   editMarketingItem,
+  effectiveComputerControl,
   effectiveEgressGrant,
   egressGrantBotId,
   egressGrantState,
   ensureCmoStructures,
   ensureWorkspaceAssistant,
+  finishComputerSignIn,
   followAccountEvents,
   getChat,
   getEntitlement,
@@ -169,6 +179,7 @@ import { computerAppCommand } from "./computer-apps.js";
 import { createConnectionsRouter } from "./connections-router.js";
 import type { RateLimiter } from "./rate-limit.js";
 import { createRateLimiter, LOGIN_LIMIT, ONBOARD_LIMIT } from "./rate-limit.js";
+import { createSeoRouter } from "./seo-router.js";
 import { watchSession } from "./session-watch.js";
 
 /** How long a link login the API hands the owner's Mac stays good, in seconds. */
@@ -234,6 +245,9 @@ export interface RouterDeps {
   jobs?: Pick<JobQueue, "enqueue"> | null;
   /** The connections hub; null when no provider is configured. */
   hub?: ConnectionDeps | null;
+  codingRunner?: CodingRunner | null;
+  /** Public-site verification uses the same SSRF-guarded transport as research. */
+  fetch?: SafeFetch | null;
 }
 
 function wireTeam(team: Team): WireTeam {
@@ -330,6 +344,8 @@ async function serviceCall<T>(work: () => Promise<T>): Promise<T> {
       error instanceof RunActiveError ||
       error instanceof MarketingAnswerError ||
       error instanceof AppAnswerError ||
+      error instanceof ComputerSignInConflictError ||
+      error instanceof ComputerSignInRequiredError ||
       error instanceof PageConflictError ||
       error instanceof MarketingItemConflictError ||
       error instanceof MarketingItemTransitionError ||
@@ -376,6 +392,11 @@ async function serviceCall<T>(work: () => Promise<T>): Promise<T> {
     // The address is never repeated: only that the bot may not read it.
     if (error instanceof SiteUrlError) {
       throw new ORPCError("BAD_REQUEST", { message: "Use a public website address." });
+    }
+    if (error instanceof CmoSetupError) {
+      throw new ORPCError("BAD_REQUEST", {
+        message: "That setup choice is unavailable. Refresh and try again.",
+      });
     }
     if (error instanceof LimitReachedError) {
       // Matches the contract's limitErrors; `limit` names the cap, never content.
@@ -436,6 +457,8 @@ export function createRouter({
   accessCode = null,
   jobs = null,
   hub = null,
+  codingRunner = null,
+  fetch = null,
 }: RouterDeps): Router<typeof appContract, RequestContext> {
   const services = { repos, now };
   const limits: Record<"onboard" | "login", RateLimiter> = {
@@ -542,6 +565,7 @@ export function createRouter({
     userId: string,
     botId: string,
     resolveApp: () => Promise<ComputerAppId>,
+    requestBlockId?: string,
   ) => {
     const authorized = async () => {
       if (!(await isSessionValid(services, token))) throw new ORPCError("UNAUTHORIZED");
@@ -564,22 +588,32 @@ export function createRouter({
         if (current.appId !== initial.appId) throw new ORPCError("CONFLICT");
       };
       await check();
-      await control.takeOver(botId, "own");
-      await check();
-      if (control.snapshot(botId, "own").holder !== "owner") throw new ORPCError("CONFLICT");
-      try {
-        const result = await target.computer.exec(computerAppCommand(initial.appId), {
-          timeoutMs: 5_000,
-        });
-        if (result.exitCode !== 0) throw new Error("Browser did not open");
-      } catch (error) {
-        // Keep owner control after uncertain launches. Browser output and provider
-        // errors never enter responses, events or logs.
-        throw new ORPCError(isComputerGone(error) ? "CONFLICT" : "INTERNAL_SERVER_ERROR");
-      }
-      boots.touch(botId, target);
-      control.touch(botId, "own");
-      return { status: { state: "running" as const }, control: control.snapshot(botId, "own") };
+      await serviceCall(() =>
+        beginComputerSignIn(
+          { repos, locks, control, now },
+          { userId, botId, appId: initial.appId, requestBlockId },
+          async () => {
+            // The shared owner lock drains earlier computer work before this
+            // launch. Every bot remains blocked until this exact hold is ended.
+            await check();
+            try {
+              const result = await target.computer.exec(computerAppCommand(initial.appId), {
+                timeoutMs: 5_000,
+              });
+              if (result.exitCode !== 0) throw new Error("Browser did not open");
+            } catch (error) {
+              // An uncertain launch must preserve privacy. No provider output
+              // enters responses, events or logs.
+              throw new ORPCError(isComputerGone(error) ? "CONFLICT" : "INTERNAL_SERVER_ERROR");
+            }
+            boots.touch(botId, target);
+          },
+        ),
+      );
+      return {
+        status: { state: "running" as const },
+        control: await effectiveComputerControl({ repos, control }, { userId, botId }),
+      };
     });
   };
   /** The bot whose grant decides this bot's egress: itself, or a task session's parent. */
@@ -637,6 +671,8 @@ export function createRouter({
     agentCards: createAgentCardsRouter({ repos, now, cardProvider, returnUrl: cardReturnUrl }),
     connections: hubRouter.connections,
     grants: hubRouter.grants,
+    coding: createCodingRouter({ repos, now, locks, connections:hub, runner:codingRunner, ...(jobs ? {queue:jobs} : {}), onChanged:async(botId,taskId,version)=>{await events.append(botId,(seq)=>({type:"coding.changed",seq,taskId,version}));} }),
+    seo: createSeoRouter({ repos, now, locks, hub, fetch }),
     health: {
       ping: os.health.ping.handler(async () => ({ ok: true })),
     },
@@ -797,13 +833,17 @@ export function createRouter({
     },
     chat: {
       previews: authed.chat.previews.handler(async ({ context }) => ({
-        previews: (await listChatPreviews(chat, context.user.id)).map((preview) => ({
-          botId: preview.botId,
-          message: preview.message ? wireMessage(preview.message) : null,
-          run: preview.run ? wireRun(preview.run) : null,
-          // In-memory only: never asks a provider, never resets a holder.
-          control: control.snapshot(preview.botId),
-        })),
+        previews: await Promise.all(
+          (await listChatPreviews(chat, context.user.id)).map(async (preview) => ({
+            botId: preview.botId,
+            message: preview.message ? wireMessage(preview.message) : null,
+            run: preview.run ? wireRun(preview.run) : null,
+            control: await effectiveComputerControl(
+              { repos, control },
+              { userId: context.user.id, botId: preview.botId },
+            ),
+          })),
+        ),
       })),
       get: authed.chat.get.handler(async ({ context, input }) => {
         const snapshot = await serviceCall(() =>
@@ -835,6 +875,7 @@ export function createRouter({
             clientNonce: input.clientNonce,
             // The website the owner hands their CMO: stored as a site block, never as prose.
             ...(input.site !== undefined ? { site: input.site } : {}),
+            ...(input.setupIntent !== undefined ? { setupIntent: input.setupIntent } : {}),
             ...(input.answering ? { answering: input.answering } : {}),
             ...(input.marketingAnswer ? { marketingAnswer: input.marketingAnswer } : {}),
             ...(input.appAnswer ? { appAnswer: input.appAnswer } : {}),
@@ -892,7 +933,10 @@ export function createRouter({
           const grant = await repos.localGrants.findByBot(bot.id).catch(() => null);
           return {
             status: await localStatus(grant),
-            control: control.snapshot(input.botId, "local"),
+            control: await effectiveComputerControl(
+              { repos, control },
+              { userId: context.user.id, botId: bot.id, surface: "local" },
+            ),
             grant: localGrantState(grant),
           };
         }
@@ -903,7 +947,10 @@ export function createRouter({
         const grant = await effectiveEgressGrant(repos, bot);
         return {
           status,
-          control: control.snapshot(input.botId, "own"),
+          control: await effectiveComputerControl(
+            { repos, control },
+            { userId: context.user.id, botId: bot.id },
+          ),
           egress: egressGrantState(grant),
         };
       }),
@@ -951,51 +998,80 @@ export function createRouter({
                 requirePendingAppRequest(chat, context.user.id, input.botId, input.blockId),
               )
             ).appId,
+          input.blockId,
         ),
       ),
       takeOver: authed.computer.takeOver.handler(async ({ context, input }) => {
         const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
-        if (input.surface === "local") {
-          // Taking back the owner's own machine: available whenever it is granted.
-          if (!(await localComputerForBot(bot.id))) throw new ORPCError("NOT_FOUND");
-          return { control: await control.takeOver(input.botId, "local") };
-        }
-        if (!botComputerFor(computers, bot)) throw new ORPCError("NOT_FOUND");
-        if ((await computerStatus(bot)).state !== "running") throw new ORPCError("CONFLICT");
-        // The owner takes this bot's screen; other bots on the machine keep theirs.
-        return { control: await control.takeOver(input.botId, "own") };
+        return locks.withLock(computerOwnerLock(context.user.id), async () => {
+          const state = await effectiveComputerControl(
+            { repos, control },
+            { userId: context.user.id, botId: bot.id, surface: input.surface },
+          );
+          // A private hold cannot be transferred to a different screen or bot.
+          if (state.signIn) return { control: state };
+          if (input.surface === "local") {
+            if (!(await localComputerForBot(bot.id))) throw new ORPCError("NOT_FOUND");
+            return { control: await control.takeOver(input.botId, "local") };
+          }
+          if (!botComputerFor(computers, bot)) throw new ORPCError("NOT_FOUND");
+          if ((await computerStatus(bot)).state !== "running") throw new ORPCError("CONFLICT");
+          return { control: await control.takeOver(input.botId, "own") };
+        });
       }),
       returnControl: authed.computer.returnControl.handler(async ({ context, input }) => {
         const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
-        if (input.surface === "local") {
-          // Handing the owner's own machine to the bot requires an active grant.
-          if (!(await localComputerForBot(bot.id))) throw new ORPCError("NOT_FOUND");
-          return { control: await control.returnControl(input.botId, "local") };
-        }
-        return { control: await control.returnControl(input.botId, "own") };
+        return locks.withLock(computerOwnerLock(context.user.id), async () => {
+          if (await repos.computerSignIns.findByUserId(context.user.id)) {
+            throw new ORPCError("CONFLICT");
+          }
+          if (input.surface === "local" && !(await localComputerForBot(bot.id))) {
+            throw new ORPCError("NOT_FOUND");
+          }
+          return { control: await control.returnControl(input.botId, input.surface) };
+        });
+      }),
+      finishSignIn: authed.computer.finishSignIn.handler(async ({ context, input }) => {
+        const finished = await serviceCall(() =>
+          finishComputerSignIn(
+            { repos, locks, control, now },
+            { userId: context.user.id, ...input },
+          ),
+        );
+        if (!finished) throw new ORPCError("CONFLICT");
+        return {
+          control: await effectiveComputerControl(
+            { repos, control },
+            { userId: context.user.id, botId: input.botId },
+          ),
+        };
       }),
       input: authed.computer.input.handler(async ({ context, input }) => {
         const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
-        const surface = input.surface;
-        // The bot's own screen, or the owner's machine; never another bot's screen.
-        const own = surface === "local" ? null : botComputerFor(computers, bot);
-        const computer = surface === "local" ? await localComputerForBot(bot.id) : own?.computer;
-        if (!computer) throw new ORPCError("NOT_FOUND");
-        // Only the holder drives the desktop; the bot's tools wait meanwhile.
-        if (control.snapshot(input.botId, surface).holder !== "owner") {
-          throw new ORPCError("CONFLICT");
-        }
-        control.touch(input.botId, surface);
-        try {
-          // The owner's own hands: a human check on the screen is theirs to pass.
-          await computer.act(input.actions, { holder: "owner" });
-        } catch (error) {
-          // A computer that went away sends the client back to resync its state.
-          throw new ORPCError(isComputerGone(error) ? "CONFLICT" : "INTERNAL_SERVER_ERROR");
-        }
-        // The owner's own machine is never in the boot registry.
-        if (own) boots.touch(bot.id, own);
-        return { ok: true as const };
+        return locks.withLock(computerOwnerLock(context.user.id), async () => {
+          const surface = input.surface;
+          const state = await effectiveComputerControl(
+            { repos, control },
+            { userId: context.user.id, botId: bot.id, surface },
+          );
+          if (
+            state.holder !== "owner" ||
+            (state.signIn && (state.signIn.botId !== bot.id || surface === "local"))
+          ) {
+            throw new ORPCError("CONFLICT");
+          }
+          const own = surface === "local" ? null : botComputerFor(computers, bot);
+          const computer = surface === "local" ? await localComputerForBot(bot.id) : own?.computer;
+          if (!computer) throw new ORPCError("NOT_FOUND");
+          control.touch(input.botId, surface);
+          try {
+            await computer.act(input.actions, { holder: "owner" });
+          } catch (error) {
+            throw new ORPCError(isComputerGone(error) ? "CONFLICT" : "INTERNAL_SERVER_ERROR");
+          }
+          if (own) boots.touch(bot.id, own);
+          return { ok: true as const };
+        });
       }),
       allowLocal: authed.computer.allowLocal.handler(async ({ context, input }) => {
         await serviceCall(() => requireBot(chat, context.user.id, input.botId));
@@ -1276,7 +1352,7 @@ export function createRouter({
         serviceCall(() => setAutopilot(ledger, { ...input, userId: context.user.id })),
       ),
       pause: authed.autopilot.pause.handler(({ context, input }) =>
-        serviceCall(() => pauseAutopilot(ledger, { userId: context.user.id, botId: input.botId })),
+        serviceCall(() => pauseAutopilot(ledger, { ...input, userId: context.user.id })),
       ),
       resume: authed.autopilot.resume.handler(({ context, input }) =>
         serviceCall(() => resumeAutopilot(ledger, { ...input, userId: context.user.id })),

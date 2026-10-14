@@ -34,10 +34,22 @@ function lines(text: string): JSX.Element {
   return parts;
 }
 
-function renderNode(node: Inline): JSX.Element {
+/** Optional app controls for inline nodes; null preserves ordinary markdown. */
+export type RenderInline = (node: Inline, previous: Inline | undefined) => JSX.Element | null;
+
+/** Optional presentation for a list item's content, retaining its list semantics. */
+export type RenderListItem = (
+  nodes: readonly Inline[],
+  render: (nodes: readonly Inline[]) => JSX.Element,
+) => JSX.Element | null;
+
+function renderNode(node: Inline, previous?: Inline, render?: RenderInline): JSX.Element {
+  const custom = render?.(node, previous);
+  if (custom != null) return custom;
   if (node.kind === "text") return lines(node.text);
   if (node.kind === "code") return <code>{node.text}</code>;
-  const children = renderInline(node.children);
+  // A link label cannot contain another interactive control.
+  const children = renderInline(node.children, node.kind === "link" ? undefined : render);
   if (node.kind === "strong") return <strong>{children}</strong>;
   if (node.kind === "em") return <em>{children}</em>;
   return node.href ? (
@@ -49,26 +61,33 @@ function renderNode(node: Inline): JSX.Element {
   );
 }
 
-function renderInline(nodes: readonly Inline[]): JSX.Element[] {
-  return nodes.map(renderNode);
+function renderInline(nodes: readonly Inline[], render?: RenderInline): JSX.Element[] {
+  return nodes.map((node, index) => renderNode(node, nodes[index - 1], render));
 }
 
-function inline(text: string): JSX.Element[] {
-  return renderInline(parseMarkdownInline(text));
+function inline(text: string, render?: RenderInline): JSX.Element[] {
+  return renderInline(parseMarkdownInline(text), render);
 }
 
-function renderList(list: List): JSX.Element {
+function renderList(list: List, render?: RenderInline, renderItem?: RenderListItem): JSX.Element {
+  const content = (text: string) => {
+    const nodes = parseMarkdownInline(text);
+    return (
+      renderItem?.(nodes, (children) => renderInline(children, render)) ??
+      renderInline(nodes, render)
+    );
+  };
   const items = list.items.map((item) => (
     <li class={item.task === null ? undefined : "markdown-task"}>
       {item.task === null ? (
-        inline(item.text)
+        content(item.text)
       ) : (
         <label>
           <input type="checkbox" checked={item.task} disabled readonly />
-          <span>{inline(item.text)}</span>
+          <span>{inline(item.text, render)}</span>
         </label>
       )}
-      {item.lists.map(renderList)}
+      {item.lists.map((nested) => renderList(nested, render, renderItem))}
     </li>
   ));
   return list.ordered ? (
@@ -85,26 +104,31 @@ function renderList(list: List): JSX.Element {
 export type RenderCode = (block: { info: string; text: string }) => JSX.Element | null;
 
 /** One block as DOM. Blocks are immutable, so this runs once per block. */
-function renderBlock(block: Block, renderCode?: RenderCode): JSX.Element {
+function renderBlock(
+  block: Block,
+  renderCode?: RenderCode,
+  render?: RenderInline,
+  renderItem?: RenderListItem,
+): JSX.Element {
   switch (block.kind) {
     // Page headings sit below the app's own: # is the page's top heading, an h2.
     case "heading":
       return block.level === 1 ? (
-        <h2>{inline(block.text)}</h2>
+        <h2>{inline(block.text, render)}</h2>
       ) : block.level === 2 ? (
-        <h3>{inline(block.text)}</h3>
+        <h3>{inline(block.text, render)}</h3>
       ) : (
-        <h4>{inline(block.text)}</h4>
+        <h4>{inline(block.text, render)}</h4>
       );
     case "paragraph":
-      return <p>{inline(block.text)}</p>;
+      return <p>{inline(block.text, render)}</p>;
     case "list":
-      return renderList(block.list);
+      return renderList(block.list, render, renderItem);
     case "quote":
       return (
         <blockquote>
           {block.paragraphs.map((paragraph) => (
-            <p>{inline(paragraph.text)}</p>
+            <p>{inline(paragraph.text, render)}</p>
           ))}
         </blockquote>
       );
@@ -131,11 +155,18 @@ function renderBlock(block: Block, renderCode?: RenderCode): JSX.Element {
  * draw a fence with an info string itself, as a Space page draws its post
  * blocks; anything it returns null for stays code.
  */
-export function Markdown(props: { source: string; renderCode?: RenderCode | undefined }) {
+export function Markdown(props: {
+  source: string;
+  renderCode?: RenderCode | undefined;
+  renderInline?: RenderInline | undefined;
+  renderListItem?: RenderListItem | undefined;
+}) {
   const blocks = createMemo(() => parseMarkdown(props.source));
   return (
     <div class="markdown">
-      <For each={blocks()}>{(block) => renderBlock(block, props.renderCode)}</For>
+      <For each={blocks()}>
+        {(block) => renderBlock(block, props.renderCode, props.renderInline, props.renderListItem)}
+      </For>
     </div>
   );
 }
@@ -150,9 +181,13 @@ function blockKey(block: Block): string {
 }
 
 /** A block at a fixed position, re-created only when its content changes. */
-function StreamBlock(props: { block: Accessor<Block> }) {
+function StreamBlock(props: {
+  block: Accessor<Block>;
+  renderInline?: RenderInline | undefined;
+  renderListItem?: RenderListItem | undefined;
+}) {
   const block = createMemo(() => props.block(), undefined, { equals: sameBlock });
-  return <>{renderBlock(block())}</>;
+  return <>{renderBlock(block(), undefined, props.renderInline, props.renderListItem)}</>;
 }
 
 /**
@@ -162,7 +197,12 @@ function StreamBlock(props: { block: Accessor<Block> }) {
  * kept as long as their content is unchanged, so earlier paragraphs are never
  * re-created. Once `live` ends everything is stable.
  */
-export function MarkdownStream(props: { source: string; live: boolean }) {
+export function MarkdownStream(props: {
+  source: string;
+  live: boolean;
+  renderInline?: RenderInline | undefined;
+  renderListItem?: RenderListItem | undefined;
+}) {
   const split = createMemo(() =>
     props.live ? splitStableMarkdown(props.source) : { stable: props.source, tail: "" },
   );
@@ -170,7 +210,15 @@ export function MarkdownStream(props: { source: string; live: boolean }) {
   const blocks = createMemo(() => [...stable(), ...parseMarkdown(split().tail)]);
   return (
     <div class="markdown">
-      <Index each={blocks()}>{(block) => <StreamBlock block={block} />}</Index>
+      <Index each={blocks()}>
+        {(block) => (
+          <StreamBlock
+            block={block}
+            renderInline={props.renderInline}
+            renderListItem={props.renderListItem}
+          />
+        )}
+      </Index>
     </div>
   );
 }

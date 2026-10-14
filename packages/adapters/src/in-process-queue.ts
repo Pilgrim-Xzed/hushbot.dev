@@ -1,5 +1,5 @@
 import type { JobDeps, JobHandler, JobName, JobPayload, JobQueue } from "@hush/core";
-import { dueJobs } from "@hush/core";
+import { dueCodingJobs, dueJobs, dueSeoJobs } from "@hush/core";
 
 /**
  * The API's own job queue: jobs wait in memory and run one at a time on
@@ -108,6 +108,12 @@ export function createInProcessQueue(options: InProcessQueueOptions): InProcessQ
     }
     for (const job of dueJobs(items, deps.now())) {
       await queue.enqueue(job.name, job.payload);
+    }
+    try {
+      for (const job of await dueSeoJobs(deps)) await queue.enqueue(job.name, job.payload);
+      for (const job of await dueCodingJobs(deps)) await queue.enqueue(job.name, job.payload);
+    } catch {
+      log("scan failed");
     }
   };
 

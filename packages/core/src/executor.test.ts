@@ -22,7 +22,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
 import type * as AutopilotService from "./autopilot-service.js";
-import { autopilotView, regateReturned } from "./autopilot-service.js";
+import { autopilotView, pauseAutopilot, regateReturned } from "./autopilot-service.js";
 import {
   enqueueUserMessage,
   getChat,
@@ -948,6 +948,39 @@ describe("streaming blocks and explicit screenshots", () => {
     expect(persisted).not.toContain("echo");
   });
 
+  it("rolls back an explicit screenshot when the durable access post-check fails", async () => {
+    const images = imageStore();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield* callTool(execute, results, "computer_observe", { share: true });
+        yield { type: "done", text: "The capture was not shared." };
+      }),
+      fakeProvider(sharedComputer()),
+      { images },
+    );
+    const readHold = vi.spyOn(fixture.repos.computerSignIns, "findByUserId");
+    vi.mocked(images.put).mockImplementationOnce(async (image) => {
+      readHold.mockRejectedValueOnce(new Error("Privacy state unavailable"));
+      return { id: "00000000-0000-4000-8000-000000000001", ...validateChatImage(image) };
+    });
+    const runId = await startTestRun(fixture);
+    await fixture.executor.wait(runId);
+    expect(results[0]?.isError).toBe(true);
+    expect(results[0]?.parts.some((part) => part.type === "image")).toBe(false);
+    expect(images.delete).toHaveBeenCalledWith("bot-1", "00000000-0000-4000-8000-000000000001");
+    expect(
+      (await fixture.repos.messages.listByBot("bot-1"))
+        .flatMap((message) => message.blocks)
+        .some((block) => block.kind === "image"),
+    ).toBe(false);
+    expect(
+      fixture
+        .liveEvents()
+        .some((event) => event.type === "block.updated" && event.block.kind === "image"),
+    ).toBe(false);
+  });
+
   it.each(["absent", "failure", "invalid"] as const)(
     "truthfully rejects sharing when the store is %s",
     async (mode) => {
@@ -1657,7 +1690,10 @@ describe("run executor", () => {
     // The second bot's run asks for the machine while the first bot's boot is in flight.
     const second = await send("bot-2");
     executor.start(second.runId);
-    while (starts.length < 2) await sleep(1);
+    // Computer operations now drain under the owner-wide private sign-in lock.
+    // The second run queues behind this boot, then reuses the same machine.
+    await sleep(1);
+    expect(starts).toHaveLength(1);
     open();
     await Promise.all([executor.wait(first.runId), executor.wait(second.runId)]);
 
@@ -1680,7 +1716,7 @@ describe("run executor", () => {
         )
         .map((event) => event.status.state);
     expect(await statuses("bot-1")).toEqual(["starting", "running"]);
-    // The second bot joined mid-boot: it hears the boot's outcome.
+    // The second bot reuses the running shared machine.
     expect(await statuses("bot-2")).toEqual(["running"]);
     for (const runId of [first.runId, second.runId]) {
       expect((await repos.runs.findById(runId))?.status).toBe("done");
@@ -3578,7 +3614,7 @@ describe("run executor — the owner's model, effort and approval", () => {
     expect(plain).not.toContain("request_app for app sign-ins");
     const full = agentInstructions(bot, { computer: true, appRequests: true, autoApprove: true });
     expect(full).toContain(
-      "Still call ask_owner for passwords, codes and human checks, and call request_app for app sign-ins.",
+      "Still call ask_owner for human checks, and call request_app for app sign-ins.",
     );
     expect(agentInstructions(bot, { computer: true })).not.toContain("chose not to wait");
   });
@@ -3857,6 +3893,7 @@ describe("run executor — schedule model, metering and the CMO brief", () => {
         computer: false,
         local: false,
         delegate: true,
+        seo: true,
         skills: await enabledSkillsOf(fixture.repos, cmo.id),
         template: {
           id: "cmo",
@@ -3877,7 +3914,7 @@ describe("run executor — schedule model, metering and the CMO brief", () => {
 
 describe("run executor — the CMO ledger tools", () => {
   const LEDGER = ["items_list", "site_snapshot"];
-  const RECEIPTS = ["items_list", "item_update", "site_snapshot"];
+  const RECEIPTS = ["items_list", "item_get", "item_update", "site_snapshot"];
 
   /** The CMO bot of bot-1's owner, with its template Space ready. */
   async function cmoBot(fixture: Awaited<ReturnType<typeof setup>>): Promise<Bot> {
@@ -4266,6 +4303,7 @@ describe("run executor — proposals into the Feed", () => {
     bot: Bot,
     slot: string,
     nonce: string,
+    useComputer = false,
   ): Promise<string> {
     if (!(await fixture.repos.schedules.findById(bot.id, slot))) {
       await fixture.repos.schedules.create({
@@ -4279,7 +4317,7 @@ describe("run executor — proposals into the Feed", () => {
         nextRunAt: null,
         lastRunAt: null,
         lastOutcome: null,
-        useComputer: false,
+        useComputer,
         freshStart: true,
         effort: "medium",
         slot,
@@ -4343,6 +4381,79 @@ describe("run executor — proposals into the Feed", () => {
     // The Measure slot proposes nothing, so it reads no digest.
     await fireSlot(fixture, bot, "measure", "1");
     expect(requests[3]?.prompt).toBe(`${SCHEDULED_PROMPT_PREFIX}Slot measure.`);
+  });
+
+  it("settles a slot with nothing due without any model call or computer hold", async () => {
+    const called = vi.fn();
+    const hold = vi.fn();
+    const runtime = scriptedRuntime(async function* () {
+      called();
+      yield { type: "done", text: "Should not run" };
+    });
+    const computer = fakeComputer({ execs: [], actions: [] });
+    const ensureRunning = vi.spyOn(computer, "ensureRunning");
+    const fixture = await setup(runtime, fakeProvider(computer), {
+      boots: (deps) => ({ ...createComputerBoots(deps), hold }),
+    });
+    const bot = await cmoBot(fixture);
+    for (const skillId of ["x", "linkedin"] as const) {
+      const skill = (await fixture.repos.skills.find(bot.id, skillId))!;
+      await fixture.repos.skills.upsert({ ...skill, enabled: false });
+    }
+    const runId = await fireSlot(fixture, bot, "social", "empty", true);
+    expect(called).not.toHaveBeenCalled();
+    expect(hold).not.toHaveBeenCalled();
+    expect(ensureRunning).not.toHaveBeenCalled();
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      steps: 0,
+      tokens: 0,
+    });
+    const reply = await fixture.repos.messages.findLatestByBot(bot.id);
+    expect(reply?.blocks).toEqual([
+      expect.objectContaining({ kind: "text", text: "Nothing due. No model or computer used." }),
+    ]);
+  });
+
+  it("does not launch queued CMO work after all recurring work was paused", async () => {
+    const called = vi.fn();
+    const runtime = scriptedRuntime(async function* () {
+      called();
+      yield { type: "done", text: "Should not run" };
+    });
+    const fixture = await setup(runtime, null);
+    const bot = await cmoBot(fixture);
+    await pauseAutopilot(fixture.deps, { userId: "user-1", botId: bot.id, work: "all" });
+    const runId = await fireSlot(fixture, bot, "measure", "paused");
+    expect(called).not.toHaveBeenCalled();
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      steps: 0,
+      tokens: 0,
+    });
+    expect((await fixture.repos.messages.findLatestByBot(bot.id))?.blocks).toEqual([
+      expect.objectContaining({ text: "Recurring work is paused. Nothing ran." }),
+    ]);
+  });
+
+  it("fails a due-state read honestly instead of guessing work or consuming the model", async () => {
+    const called = vi.fn();
+    const runtime = scriptedRuntime(async function* () {
+      called();
+      yield { type: "done", text: "Should not run" };
+    });
+    const fixture = await setup(runtime, null);
+    const bot = await cmoBot(fixture);
+    fixture.repos.marketingItems.listByBot = async () => {
+      throw new Error("storage unavailable");
+    };
+    const runId = await fireSlot(fixture, bot, "social", "failed-read");
+    expect(called).not.toHaveBeenCalled();
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "failed",
+      steps: 0,
+      tokens: 0,
+    });
   });
 
   it("counts an owner's own schedule's proposals in the owner's day, the CMO slots' zone", async () => {

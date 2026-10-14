@@ -11,6 +11,7 @@ import type {
   Message,
   QuestionBlock,
   Schedule,
+  SeoWorkspace,
   Space,
   SystemStatus,
   TeamSummary,
@@ -115,10 +116,12 @@ const marketingSpace = vi.hoisted(() => ({ get: vi.fn() }));
 const autopilot = vi.hoisted(() => ({
   get: vi.fn(async (): Promise<AutopilotView> => Promise.reject(new Error("older API"))),
 }));
+const seo = vi.hoisted(() => ({ get: vi.fn(), configureAutopilot: vi.fn() }));
 vi.mock("./lib/rpc", () => ({
   rpc: {
     marketingSpace,
     autopilot,
+    seo,
     bots,
     chat,
     events,
@@ -278,6 +281,9 @@ async function flushAsyncWork(rounds = 6) {
 
 /** Creates the new bot as drafted. */
 async function createNewBot() {
+  const website = screen.queryByRole("textbox", { name: "Product website" });
+  if (website && !(website as HTMLInputElement).value)
+    fireEvent.input(website, { target: { value: "example.com" } });
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
   await settle();
 }
@@ -392,9 +398,11 @@ test("creating a CMO preserves template identity and opens its own campaign work
     character: "hush",
     templateId: "cmo",
     clientNonce: expect.any(String),
-    introduce: true,
+    introduce: false,
   });
-  expect(chat.send).not.toHaveBeenCalled();
+  expect(chat.send).toHaveBeenCalledWith(
+    expect.objectContaining({ botId: cmo.id, site: "https://example.com/", setupIntent: "review" }),
+  );
   // The marketing space lives in Chat options, not in a header above the chat.
   expect(screen.queryByLabelText("CMO workspace")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Chat options" }));
@@ -3572,7 +3580,7 @@ test("sidebar views open Schedule and Spaces, and selecting a bot restores its c
   ).toBe("true");
 
   fireEvent.click(views.getByRole("button", { name: "Spaces" }));
-  expect(await screen.findByText("No pages yet.")).toBeTruthy();
+  expect(await screen.findByText("No spaces yet.")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Spaces" })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "Schedule" })).toBeNull();
   expect(screen.getByRole("region", { name: "Workspace spaces" })).toBeTruthy();
@@ -3864,6 +3872,69 @@ test("Skills opens from the composer without a header badge and returns to the s
   expect(
     screen.getByRole<HTMLTextAreaElement>("textbox", { name: `Message ${SAVED_BOT.name}` }).value,
   ).toBe(draft);
+});
+
+test("enabling SEO autopilot refreshes the sidebar schedule count without leaving chat", async () => {
+  const cmo: Bot = {
+    ...SAVED_BOT,
+    templateId: "cmo",
+    templateSetup: "ready",
+    templateSpaceId: "sample-space",
+  };
+  const state: SeoWorkspace = {
+    binding: {
+      botId: cmo.id,
+      connectionId: "sample-connection",
+      repoId: "42",
+      fullName: "sample/product",
+      baseBranch: "main",
+      siteRoot: "",
+      siteUrl: "https://example.com",
+      autopilot: { enabled: false, weeklyPrCap: 2 },
+      version: 1,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+    changes: [],
+    weeklyPrsUsed: 0,
+    schedule: null,
+    defaultTimeZone: "UTC",
+    autopilotPaused: false,
+  };
+  bots.list.mockResolvedValue({ bots: [cmo] });
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  autopilot.get.mockResolvedValue({
+    ...AUTOPILOT_OFF,
+    work: { enabledSchedules: 0, nextRunAt: null },
+  });
+  seo.get.mockResolvedValue(state);
+  seo.configureAutopilot.mockImplementation(async () => {
+    const binding = { ...state.binding!, version: 2, autopilot: { enabled: true, weeklyPrCap: 2 } };
+    schedules.list.mockResolvedValue({ schedules: [SAMPLE_SCHEDULE] });
+    autopilot.get.mockResolvedValue({
+      ...AUTOPILOT_OFF,
+      work: { enabledSchedules: 1, nextRunAt: SAMPLE_SCHEDULE.nextRunAt },
+    });
+    seo.get.mockResolvedValue({ ...state, binding, schedule: SAMPLE_SCHEDULE });
+    return { binding };
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
+  expect(await views.findByRole("button", { name: "Schedule 0" })).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "SEO fixes" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "SEO fixes" }));
+  fireEvent.click(await dialog.findByRole("button", { name: "Set up autopilot" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Allow SEO pull requests" }));
+  expect(await views.findByRole("button", { name: "Schedule 1" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Work controls: Autopilot on" })).toBeTruthy();
+  expect(schedules.list).toHaveBeenLastCalledWith({ botId: cmo.id });
+  expect(screen.getByRole("dialog", { name: "SEO fixes" })).toBeTruthy();
+  expect(await dialog.findByRole("button", { name: "Turn off" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Schedule" })).toBeNull();
 });
 
 test("a skill's starter kit counts its task and space at once, and See tasks opens Schedule", async () => {
@@ -5504,6 +5575,7 @@ test("the Feed's Autopilot card opens Connections, and the computer where a run 
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const views = within(await screen.findByRole("navigation", { name: "Bot views" }));
   fireEvent.click(await views.findByRole("button", { name: "Feed" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Feed controls" }));
   const card = within(await screen.findByRole("region", { name: /^Autopilot/ }));
   expect(card.getByText("Connect X first")).toBeTruthy();
 
@@ -5511,7 +5583,11 @@ test("the Feed's Autopilot card opens Connections, and the computer where a run 
   expect(await screen.findByRole("complementary", { name: "Computer" })).toBeTruthy();
 
   fireEvent.click(card.getByRole("button", { name: "Connect" }));
-  expect(await screen.findByRole("heading", { name: "Settings" })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: "X" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Back to setup" }));
+  expect(await screen.findByRole("heading", { name: "Feed" })).toBeTruthy();
+  expect(await screen.findByRole("region", { name: /^Autopilot/ })).toBeTruthy();
 });
 
 const CMO: Bot = {
@@ -5531,7 +5607,7 @@ const CMO_INTRO: Message = {
 };
 const SITE_URL = "https://acme.example/";
 
-/** Creates a CMO here and lets its introduction arrive; answers the transcript. */
+/** Loads an existing CMO whose website question is still unanswered. */
 async function meetNewCmo(modelConnected = true) {
   vi.useFakeTimers();
   system.status.mockResolvedValue({
@@ -5539,17 +5615,15 @@ async function meetNewCmo(modelConnected = true) {
     model: modelConnected ? "test/model" : null,
     computers: NO_COMPUTERS,
   });
-  bots.create.mockResolvedValue({ bot: CMO });
+  bots.list.mockResolvedValue({ bots: [CMO] });
   chat.get.mockResolvedValue({
     messages: [structuredClone(CMO_INTRO)],
     cursor: 1,
     run: null,
     live: null,
   });
-  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await flushAsyncWork();
-  fireEvent.click(screen.getByRole("radio", { name: "Run my marketing" }));
-  await createNewBot();
   await flushAsyncWork();
   const log = screen.getByRole("log", { name: "Conversation with CMO" });
   await vi.advanceTimersByTimeAsync(INTRO_TYPING_MS);
@@ -5560,16 +5634,9 @@ const siteField = (log: HTMLElement) =>
   within(log).getByRole<HTMLInputElement>("textbox", { name: "Your product's website?" });
 const cmoComposer = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message CMO" });
 
-test("a CMO created here asks for the site: the transcript takes focus, and the address goes out as a site message under one nonce", async () => {
+test("an existing CMO website question sends the address as a site message under one nonce", async () => {
   const log = await meetNewCmo();
-  expect(bots.create).toHaveBeenCalledExactlyOnceWith({
-    name: "CMO",
-    character: "hush",
-    templateId: "cmo",
-    clientNonce: expect.any(String),
-    introduce: true,
-  });
-  expect(document.activeElement).toBe(log);
+  expect(bots.create).not.toHaveBeenCalled();
   expect(cmoComposer().placeholder).toBe("Describe your product…");
 
   const field = siteField(log);
@@ -6023,4 +6090,111 @@ test("Spaces offers a ready CMO's Library, which reads again when its Space chan
   await settle();
   expect(marketingSpace.get).toHaveBeenCalledTimes(3);
   expect(feed.get.mock.calls.length).toBeGreaterThan(ledgerReads);
+});
+
+test("URL-first creation durably sends setup intent even without a model", async () => {
+  bots.create.mockResolvedValue({ bot: CMO });
+  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  fireEvent.click(screen.getByRole("radio", { name: "Run my marketing" }));
+  fireEvent.input(screen.getByRole("textbox", { name: "Product website" }), {
+    target: { value: "example.com/?utm_source=test" },
+  });
+  fireEvent.click(screen.getByRole("radio", { name: /^Autopilot/ }));
+  await createNewBot();
+  await waitFor(() => expect(chat.send).toHaveBeenCalledOnce());
+  expect(bots.create).toHaveBeenCalledWith(
+    expect.objectContaining({ templateId: "cmo", introduce: false }),
+  );
+  expect(bots.create.mock.calls[0]?.[0]).not.toHaveProperty("cmoSetup");
+  expect(chat.send.mock.calls[0]?.[0]).toEqual(
+    expect.objectContaining({
+      botId: CMO.id,
+      text: "https://example.com/",
+      site: "https://example.com/",
+      setupIntent: "autopilot",
+      autoApprove: false,
+      clientNonce: `cmo-setup:${bots.create.mock.calls[0]?.[0].clientNonce}`,
+    }),
+  );
+  expect(connections.begin).not.toHaveBeenCalled();
+});
+
+test("uncertain initial setup keeps its exact retry after the owner types a different draft", async () => {
+  bots.create.mockResolvedValue({ bot: CMO });
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  let reject: ((reason: Error) => void) | undefined;
+  chat.send.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      }),
+  );
+  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  fireEvent.click(screen.getByRole("radio", { name: "Run my marketing" }));
+  await createNewBot();
+  await waitFor(() => expect(chat.send).toHaveBeenCalledOnce());
+  const first = chat.send.mock.calls[0]?.[0];
+  const composer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message CMO" });
+  fireEvent.input(composer, { target: { value: "Keep this separate idea." } });
+  reject?.(new Error("Lost response"));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry setup" }));
+  await waitFor(() => expect(chat.send).toHaveBeenCalledTimes(2));
+  expect(chat.send.mock.calls[1]?.[0]).toEqual(first);
+  expect(bots.create).toHaveBeenCalledOnce();
+  expect(composer.value).toBe("Keep this separate idea.");
+});
+
+test("a slow CMO save starts setup for the new bot without taking over another chat", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  let finish: ((value: { bot: Bot }) => void) | undefined;
+  bots.create.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  render(() => <Home {...HOME_PROPS} initialCreating onSignOut={() => {}} />);
+  fireEvent.click(screen.getByRole("radio", { name: "Run my marketing" }));
+  await createNewBot();
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  fireEvent.click(navigation.getByRole("button", { name: EXISTING_BOT.name }));
+  finish?.({ bot: CMO });
+  await waitFor(() => expect(chat.send).toHaveBeenCalledOnce());
+  expect(chat.send.mock.calls[0]?.[0].botId).toBe(CMO.id);
+  expect(screen.getByRole("heading", { name: EXISTING_BOT.name })).toBeTruthy();
+});
+
+test("chat publishing setup returns to the same bot with its native controls reopened", async () => {
+  bots.list.mockResolvedValue({ bots: [CMO, EXISTING_BOT] });
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+    connections: { providers: ["x"] },
+  });
+  autopilot.get.mockResolvedValue({
+    ...structuredClone(AUTOPILOT_OFF),
+    rows: [{ ...ROW_X_OFF, destinations: [] }],
+  });
+  render(() => <Home {...HOME_PROPS} initialBotId={CMO.id} onSignOut={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Work controls: Prepare for review" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Work controls" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Connect" }));
+  expect(await screen.findByRole("dialog", { name: "X" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
+  expect(connections.begin).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "Back to setup" }));
+  expect(await screen.findByRole("heading", { name: "CMO" })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: "Work controls" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Feed" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Close work controls" }));
+  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+  fireEvent.click(navigation.getByRole("button", { name: EXISTING_BOT.name }));
+  fireEvent.click(navigation.getByRole("button", { name: "CMO" }));
+  await settle();
+  expect(screen.queryByRole("dialog", { name: "Work controls" })).toBeNull();
 });

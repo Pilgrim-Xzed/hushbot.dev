@@ -150,14 +150,14 @@ function harness(
     },
   };
   const cms: FakeCmsPublisher = createFakeCmsPublisher({ vault, now });
-  const installs: string[] = [];
+  const installs: { code: string; installationId: string | undefined }[] = [];
   const github: OAuthClient = {
     provider: "github",
     authorizeUrl: (state) =>
       `https://github.example.test/apps/hush/installations/new?state=${state}`,
-    async exchange(code) {
-      installs.push(code);
-      return { accessToken: `installation-${code}`, scopes: ["contents:write"] };
+    async exchange(code, _verifier, context) {
+      installs.push({ code, installationId: context?.installationId });
+      return { accessToken: `installation-${context?.installationId}`, scopes: ["contents:write"] };
     },
     async refresh() {
       throw new DeliveryError("auth");
@@ -602,17 +602,17 @@ describe("pasted keys", () => {
 });
 
 describe("the GitHub install callback", () => {
-  it("exchanges the installation id, not a user code sent beside it", async () => {
+  it("requires a user OAuth code and passes the separate installation id for verification", async () => {
     const f = harness();
     const { botId } = await signIn(f.client);
     const { authorizeUrl } = await f.client.connections.begin({ botId, provider: "github" });
     const state = new URL(authorizeUrl).searchParams.get("state") ?? "";
-    // An App that also asks for user authorization sends both; the installation is the grant.
+    // Neither installation id nor Hush state is proof of GitHub user access.
     const response = await f.app.request(
       `${CONNECTIONS_CALLBACK_PATH}/github?code=user-code&installation_id=4242&setup_action=install&state=${state}`,
     );
     expect(response.status).toBe(200);
-    expect(f.installs).toEqual(["4242"]);
+    expect(f.installs).toEqual([{ code: "user-code", installationId: "4242" }]);
     const { connections, destinations } = await f.client.connections.list({ botId });
     expect(connections).toMatchObject([
       { provider: "github", kind: "app_install", status: "connected" },
@@ -625,7 +625,14 @@ describe("the GitHub install callback", () => {
       (await f.app.request(`${CONNECTIONS_CALLBACK_PATH}/github?code=user-code&state=${bare}`))
         .status,
     ).toBe(400);
-    expect(f.installs).toEqual(["4242"]);
+    expect(
+      (
+        await f.app.request(
+          `${CONNECTIONS_CALLBACK_PATH}/github?installation_id=4242&state=${bare}`,
+        )
+      ).status,
+    ).toBe(400);
+    expect(f.installs).toEqual([{ code: "user-code", installationId: "4242" }]);
   });
 });
 

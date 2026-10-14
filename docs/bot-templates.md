@@ -25,7 +25,8 @@ slots and jobs rely on (`CMO_CHANGED_HEADING`, `CMO_PROPOSALS_HEADING`): the Pro
 `## Summary`, Voice's `## Learned from your edits` and `## Never say`, Site snapshot's
 `## Changed since last run` and `## Pages`, Experiments' `## Running` and `## Done`, and on
 each skill page `## Changed since last run`, `## Instructions` and `## Proposals`. No
-schedules exist until the owner confirms a plan.
+schedules exist until the owner’s Autopilot setup saves its initial plan, the owner confirms
+recurring work, or the owner explicitly enables SEO autopilot.
 
 Code finds sections and fixed pages by **role**, never by title: a fixed page's id is
 `sha256(["hush-template-page", spaceId, slot])` with its slot in `CMO_ROLES`
@@ -76,6 +77,24 @@ chat after reload. Uncertain research sends retain the original payload and nonc
 for retry without creating another bot. Start work remains available in an ongoing CMO
 chat and fills only an empty composer.
 
+The first CMO owner message may carry `setupIntent: "review" | "autopilot"`, alongside
+the site or a description. Core stores a fixed instruction with the message and binds
+retries to that same choice. This is setup intent, never a publishing grant; an obsolete
+interrupted setup cannot restart after a newer owner message.
+
+Autopilot creation delegates the initial brief, plan and recurring internal preparation.
+Only the server-stored first owner message grants this setup scope. After successful writes
+to the bound Product brief and Campaign pages in the current run, `present_marketing`
+records `auto: { by: "autopilot", at, page: { spaceId, pageId, revision }, workMode? }`.
+The initial plan activates the existing recurring slots and carries `workMode: "recurring"`.
+These are saved receipts with an Open in Spaces action, no owner response or approval tray;
+the model continues from brief to plan in one run. Failed or stale saves cannot activate
+work. Setup authority ends after the initial saved or owner-confirmed plan, so later runs
+cannot reset the owner’s schedule choices. An interrupted initial activation fills only
+missing skills and schedules, preserving existing owner changes. Review mode and external-action permissions
+are unchanged. The work indicator reads actual enabled schedules independently of
+publishing grants; a global work pause still stops all recurring work.
+
 CMO Space tools use the validated root bot's exact Space ID, including in task sessions.
 They cannot search, read or write another product's pages. Updating a page requires the
 revision returned by `page_read`; a stale write fails. This is a document-tool boundary:
@@ -107,21 +126,24 @@ stops at brief, script, shot list and captions and never presents a script as re
 video; influencer work shortlists creators from public pages on the Creators page, and
 outreach drafts need the owner's sender address and an opt-out line.
 
-No item goes to a social site through the bot's browser. The playbooks forbid posting,
-commenting, voting, liking or following from its browser on X, LinkedIn, Reddit or Hacker
-News, since each of them bans scripting its site, and code refuses to queue such an item: a
-publish item on one of those channels with path `browser` is refused at tool input
-(`Social posts never go out from your browser. Use "api" with a connected account, or
-"handoff".`), and `propose_post` has no browser path. A stored card that holds such an item
-still reads. A post leaves through the owner's connected account, after the owner's tap or
-under their autopilot, or the owner posts it. Every Reddit item is the owner's to post, and
-the earlier opt-in for Reddit posting from the bot's browser is gone. Hacker News is
-coach-only: it gets a checklist and never an item. On a run nobody reviews (a scheduled
-run, or Auto approve) the bot's computer itself refuses clicks, typing and keys on those
-sites, the other social networks and webmail (the hands-off gate); reading and scrolling
-stay.
+An attended root CMO with its own computer can offer an X or LinkedIn plain post on
+`path: "browser"`. The native card authorizes the exact copy; `item_get` returns that
+immutable body and version for execution. If access is missing, the bot requests private
+sign-in, then verifies the intended account before publishing. Draft approval or sign-in
+alone grants no publication authority. The browser choice remains distinct from a manual
+handoff and a connected API destination. Browser X posts must fit one weighted 280-character
+post; LinkedIn posts must fit 3,000 characters. Owner edits are revalidated, and browser
+threads, replies, comments, mail and future scheduling are not supported. The model must
+observe the live post before `item_update` records its destination ID; this is a browser
+receipt, not independent provider verification. Ambiguous sends must not be blindly retried.
 
-Confirming a plan is what schedules work. The server maps each selected channel id to a
+Scheduled runs and Auto approve retain the computer's hands-off gate for social sites and
+mail. `propose_post` remains API or handoff; X and CMS can publish under their saved
+integration mandates. LinkedIn has no unattended publishing mandate. Reddit remains a
+manual handoff; Hacker News remains coach-only. Private sign-in never removes these limits.
+
+Plan review explicitly chooses `workMode: "once" | "recurring"`; new clients default to
+once. Once records the plan without creating or changing schedules. Recurring maps each selected channel id to a
 skill (`channelSkill`: `twitter` → `x`, `hn` → `hacker_news`, `blog` → `articles`, and so
 on; an unknown id maps to nothing), enables those skills on the bot, and upserts the five
 template slots from `CMO_SLOTS` as schedules:
@@ -139,13 +161,15 @@ owner's opaque id (`slotMinuteOffset`), so one zone's owners do not all boot at 
 zone the answer carried (`marketingAnswer.timeZone`, IANA) or UTC. Measure is always
 enabled; another slot is enabled when the plan selected one of its skills and disabled
 otherwise, so deselecting a channel on a later plan disables its slot while the skill stays
-enabled. The model never creates schedules; the owner's confirmation does. `ugc_video`,
-`influencer` and `site_fixes` have no slot and run when asked in chat.
+enabled. The model never creates schedules; recurring confirmation does. An older decision
+without `workMode` keeps its original recurring behavior so receipt retries stay valid. `ugc_video`,
+`influencer` and `site_fixes` have no template slot. They run when asked in chat; enabling
+SEO autopilot separately creates its dedicated repository task with `seo` and `site_fixes`.
 
 A slot schedule carries `slot` (the UI shows a **CMO** badge and hides delete; the API
 refuses to delete it). The owner may set `model` on any schedule, one of the system's
 models, and **Run now** (`schedules.runNow`) claims and starts it at once, returning a null
-`runId` while the bot is busy. A scheduled run cannot show cards. Its instruction
+`runId` while the bot is busy. A scheduled run cannot show marketing approval cards. Its instruction
 (`slotInstruction`) has it read the Product brief's `## Summary` and Voice, then the digest
 code appends to its message under **Since your last run** (`slotDigest`: at most 1,600
 characters, never an item's title or body). The digest carries up to eight of the Site
@@ -159,8 +183,9 @@ News is due when the site snapshot job ran since the slot last did and found cha
 its own `Checked` line, which the vitals job and the owner's edits leave alone), and on the
 owner's Monday for a weekly look); what happened to the ledger since then
 (`2 published · 1 removed · 1 skipped by your owner`); and how many proposals the owner
-edited. When no skill is due and the site did not change, it reads only `Nothing is due.`
-and the run ends. Otherwise each due skill follows its routine and proposes into the
+edited. When no skill is due and the site did not change, code completes the run with
+`Nothing due. No model or computer used.`, zero steps and tokens, before any model call or
+computer hold. A failed due-state read fails the run rather than guessing. Otherwise each due skill follows its routine and proposes into the
 owner's Feed with the propose tools (below); it never presents a card and never writes
 posts as page text. A slot schedule an older template version wrote (the earlier
 instruction, or Social at `low`) is brought up to date when it fires or the owner runs it,
@@ -192,7 +217,7 @@ Schedules, task sessions, clients without the flag, and bots without the skill u
 Full chat clients also send their capability flags on `chat.get`, so interrupted owner
 responses recovered on reload can continue with the same interactive controls.
 
-The tool input is `{ card, version? }`; version defaults to 1. The server supplies the
+The tool input is `{ intro, card, version? }`; version defaults to 1. The server supplies the
 block ID. `packages/contracts/src/marketing.ts` owns the bounded schemas:
 
 | `card.type` | Content | Owner action |
@@ -241,10 +266,13 @@ server can recover interrupted writes without approving different content.
 The durable owner message carries a server-created receipt; chat reload repairs a missing
 card decision or queued run from that receipt. Superseded work and cancelled runs do not
 restart. The UI shows a compact receipt while copying preserves the full reviewed content.
+A saved response is the effects' completion marker: replaying an older completed plan
+does not restore its schedules over newer choices. A missing response still heals effects
+before recording the decision.
 
 Confirm, revise, approve and experiment record only the exact snapshot selected; they do
 not authorize publishing, messaging or spending. Confirming a plan is the one decision with
-an effect beyond the snapshot: it sets the bot's daily slots above. Authorize and apply let
+an effect beyond the snapshot when recurring is selected: it sets the bot's slots above. Authorize and apply let
 work leave by the path each card shows, and nothing more: they create ledger items (below),
 not published posts, and nothing counts as published or changed until a receipt or check
 confirms it. A changed draft needs a new card and review. Page revisions protect concurrent
@@ -288,7 +316,7 @@ Items come from cards and, in scheduled runs, from the propose tools and from
 grant ([connections](connections.md)) and names that grant. Authorizing a publish
 card creates one item per selected entry, with the edits applied: path `handoff` starts as
 `waiting` (the owner will post it), `browser` as `authorized` (the bot works it in its own
-browser, never on a social site), and `api` as `authorized` at the owner's connected
+browser, subject to the attended channel rules above), and `api` as `authorized` at the owner's connected
 destination, delivered by `publish.deliver` ([connections](connections.md)); a destination
 that is gone makes it a handoff. Applying a fixes card creates one `fix` item per selected
 fix on channel `site`, `waiting` by handoff, with the body
@@ -296,7 +324,7 @@ fix on channel `site`, `waiting` by handoff, with the body
 
 ### Proposals
 
-A scheduled run of the root CMO cannot show a card, so it proposes into the owner's Feed.
+A scheduled run of the root CMO cannot show a marketing approval card, so it proposes into the owner's Feed.
 `propose_post` (`channel`, `kind`, `title`, `body`, and optionally `community`, `rule`,
 `inReplyTo`, `destinationId` and `scheduledFor`) takes X and LinkedIn posts and Reddit
 posts or comments; it has no Hacker News channel. Reddit needs `community` and `rule`, and
@@ -462,12 +490,20 @@ The new fields are optional on the wire, so an older API still parses; the web t
 back to `waiting`. `items.list` returns up to 100 newest first, narrowed by status.
 
 `autopilot.get` is the Autopilot card's one read: the bot's settings (quiet hours and the
-slots' zone, the AI line, a whole-bot pause, a version for `autopilot.set`), a row per
+slots' zone, the AI line, separate publishing and recurring-work pauses, a version for `autopilot.set`), a row per
 channel whose skill is on (its state, destinations, live or recently ended mandate, today's
 sends, the queue, fees used, and whether the first post still needs the owner), and the
 slot runs of the last day that stopped for the owner (a human check, the owner needed on
 the computer, or a plan to pick). Every owner action (`allow`, `set`, `pause`, `resume`,
 `turnOff`) answers the same view ([connections](connections.md#autopilot)).
+
+`autopilot.pause/resume` affect publishing by default (`settings.pausedAt`). Pass
+`work: "all"` to change the independent persistent `settings.workPausedAt`. This stops
+scheduled CMO runs and all six background job handlers; an active scheduled run stops at
+its next tool boundary, so an external action already in flight may finish. Enabled flags
+stay unchanged, paused occurrences advance without catch-up, and **Run now** returns no
+run while work is paused. Resuming all work preserves a separate publishing pause and
+previously disabled schedules; queued ledger work is recovered by the normal scan.
 
 The CMO Space's Library reads the same `feed.get` for Needs you, Going out and Shipped, and
 `marketingSpace.get` for the rest: post blocks kept on the Space's pages that no item took
@@ -523,7 +559,15 @@ ledger honest without a vendor. Three of them read the public web; `publish.deli
   URLs from the sitemap or links for the same fields, and rewrites the Site snapshot page:
   `## Changed since last run` (new, changed and removed pages against the previous snapshot,
   with a short reason) then `## Pages` (one line per URL: title, meta length, H1 count,
-  canonical ok). The Measure slot asks for it through `site_snapshot`, and every snapshot
+  canonical status and a versioned SHA-256 content fingerprint). The fingerprint covers
+  at most 65,536 normalized text characters within the fetched HTML, ignoring scripts,
+  styles, navigation, footers and explicitly hidden elements. Pricing or feature text
+  can now produce a `content` change even with identical metadata; cosmetic markup changes
+  do not. Raw page text is not persisted. An older metadata-only snapshot establishes its
+  content baseline without claiming a change. This is not a rendered-browser or semantic
+  diff: content beyond the bounds or supplied only by JavaScript can be missed, and it
+  does not automatically rewrite confirmed product facts.
+  The Measure slot asks for it through `site_snapshot`, and every snapshot
   first expires the bot's `proposed` and `waiting` items past their expiry (three days for
   posts, seven otherwise).
 - `measure.item` fetches a published item's derived URL with a 10-second timeout and records
@@ -534,6 +578,10 @@ ledger honest without a vendor. Three of them read the public web; `publish.deli
   that the owner did not take down pauses X.
 - `hn.watch` reads a Hacker News item's points and comment count from the Algolia API on the
   same cadence and records them as metrics.
+
+`site_snapshot` awaits enqueueing, not job completion. Measure can finish before fresh
+snapshot and analytics data arrive; later slot digests read the currently stored snapshot
+and its checked time, without a completion barrier.
 
 Every fetch goes through `SafeFetch`, an interface in `packages/core` whose policy
 (`url-policy.ts`: `isAllowedUrl`, `isPublicAddress`) is pure and tested and whose
@@ -572,33 +620,91 @@ With `HUSH_WORKER=external` the API only queues, and `apps/worker` runs the same
 as graphile-worker tasks on Postgres. Either way `pnpm install && pnpm dev` needs nothing
 else.
 
-## What Phase 2 adds
+## Repository SEO in chat
 
-Phase 1 ships no publishing API: every item leaves by handoff (copy, link, **I posted it**)
-or the bot's own browser, and the `api` path is folded into handoff. Phase 2 adds a
-Connections hub with provider adapters behind the core interfaces (CMS, X, LinkedIn,
-GitHub, analytics), a `publish.deliver` job that is idempotent and refuses stale items,
-standing grants limited to CMS drafts and pull requests, and a critic pass before cards.
-Nothing in Phase 1 stores a connection, a token or an account identity.
+The root CMO has `seo_get`, `seo_read`, `seo_prepare` and terminal `present_seo` tools.
+They work without a bot computer when the optional repository provider is configured.
+`seo_get` returns lightweight work summaries; source reads and the owner's selected diff
+load separately. `seo_read` pins source to a commit and exposes bounded permitted files,
+including repository instructions. Credentials stay in the adapter and encrypted vault.
+
+The owner binds a GitHub App connection to one repository, base branch, website directory
+and public URL in the review sidebar. A `seo` chat block opens that same panel on Preview,
+with Files, Diff and Checks available. `seo_prepare` saves complete changed files with
+their originals, the source commit, an explanation and optional public-page expectations.
+It cannot choose a repository or supply approval. The owner's **Create pull request**
+action approves only that saved version. Source changes invalidate the review. No model
+tool can enable autopilot, merge a PR or deploy a website.
+
+**SEO autopilot** is independent of social publishing and browser Auto approve. The owner
+sees the repository, eligible edits, weekly PR limit and schedule before enabling it.
+Only value changes to existing static HTML titles and descriptions qualify automatically;
+new markup, routing, canonicals, robots, structured data and application code require review.
+The limit is one to five PR reservations per UTC week, including attempts whose receipt
+is uncertain. A single durable weekly task starts on Monday at 09:00 in the product's
+time zone (UTC when unset); existing schedule settings are preserved. The owner can edit
+the task using the existing schedule controls. Each run refreshes the bound site's public
+snapshot when fetching is configured, reads the current source and reuses existing work.
+Turning SEO autopilot off disables the task, and CMO work pause prevents repository writes.
+Disabling or deleting the task blocks automatic PR writes and retries as well. This task
+has no computer, delegation, mailbox, social proposal or CMS publishing capabilities;
+existing grants for other channels do not expand its tools.
+Changing the bound repository disables autopilot. Scheduled access requests are durable
+chat cards; they do not manufacture consent or an authenticated session.
+
+The workflow is **Prepared → PR open → Merged → Deployed → Verified**. Structural checks
+are real but do not replace application builds; Build is explicitly not run. GitHub CI
+is read for the exact PR head. Deployment requires a successful production deployment
+for the exact merge commit on the product's origin. Verification additionally requires
+public output to match the saved expectations after a previously observed difference.
+Unavailable or already-matching baselines cannot establish a newly verified change, and
+verification never claims a search ranking increase.
+
+Repository binding, exact patches, approvals, limits, retry state and receipts persist in
+the SEO repositories. Both queue implementations scan the same durable ledger, resume
+only saved authority and recover matching PRs after a crash without reopening duplicates.
+Database deployments need `20261013030000_seo_workflow`; installation-id-only GitHub
+connections must reconnect through the verified OAuth installation flow. See
+[GitHub setup](connections.md#github).
 
 ## Contextual app access
 
-Clients opt in with `appRequests: true` on send/get. Attended root runs with an available
-computer can call `request_app({ appId, reason })`. The bounded contract accepts only an
-allowlisted browser app ID and reason; the catalog includes Ghost, Substack, Medium,
-Threads and Hacker News. The server creates an `app` message block and ends the reply.
-`computer.openRequestedApp({ botId, blockId })` resolves the URL from that owned, latest
-pending request, rechecks authorization after boot, and takes owner control. It accepts no
-caller-supplied destination or shell command.
+Clients opt in with `appRequests: true` on send/get. Root runs with an available computer
+can call `request_app({ appId, reason })`; recurring CMO slots can also leave a durable app
+request. The bounded contract accepts an allowlisted browser app ID and a reason. The
+server creates an `app` message block and ends the reply. It supplies scheduled task
+identity itself; model-supplied task identity is rejected.
 
-The owner can open the app, sign in through the computer, and Continue, or continue
-without it. `appAnswer` and the server-only app receipt use the same durable response
-pattern as marketing reviews. A continued queued run returns control and observes the
-screen before proceeding. Replaying a completed response cannot reclaim control. Continue
-records readiness to check access, never verified sign-in or publication permission.
-Browser sessions are shared by this owner's bots; this flow adds no connection registry,
-OAuth token store, account identity fields or telemetry. The catalog contains browser
-destinations, not claims of native API integrations.
+**Sign in** opens the bot computer beside chat. `computer.openRequestedApp({ botId, blockId })`
+resolves its destination from the owned pending request and rechecks authorization after
+boot. It accepts no caller-supplied destination or shell command. Browser navigation begins
+only after earlier computer operations have drained and an owner-wide private sign-in hold
+has been persisted. All this owner's bots are barred from computer tools, including the
+local surface, while the hold exists. Closing the panel, idle timers, computer shutdown,
+and API restarts do not release it. The owner can reopen the computer from chat.
+
+**Done** explicitly ends that exact hold and resumes its pending task. The server-owned
+app receipt binds the response to the hold ID; delayed responses cannot release a newer
+sign-in. The bot checks the current screen before continuing. Done is readiness to check
+access, never verified authentication or publication permission. A standalone app sign-in
+uses `computer.finishSignIn` and does not send a new task. **Continue without app** records
+a skipped request; it cannot silently end a private hold.
+
+An unanswered scheduled app request blocks only its source slot. Other slots can continue
+with work that needs no blocked app; during active private sign-in, none can use the shared
+computer. Scheduled requests survive unrelated messages, and become obsolete if their
+source schedule is disabled, removed or changed. Resuming one preserves scheduled-run
+safety restrictions instead of treating login as a new publishing grant.
+
+Browser sessions are shared by this owner's bots. Hush stores only an opaque hold ID,
+owner/bot IDs, catalog app ID, optional request ID, and start time; this flow adds no token
+store, account labels or telemetry. The catalog lists browser destinations, not native API
+integrations. Provider connections remain available in a contextual sidebar for official
+API operations and unattended publishing.
+
+The runtime currently offers no real local-screen adapter. Before adding one, bind the
+physical device to a verified owner and enforce private sign-in across every account that
+can address that device. The owner-scoped hold does not establish physical device ownership.
 
 See [the product map](cmo-product-map.md) for the observed Okara workflows, Hush coverage,
 and the remaining native execution adapters.
@@ -615,10 +721,11 @@ columns above and a count of deliveries that broke before reaching the provider,
 grant of each earlier grant draft, and makes approved or delivering api items due for the
 ledger scan, and `marketing_autopilot`, which adds the autopilot mandates' columns and
 checks, the items' `needs`, `stoppedAt`, `takenDownAt`, `chargedMillicents` and
-`remoteParts`, and the per-bot `MarketingAutopilot` settings. For databases without
+`remoteParts`, and the per-bot `MarketingAutopilot` settings. `cmo_work_pause` adds nullable
+`workPausedAt` without altering existing schedules. For databases without
 migration history, use the reviewed one-time
 `packages/db/prisma/upgrades/bot-templates.sql`, `marketing-items.sql`,
-`marketing-item-approvals.sql` and `marketing-autopilot.sql` following
+`marketing-item-approvals.sql`, `marketing-autopilot.sql` and `cmo-work-pause.sql` following
 [the database upgrade guide](../packages/db/README.md). Do not run both paths on the same
 schema. Native review blocks use the existing message JSON storage; items are rows of their
 own.

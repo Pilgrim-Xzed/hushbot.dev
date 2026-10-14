@@ -807,6 +807,7 @@ describe("autopilot delivery", () => {
         {
           botId: "bot-1",
           pausedAt: null,
+          workPausedAt: null,
           quietFrom: 1260,
           quietTo: 480,
           discloseAi,
@@ -838,6 +839,7 @@ describe("autopilot delivery", () => {
       {
         botId: "bot-1",
         pausedAt: null,
+        workPausedAt: null,
         quietFrom: 0,
         quietTo: 0,
         discloseAi: true,
@@ -873,6 +875,7 @@ describe("autopilot delivery", () => {
             {
               botId: "bot-1",
               pausedAt: NOW,
+              workPausedAt: null,
               quietFrom: 1260,
               quietTo: 480,
               discloseAi: false,

@@ -55,10 +55,11 @@ function setup(jobs: SiteSnapshotQueue | null = null) {
   const repos = createMemoryRepos();
   const deps = { repos, now: () => NOW, jobs, locks: createBotLocks() };
   const call = (
-    name: "items_list" | "item_update" | "site_snapshot",
+    name: "items_list" | "item_get" | "item_update" | "site_snapshot",
     input: unknown,
     update = true,
-  ) => executeItemTool(deps, bot, name, input, { update });
+    attendedBrowserPosts = true,
+  ) => executeItemTool(deps, bot, name, input, { update, attendedBrowserPosts });
   return { repos, deps, call };
 }
 
@@ -79,6 +80,7 @@ describe("item tools", () => {
     ]);
     expect(itemToolDefs({ update: true }).map((def) => def.name)).toEqual([
       "items_list",
+      "item_get",
       "item_update",
       "site_snapshot",
     ]);
@@ -122,7 +124,7 @@ describe("item tools", () => {
     const { repos, call } = setup();
     await repos.marketingItems.create(item());
     await repos.marketingItems.create(
-      item({ id: "page", channel: "site", kind: "fix", path: "handoff" }),
+      item({ id: "page", channel: "site", kind: "fix", path: "browser" }),
     );
     await repos.marketingItems.create(item({ id: "waiting", status: "waiting", path: "handoff" }));
     const refused = await call(
@@ -238,6 +240,72 @@ describe("item tools", () => {
     });
     const failedDelivery = await call("item_update", { id: "d", version: 1, status: "failed" });
     expect(textOf(failedDelivery)).toBe("Item d is now failed (version 2).");
+  });
+
+  it("reads the exact authorized browser copy without broadening scope or another bot's access", async () => {
+    const { repos, call } = setup();
+    const approved = item({ body: "Owner edited this exact post.\nKeep this paragraph." });
+    await repos.marketingItems.create(approved);
+    expect(JSON.parse(textOf(await call("item_get", { id: approved.id, version: 1 })))).toEqual({
+      id: approved.id,
+      version: 1,
+      channel: "x",
+      kind: "post",
+      path: "browser",
+      status: "authorized",
+      title: approved.title,
+      body: approved.body,
+    });
+    for (const [id, over] of [
+      ["foreign", { botId: "other" }],
+      ["handoff", { path: "handoff" }],
+      ["api", { path: "api" }],
+      ["waiting", { status: "waiting" }],
+      ["already-posted", { status: "published", remoteId: "1234567890" }],
+      ["uncertain", { status: "delivering" }],
+      ["reply", { kind: "reply" }],
+      ["reddit", { channel: "reddit" }],
+    ] as const) {
+      await repos.marketingItems.create(item({ id, ...over }));
+      expect((await call("item_get", { id, version: 1 })).isError, id).toBe(true);
+    }
+    expect((await call("item_get", { id: approved.id, version: 2 })).isError).toBe(true);
+    expect((await call("item_get", { id: approved.id, version: 1 }, false)).isError).toBe(true);
+    expect((await call("item_get", { id: approved.id, version: 1 }, true, false)).isError).toBe(
+      true,
+    );
+  });
+
+  it("refuses social receipts without attended authority and all receipts for owner handoffs", async () => {
+    const { repos, call } = setup();
+    await repos.marketingItems.create(item());
+    await repos.marketingItems.create(item({ id: "handoff", path: "handoff" }));
+    await repos.marketingItems.create(item({ id: "foreign", botId: "other" }));
+    for (const status of ["published", "failed", "skipped"] as const) {
+      const receipt = { id: "item-1", version: 1, status, remoteId: "1234567890" };
+      expect((await call("item_update", receipt, true, false)).isError).toBe(true);
+      expect((await call("item_update", { ...receipt, id: "handoff" })).isError).toBe(true);
+      expect((await call("item_update", { ...receipt, id: "foreign" })).isError).toBe(true);
+    }
+    expect(await repos.marketingItems.findById("handoff")).toMatchObject({
+      status: "authorized",
+      version: 1,
+    });
+  });
+
+  it("accepts an attended LinkedIn receipt only with a valid destination id", async () => {
+    const { repos, call } = setup();
+    await repos.marketingItems.create(item({ channel: "linkedin" }));
+    const receipt = { id: "item-1", version: 1, status: "published" };
+    expect(
+      (await call("item_update", { ...receipt, remoteId: "https://linkedin.com/" })).isError,
+    ).toBe(true);
+    expect(
+      (await call("item_update", { ...receipt, remoteId: "urn:li:share:1234567890" })).isError,
+    ).toBeUndefined();
+    expect(
+      (await call("item_update", { ...receipt, remoteId: "urn:li:share:1234567890" })).isError,
+    ).toBe(true);
   });
 
   it("queues a site snapshot for the bot when a queue runs", async () => {

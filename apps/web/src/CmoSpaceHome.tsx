@@ -10,6 +10,7 @@ export type CmoSpaceHomeProps = {
   /** The root CMO whose ledger and Space these are. */
   botId: string;
   layout: "grid" | "list";
+  query?: string;
   /** The entry open in the item pane, by key. */
   selected: string | null;
   onOpen: (key: string) => void;
@@ -27,6 +28,7 @@ export function CmoSpaceHome(props: CmoSpaceHomeProps) {
           data={props.data}
           botId={props.botId}
           layout={props.layout}
+          query={props.query}
           selected={props.selected}
           onOpen={props.onOpen}
         />

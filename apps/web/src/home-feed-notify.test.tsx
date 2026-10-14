@@ -1,7 +1,7 @@
 import type { Bot, BotEvent, ChatPreview } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { cleanup, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { dateLabel } from "./lib/autopilot";
 import { noteNeedsYou } from "./lib/notify";
@@ -248,9 +248,10 @@ test("an open Feed reads again when its CMO's task session finishes a run, and t
   await completed(CMO_TASK.id, 2);
   await waitFor(() => expect(rpc.feed.get).toHaveBeenCalledTimes(4));
   expect(rpc.feed.get).toHaveBeenLastCalledWith({ botId: CMO.id });
-  const strip = within(screen.getByLabelText("Feed summary"));
   await waitFor(() =>
-    expect(strip.getByText("Needs you").nextElementSibling?.textContent).toBe("6"),
+    expect(
+      screen.getByRole("button", { name: "Needs you" }).querySelector("span")?.textContent,
+    ).toBe("6"),
   );
   release();
   await waitFor(() => expect(shown).toHaveLength(2));

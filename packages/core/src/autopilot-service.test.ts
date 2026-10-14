@@ -1,3 +1,4 @@
+import type { MarketingBlock } from "@hush/contracts";
 import {
   AUTOPILOT_SCOPES,
   AutopilotViewSchema,
@@ -237,6 +238,7 @@ describe("autopilot view", () => {
       settings: { quietFrom: 1260, quietTo: 480, timeZone: "UTC", discloseAi: false, version: 0 },
       rows: [],
       blocked: [],
+      work: { enabledSchedules: 0, nextRunAt: null, setupPending: false },
     });
     const t = await setup();
     const view = await autopilotView(t.deps, owner);
@@ -255,6 +257,86 @@ describe("autopilot view", () => {
     expect(after.rows.find((row) => row.scope === "x_posts")?.firstPostNeeded).toBe(false);
     expect(after.rows.find((row) => row.scope === "cms_publish")?.firstPostNeeded).toBe(true);
   });
+
+  it("reports actual recurring work without a publishing mandate and ignores disabled schedules", async () => {
+    const t = await setup({ zone: null, skills: false });
+    await t.repos.schedules.create(slot({ nextRunAt: at("2026-10-13T13:00:00.000Z") }));
+    await t.repos.schedules.create(
+      slot({ id: "seo-work", slot: "seo", nextRunAt: at("2026-10-13T09:00:00.000Z") }),
+    );
+    await t.repos.schedules.create(
+      slot({ id: "disabled-work", enabled: false, nextRunAt: at("2026-10-12T17:00:00.000Z") }),
+    );
+    const view = await autopilotView(t.deps, owner);
+    expect(view.rows).toEqual([]);
+    expect(view.work).toEqual({
+      enabledSchedules: 2,
+      nextRunAt: "2026-10-13T09:00:00.000Z",
+      setupPending: false,
+    });
+    const paused = await pauseAutopilot(t.deps, { ...owner, work: "all" });
+    expect(paused.work).toEqual({ enabledSchedules: 2, nextRunAt: null, setupPending: false });
+    expect(await t.repos.standingGrants.listByBot(owner.botId)).toEqual([]);
+  });
+
+  it.each(["automatic", "once"] as const)(
+    "does not restart setup when a %s plan has no enabled schedules",
+    async (mode) => {
+      const t = await setup({ zone: null, skills: false });
+      await t.repos.messages.append(owner.botId, (seq) => ({
+        id: "initial-choice",
+        botId: owner.botId,
+        seq,
+        role: "user",
+        blocks: [{ kind: "text", text: "Set up this product", cmoSetupIntent: "autopilot" }],
+        createdAt: NOW,
+      }));
+      expect((await autopilotView(t.deps, owner)).work?.setupPending).toBe(true);
+      const plan: MarketingBlock = {
+        kind: "marketing",
+        id: "saved-plan",
+        version: 1,
+        card: {
+          type: "plan",
+          objective: "Explain the fictional product",
+          channels: [{ id: "x", label: "X", rationale: "Existing audience", deliverable: "Draft" }],
+          metric: "Qualified replies",
+          budget: "No spend",
+        },
+      };
+      if (mode === "automatic") {
+        plan.auto = {
+          by: "autopilot",
+          at: NOW.toISOString(),
+          page: { spaceId: "space", pageId: "campaign", revision: 2 },
+          workMode: "recurring",
+        };
+        await t.repos.schedules.create(slot({ enabled: false }));
+      } else {
+        plan.response = {
+          version: plan.version,
+          action: "confirm",
+          snapshot: plan.card,
+          workMode: "once",
+        };
+      }
+      await t.repos.messages.append(owner.botId, (seq) => ({
+        id: "completed-setup",
+        botId: owner.botId,
+        seq,
+        role: "bot",
+        blocks: [plan],
+        createdAt: NOW,
+      }));
+      const schedules = await t.repos.schedules.listByBot(owner.botId);
+      expect((await autopilotView(t.deps, owner)).work).toEqual({
+        enabledSchedules: 0,
+        nextRunAt: null,
+        setupPending: false,
+      });
+      expect(await t.repos.schedules.listByBot(owner.botId)).toEqual(schedules);
+    },
+  );
 
   it("is the owner's only", async () => {
     const t = await setup();
@@ -488,6 +570,30 @@ describe("autopilot settings", () => {
       scheduledFor: new Date(t.clock.now.getTime() + 2 * HOUR),
     });
     expect(await t.stored(queued.id)).not.toHaveProperty("needs");
+  });
+
+  it("pauses all recurring work independently and preserves disabled schedules and publishing pause", async () => {
+    const t = await setup();
+    await t.repos.schedules.create(slot({ id: "slot-content", slot: "content", enabled: false }));
+    await t.repos.standingGrants.create(mandate());
+    const schedules = await t.repos.schedules.listByBot("bot");
+    await pauseAutopilot(t.deps, owner);
+    const paused = await pauseAutopilot(t.deps, { ...owner, work: "all" });
+    expect(paused.settings).toMatchObject({
+      pausedAt: NOW.toISOString(),
+      workPausedAt: NOW.toISOString(),
+    });
+    expect(paused.rows.find((row) => row.scope === "x_posts")?.state).toBe("paused");
+    // Independent pauses cannot clear each other, and resume never rewrites schedule choices.
+    const resumed = await resumeAutopilot(t.deps, { ...owner, work: "all" });
+    expect(resumed.settings.workPausedAt).toBeUndefined();
+    expect(resumed.settings.pausedAt).toBe(NOW.toISOString());
+    expect(await t.repos.schedules.listByBot("bot")).toEqual(schedules);
+    await pauseAutopilot(t.deps, { ...owner, work: "all" });
+    const publishing = await resumeAutopilot(t.deps, owner);
+    expect(publishing.settings.pausedAt).toBeUndefined();
+    expect(publishing.settings.workPausedAt).toBe(NOW.toISOString());
+    expect(publishing.rows.find((row) => row.scope === "x_posts")?.state).toBe("paused");
   });
 });
 

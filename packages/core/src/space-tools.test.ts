@@ -95,9 +95,9 @@ describe("space tools", () => {
     expect(textOf(await call("spaces_list", {}))).toBe(
       [
         `Space "Notes" (id ${notes.id})`,
-        `  - Trips (id ${trips.id})`,
-        `    - Lisbon (id ${lisbon.id})`,
-        `  - Recipes (id ${recipes.id})`,
+        `  - [Trips](hush-page:${trips.id}) (id ${trips.id})`,
+        `    - [Lisbon](hush-page:${lisbon.id}) (id ${lisbon.id})`,
+        `  - [Recipes](hush-page:${recipes.id}) (id ${recipes.id})`,
         `Space "Empty" (id ${empty.id})`,
         "  (no pages)",
       ].join("\n"),
@@ -145,7 +145,7 @@ describe("space tools", () => {
 
     const found = textOf(await call("pages_search", { query: "tide at" }));
     const [first, second, ...rest] = found.split("\n");
-    expect(first).toBe(`- Harbour (id ${page.id}) in "Notes"`);
+    expect(first).toBe(`- [Harbour](hush-page:${page.id}) (id ${page.id}) in "Notes"`);
     expect(second).toContain("High TIDE at 06:12 tomorrow.");
     expect(second?.startsWith("  …")).toBe(true);
     expect(second?.endsWith("…")).toBe(true);
@@ -168,8 +168,8 @@ describe("space tools", () => {
     });
     expect(textOf(await call("page_read", { pageId: page.id }))).toBe(
       [
-        "Title: Plan",
-        `Page ${page.id} in space ${space.id}, revision 1, last edited by your owner.`,
+        `Document: [Plan](hush-page:${page.id})`,
+        `Tool reference: Page ${page.id} in space ${space.id}, revision 1, last edited by your owner.`,
         "---",
         "Step one.",
       ].join("\n"),
@@ -201,7 +201,9 @@ describe("space tools", () => {
     expect((await repos.pages.findById("team-1", childId))?.parentId).toBe(pageId);
 
     const saved = await call("page_write", { pageId, body: "Rewritten body text." });
-    expect(textOf(saved)).toBe(`Saved page ${pageId} (revision 2).`);
+    expect(textOf(saved)).toBe(
+      `Saved [Sources](hush-page:${pageId}).\nTool reference: Saved page ${pageId} (revision 2).`,
+    );
     expect(await repos.pages.findById("team-1", pageId)).toMatchObject({
       title: "Sources",
       body: "Rewritten body text.",
@@ -219,6 +221,32 @@ describe("space tools", () => {
     for (const content of ["Research", "Sources", "Secret body", "Rewritten", "Renamed title"]) {
       expect(serialized).not.toContain(content);
     }
+  });
+
+  it("returns escaped clickable document titles after create, rename and read", async () => {
+    const { call } = await setup();
+    const spaceId = createdId(await call("space_create", { name: "Plans" }));
+    const created = await call("page_write", {
+      spaceId,
+      title: "Campaign [Q4]",
+      body: "A fictional campaign.",
+    });
+    const pageId = createdId(created);
+    expect(textOf(created).split("\n")[0]).toBe(
+      `Created [Campaign \\[Q4\\]](hush-page:${pageId}).`,
+    );
+    expect(textOf(created)).toContain(`Tool reference: Created page ${pageId}`);
+    const renamed = await call("page_write", {
+      pageId,
+      revision: 1,
+      title: "Launch notes",
+      body: "Revised draft.",
+    });
+    expect(textOf(renamed).split("\n")[0]).toBe(`Saved [Launch notes](hush-page:${pageId}).`);
+    expect(textOf(renamed)).not.toContain("Campaign");
+    expect(textOf(await call("page_read", { pageId })).split("\n")[0]).toBe(
+      `Document: [Launch notes](hush-page:${pageId})`,
+    );
   });
 
   it("asks for what a new page needs and reports the limits", async () => {
@@ -385,7 +413,9 @@ describe("space tools in a product Space", () => {
       title: "Articles/Example guide",
       body: "Example.",
     });
-    expect(textOf(article)).toMatch(/^Created page \S+ under Media\.$/);
+    expect(textOf(article)).toMatch(
+      /^Created \[.+\]\(hush-page:[^)]+\) under Media\.\nTool reference:/,
+    );
     const articleId = createdId(article);
     expect((await f.pageOf(articleId)).parentId).toBe(media);
     // A page inside a holding page may hold pages too; under must name the one it is in.
@@ -394,7 +424,9 @@ describe("space tools in a product Space", () => {
       title: "Part two",
       body: "Example.",
     });
-    expect(textOf(part)).toMatch(/^Created page \S+ under Media\.$/);
+    expect(textOf(part)).toMatch(
+      /^Created \[.+\]\(hush-page:[^)]+\) under Media\.\nTool reference:/,
+    );
     expect((await f.pageOf(createdId(part))).parentId).toBe(articleId);
     expect(
       textOf(
@@ -412,7 +444,9 @@ describe("space tools in a product Space", () => {
       title: "Example plan",
       body: "Example.",
     });
-    expect(textOf(plan)).toMatch(/^Created page \S+ under Campaign\.$/);
+    expect(textOf(plan)).toMatch(
+      /^Created \[.+\]\(hush-page:[^)]+\) under Campaign\.\nTool reference:/,
+    );
     expect(
       textOf(
         await f.call("page_write", {
@@ -491,7 +525,9 @@ describe("space tools in a product Space", () => {
       { spaceId: f.spaceId, under: "experiments", title: "Example bet", body: "Example." },
       f.helper,
     );
-    expect(textOf(filed)).toMatch(/^Created page \S+ under Experiments\.$/);
+    expect(textOf(filed)).toMatch(
+      /^Created \[.+\]\(hush-page:[^)]+\) under Experiments\.\nTool reference:/,
+    );
     const notes = await addSpace(f.deps, f.teamId, "Notes");
     expect(
       textOf(
@@ -507,7 +543,9 @@ describe("space tools in a product Space", () => {
       { spaceId: notes.id, title: "Example", body: "Example." },
       f.helper,
     );
-    expect(textOf(ordinary)).toBe(`Created page ${createdId(ordinary)} in space ${notes.id}.`);
+    expect(textOf(ordinary)).toBe(
+      `Created [Example](hush-page:${createdId(ordinary)}).\nTool reference: Created page ${createdId(ordinary)} in space ${notes.id}, revision 1.`,
+    );
   });
 
   it("creates a missing Experiments page before the write that needs it", async () => {
@@ -519,7 +557,9 @@ describe("space tools in a product Space", () => {
       title: "Example bet",
       body: "Example.",
     });
-    expect(textOf(written)).toMatch(/^Created page \S+ under Experiments\.$/);
+    expect(textOf(written)).toMatch(
+      /^Created \[.+\]\(hush-page:[^)]+\) under Experiments\.\nTool reference:/,
+    );
     expect((await f.pageOf(experiments)).parentId).toBe(cmoSectionId(f.spaceId, "measure"));
     expect((await f.pageOf(createdId(written))).parentId).toBe(experiments);
   });
@@ -527,13 +567,17 @@ describe("space tools in a product Space", () => {
   it("tags sections and fixed pages in the outline", async () => {
     const f = await product();
     const listed = textOf(await f.call("spaces_list", {}));
-    expect(listed).toContain(`  - Strategy (id ${cmoSectionId(f.spaceId, "strategy")}) — section`);
-    expect(listed).toContain(`    - Product brief (id ${cmoPageId(f.spaceId, "brief")}) [brief]`);
     expect(listed).toContain(
-      `    - Media (id ${cmoPageId(f.spaceId, "media")}) [media, holds pages]`,
+      `  - [Strategy](hush-page:${cmoSectionId(f.spaceId, "strategy")}) (id ${cmoSectionId(f.spaceId, "strategy")}) — section`,
     );
     expect(listed).toContain(
-      `    - Experiments (id ${cmoPageId(f.spaceId, "experiments")}) [experiments, holds pages]`,
+      `    - [Product brief](hush-page:${cmoPageId(f.spaceId, "brief")}) (id ${cmoPageId(f.spaceId, "brief")}) [brief]`,
+    );
+    expect(listed).toContain(
+      `    - [Media](hush-page:${cmoPageId(f.spaceId, "media")}) (id ${cmoPageId(f.spaceId, "media")}) [media, holds pages]`,
+    );
+    expect(listed).toContain(
+      `    - [Experiments](hush-page:${cmoPageId(f.spaceId, "experiments")}) (id ${cmoPageId(f.spaceId, "experiments")}) [experiments, holds pages]`,
     );
   });
 });

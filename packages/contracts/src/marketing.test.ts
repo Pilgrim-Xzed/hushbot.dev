@@ -291,6 +291,29 @@ describe("marketing owner decisions", () => {
     }
   });
 
+  it("records explicit plan cadence and refuses that choice on other decisions", () => {
+    for (const workMode of ["once", "recurring"] as const) {
+      const choice = answer("confirm", { selectedIds: ["social"], workMode });
+      expect(validateMarketingAnswer(block(plan), choice)?.workMode).toBe(workMode);
+      expect(marketingAnswerText(block(plan), choice)).toContain(
+        workMode === "once"
+          ? "Existing recurring work stays unchanged"
+          : "sets the bot's daily slots",
+      );
+      expect(validateMarketingAnswer(block(brief), answer("confirm", { workMode }))).toBeNull();
+      expect(
+        validateMarketingAnswer(
+          block(plan),
+          answer("revise", { workMode, note: "Change the plan" }),
+        ),
+      ).toBeNull();
+    }
+    // An existing receipt without this field keeps its canonical text and behavior.
+    expect(
+      validateMarketingAnswer(block(plan), answer("confirm", { selectedIds: ["social"] })),
+    ).not.toHaveProperty("workMode");
+  });
+
   it("records exact submitted draft bodies without mutating the source snapshot", () => {
     const original = structuredClone(drafts);
     const change = answer("approve", {
@@ -846,5 +869,44 @@ describe("destinations and standing grants", () => {
         MarketingCardSchema.safeParse({ ...api, items: [{ ...article, destinationId }] }).success,
       ).toBe(false);
     }
+  });
+});
+
+describe("Autopilot setup receipts", () => {
+  const auto = {
+    by: "autopilot" as const,
+    at: "2026-10-13T12:00:00.000Z",
+    page: { spaceId: "space", pageId: "brief-page", revision: 2 },
+  };
+
+  it("preserves saved provenance over message and live transport without fabricating approval", () => {
+    const saved: MarketingBlock = { kind: "marketing", id: "saved", version: 1, card: brief, auto };
+    expect(MessageBlockSchema.parse(saved)).toEqual(saved);
+    expect(marketingSummary(saved)).toBe("Product brief saved");
+    expect(marketingText(saved)).not.toContain("to review");
+    expect(
+      validateMarketingAnswer(saved, { blockId: "saved", version: 1, action: "confirm" }),
+    ).toBeNull();
+    expect(
+      MarketingBlockSchema.parse({ ...saved, card: plan, auto: { ...auto, workMode: "recurring" } })
+        .auto?.workMode,
+    ).toBe("recurring");
+  });
+
+  it("refuses automatic external-action receipts, owner responses and ambiguous plan effects", () => {
+    const saved: MarketingBlock = { kind: "marketing", id: "saved", version: 1, card: brief, auto };
+    for (const card of [drafts, results, { type: "publish", objective: "Share", items: [] }]) {
+      expect(MarketingBlockSchema.safeParse({ ...saved, card }).success).toBe(false);
+    }
+    expect(MarketingBlockSchema.safeParse({ ...saved, card: plan }).success).toBe(false);
+    expect(
+      MarketingBlockSchema.safeParse({ ...saved, auto: { ...auto, workMode: "recurring" } })
+        .success,
+    ).toBe(false);
+    const response = validateMarketingAnswer(
+      { ...saved, auto: undefined },
+      { blockId: "saved", version: 1, action: "confirm" },
+    );
+    expect(MarketingBlockSchema.safeParse({ ...saved, response }).success).toBe(false);
   });
 });

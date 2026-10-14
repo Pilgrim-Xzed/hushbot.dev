@@ -204,6 +204,76 @@
   background: var(--paper);
 }
 
+/* A saved page stays on the same paper and reading column while chat remains open. */
+.chat-document-preview {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+  color: var(--ink);
+  font: var(--type-body-size) / var(--type-body-leading) var(--font-sans);
+}
+.chat-document-preview
+  > :is(.chat-document-preview-meta, .chat-document-preview-content, .chat-document-preview-state) {
+  inline-size: var(--review-column);
+  margin-inline: auto;
+}
+.chat-document-preview-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  margin-block: 0 var(--space-5);
+  color: var(--muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+}
+.chat-document-preview-meta h2 {
+  margin: 0;
+  padding-block: var(--space-1);
+  color: var(--ink);
+  font: 600 var(--type-title-size) / var(--type-title-leading) var(--font-display);
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+.chat-document-preview-meta p {
+  margin: 0;
+}
+.chat-document-preview-content {
+  flex: 1;
+  min-inline-size: 0;
+  padding-block: var(--space-6) var(--space-12);
+  border-block-start: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.chat-document-preview-state {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: var(--space-3);
+  padding-block: var(--space-8);
+  color: var(--ink-muted);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+  overflow-wrap: anywhere;
+}
+.chat-document-preview-state > p {
+  margin: 0;
+}
+.chat-document-preview-actions {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-block-start: auto;
+  padding-block: var(--space-4);
+  padding-inline: max(var(--review-gutter), (100% - var(--workspace-column)) / 2);
+  border-block-start: 1px solid var(--line);
+  background: var(--paper);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
+}
+
 /* Beside the chat the pane's top is the other half of the chat header's row
    (workspace.css .topbar): the same 56px and surface over the same soft
    hairline, across the pane, with the crumbs still over the reading column.

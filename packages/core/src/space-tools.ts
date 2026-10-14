@@ -7,6 +7,7 @@ import {
   PAGES_PER_SPACE_MAX,
   PageBodyInput,
   PageTitleInput,
+  pageReferenceLink,
   SPACES_PER_WORKSPACE_MAX,
   SpaceNameInput,
 } from "@hush/contracts";
@@ -92,6 +93,8 @@ export interface SpaceToolRun {
   runId: string;
   /** page_write and space_create calls made, capped at SPACE_WRITES_PER_RUN_MAX. */
   writes: number;
+  /** Successful existing-page writes in this run, for server-owned setup receipts. */
+  savedPages?: Map<string, number>;
   /** Undefined: shared library. Null: unavailable template workspace. Otherwise scoped to this product. */
   templateSpaceId?: string | null;
 }
@@ -105,23 +108,24 @@ export function spaceToolDefs(): AgentToolDef[] {
     {
       name: "spaces_list",
       description:
-        "List your workspace spaces and the pages in each as an indented outline, with their ids. Spaces hold the markdown pages your owner and all their bots share.",
+        "List your workspace spaces and pages as an indented outline, with title links to share and ids for subsequent tools. Spaces hold the markdown pages your owner and all their bots share.",
       inputSchema: SPACE_TOOL_SCHEMAS.spaces_list,
     },
     {
       name: "pages_search",
       description:
-        "Search the titles and text of all workspace pages, ignoring case. Returns matching page ids with a short snippet; read a whole page with page_read.",
+        "Search the titles and text of workspace pages, ignoring case. Returns title links to share, page ids for tools and short snippets; read a whole page with page_read.",
       inputSchema: SPACE_TOOL_SCHEMAS.pages_search,
     },
     {
       name: "page_read",
-      description: "Read one page: its title, revision, who last edited it, and its markdown text.",
+      description:
+        "Read one page: its clickable title, revision, last editor and markdown. Use the supplied title link when referring your owner to the document; keep ids in tool arguments.",
       inputSchema: SPACE_TOOL_SCHEMAS.page_read,
     },
     {
       name: "page_write",
-      description: `Write a markdown page. With pageId, replace that page's text (and its title, if given). Without pageId, create a page in spaceId, under parentId if given; it needs a title. Pages nest at most ${PAGE_DEPTH_MAX} deep. In a product Space, new pages go inside its fixed pages: give under.`,
+      description: `Write a markdown page. With pageId, replace that page's text (and its title, if given). Without pageId, create a page in spaceId, under parentId if given; it needs a title. Pages nest at most ${PAGE_DEPTH_MAX} deep. In a product Space, new pages go inside its fixed pages: give under. A successful save returns a clickable title to share; the separate tool reference is for subsequent calls, not user-facing prose.`,
       inputSchema: SPACE_TOOL_SCHEMAS.page_write,
     },
     {
@@ -259,7 +263,9 @@ export async function executeSpaceTool(
           const rows = outline(await deps.repos.pages.listBySpace(teamId, space.id));
           if (rows.length === 0) lines.push("  (no pages)");
           for (const { page, depth } of rows) {
-            lines.push(`${"  ".repeat(depth)}- ${page.title} (id ${page.id})${structureTag(page)}`);
+            lines.push(
+              `${"  ".repeat(depth)}- ${pageReferenceLink(page)} (id ${page.id})${structureTag(page)}`,
+            );
           }
         }
         return text(clip(lines.join("\n"), LIST_OUTPUT_CHARS));
@@ -284,7 +290,7 @@ export async function executeSpaceTool(
           pages
             .map(
               (page) =>
-                `- ${page.title} (id ${page.id}) in "${spaces.get(page.spaceId) ?? ""}"\n  ${snippet(page.body, query)}`,
+                `- ${pageReferenceLink(page)} (id ${page.id}) in "${spaces.get(page.spaceId) ?? ""}"\n  ${snippet(page.body, query)}`,
             )
             .join("\n"),
         );
@@ -297,8 +303,8 @@ export async function executeSpaceTool(
         const editor = page.updatedBy === "bot" ? "a workspace bot" : "your owner";
         return text(
           [
-            `Title: ${page.title}`,
-            `Page ${page.id} in space ${page.spaceId}, revision ${page.revision}, last edited by ${editor}.`,
+            `Document: ${pageReferenceLink(page)}`,
+            `Tool reference: Page ${page.id} in space ${page.spaceId}, revision ${page.revision}, last edited by ${editor}.`,
             "---",
             page.body.length > 0 ? clip(page.body, READ_OUTPUT_CHARS) : "(empty)",
           ].join("\n"),
@@ -340,7 +346,10 @@ export async function executeSpaceTool(
             );
           }
           await changed(page.spaceId);
-          return text(`Saved page ${page.id} (revision ${page.revision}).`);
+          run.savedPages?.set(page.id, page.revision);
+          return text(
+            `Saved ${pageReferenceLink(page)}.\nTool reference: Saved page ${page.id} (revision ${page.revision}).`,
+          );
         }
         // A template run writes in its own Space, named or not.
         const target = run.templateSpaceId ?? spaceId;
@@ -359,7 +368,9 @@ export async function executeSpaceTool(
             author: "bot",
           });
           await changed(page.spaceId);
-          return text(`Created page ${page.id} in space ${page.spaceId}.`);
+          return text(
+            `Created ${pageReferenceLink(page)}.\nTool reference: Created page ${page.id} in space ${page.spaceId}, revision ${page.revision}.`,
+          );
         }
         // A product Space: every new page goes inside a fixed page that holds pages.
         let holder: CmoHoldingRole | null = null;
@@ -390,7 +401,9 @@ export async function executeSpaceTool(
           author: "bot",
         });
         await changed(page.spaceId);
-        return text(`Created page ${page.id} under ${cmoCanonicalTitle(holder)}.`);
+        return text(
+          `Created ${pageReferenceLink(page)} under ${cmoCanonicalTitle(holder)}.\nTool reference: Created page ${page.id} in space ${page.spaceId}, revision ${page.revision}.`,
+        );
       }
       case "space_create": {
         const { name: spaceName } = parsed.data as z.infer<typeof SPACE_TOOL_SCHEMAS.space_create>;

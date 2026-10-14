@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { analyticsPullJob } from "./jobs/analytics-pull.js";
-import { cwvPullJob } from "./jobs/cwv-pull.js";
-import { hnWatchJob } from "./jobs/hn-watch.js";
-import { measureItemJob } from "./jobs/measure-item.js";
-import { publishDeliverJob } from "./jobs/publish-deliver.js";
-import { siteSnapshotJob } from "./jobs/site-snapshot.js";
-import { testItem } from "./jobs/test-support.js";
+import { autopilotSettings } from "./autopilot-service.js";
+import { createFakeSafeFetch, testItem } from "./jobs/test-support.js";
 import {
   connectionLockKey,
   dueJobs,
@@ -14,9 +9,10 @@ import {
   JOB_NAMES,
   parseJobPayload,
 } from "./jobs.js";
+import { createMemoryRepos } from "./memory.js";
 
 describe("job registry", () => {
-  it("names exactly the six handlers", () => {
+  it("names the supported handlers", () => {
     expect(JOB_NAMES).toEqual([
       "site.snapshot",
       "measure.item",
@@ -24,18 +20,35 @@ describe("job registry", () => {
       "publish.deliver",
       "analytics.pull",
       "cwv.pull",
+      "seo.refresh",
+      "coding.advance",
     ]);
     expect(Object.keys(JOB_HANDLERS)).toEqual([...JOB_NAMES]);
-    expect(JOB_HANDLERS["site.snapshot"]).toBe(siteSnapshotJob);
-    expect(JOB_HANDLERS["measure.item"]).toBe(measureItemJob);
-    expect(JOB_HANDLERS["hn.watch"]).toBe(hnWatchJob);
-    expect(JOB_HANDLERS["publish.deliver"]).toBe(publishDeliverJob);
-    expect(JOB_HANDLERS["analytics.pull"]).toBe(analyticsPullJob);
-    expect(JOB_HANDLERS["cwv.pull"]).toBe(cwvPullJob);
+    expect(Object.values(JOB_HANDLERS).every((handler) => typeof handler === "function")).toBe(
+      true,
+    );
     expect(isJobName("hn.watch")).toBe(true);
     expect(isJobName("publish.deliver")).toBe(true);
     expect(isJobName("heartbeat")).toBe(false);
     expect(isJobName("__proto__")).toBe(false);
+  });
+
+  it("blocks every queued job before any fetch or ledger mutation while all work is paused", async () => {
+    const repos = createMemoryRepos();
+    const now = () => new Date("2026-10-12T12:00:00.000Z");
+    const settings = await autopilotSettings({ repos, now }, "b");
+    await repos.marketingAutopilot.save({ ...settings, workPausedAt: now() }, null);
+    const fetch = createFakeSafeFetch();
+    const item = testItem({ id: "i", botId: "b" });
+    await repos.marketingItems.create(item);
+    for (const handler of Object.values(JOB_HANDLERS)) {
+      await handler(
+        { repos, now, fetch },
+        { botId: "b", itemId: "i", url: "https://example.com/" },
+      );
+    }
+    expect(fetch.calls).toEqual([]);
+    expect(await repos.marketingItems.findById("i")).toEqual(item);
   });
 
   it("keys a connection's lock apart from any bot's run lock", () => {

@@ -1,3 +1,4 @@
+import { CodingConfigureInputSchema, CodingDigestSchema, CodingModeSchema, CodingRepositorySchema, CodingRespondInputSchema, CodingStartInputSchema, CodingTaskInputSchema, CodingTaskSchema, CodingVersionInputSchema, CodingWorkspaceSchema } from "./coding.js";
 import { eventIterator, oc } from "@orpc/contract";
 import * as z from "zod";
 import { agentCardsContract } from "./agent-cards.js";
@@ -57,6 +58,14 @@ import {
 import { MarketingSpaceSchema } from "./marketing-space.js";
 import { CreateRuleInput, RuleSchema } from "./rules.js";
 import { CreateScheduleInput, ScheduleSchema, UpdateScheduleInput } from "./schedules.js";
+import {
+  SeoBindInputSchema,
+  SeoBindingSchema,
+  SeoChangeSchema,
+  SeoPrepareInputSchema,
+  SeoRepositorySchema,
+  SeoWorkspaceSchema,
+} from "./seo.js";
 import { AddSkillInput, AddSkillResultSchema, BotSkillSchema, SkillIdSchema } from "./skills.js";
 import {
   PageBodyInput,
@@ -73,6 +82,7 @@ import {
   TeamMemberSchema,
   TeamSummarySchema,
 } from "./teams.js";
+import { TimeZoneSchema } from "./time-zone.js";
 
 const ok = z.object({ ok: z.literal(true) });
 
@@ -291,6 +301,10 @@ export const appContract = {
     /** The owner takes the desktop; a working bot pauses until it is returned. */
     takeOver: oc.input(computerTarget).output(z.object({ control: ComputerControlSchema })),
     returnControl: oc.input(computerTarget).output(z.object({ control: ComputerControlSchema })),
+    /** Explicit owner completion of one exact private sign-in; never asserts authentication. */
+    finishSignIn: oc
+      .input(z.object({ botId: Id, signInId: Id }))
+      .output(z.object({ control: ComputerControlSchema })),
     /** The owner's own desktop input; accepted only while they hold control. */
     input: oc.input(ComputerInputInput).output(ok),
     /**
@@ -436,6 +450,45 @@ export const appContract = {
    * own after their wait. Never gated: it spends no compute of its own.
    */
   autopilot: autopilotContract,
+  coding: {
+    get: oc.input(botTarget).output(CodingWorkspaceSchema),
+    task: oc.input(CodingTaskInputSchema).output(z.object({ task: CodingTaskSchema })),
+    repositories: oc.input(botTarget.extend({ connectionId: Id, mode: CodingModeSchema })).output(z.object({ repositories: z.array(CodingRepositorySchema).max(1000) })),
+    configure: oc.input(CodingConfigureInputSchema).output(CodingWorkspaceSchema),
+    start: oc.input(CodingStartInputSchema).output(z.object({ task: CodingTaskSchema })),
+    cancel: oc.input(CodingVersionInputSchema).output(z.object({ task: CodingTaskSchema })),
+    respond: oc.input(CodingRespondInputSchema).output(z.object({ task: CodingTaskSchema })),
+    openPr: oc.input(CodingVersionInputSchema.extend({ patchDigest: CodingDigestSchema })).output(z.object({ task: CodingTaskSchema })),
+  },
+  seo: {
+    get: oc.input(botTarget).output(SeoWorkspaceSchema),
+    change: oc
+      .input(botTarget.extend({ changeId: Id }))
+      .output(z.object({ change: SeoChangeSchema })),
+    repositories: oc
+      .input(botTarget.extend({ connectionId: Id }))
+      .output(z.object({ repositories: z.array(SeoRepositorySchema).max(1000) })),
+    bindRepository: oc.input(SeoBindInputSchema).output(z.object({ binding: SeoBindingSchema })),
+    prepare: oc.input(SeoPrepareInputSchema).output(z.object({ change: SeoChangeSchema })),
+    openPr: oc
+      .input(botTarget.extend({ changeId: Id, expectedVersion: z.number().int().min(1) }))
+      .output(z.object({ change: SeoChangeSchema })),
+    refresh: oc
+      .input(botTarget.extend({ changeId: Id }))
+      .output(z.object({ change: SeoChangeSchema })),
+    configureAutopilot: oc
+      .errors(subscriptionErrors)
+      .errors(limitErrors)
+      .input(
+        botTarget.extend({
+          enabled: z.boolean(),
+          weeklyPrCap: z.number().int().min(1).max(5),
+          expectedVersion: z.number().int().min(1),
+          timeZone: TimeZoneSchema.optional(),
+        }),
+      )
+      .output(z.object({ binding: SeoBindingSchema })),
+  },
   /**
    * The CMO Space's Library beside `feed.get`: drafts on pages, unbound
    * articles, the archive and the runs ahead. Never gated.

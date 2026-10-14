@@ -209,6 +209,7 @@ test("a plan shows its steps in place, and a channel chosen there is the one its
       action: "confirm",
       selectedIds: ["linkedin"],
       timeZone: deviceTimeZone(),
+      workMode: "once",
     },
     expect.any(String),
   );
@@ -246,6 +247,7 @@ test("a plan lets the owner choose channels and cannot confirm an empty selectio
       action: "confirm",
       selectedIds: ["linkedin"],
       timeZone: deviceTimeZone(),
+      workMode: "once",
     },
     expect.any(String),
   );
@@ -1169,8 +1171,15 @@ test("a publish item offers the connected destinations for its channel, by hand 
     "X account · X",
   ]);
   expect(picker.value).toBe("");
-  // Reddit has no adapter: the bot's browser carries it, nothing to pick.
-  expect(pane.queryByRole("combobox", { name: "Destination for Reply in r/sample" })).toBeNull();
+  // Browser work stays distinct from the owner's manual handoff, even without an adapter.
+  const browser = pane.getByRole<HTMLSelectElement>("combobox", {
+    name: "Destination for Reply in r/sample",
+  });
+  expect([...browser.options].map((option) => option.textContent)).toEqual([
+    "Bot’s browser",
+    "You post it",
+  ]);
+  expect(browser.selectedOptions[0]?.textContent).toBe("Bot’s browser");
   expect(pane.queryByRole("checkbox", { name: /for 30 days$/ })).toBeNull();
   fireEvent.click(pane.getByRole("button", { name: "Authorize 2" }));
   await flush(3);
@@ -1191,10 +1200,10 @@ test("picking a destination sends it for you, and choosing by hand again sends n
     name: "Destination for Launch post",
   });
   const post = within(pane.getByRole("region", { name: "Launch post" }));
-  const badge = () => post.getByText(/post it|for you/, { selector: ".marketing-badge" });
+  const badge = () => post.getByText(/post it|Connected app/, { selector: ".marketing-badge" });
   expect(badge().textContent).toBe("You post it");
   fireEvent.change(picker, { target: { value: "conn-x:me" } });
-  expect(badge().textContent).toBe("Sent for you");
+  expect(badge().textContent).toBe("Connected app");
   // A social destination never gets a standing grant.
   expect(pane.queryByRole("checkbox", { name: /for 30 days$/ })).toBeNull();
   fireEvent.click(pane.getByRole("checkbox", { name: "Authorize Reply in r/sample" }));
@@ -1213,6 +1222,49 @@ test("picking a destination sends it for you, and choosing by hand again sends n
   });
 });
 
+test.each([false, true])(
+  "a browser proposal can explicitly hand off or restore browser posting (restore: %s)",
+  async (restore) => {
+    const source = MARKETING_PUBLISH.card;
+    if (source.type !== "publish") throw new Error("Expected publish fixture");
+    const browser: MarketingBlock = {
+      ...MARKETING_PUBLISH,
+      card: { ...source, items: [{ ...source.items[0]!, path: "browser" }] },
+    };
+    const { onRespond } = show(browser);
+    openReview("publish");
+    const pane = within(screen.getByRole("dialog", { name: "Ready to publish" }));
+    const picker = await pane.findByRole<HTMLSelectElement>("combobox", {
+      name: "Destination for Launch post",
+    });
+    await waitFor(() => expect(picker.options.length).toBe(3));
+    expect([...picker.options].map((option) => option.textContent)).toEqual([
+      "Bot’s browser",
+      "You post it",
+      "X account · X",
+    ]);
+    expect(picker.selectedOptions[0]?.textContent).toBe("Bot’s browser");
+    const browserValue = picker.value;
+    expect(pane.getByText(/Post this copy to X using the account you confirm/)).toBeTruthy();
+    fireEvent.change(picker, { target: { value: "" } });
+    expect(pane.getByText("You post it", { selector: ".marketing-badge" })).toBeTruthy();
+    expect(pane.queryByText(/Post this copy to X using the account you confirm/)).toBeNull();
+    if (restore) {
+      fireEvent.change(picker, { target: { value: browserValue } });
+      expect(pane.getByText("Bot posts it", { selector: ".marketing-badge" })).toBeTruthy();
+    }
+    fireEvent.click(pane.getByRole("button", { name: "Authorize 1" }));
+    await flush(3);
+    const answer = onRespond.mock.calls[0]?.[0];
+    expect(answer?.destinations).toEqual(
+      restore ? undefined : [{ id: "x-post", destinationId: null }],
+    );
+    expect(validateMarketingAnswer(browser, answer)?.snapshot).toMatchObject({
+      items: [{ id: "x-post", path: restore ? "browser" : "handoff", body: source.items[0]!.body }],
+    });
+  },
+);
+
 test("a proposed destination that is connected is the default and needs no pick", async () => {
   const { onRespond } = show(MARKETING_PUBLISH_CMS);
   const pane = await openCmsPublish();
@@ -1221,7 +1273,7 @@ test("a proposed destination that is connected is the default and needs no pick"
   });
   expect(picker.value).toBe("conn-wp:site");
   expect(
-    within(pane.getByRole("region", { name: "Launch guide" })).getByText("Sent for you"),
+    within(pane.getByRole("region", { name: "Launch guide" })).getByText("Connected app"),
   ).toBeTruthy();
   fireEvent.click(pane.getByRole("button", { name: "Authorize 2" }));
   await flush(3);
@@ -1270,7 +1322,7 @@ test("while the connections are not known, the card's own word stands and nothin
   // Nothing to pick from, and no claim either way: the server still checks the connection.
   expect(pane.queryByRole("combobox")).toBeNull();
   expect(
-    within(pane.getByRole("region", { name: "Launch guide" })).getByText("Sent for you"),
+    within(pane.getByRole("region", { name: "Launch guide" })).getByText("Connected app"),
   ).toBeTruthy();
   fireEvent.click(pane.getByRole("button", { name: "Authorize 2" }));
   await flush(3);
@@ -1371,43 +1423,111 @@ test("an authorized card names where each item went and the grant it gave", asyn
   expect(pane.queryByRole("checkbox")).toBeNull();
 });
 
-/** A card as a newer server writes one the bot decided as it showed it. */
-const decided = (block: MarketingBlock): MarketingBlock =>
-  ({
-    ...structuredClone(block),
-    auto: { by: "auto", at: "2026-10-12T08:00:00.000Z", reason: "Fits the brief." },
-  }) as MarketingBlock;
+/** The server's exact saved internal artifact; it carries no publishing approval. */
+const decided = (block: MarketingBlock): MarketingBlock => ({
+  ...structuredClone(block),
+  auto: {
+    by: "autopilot",
+    at: "2026-10-12T08:00:00.000Z",
+    page: { spaceId: "sample-space", pageId: "sample-page", revision: 2 },
+    ...(block.card.type === "plan" ? { workMode: "recurring" } : {}),
+  },
+});
 
-test("a card the bot decided reads as answered, on the latest message too: nothing to authorize or confirm", () => {
+test("an autopilot brief is a saved artifact with a real page, not an owner approval", () => {
   const onRespond = vi.fn(async (_answer: MarketingAnswer, _nonce: string) => true);
+  const onOpenPage = vi.fn();
   render(() => (
-    <MarketingReviewProvider scope="test" botName="CMO">
-      <MarketingCard block={decided(MARKETING_PUBLISH)} state="open" onRespond={onRespond} />
+    <MarketingReviewProvider scope="test" botName="CMO" onOpenPage={onOpenPage}>
+      <MarketingCard block={decided(MARKETING_BRIEF)} state="open" onRespond={onRespond} />
       <MarketingTray />
     </MarketingReviewProvider>
   ));
-  expect(row("publish").dataset.state).toBe("answered");
+  expect(row("brief").dataset.state).toBe("answered");
+  expect(within(row("brief")).getByText("Saved")).toBeTruthy();
   expect(screen.queryByRole("region", { name: "Waiting for you" })).toBeNull();
-  openReview("publish");
-  const pane = within(screen.getByRole("dialog", { name: "Ready to publish" }));
-  expect(pane.getByText("Decided")).toBeTruthy();
-  expect(pane.getByRole("region", { name: "Launch post" })).toBeTruthy();
+  openReview("brief");
+  const pane = within(screen.getByRole("dialog", { name: "Product brief" }));
+  expect(pane.getByText("Saved by autopilot")).toBeTruthy();
+  expect(pane.getByText("Small product teams")).toBeTruthy();
   expect(pane.queryByRole("checkbox")).toBeNull();
-  expect(pane.queryByRole("button", { name: /^Authorize/ })).toBeNull();
+  expect(pane.queryByRole("button", { name: "Use brief" })).toBeNull();
   expect(pane.queryByRole("button", { name: "Request changes" })).toBeNull();
+  fireEvent.click(pane.getByRole("button", { name: "Open in Spaces" }));
+  expect(onOpenPage).toHaveBeenCalledExactlyOnceWith("sample-space", "sample-page");
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(onRespond).not.toHaveBeenCalled();
 });
 
-test("a plan the bot decided shows its steps locked, with nothing to confirm", () => {
+test("an autopilot plan opens as an informational artifact without work-mode or approval controls", () => {
   show(decided(MARKETING_PLAN));
-  const plan = screen.getByRole("region", { name: TITLES.plan });
-  expect(plan.dataset.state).toBe("answered");
-  expect(
-    within(plan)
-      .getAllByRole<HTMLInputElement>("checkbox")
-      .every((box) => box.disabled),
-  ).toBe(true);
+  expect(row("plan").dataset.state).toBe("answered");
   expect(screen.queryByRole("region", { name: "Waiting for you" })).toBeNull();
-  fireEvent.click(within(plan).getByRole("button", { name: /^Campaign plan v\d/ }));
+  openReview("plan");
+  expect(screen.getByText("Saved by autopilot")).toBeTruthy();
+  expect(
+    screen.getByText(
+      "Preparation follows your schedule settings. Publishing still needs permission.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("radio")).toBeNull();
   expect(screen.queryByRole("button", { name: "Use plan" })).toBeNull();
+});
+
+test("a newly saved recurring plan refreshes its root bot's work counts once", () => {
+  const refresh = vi.fn();
+  render(() => (
+    <MarketingReviewProvider scope="sample-task" cmo="sample-cmo" onRefreshWorkCounts={refresh}>
+      <MarketingCard block={decided(MARKETING_PLAN)} state="open" entering onRespond={vi.fn()} />
+    </MarketingReviewProvider>
+  ));
+  expect(refresh).toHaveBeenCalledExactlyOnceWith("sample-cmo");
+  openReview("plan");
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+test("the durable setup preference carries into a visible recurring plan choice", async () => {
+  const onRespond = vi.fn(async () => true);
+  render(() => (
+    <MarketingReviewProvider scope="test" identity={{ setupIntent: "autopilot" }}>
+      <MarketingCard block={structuredClone(MARKETING_PLAN)} state="open" onRespond={onRespond} />
+      <MarketingTray />
+    </MarketingReviewProvider>
+  ));
+  const plan = within(screen.getByRole("region", { name: "Campaign plan" }));
+  expect(plan.getByRole<HTMLInputElement>("radio", { name: "Keep working" }).checked).toBe(true);
+  expect(plan.getByText(/Measure: daily/).textContent).toContain("Content: Tue, Thu, Sat");
+  expect(plan.getByText(/Use plan sets recurring preparation/)).toBeTruthy();
+  expect(plan.getByText(/Paused work stays paused/)).toBeTruthy();
+  fireEvent.click(plan.getByRole("radio", { name: "Run once" }));
+  expect(plan.getByText(/Existing schedules stay as they are/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Use plan" }));
+  await flush(2);
+  expect(onRespond).toHaveBeenCalledWith(
+    expect.objectContaining({ workMode: "once" }),
+    expect.any(String),
+  );
+});
+
+test("setup intent reads only server-owned owner metadata, not assistant prose", () => {
+  const base = { id: "setup-owner", seq: 1, createdAt: "2026-10-13T10:00:00.000Z" };
+  expect(
+    marketingIdentity([
+      {
+        ...base,
+        role: "user",
+        blocks: [{ kind: "text", text: "Set up ongoing work.", cmoSetupIntent: "review" }],
+      },
+    ]).setupIntent,
+  ).toBe("review");
+  expect(
+    marketingIdentity([
+      {
+        ...base,
+        role: "bot",
+        blocks: [{ kind: "text", text: "Autopilot on.", cmoSetupIntent: "autopilot" }],
+      },
+    ]).setupIntent,
+  ).toBeUndefined();
 });

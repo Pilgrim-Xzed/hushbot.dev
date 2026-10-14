@@ -1,7 +1,9 @@
+import { ensureClaudeFonts } from "./claude-fonts";
+
 const STORAGE_KEY = "hush-typography";
 
 // The Default option keeps its original key so saved choices remain valid.
-export const TYPOGRAPHIES = ["macos", "hush", "opencode"] as const;
+export const TYPOGRAPHIES = ["macos", "hush", "opencode", "claude-code"] as const;
 export type Typography = (typeof TYPOGRAPHIES)[number];
 
 const DEFAULT_TYPOGRAPHY: Typography = "hush";
@@ -34,6 +36,7 @@ export function subscribeTypography(listener: () => void): () => void {
 function applyTypography(next: Typography): void {
   preference = next;
   document.documentElement.dataset.typography = next;
+  if (next === "claude-code") void ensureClaudeFonts();
   for (const listener of listeners) listener();
 }
 

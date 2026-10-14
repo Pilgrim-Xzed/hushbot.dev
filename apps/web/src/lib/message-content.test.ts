@@ -48,7 +48,7 @@ test("only final bot prose after the last tool is visible, with activity retaine
   expect(visibleMessageBlocks({ blocks }).at(-1)).toBe(final);
 });
 
-test.each(["ask", "present_marketing", "request_app"])(
+test.each(["ask", "present_marketing", "request_app", "present_seo", "present_coding"])(
   "%s hands the reply over: the bot's words before it stay, and cards and images keep their exact objects",
   (name) => {
     const call = tool(name);

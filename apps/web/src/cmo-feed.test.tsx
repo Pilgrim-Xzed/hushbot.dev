@@ -70,9 +70,28 @@ async function renderFeed() {
 }
 
 const strip = () => within(screen.getByLabelText("Feed summary"));
-const stat = (term: string) => strip().getByText(term).nextElementSibling?.textContent;
-const waitingRegion = () => within(screen.getByRole("region", { name: "Needs you" }));
-const shippedRegion = () => within(screen.getByRole("region", { name: "Shipped" }));
+const stat = (term: string) =>
+  term === "Needs you" || term === "Shipped"
+    ? screen
+        .getByRole("button", { name: term === "Shipped" ? "History" : term })
+        .querySelector("span")?.textContent
+    : strip().getByText(term).nextElementSibling?.textContent;
+const openControls = () => {
+  const button = screen.getByRole("button", { name: "Feed controls" });
+  if (button.getAttribute("aria-expanded") === "false") fireEvent.click(button);
+};
+/** Follow the queue navigation before testing the existing exact-version actions. */
+const openView = (name: "Needs you" | "Going out" | "History") => {
+  const button = screen.getByRole("button", { name });
+  if (button.getAttribute("aria-pressed") === "false") fireEvent.click(button);
+  const region = screen.getByRole("region", { name });
+  for (const review of within(region).queryAllByRole("button", { name: /^Review / })) {
+    if (review.getAttribute("aria-expanded") === "false") fireEvent.click(review);
+  }
+  return region;
+};
+const waitingRegion = () => within(openView("Needs you"));
+const shippedRegion = () => within(openView("History"));
 const receipts = () =>
   shippedRegion()
     .getAllByRole("listitem")
@@ -128,8 +147,8 @@ test("an older API's waiting copy groups by channel, previewed, with its rule, a
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
   await renderFeed();
   const waiting = waitingRegion();
-  expect(waiting.getByRole("heading", { name: "X" })).toBeTruthy();
-  expect(waiting.getByRole("heading", { name: "Reddit" })).toBeTruthy();
+  expect(waiting.getByRole("button", { name: "Review Launch post" })).toBeTruthy();
+  expect(waiting.getByRole("button", { name: "Review Reply in r/sample" })).toBeTruthy();
   const post = within(waiting.getByRole("listitem", { name: "Launch post" }));
   expect(post.getByRole("figure", { name: "X post preview" })).toBeTruthy();
   expect(post.getByText("One brief, one launch.")).toBeTruthy();
@@ -294,6 +313,7 @@ test("every time in the feed reads on one clock: today's alone, another day's wi
   expect(hn.getByText(posted)).toBeTruthy();
   const tick = hn.getByRole("list", { name: "Liveness checks" }).querySelector("li");
   expect(tick?.getAttribute("title")).toBe(`Live · ${clockLabel(today.checks[0]!.at, options)}`);
+  openControls();
   const grant = within(screen.getByRole("region", { name: "Standing grants" }));
   expect(grant.getByText(`Until ${clockLabel("2026-10-12T12:30:00.000Z", options)}`)).toBeTruthy();
 });
@@ -327,7 +347,7 @@ test("a receipt opens only a web address: a site item on another scheme has no l
   expect(within(fix).getByText("Failed")).toBeTruthy();
 });
 
-const sendingRegion = () => screen.getByRole("region", { name: "Going out" });
+const sendingRegion = () => openView("Going out");
 
 test("an adapter's items read in Going out with their destination, apart from the owner's copy", async () => {
   feed.get.mockResolvedValue(
@@ -438,6 +458,7 @@ test("standing grants list what they let out, where, today's use and their end, 
     grant: { ...GRANT_DRAFTS, revokedAt: "2026-10-11T09:00:00.000Z" },
   });
   await renderFeed();
+  openControls();
   const region = within(screen.getByRole("region", { name: "Standing grants" }));
   expect(grants.list).toHaveBeenCalledExactlyOnceWith({ botId: BOT.id });
   const rows = region.getAllByRole("listitem");
@@ -478,7 +499,7 @@ test("the feed still reads when grants and connections cannot be listed", async 
 
 const current = (overrides: Partial<MarketingFeed> = {}): MarketingFeed =>
   structuredClone({ ...FEED_NOW, ...overrides });
-const goingRegion = () => within(screen.getByRole("region", { name: "Going out" }));
+const goingRegion = () => within(openView("Going out"));
 const toast = () => document.querySelector(".cmo-feed-toast");
 
 test("a current API's sections: Needs you by channel as the posts will look, Going out, Shipped", async () => {
@@ -494,12 +515,12 @@ test("a current API's sections: Needs you by channel as the posts will look, Goi
   expect(stat("Runs today")).toBe("5 of 40");
   expect(stat("Edit-free")).toBe("86%");
   const needs = waitingRegion();
-  // Channels in order of their newest item; the glyph is drawn, not read.
+  // Each queue row names its channel; filters are built from real ledger channels.
   expect(
-    [...document.querySelectorAll(".cmo-feed-group > h4")].map(
-      (heading) => heading.lastChild?.textContent,
-    ),
-  ).toEqual(["X", "LinkedIn", "CMS", "Reddit"]);
+    within(screen.getByRole("combobox", { name: "Channel" }))
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["All channels", "X", "LinkedIn", "CMS", "Reddit", "Hacker News", "Site"]);
   const x = within(needs.getByRole("listitem", { name: PROPOSED_X.title }));
   expect(x.getByRole("figure", { name: /^X thread preview, \d posts$/ })).toBeTruthy();
   expect(x.getAllByText("Example Co").length).toBeGreaterThan(0);
@@ -514,7 +535,7 @@ test("a current API's sections: Needs you by channel as the posts will look, Goi
     now: new Date(),
   });
   expect(going.getByText(`Goes out ${when}`)).toBeTruthy();
-  expect(needs.queryByRole("listitem", { name: GOING_OUT_X.title })).toBeNull();
+  expect(waitingRegion().queryByRole("listitem", { name: GOING_OUT_X.title })).toBeNull();
   // A thread whose second post failed: the head is the receipt.
   const thread = within(
     shippedRegion().getByRole("listitem", { name: SHIPPED_THREAD_INCOMPLETE.title }),
@@ -841,7 +862,7 @@ test("an approved post that carries a time says when it goes out, and Sending…
   const row = within(waitingRegion().getByRole("listitem", { name: PROPOSED_X.title }));
   fireEvent.click(row.getByRole("button", { name: `Post at ${when}` }));
   const going = within(
-    await within(screen.getByRole("region", { name: "Going out" })).findByRole("listitem", {
+    await within(openView("Going out")).findByRole("listitem", {
       name: PROPOSED_X.title,
     }),
   );
@@ -889,7 +910,10 @@ test("the Feed reads again when a run of its CMO completed", async () => {
 
 /* Autopilot in the Feed: the card, Going out you can stop, receipts that say who let them out. */
 
-const autopilotRegion = () => screen.getByRole("region", { name: /^Autopilot/ });
+const autopilotRegion = () => {
+  openControls();
+  return screen.getByRole("region", { name: /^Autopilot/ });
+};
 
 test("an older API has no Autopilot card; the Feed reads as before", async () => {
   await renderFeed();
@@ -1064,8 +1088,11 @@ test("keyboard: focus follows the row through Stop, Publish now and Take down", 
       name: "Stop",
     }),
   );
-  const held = await waitingRegion().findByRole("listitem", { name: QUEUED_X.title });
-  await waitFor(() => expect(document.activeElement).toBe(held));
+  await waitFor(() => expect(stat("Needs you")).toBe("6"));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Going out" })),
+  );
+  expect(waitingRegion().getByRole("listitem", { name: QUEUED_X.title })).toBeTruthy();
 
   // Publish now: the post becomes its receipt, in place; focus is on the receipt.
   press(
@@ -1249,6 +1276,8 @@ test("no Take down on a CMS that can't unpublish, nor on a thread with only its 
 test("standing grants list card grants only, never an autopilot mandate", async () => {
   grants.list.mockResolvedValue({ grants: [GRANT_DRAFTS, MANDATE_X] });
   await renderFeed();
+  await screen.findByLabelText("Feed summary");
+  openControls();
   const region = within(await screen.findByRole("region", { name: "Standing grants" }));
   expect(region.getAllByRole("listitem")).toHaveLength(1);
   expect(region.getByText("Drafts")).toBeTruthy();
@@ -1282,4 +1311,168 @@ test("an open editor on an autopilot post in Going out keeps what was typed thro
   await waitFor(() => expect(row().getByRole("button", { name: "Save" })).toBeTruthy());
   expect(box.isConnected).toBe(true);
   expect(box.value).toBe("Typed, not saved yet.");
+});
+
+test("a large queue starts bounded, searches beyond the first page, and loads more on demand", async () => {
+  const proposals = Array.from({ length: 30 }, (_, index) => ({
+    ...PROPOSED_X,
+    id: `proposal-${index}`,
+    title: `Proposal ${index + 1}`,
+    body: index === 24 ? "A distinctive product detail." : `Launch idea ${index + 1}.`,
+  }));
+  feed.get.mockResolvedValue(
+    current({ needsYou: proposals, waiting: [], goingOut: [], shipped: [] }),
+  );
+  await renderFeed();
+  const queue = () => within(screen.getByRole("region", { name: "Needs you" }));
+  expect(queue().getAllByRole("listitem")).toHaveLength(12);
+  expect(queue().queryByRole("figure")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Show more/ }));
+  expect(queue().getAllByRole("listitem")).toHaveLength(24);
+  const search = screen.getByRole("searchbox", { name: "Search feed" });
+  fireEvent.input(search, { target: { value: "distinctive" } });
+  expect(queue().getAllByRole("listitem")).toHaveLength(1);
+  expect(queue().getByRole("listitem", { name: "Proposal 25" })).toBeTruthy();
+  fireEvent.click(queue().getByRole("button", { name: "Review Proposal 25" }));
+  expect(queue().getByRole("figure", { name: "X post preview" })).toBeTruthy();
+  fireEvent.input(search, { target: { value: "no such draft" } });
+  expect(queue().getByText("No matching items.")).toBeTruthy();
+  fireEvent.click(queue().getByRole("button", { name: "Clear filters" }));
+  expect(queue().getAllByRole("listitem")).toHaveLength(12);
+  expect(feed.get).toHaveBeenCalledTimes(1);
+  expect(items.approve).not.toHaveBeenCalled();
+});
+
+test("an unfinished edit survives folding, channel filters and history without changing the approved version", async () => {
+  feed.get.mockResolvedValue(current());
+  items.edit.mockResolvedValue({
+    item: { ...PROPOSED_X, body: "Owner's exact new copy.", version: 2 },
+  });
+  await renderFeed();
+  const row = waitingRegion().getByRole("listitem", { name: PROPOSED_X.title });
+  fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+  const editor = within(row).getByRole<HTMLTextAreaElement>("textbox", { name: "Edit post" });
+  fireEvent.input(editor, { target: { value: "Owner's exact new copy." } });
+  fireEvent.click(within(row).getByRole("button", { name: `Review ${PROPOSED_X.title}` }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Channel" }), {
+    target: { value: "linkedin" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "History" }));
+  expect(screen.queryByRole("textbox", { name: "Edit post" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Needs you" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Channel" }), { target: { value: "all" } });
+  fireEvent.click(within(row).getByRole("button", { name: `Review ${PROPOSED_X.title}` }));
+  expect(within(row).getByRole("textbox", { name: "Edit post" })).toBe(editor);
+  expect(editor.value).toBe("Owner's exact new copy.");
+  expect(items.edit).not.toHaveBeenCalled();
+  expect(items.approve).not.toHaveBeenCalled();
+  fireEvent.click(within(row).getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(items.edit).toHaveBeenCalledExactlyOnceWith({
+      botId: BOT.id,
+      id: PROPOSED_X.id,
+      version: PROPOSED_X.version,
+      body: "Owner's exact new copy.",
+    }),
+  );
+});
+
+test("a handoff link survives a view change before its explicit receipt is saved", async () => {
+  await renderFeed();
+  const row = waitingRegion().getByRole("listitem", { name: "Launch post" });
+  fireEvent.click(within(row).getByRole("button", { name: "I posted it" }));
+  const input = within(row).getByRole<HTMLInputElement>("textbox", { name: "Link to Launch post" });
+  fireEvent.input(input, { target: { value: "https://x.com/example/status/1234567890" } });
+  fireEvent.click(screen.getByRole("button", { name: "History" }));
+  fireEvent.click(screen.getByRole("button", { name: "Needs you" }));
+  expect(within(row).getByRole("textbox", { name: "Link to Launch post" })).toBe(input);
+  expect(input.value).toBe("https://x.com/example/status/1234567890");
+  expect(items.markPosted).not.toHaveBeenCalled();
+});
+
+test("history filters receipts and reveals the exact stored copy without an external action", async () => {
+  feed.get.mockResolvedValue(current({ shipped: [FEED_PUBLISHED_API, FEED_FAILED_API] }));
+  await renderFeed();
+  fireEvent.click(screen.getByRole("button", { name: "History" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Status" }), {
+    target: { value: "failed" },
+  });
+  const history = within(screen.getByRole("region", { name: "History" }));
+  expect(history.getAllByRole("listitem")).toHaveLength(1);
+  fireEvent.click(history.getByRole("button", { name: `View ${FEED_FAILED_API.title}` }));
+  expect(history.getByText(FEED_FAILED_API.body)).toBeTruthy();
+  expect(history.getByText(`Version ${FEED_FAILED_API.version}`)).toBeTruthy();
+  expect(history.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(items.retry).not.toHaveBeenCalled();
+});
+
+test("paused and blocked automation remains visible while its settings are folded", async () => {
+  autopilot.get.mockResolvedValue({
+    ...structuredClone(AUTOPILOT_ON),
+    settings: { ...AUTOPILOT_ON.settings, pausedAt: "2026-10-12T12:00:00.000Z" },
+  });
+  await renderFeed();
+  const controls = screen.getByRole("button", { name: "Feed controls" });
+  expect(controls.getAttribute("aria-expanded")).toBe("false");
+  expect(controls.textContent).toContain("Autopilot paused");
+  expect(controls.hasAttribute("data-attention")).toBe(true);
+  expect(screen.queryByRole("region", { name: /^Autopilot/ })).toBeNull();
+  fireEvent.click(controls);
+  expect(screen.getByRole("region", { name: /^Autopilot/ })).toBeTruthy();
+});
+
+test.each(["view", "search"])(
+  "a pending edit does not steal focus after the owner moves to another %s",
+  async (destination) => {
+    let saved!: (value: { item: MarketingItem }) => void;
+    items.edit.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          saved = resolve;
+        }),
+    );
+    feed.get.mockResolvedValue(current());
+    await renderFeed();
+    const row = waitingRegion().getByRole("listitem", { name: PROPOSED_X.title });
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    const editor = within(row).getByRole<HTMLTextAreaElement>("textbox", { name: "Edit post" });
+    fireEvent.input(editor, { target: { value: "Revised launch copy." } });
+    const save = within(row).getByRole("button", { name: "Save" });
+    save.focus();
+    fireEvent.click(save);
+    const next =
+      destination === "view"
+        ? screen.getByRole("button", { name: "History" })
+        : screen.getByRole("searchbox", { name: "Search feed" });
+    next.focus();
+    if (destination === "view") fireEvent.click(next);
+    else fireEvent.input(next, { target: { value: "Launch" } });
+    saved({ item: { ...PROPOSED_X, body: "Revised launch copy.", version: 2 } });
+    await waitFor(() => expect(editor.isConnected).toBe(false));
+    expect(document.activeElement).toBe(next);
+    expect(items.edit).toHaveBeenCalledExactlyOnceWith({
+      botId: BOT.id,
+      id: PROPOSED_X.id,
+      version: PROPOSED_X.version,
+      body: "Revised launch copy.",
+    });
+  },
+);
+
+test("removing a channel's last item keeps its selected filter visible and recoverable", async () => {
+  feed.get.mockResolvedValue(
+    current({ needsYou: [PROPOSED_X, PROPOSED_LINKEDIN], goingOut: [], shipped: [], waiting: [] }),
+  );
+  items.dismiss.mockResolvedValue({ item: { ...PROPOSED_X, status: "skipped", version: 2 } });
+  await renderFeed();
+  const channel = screen.getByRole<HTMLSelectElement>("combobox", { name: "Channel" });
+  fireEvent.change(channel, { target: { value: "x" } });
+  const row = waitingRegion().getByRole("listitem", { name: PROPOSED_X.title });
+  fireEvent.click(within(row).getByRole("button", { name: "Not now" }));
+  await screen.findByText("No matching items.");
+  expect(channel.value).toBe("x");
+  expect(channel.selectedOptions[0]?.textContent).toBe("X");
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(channel.value).toBe("all");
+  expect(screen.getByRole("listitem", { name: PROPOSED_LINKEDIN.title })).toBeTruthy();
 });

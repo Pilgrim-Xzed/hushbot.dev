@@ -132,7 +132,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** The review layout's width, as its ResizeObserver reports it: 900 and up splits a panel. */
+/** The review layout's width, as its ResizeObserver reports it. */
 function observeWidth() {
   let callback: ResizeObserverCallback = () => {};
   let target: Element | undefined;
@@ -696,8 +696,8 @@ test("history, a narrow layout, settled work and an open review keep a workflow 
   chat.show({ ...baseProps, block: { ...read, id: "settled" }, active: false, entering: true });
   expect(screen.queryByRole("complementary")).toBeNull();
 
-  // Narrow, the pane would be a modal over the chat: the card stays the way in. A
-  // panel needs 900px where a document splits from 780px.
+  // Automatic workflows wait for 900px, leaving room for the conversation.
+  // Below that the owner can still open the panel from its card.
   chat.resize(800);
   chat.show({ ...baseProps, block: { ...reading, id: "between" }, active: true, entering: true });
   expect(screen.queryByRole("complementary")).toBeNull();

@@ -556,6 +556,25 @@ describe("withFreshToken", () => {
     expect(ctx.oauth.refreshes).toEqual([]);
   });
 
+  it("rejects obsolete stored credentials before using even an unexpired access token", async () => {
+    const ctx = await context({ oauth: { accessMs: 2 * HOUR } });
+    const connection = await connectFake(ctx);
+    ctx.deps.providers.oauth.fake = {
+      ...ctx.oauth,
+      validateStoredGrant() {
+        throw new DeliveryError("auth");
+      },
+    };
+    await expect(withFreshToken(ctx.deps, connection, publish(ctx))).rejects.toThrow(
+      "Delivery failed: auth",
+    );
+    expect(ctx.social.calls).toEqual([]);
+    expect(ctx.oauth.refreshes).toEqual([]);
+    expect((await ctx.repos.connections.findById(OWNER.botId, connection.id))?.status).toBe(
+      "expired",
+    );
+  });
+
   it("refreshes a due token under the lock, swapping the sealed blob atomically", async () => {
     const ctx = await context({ oauth: { accessMs: 2 * HOUR } });
     const connection = await connectFake(ctx);

@@ -121,7 +121,7 @@ export function ConnectApps(props: ConnectAppsProps) {
       <p id={`${id}-description`} class="connect-apps-description">
         {props.onResources
           ? "Connect your apps. Manage your workspace inbox and cards."
-          : "Connect through your computer. Sign in, then return control to your bot."}
+          : "Sign in privately on your computer. Choose Done when you’re ready."}
       </p>
       <Show
         when={chosen()}

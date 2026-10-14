@@ -9,6 +9,7 @@ import {
   slotTime,
 } from "@hush/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pauseAutopilot, resumeAutopilot } from "./autopilot-service.js";
 import { BotNotFoundError, sendMessage } from "./chat.js";
 import type { Schedule } from "./domain.js";
 import { SubscriptionRequiredError } from "./entitlements.js";
@@ -242,7 +243,7 @@ describe("nextOccurrence", () => {
 const T0 = "2026-03-02T08:00:00.000Z";
 const INSTRUCTION = "Summarize my inbox.";
 
-async function setup(options: { plan?: boolean; currentPeriodEnd?: Date } = {}) {
+async function setup(options: { plan?: boolean; currentPeriodEnd?: Date; cmo?: boolean } = {}) {
   const repos = createMemoryRepos();
   let current = Date.parse(T0);
   await repos.users.create({
@@ -261,6 +262,7 @@ async function setup(options: { plan?: boolean; currentPeriodEnd?: Date } = {}) 
       name: "Testbot",
       description: "",
       character: "hush",
+      ...(options.cmo && id === "bot-1" ? { templateId: "cmo" as const } : {}),
       createdAt: new Date(T0),
     });
   }
@@ -650,6 +652,45 @@ describe("upsertCmoSlotSchedules", () => {
     expect(new Set(bad.map((schedule) => schedule.timeZone))).toEqual(new Set(["UTC"]));
   });
 
+  it("initial setup returns existing slots unchanged instead of refreshing owner choices", async () => {
+    const { deps } = await setup();
+    await upsertCmoSlotSchedules(deps, { ...target, enabledSkills: ["x"], timeZone: "UTC" });
+    const all = await listSchedules(deps, target);
+    const social = slotOf(all, "social");
+    await updateSchedule(deps, {
+      ...target,
+      scheduleId: social.id,
+      enabled: false,
+      instruction: "The owner's saved task.",
+      days: ["sun"],
+      time: "16:45",
+      timeZone: "Asia/Tokyo",
+      freshStart: false,
+      useComputer: false,
+      effort: "high",
+      model: "example/owner-model",
+    });
+    const before = await listSchedules(deps, target);
+    const update = vi.spyOn(deps.repos.schedules, "update");
+    const create = vi.spyOn(deps.repos.schedules, "create");
+    const after = await upsertCmoSlotSchedules(deps, {
+      ...target,
+      enabledSkills: ["x", "reddit"],
+      timeZone: "Europe/London",
+      preserveExisting: true,
+    });
+    expect(after.map((schedule) => [schedule.slot, schedule.enabled])).toEqual([
+      ["measure", true],
+      ["search", false],
+      ["communities", false],
+      ["social", false],
+      ["content", false],
+    ]);
+    expect(await listSchedules(deps, target)).toEqual(before);
+    expect(update).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("checks ownership and the plan, and keeps slots outside the owner's schedule cap", async () => {
     const { deps } = await setup();
     await expect(
@@ -803,6 +844,29 @@ describe("fireDueSchedules", () => {
   async function stored(repos: ReturnType<typeof createMemoryRepos>, id: string) {
     return (await repos.schedules.findById("bot-1", id)) as Schedule;
   }
+
+  it("advances paused CMO occurrences without firing and resumes only enabled schedules", async () => {
+    const { repos, deps, at, started } = await setup({ cmo: true });
+    const on = await createSchedule(deps, weekdays9am);
+    const off = await createSchedule(deps, { ...weekdays9am, enabled: false });
+    const owner = { userId: "user-1", botId: "bot-1" };
+    await pauseAutopilot(deps, { ...owner, work: "all" });
+    at(due);
+    await fireDueSchedules(deps);
+    expect(started).toEqual([]);
+    expect(await repos.messages.listByBot("bot-1")).toEqual([]);
+    expect(await stored(repos, on.id)).toMatchObject({
+      enabled: true,
+      nextRunAt: tomorrow,
+      lastRunAt: null,
+    });
+    expect(await claimForRunNow(deps, { ...owner, scheduleId: on.id })).toBeNull();
+    await resumeAutopilot(deps, { ...owner, work: "all" });
+    expect((await stored(repos, off.id)).enabled).toBe(false);
+    at(tomorrow.toISOString());
+    await fireDueSchedules(deps);
+    expect(started).toHaveLength(1);
+  });
 
   it("runs a slot an older template wrote as the template now writes it, keeping its plan's skills", async () => {
     const { repos, deps, at } = await setup();

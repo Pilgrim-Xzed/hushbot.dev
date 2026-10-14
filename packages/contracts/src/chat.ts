@@ -1,5 +1,6 @@
 import * as z from "zod";
 import { AppAnswerSchema, AppReceiptSchema, AppRequestBlockSchema } from "./app-requests.js";
+import { ComputerAppIdSchema } from "./computer-apps.js";
 import { ConnectionProviderSchema } from "./connections.js";
 import { BotSchema, Id, IsoDate } from "./domain.js";
 import { ScheduleEffortSchema } from "./effort.js";
@@ -12,6 +13,16 @@ import { normalizeProductUrl, PRODUCT_URL_MAX_LENGTH } from "./product-url.js";
 
 export const MESSAGE_TEXT_MAX_LENGTH = 4000;
 export const RUN_ERROR_MAX_LENGTH = 300;
+
+/** A setup preference, never permission to publish or connect an account. */
+export const CmoSetupIntentSchema = z.enum(["review", "autopilot"]);
+export type CmoSetupIntent = z.infer<typeof CmoSetupIntentSchema>;
+
+export function cmoSetupInstruction(intent: CmoSetupIntent): string {
+  return intent === "autopilot"
+    ? "Research my product, save and use the brief, and start recurring marketing work from a suitable plan. Do not wait for me to review the initial brief or plan; keep them editable in Spaces. Before anything publishes, let me confirm the destination and publishing limits."
+    : "Prepare my product brief and an ongoing marketing plan for review. Keep preparing useful work once I confirm the plan, and ask me before publishing anything.";
+}
 
 /**
  * Identifies a block within its message, so live updates can address it.
@@ -38,6 +49,8 @@ export const TextBlockSchema = z.object({
   marketingReceipt: MarketingReceiptSchema.optional(),
   /** Server-only durable response to a contextual browser app request. */
   appReceipt: AppReceiptSchema.optional(),
+  /** Server-written setup choice, retained when the owner returns to this conversation. */
+  cmoSetupIntent: CmoSetupIntentSchema.optional(),
 });
 
 export const TOOL_STATUSES = ["running", "complete", "error", "stopped"] as const;
@@ -233,6 +246,18 @@ export const WorkflowBlockSchema = z.object({
 });
 export type WorkflowBlock = z.infer<typeof WorkflowBlockSchema>;
 
+/** A pointer to server-owned repository work; approval and status never come from model text. */
+export const SeoBlockSchema = z.object({
+  kind: z.literal("seo"),
+  id: BlockId,
+  purpose: z.enum(["connect", "review", "status"]),
+  changeId: Id.optional(),
+});
+export type SeoBlock = z.infer<typeof SeoBlockSchema>;
+
+export const CodingBlockSchema = z.object({ kind: z.literal("coding"), id: BlockId, taskId: Id });
+export type CodingBlock = z.infer<typeof CodingBlockSchema>;
+
 export const MessageBlockSchema = z.discriminatedUnion("kind", [
   TextBlockSchema,
   ToolBlockSchema,
@@ -243,6 +268,8 @@ export const MessageBlockSchema = z.discriminatedUnion("kind", [
   AppRequestBlockSchema,
   SiteBlockSchema,
   WorkflowBlockSchema,
+  SeoBlockSchema,
+  CodingBlockSchema,
 ]);
 export type MessageBlock = z.infer<typeof MessageBlockSchema>;
 export type TextBlock = z.infer<typeof TextBlockSchema>;
@@ -357,7 +384,18 @@ export const COMPUTER_HANDOFF_REASON_MAX_LENGTH = 200;
 export const ComputerHolderSchema = z.enum(["bot", "owner"]);
 export type ComputerHolder = z.infer<typeof ComputerHolderSchema>;
 
+export const ComputerSignInStateSchema = z.object({
+  id: Id,
+  botId: Id,
+  appId: ComputerAppIdSchema,
+  requestBlockId: BlockId.optional(),
+  startedAt: IsoDate,
+});
+export type ComputerSignInState = z.infer<typeof ComputerSignInStateSchema>;
+
 export const ComputerControlSchema = z.object({
+  /** Durable owner-wide privacy hold; only an exact explicit finish releases it. */
+  signIn: ComputerSignInStateSchema.optional(),
   holder: ComputerHolderSchema,
   request: z
     .object({
@@ -545,6 +583,7 @@ export const BotEventSchema = z.discriminatedUnion("type", [
    * refetches. Ids only — never a name, title or page text.
    */
   z.object({ type: z.literal("space.changed"), seq, spaceId: Id }),
+  z.object({ type: z.literal("coding.changed"), seq, taskId: Id, version:z.number().int().positive() }),
   /** The owner turned routing this bot's browser through their Mac on or off. */
   z.object({ type: z.literal("computer.egress"), seq, egress: EgressStateSchema }),
 ]);
@@ -653,6 +692,8 @@ export const SendMessageInput = z
      * and never beside a card decision.
      */
     site: z.string().max(PRODUCT_URL_MAX_LENGTH).optional(),
+    /** CMO creation preference. Core persists canonical text; this grants no publishing rights. */
+    setupIntent: CmoSetupIntentSchema.optional(),
     /**
      * The open question this message answers (in the bot's latest message) and
      * the options picked; empty when answered in the owner's own words.
@@ -698,7 +739,16 @@ export const SendMessageInput = z
   .refine((input) => input.site === undefined || !input.answering?.selected.length, {
     message: "A site message picks no option",
     path: ["site"],
-  });
+  })
+  .refine(
+    (input) =>
+      input.setupIntent === undefined ||
+      (input.marketingAnswer === undefined &&
+        input.appAnswer === undefined &&
+        input.answering === undefined &&
+        input.autoApprove !== true),
+    { message: "A setup choice answers no card and grants no approval", path: ["setupIntent"] },
+  );
 export type SendMessageInput = z.input<typeof SendMessageInput>;
 
 const TOOL_LABELS: Record<string, string> = {
@@ -714,6 +764,7 @@ const TOOL_LABELS: Record<string, string> = {
   spaces_list: "List spaces",
   pages_search: "Search pages",
   page_read: "Read page",
+  item_get: "Read approved post",
   mailbox_info: "Check mailbox",
   mail_threads: "Browse mail",
   mail_thread: "Read mail",

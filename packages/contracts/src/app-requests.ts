@@ -16,6 +16,14 @@ export const AppRequestBlockSchema = z.object({
   id: z.string().min(1).max(64),
   ...AppRequestInputSchema.shape,
   response: AppResponseSchema.optional(),
+  /** Server-only binding to the interrupted scheduled task. */
+  task: z
+    .strictObject({
+      scheduleId: Id,
+      runId: Id,
+      fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    })
+    .optional(),
 });
 export type AppRequestBlock = z.infer<typeof AppRequestBlockSchema>;
 
@@ -30,6 +38,8 @@ export const AppReceiptSchema = z.strictObject({
   blockId: z.string().min(1).max(64),
   appId: ComputerAppIdSchema,
   response: AppResponseSchema,
+  /** Exact private hold captured when the owner accepted this request. */
+  signInId: Id.optional(),
 });
 export type AppReceipt = z.infer<typeof AppReceiptSchema>;
 
@@ -47,7 +57,7 @@ export function appRequestSummary(block: AppRequestBlock): string {
 export function appAnswerText(block: AppRequestBlock, response: AppResponse): string {
   const name = COMPUTER_APPS.find((app) => app.id === block.appId)?.name ?? block.appId;
   return response.action === "continue"
-    ? `I’m ready to continue with ${name}. Return control of this bot’s computer, observe the screen and check access before resuming the task. This does not confirm sign-in or authorize publishing, sending, scheduling or spending.`
+    ? `I’m ready to continue with ${name}. Observe this bot’s computer and verify access to the intended workspace before resuming the task. This does not confirm sign-in or authorize publishing, sending, scheduling or spending.`
     : `Continue without ${name}. Use available facts and manual drafts; explain any blocked step. This does not authorize access, publishing, sending, scheduling or spending.`;
 }
 
@@ -59,4 +69,50 @@ export function appRequestText(block: AppRequestBlock): string {
       ? appAnswerText(block, block.response)
       : "Waiting for the owner to continue or skip.",
   ].join("\n");
+}
+
+/** Minimal shared history shape; no browser or credential state is exposed. */
+export interface AppRequestMessage {
+  id: string;
+  seq: number;
+  role: string;
+  runId?: string;
+  scheduleId?: string;
+  blocks: readonly ({ kind: string; id?: string; appReceipt?: AppReceipt } | AppRequestBlock)[];
+}
+
+/** Scheduled requests survive other work; ordinary requests remain latest-only. */
+export function appRequestIsPending(
+  messages: readonly AppRequestMessage[],
+  messageId: string,
+  blockId: string,
+): boolean {
+  const message = messages.find((candidate) => candidate.id === messageId);
+  const block = message?.blocks.find(
+    (candidate): candidate is AppRequestBlock =>
+      candidate.kind === "app" && candidate.id === blockId,
+  );
+  if (message?.role !== "bot" || !block || block.response) return false;
+  if (
+    messages.some(
+      (candidate) =>
+        candidate.role === "user" &&
+        candidate.blocks.some(
+          (part) => "appReceipt" in part && part.appReceipt?.blockId === blockId,
+        ),
+    )
+  )
+    return false;
+  const task = block.task;
+  if (!task) return messages.at(-1)?.id === message.id;
+  return (
+    message.runId === task.runId &&
+    messages.some(
+      (candidate) =>
+        candidate.role === "user" &&
+        candidate.seq < message.seq &&
+        candidate.runId === task.runId &&
+        candidate.scheduleId === task.scheduleId,
+    )
+  );
 }

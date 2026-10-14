@@ -86,7 +86,7 @@ test("off: what turning it on means, each channel's defaults, what never goes ou
   ]);
   expect(row("x_posts").textContent).toBe("X2 a day · waits 2 h · fees up to $5");
   expect(row("cms_publish").textContent).toBe("Articles on Morrow blog1 a day · live · waits 4 h");
-  expect(card().queryByRole("button", { name: "Pause" })).toBeNull();
+  expect(card().queryByRole("button", { name: "Pause publishing" })).toBeNull();
   expect(card().getByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
@@ -130,12 +130,12 @@ test("on: today's count, the next send on the app's clock and the fees, with Cha
   expect(card().getByText(quietLine(AUTOPILOT_ON, effectiveTimeZone()))).toBeTruthy();
   expect(card().queryByText(/always wait for you/)).toBeNull();
 
-  fireEvent.click(card().getByRole("button", { name: "Pause" }));
+  fireEvent.click(card().getByRole("button", { name: "Pause publishing" }));
   await waitFor(() =>
     expect(card().getByRole("heading", { level: 3 }).textContent).toBe("Autopilot · Paused"),
   );
   expect(autopilot.pause).toHaveBeenCalledExactlyOnceWith({ botId: BOT_ID });
-  expect(card().getByText("Autopilot paused. Nothing goes out on its own.")).toBeTruthy();
+  expect(card().getByText("Publishing paused. Nothing goes out on its own.")).toBeTruthy();
 });
 
 test("the quiet range names the slots' city when they count in another zone", () => {
@@ -152,9 +152,9 @@ test("the quiet range names the slots' city when they count in another zone", ()
 test("the bot paused: the banner, and Resume for the whole bot", async () => {
   autopilot.resume.mockResolvedValue(structuredClone(AUTOPILOT_ON));
   renderCard(AUTOPILOT_PAUSED);
-  expect(card().getByText("Autopilot paused. Nothing goes out on its own.")).toBeTruthy();
-  expect(card().queryByRole("button", { name: "Pause" })).toBeNull();
-  fireEvent.click(card().getByRole("button", { name: "Resume" }));
+  expect(card().getByText("Publishing paused. Nothing goes out on its own.")).toBeTruthy();
+  expect(card().queryByRole("button", { name: "Pause publishing" })).toBeNull();
+  fireEvent.click(card().getByRole("button", { name: "Resume publishing" }));
   await waitFor(() =>
     expect(card().getByRole("heading", { level: 3 }).textContent).toBe("Autopilot · On"),
   );
@@ -263,7 +263,7 @@ test("no AI switch without an articles row", () => {
 test("a failed action says so; a stale one shows the latest and says it changed", async () => {
   autopilot.pause.mockRejectedValueOnce(new ORPCError("INTERNAL_SERVER_ERROR", { status: 500 }));
   renderCard(AUTOPILOT_ON);
-  fireEvent.click(card().getByRole("button", { name: "Pause" }));
+  fireEvent.click(card().getByRole("button", { name: "Pause publishing" }));
   expect((await card().findByRole("alert")).textContent).toBe("Couldn’t save. Try again.");
 
   autopilot.set.mockRejectedValueOnce(new ORPCError("CONFLICT", { status: 409 }));
@@ -346,9 +346,11 @@ test("what still needs the owner: no model, a plan that ended, runs stopped on t
   expect(onOpenComputer).toHaveBeenCalledOnce();
 });
 
-test("no rows, no card: neither X nor articles is in the plan", () => {
+test("work can be paused even without publishing scopes", () => {
   renderCard({ ...AUTOPILOT_OFF, rows: [] });
-  expect(screen.queryByRole("region")).toBeNull();
+  expect(card().queryByText(/Posts go out on their own/)).toBeNull();
+  expect(card().getByRole("button", { name: "Pause all work" })).toBeTruthy();
+  expect(card().queryByRole("button", { name: "Turn on" })).toBeNull();
 });
 
 /* Keyboard and screen readers: live updates change words, never the focused control. */
@@ -381,10 +383,10 @@ test("focus stays on a row's button through the minute's tick and a new read of 
 test("Pause turns into Resume on the same button, which keeps focus", async () => {
   autopilot.pause.mockResolvedValue(structuredClone(AUTOPILOT_PAUSED));
   renderCard(AUTOPILOT_ON);
-  const pause = card().getByRole("button", { name: "Pause" });
+  const pause = card().getByRole("button", { name: "Pause publishing" });
   pause.focus();
   fireEvent.click(pause);
-  await waitFor(() => expect(pause.textContent).toBe("Resume"));
+  await waitFor(() => expect(pause.textContent).toBe("Resume publishing"));
   expect(document.activeElement).toBe(pause);
 });
 
@@ -406,4 +408,39 @@ test("Not now on the offer and an Allow from Turn on leave focus on the card, ne
   // Turn on went with the off card: focus lands on the card's heading.
   expect(turnOn.isConnected).toBe(false);
   expect(document.activeElement).toBe(heading);
+});
+
+test("full work pause and resume use their explicit scope and preserve a publishing pause", async () => {
+  const stopped: AutopilotView = {
+    ...structuredClone(AUTOPILOT_PAUSED),
+    settings: { ...AUTOPILOT_PAUSED.settings, workPausedAt: NOW.toISOString() },
+  };
+  autopilot.pause.mockResolvedValue(stopped);
+  autopilot.resume.mockResolvedValue(structuredClone(AUTOPILOT_PAUSED));
+  renderCard(AUTOPILOT_PAUSED);
+  fireEvent.click(card().getByRole("button", { name: "Pause all work" }));
+  await waitFor(() => expect(card().getByRole("button", { name: "Resume all work" })).toBeTruthy());
+  expect(autopilot.pause).toHaveBeenCalledExactlyOnceWith({ botId: BOT_ID, work: "all" });
+  expect(card().getByText(/In-flight actions may finish/)).toBeTruthy();
+  expect(
+    card().getByRole<HTMLButtonElement>("button", { name: "Resume publishing" }).disabled,
+  ).toBe(true);
+  expect(card().getByText("Resume all work first.")).toBeTruthy();
+  fireEvent.click(card().getByRole("button", { name: "Resume all work" }));
+  await waitFor(() => expect(card().getByRole("button", { name: "Pause all work" })).toBeTruthy());
+  expect(autopilot.resume).toHaveBeenCalledExactlyOnceWith({ botId: BOT_ID, work: "all" });
+  expect(
+    card().getByRole<HTMLButtonElement>("button", { name: "Resume publishing" }).disabled,
+  ).toBe(false);
+});
+
+test("X access targets X publishing rather than a generic connection page", () => {
+  const onOpenConnections = vi.fn();
+  renderCard(
+    { ...AUTOPILOT_OFF, rows: [{ ...ROW_X_OFF, destinations: [] }] },
+    { onOpenConnections },
+  );
+  fireEvent.click(card().getByRole("button", { name: "Connect" }));
+  expect(onOpenConnections).toHaveBeenCalledExactlyOnceWith("x");
+  expect(autopilot.allow).not.toHaveBeenCalled();
 });

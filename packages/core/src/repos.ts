@@ -8,9 +8,11 @@ import type {
 } from "@hush/contracts";
 import type { AgentCardsRepo } from "./agent-cards.js";
 import type { AgentMailBindingRepo } from "./agent-mail-bindings.js";
+import type { CodingRepo } from "./coding-repo.js";
 import type {
   Bot,
   BotSkill,
+  ComputerSignIn,
   Connection,
   EgressGrant,
   LocalComputerGrant,
@@ -32,6 +34,7 @@ import type {
   WorkspaceEgressGrant,
 } from "./domain.js";
 import type { SecretRepo } from "./secret-vault.js";
+import type { SeoRepo } from "./seo-repo.js";
 
 /** Thrown by `TeamRepo.create` when the owner already has a team. */
 export class TeamExistsError extends Error {
@@ -416,6 +419,9 @@ export interface MarketingAutopilotRepo {
 }
 
 export interface Repos {
+  coding: CodingRepo;
+  seo: SeoRepo;
+  computerSignIns: ComputerSignInRepo;
   agentMailBindings: AgentMailBindingRepo;
   agentCards: AgentCardsRepo;
   users: UserRepo;
@@ -438,6 +444,21 @@ export interface Repos {
   secrets: SecretRepo;
   standingGrants: StandingGrantRepo;
   marketingAutopilot: MarketingAutopilotRepo;
+}
+
+export class ComputerSignInConflictError extends Error {
+  constructor() {
+    super("A private sign-in is already in progress.");
+    this.name = "ComputerSignInConflictError";
+  }
+}
+
+export interface ComputerSignInRepo {
+  findByUserId(userId: string): Promise<ComputerSignIn | null>;
+  /** Inserts only when this owner has no hold; throws ComputerSignInConflictError otherwise. */
+  create(row: ComputerSignIn): Promise<void>;
+  /** An older completion can never release a newer private sign-in. */
+  delete(userId: string, expectedId: string): Promise<boolean>;
 }
 
 /** The connections hub's slice of the repositories, for a store that builds it apart. */

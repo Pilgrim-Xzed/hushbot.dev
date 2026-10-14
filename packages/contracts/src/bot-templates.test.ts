@@ -178,7 +178,7 @@ describe("first-party bot templates", () => {
     expect(BOT_TYPE_QUESTION.length).toBeLessThanOrEqual(QUESTION_TEXT_MAX_LENGTH);
     expect(findBotTemplate("cmo")).toMatchObject({
       offer: "Run my marketing",
-      pitch: "Reads your site, plans campaigns, drafts and publishes for your review",
+      pitch: "Researches your product and prepares marketing for review",
     });
     expect(BLANK_BOT_OPTION).toEqual({
       label: "Help with anything",
@@ -188,7 +188,7 @@ describe("first-party bot templates", () => {
     expect(options).toEqual([
       {
         label: "Run my marketing",
-        description: "Reads your site, plans campaigns, drafts and publishes for your review",
+        description: "Researches your product and prepares marketing for review",
       },
       BLANK_BOT_OPTION,
     ]);

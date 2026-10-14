@@ -1,5 +1,13 @@
-import type { Repos } from "@hush/core";
-import { createMemoryRepos } from "@hush/core";
+import type { BotLocks, Repos } from "@hush/core";
+import { createBotLocks, createMemoryRepos } from "@hush/core";
+
+/** PostgreSQL deployments share token/permission locks with external workers. */
+export async function resolveLocks(env: NodeJS.ProcessEnv): Promise<BotLocks> {
+  if (env.HUSH_REPOS !== "prisma") return createBotLocks();
+  if (!env.DATABASE_URL) throw new Error("HUSH_REPOS=prisma requires DATABASE_URL");
+  const { createPostgresLocks } = await import("@hush/db");
+  return createPostgresLocks(env.DATABASE_URL);
+}
 
 export async function resolveRepos(env: NodeJS.ProcessEnv): Promise<Repos> {
   const mode = env.HUSH_REPOS ?? "memory";

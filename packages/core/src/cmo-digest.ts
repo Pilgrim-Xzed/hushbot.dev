@@ -264,10 +264,10 @@ function editsLine(items: readonly MarketingItem[], since: Date): string | null 
  * CMO_DIGEST_MAX_LENGTH characters; counts and fixed words only, never an
  * item's title or body.
  */
-export async function slotDigest(
+export async function slotWork(
   deps: { repos: Pick<Repos, "marketingItems" | "teams" | "pages"> },
   input: SlotDigestInput,
-): Promise<string> {
+): Promise<{ due: boolean; digest: string }> {
   const [items, changes] = await Promise.all([
     deps.repos.marketingItems.listByBot(input.bot.id, {}, MARKETING_ITEMS_LIST_MAX),
     siteChanges(deps, input),
@@ -285,7 +285,7 @@ export async function slotDigest(
       : [postingLine(name, channel, items, input)];
   });
   if (!siteChanged && !lines.some((line) => line.due)) {
-    return `${CMO_DIGEST_HEADING}:\n${CMO_NOTHING_DUE}`;
+    return { due: false, digest: `${CMO_DIGEST_HEADING}:\n${CMO_NOTHING_DUE}` };
   }
   const tail = [
     ...lines.map((line) => line.text),
@@ -304,5 +304,13 @@ export async function slotDigest(
     kept -= 1;
     digest = render(site.slice(0, kept));
   }
-  return clip(digest, CMO_DIGEST_MAX_LENGTH);
+  return { due: true, digest: clip(digest, CMO_DIGEST_MAX_LENGTH) };
+}
+
+/** Text projection for callers that do not run the work. */
+export async function slotDigest(
+  deps: { repos: Pick<Repos, "marketingItems" | "teams" | "pages"> },
+  input: SlotDigestInput,
+): Promise<string> {
+  return (await slotWork(deps, input)).digest;
 }

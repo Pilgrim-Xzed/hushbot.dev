@@ -3,14 +3,16 @@ import type {
   Bot,
   ChatPreview,
   ComputerAppId,
+  ComputerSignInState,
   ComputerState,
+  ConnectionProvider,
   MarketingAnswer,
   Me,
   QuestionBlock,
   SendMessageInput,
   SystemStatus,
 } from "@hush/contracts";
-import { BOT_CHARACTERS, BOT_CONTROL, COMPUTER_APPS } from "@hush/contracts";
+import { appRequestIsPending, BOT_CHARACTERS, BOT_CONTROL, COMPUTER_APPS } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
 import {
   batch,
@@ -179,6 +181,16 @@ export function Home(rawProps: HomeProps) {
   // Chat options open Settings on a section; leaving Settings forgets the request.
   const [settingsRequest, setSettingsRequest] = createSignal<{ section: SettingsSection }>();
   const [connectionsBotId, setConnectionsBotId] = createSignal<string>();
+  let connectionRequestId = 0;
+  const [connectionTask, setConnectionTask] = createSignal<{
+    id: number;
+    botId: string;
+    provider?: ConnectionProvider | undefined;
+    returnTo: "chat" | "feed";
+  }>();
+  const [workControlsRequest, setWorkControlsRequest] = createSignal(0);
+  const [feedControlsRequest, setFeedControlsRequest] = createSignal(0);
+  const [controlsReturnBot, setControlsReturnBot] = createSignal<string>();
   const nav = createNavigation({
     initialArea: props.initialArea,
     initialCreating: props.initialCreating,
@@ -210,15 +222,50 @@ export function Home(rawProps: HomeProps) {
   );
   createEffect(
     on(area, (current) => {
-      if (current !== "settings") setSettingsRequest(undefined);
+      if (current !== "settings") {
+        setSettingsRequest(undefined);
+      }
     }),
   );
-  const openConnections = (botId: string) => {
+  const openConnections = (
+    botId: string,
+    provider?: ConnectionProvider,
+    returnTo?: "chat" | "feed",
+  ) => {
     batch(() => {
       setAgentPanelOpen(false);
-      setConnectionsBotId(botId);
-      setSettingsRequest({ section: "connections" });
-      setArea("settings");
+      if (returnTo) {
+        setCreating(false);
+        setSelectedId(botId);
+        setViews({ botId, stageView: "chat" });
+        setArea("bots");
+        closeComputer();
+        setConnectionTask({ id: ++connectionRequestId, botId, provider, returnTo });
+      } else {
+        setConnectionTask(undefined);
+        setConnectionsBotId(botId);
+        setSettingsRequest({ section: "connections" });
+        setArea("settings");
+      }
+    });
+  };
+  createEffect(() => {
+    const task = connectionTask();
+    if (task && (area() !== "bots" || selectedId() !== task.botId || stageView() !== "chat"))
+      setConnectionTask(undefined);
+  });
+  const returnFromConnections = () => {
+    const task = connectionTask();
+    if (!task || !store.state.bots[task.botId]) return;
+    batch(() => {
+      setCreating(false);
+      setSelectedId(task.botId);
+      setViews({ botId: task.botId, stageView: task.returnTo });
+      setArea("bots");
+      setConnectionTask(undefined);
+      setControlsReturnBot(task.botId);
+      if (task.returnTo === "chat") setWorkControlsRequest((value) => value + 1);
+      else setFeedControlsRequest((value) => value + 1);
     });
   };
 
@@ -775,6 +822,7 @@ export function Home(rawProps: HomeProps) {
   /** Starter kits can change both the bot's tasks and the shared library. */
   const refreshKitCounts = (botId: string) => {
     askCount(botId, "schedules", countsLive);
+    setLedgerEpochs((current) => ({ ...current, [botId]: (current[botId] ?? 0) + 1 }));
     setSpaceChanges((current) => current + 1);
   };
 
@@ -1067,6 +1115,34 @@ export function Home(rawProps: HomeProps) {
     }
   };
 
+  type CmoSetupRequest = { input: SendMessageInput; phase: "sending" | "failed" };
+  const [cmoSetupRequests, setCmoSetupRequests] = createSignal<Record<string, CmoSetupRequest>>({});
+  const sendCmoSetup = async (input: SendMessageInput) => {
+    const botId = input.botId;
+    if (cmoSetupRequests()[botId]?.phase === "sending") return;
+    setCmoSetupRequests((current) => ({ ...current, [botId]: { input, phase: "sending" } }));
+    try {
+      if (egressLink) await initializeEgress();
+      await rpc.chat.send(input);
+      setCmoSetupRequests((current) => {
+        const next = { ...current };
+        delete next[botId];
+        return next;
+      });
+      if (selectedId() === botId) setChatAttempt((attempt) => attempt + 1);
+    } catch {
+      // Creation succeeded. Keep this exact request independently of any composer draft.
+      setCmoSetupRequests((current) => ({ ...current, [botId]: { input, phase: "failed" } }));
+    }
+  };
+  const cmoSetupRequest = () => {
+    const botId = selectedId();
+    const request = botId ? cmoSetupRequests()[botId] : undefined;
+    return request
+      ? { phase: request.phase, retry: () => void sendCmoSetup(request.input) }
+      : undefined;
+  };
+
   /**
    * Saves a new bot and opens its chat, where its introduction arrives as a
    * message would. The owner's first message answers it.
@@ -1081,8 +1157,10 @@ export function Home(rawProps: HomeProps) {
     setFailed(false);
     const generation = draftGeneration();
     if (egressLink) await initializeEgress();
+    const { cmoSetup, ...botIdentity } = identity;
+    const setup = identity.templateId === "cmo" ? cmoSetup : undefined;
     const { bot } = await rpc.bots
-      .create({ ...identity, introduce: true })
+      .create({ ...botIdentity, introduce: !setup })
       .catch((error: unknown) => {
         // The plan may have changed underneath this screen; ask again.
         if (subscriptionRefusal(error)) props.onRefreshMe();
@@ -1097,9 +1175,23 @@ export function Home(rawProps: HomeProps) {
         setSelectedId(bot.id);
         setViews({ botId: bot.id, stageView: "chat" });
         setCreating(false);
-        setRevealIntro(bot.id);
+        setRevealIntro(setup ? undefined : bot.id);
       }
     });
+    if (setup) {
+      await sendCmoSetup({
+        botId: bot.id,
+        text: setup.product,
+        ...(setup.source === "website" ? { site: setup.product } : {}),
+        setupIntent: setup.mode,
+        clientNonce: `cmo-setup:${identity.clientNonce ?? bot.id}`.slice(0, 64),
+        questions: true,
+        marketingCards: true,
+        appRequests: true,
+        ...replySettings(bot.id),
+        autoApprove: false,
+      });
+    }
   };
 
   /** Opens a template bot's Space in Spaces: a page of it, or one of a CMO's marketing views. */
@@ -1196,7 +1288,7 @@ export function Home(rawProps: HomeProps) {
         !current ||
         chatFailed() ||
         (isRunActive(current) && !given.marketingAnswer && !given.appAnswer) ||
-        !system()?.modelConnected)
+        (!system()?.modelConnected && !given.appAnswer))
     ) {
       throw new Error("Chat is not ready.");
     }
@@ -1257,6 +1349,41 @@ export function Home(rawProps: HomeProps) {
         props.onRefreshMe();
       }
       throw error;
+    }
+  };
+
+  const requestSeo = async (botId: string, clientNonce: string) => {
+    const text =
+      "Inspect the bound product repository and prepare a focused SEO improvement. Read the current files with seo_read, preserve existing behavior, and save the exact proposed changes with seo_prepare. Show the repository review with present_seo. This request does not authorize merging or deployment; use only separately saved SEO autopilot permission for opening a pull request.";
+    if (selectedId() === botId) return send({ text, clientNonce, answering: null });
+    const root = store.state.bots[botId];
+    if (
+      !root ||
+      root.parentBotId ||
+      root.templateId !== "cmo" ||
+      locked() ||
+      !system()?.modelConnected
+    ) {
+      throw new Error("Chat is not ready.");
+    }
+    const origin = selectedId();
+    if (egressLink) await initializeEgress();
+    await rpc.chat.send({
+      botId,
+      text,
+      clientNonce,
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+      ...replySettings(botId),
+    });
+    // A task session uses its root CMO's repository. Return to that conversation
+    // only if the owner has not navigated elsewhere while the request was saved.
+    if (selectedId() === origin && area() === "bots") {
+      batch(() => {
+        setSelectedId(botId);
+        setViews({ botId, stageView: "chat" });
+      });
     }
   };
 
@@ -1389,23 +1516,111 @@ export function Home(rawProps: HomeProps) {
     const block = message?.blocks.find((item) => item.kind === "app" && item.id === blockId);
     if (message?.role !== "bot" || block?.kind !== "app" || block.response)
       throw new Error("This app request is no longer current.");
+    const privateSignIn = chat()?.control.signIn;
+    if (privateSignIn?.requestBlockId === block.id && privateSignIn.botId === bot.id) {
+      resumeSignIn(privateSignIn);
+      return true;
+    }
     const opened = await connectApp(bot.id, block.appId, block.id);
     if (!opened) throw new Error("Couldn’t open the requested app.");
     return true;
   };
 
+  const signInContinuationRefused = (error: unknown) =>
+    error instanceof ORPCError &&
+    ["CONFLICT", "SUBSCRIPTION_REQUIRED", "LIMIT_REACHED"].includes(error.code);
+  const appAnswerHolds = new Map<string, ComputerSignInState | undefined>();
   const respondToAppRequest = async (messageId: string, answer: AppAnswer, clientNonce: string) => {
-    if (locked()) {
-      props.onPlans();
-      return false;
-    }
     const message = chat()?.messages.find((item) => item.id === messageId);
     const block = message?.blocks.find((item) => item.kind === "app" && item.id === answer.blockId);
     if (message?.role !== "bot" || block?.kind !== "app")
       throw new Error("This app request is no longer current.");
-    await send({ text: "Respond to this app request.", appAnswer: answer, clientNonce });
+    if (!appAnswerHolds.has(clientNonce)) appAnswerHolds.set(clientNonce, chat()?.control.signIn);
+    const signIn = appAnswerHolds.get(clientNonce);
+    if (locked()) {
+      if (answer.action === "continue" && signIn?.requestBlockId === answer.blockId) {
+        await releaseSignIn(signIn);
+      } else props.onPlans();
+      return false;
+    }
+    try {
+      await send({ text: "Respond to this app request.", appAnswer: answer, clientNonce });
+    } catch (error) {
+      if (
+        answer.action !== "continue" ||
+        signIn?.requestBlockId !== answer.blockId ||
+        !signInContinuationRefused(error)
+      )
+        throw error;
+      await releaseSignIn(signIn);
+      return false; // The privacy hold ended; no task response was accepted.
+    }
     setAppConnection((current) => (current?.blockId === answer.blockId ? null : current));
     return true;
+  };
+
+  const releaseSignIn = async (signIn: ComputerSignInState) => {
+    const result = await rpc.computer.finishSignIn({ botId: signIn.botId, signInId: signIn.id });
+    // A stale completion must never replace a newer private session.
+    for (const [botId, snapshot] of Object.entries(store.state.chats)) {
+      if (snapshot?.control.signIn?.id === signIn.id)
+        store.applyComputerStatus(botId, undefined, result.control);
+    }
+    setAppConnection((value) => (value?.botId === signIn.botId ? null : value));
+  };
+
+  // A Done retry keeps the exact task and nonce, even after an uncertain response.
+  const signInAttempts = new Map<string, { messageId: string; answer: AppAnswer; nonce: string }>();
+  const finishSignIn = async (signIn: ComputerSignInState) => {
+    const current = store.state.chats[signIn.botId];
+    const message = current?.messages.find(
+      (item) =>
+        item.role === "bot" &&
+        item.blocks.some(
+          (block) =>
+            block.kind === "app" &&
+            block.id === signIn.requestBlockId &&
+            appRequestIsPending(current.messages, item.id, block.id),
+        ),
+    );
+    const pending = signInAttempts.get(signIn.id);
+    if ((message || pending) && signIn.requestBlockId) {
+      const attempt = pending ?? {
+        messageId: message!.id,
+        answer: { blockId: signIn.requestBlockId, action: "continue" as const },
+        nonce: crypto.randomUUID(),
+      };
+      signInAttempts.set(signIn.id, attempt);
+      try {
+        await rpc.chat.send({
+          botId: signIn.botId,
+          text: "Respond to this app request.",
+          appAnswer: attempt.answer,
+          clientNonce: attempt.nonce,
+          questions: true,
+          marketingCards: true,
+          appRequests: true,
+          ...replySettings(signIn.botId),
+        });
+        setAppConnection((value) => (value?.blockId === attempt.answer.blockId ? null : value));
+        return;
+      } catch (error) {
+        // A task or plan can expire while sign-in stays private. Done releases that exact
+        // hold; an uncertain send instead retains its nonce and never falls through.
+        if (!signInContinuationRefused(error)) throw error;
+      }
+    }
+    await releaseSignIn(signIn);
+  };
+  const resumeSignIn = (signIn: ComputerSignInState) => {
+    batch(() => {
+      setCreating(false);
+      setSelectedId(signIn.botId);
+      setArea("bots");
+      setViews({ botId: signIn.botId, stageView: "chat" });
+      setComputerSurface("own");
+      showComputer();
+    });
   };
 
   const pins = createMemo(() => new Set(pinnedBots()));
@@ -1481,7 +1696,11 @@ export function Home(rawProps: HomeProps) {
     }).then((result) => {
       if (!isCurrent()) return;
       // Keep the existing cleanup for a takeover that lands after navigation.
-      if (takeOver && (generation !== session.generation() || !panelShown())) {
+      if (
+        takeOver &&
+        !result.control.signIn &&
+        (generation !== session.generation() || !panelShown())
+      ) {
         void rpc.computer
           .returnControl(target)
           .then(session.applyHandoff(botId, generation, surface))
@@ -1645,10 +1864,31 @@ export function Home(rawProps: HomeProps) {
           }}
         />
       </Show>
+      <Show
+        when={
+          props.active &&
+          chat()?.control.signIn &&
+          (!panelShown() || selectedId() !== chat()?.control.signIn?.botId)
+            ? chat()?.control.signIn
+            : undefined
+        }
+      >
+        {(signIn) => (
+          <aside class="connect-app-notice" aria-label="Private sign-in">
+            <div class="connect-app-notice-copy">
+              <strong>Private sign-in</strong>
+              <span>{COMPUTER_APPS.find((app) => app.id === signIn().appId)?.name}</span>
+            </div>
+            <button type="button" class="btn quiet" onClick={() => resumeSignIn(signIn())}>
+              Resume sign-in
+            </button>
+          </aside>
+        )}
+      </Show>
       <Show when={resources()}>
         <AgentResources bots={bots()} cards={workspaceCards} onClose={() => setResources(false)} />
       </Show>
-      <Show when={props.active ? appConnection() : null}>
+      <Show when={props.active && appConnection()?.phase !== "ready" ? appConnection() : null}>
         {(connection) => (
           <aside class="connect-app-notice" aria-label="App connection">
             <div
@@ -1661,8 +1901,8 @@ export function Home(rawProps: HomeProps) {
                   ? "Opening on your computer…"
                   : connection().phase === "ready"
                     ? connection().blockId
-                      ? "Sign in, then return to the request."
-                      : "Sign in, then return control to your bot."
+                      ? "Choose Done on the computer when you’re ready."
+                      : "Choose Done on the computer when you’re ready."
                     : "Couldn’t open the app. Your computer may still be starting."}
               </span>
               <Show when={connection().phase === "failed"}>
@@ -1686,11 +1926,12 @@ export function Home(rawProps: HomeProps) {
                       setSelectedId(connection().botId);
                       setArea("bots");
                       setViews({ botId: connection().botId, stageView: "chat" });
-                      closeComputer();
+                      setComputerSurface("own");
+                      showComputer();
                     });
                   }}
                 >
-                  Return to request
+                  Open sign-in
                 </button>
               </Show>
               <Show
@@ -1868,20 +2109,33 @@ export function Home(rawProps: HomeProps) {
                 onShowView={showView}
                 onSpaces={() => setArea("spaces")}
                 onOpenPage={openTemplateSpace}
+                spaceChanges={spaceChanges()}
                 ledgerEpoch={ledgerEpoch}
                 onOpenConnections={openConnections}
+                workControlsRequest={
+                  selectedId() === controlsReturnBot() ? workControlsRequest() : 0
+                }
+                feedControlsRequest={
+                  selectedId() === controlsReturnBot() ? feedControlsRequest() : 0
+                }
+                onWorkControlsShown={() => setWorkControlsRequest(0)}
+                onFeedControlsShown={() => setFeedControlsRequest(0)}
                 onOpenComputer={() => {
                   batch(() => {
                     setComputerSurface("own");
                     showComputer();
                   });
                 }}
+                connectionRequest={connectionTask()}
+                onConnectionReturn={returnFromConnections}
+                setupRequest={cmoSetupRequest()}
                 onRetryTemplateSetup={retryTemplateSetup}
                 onOpenReview={closeComputer}
                 reviewActive={props.active && area() === "bots" && !panelOpen()}
                 onRetryChat={() => setChatAttempt((attempt) => attempt + 1)}
                 onSend={() => send()}
                 onVoiceSend={(text) => send({ text })}
+                onRequestSeo={requestSeo}
                 onAnswer={answerQuestion}
                 onMarketingResponse={respondToMarketing}
                 onOpenApp={openRequestedApp}
@@ -2027,6 +2281,7 @@ export function Home(rawProps: HomeProps) {
                         ? Promise.resolve()
                         : changeControl(botId, localActive() ? "local" : "own", true)
                     }
+                    onFinishSignIn={finishSignIn}
                     onReturnControl={() =>
                       changeControl(botId, localActive() ? "local" : "own", false)
                     }

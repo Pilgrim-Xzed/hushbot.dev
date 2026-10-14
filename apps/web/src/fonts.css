@@ -1,4 +1,12 @@
 /* Locally bundled product faces; OFL licenses accompany each font. */
+/* Optional Claude faces are registered locally at runtime. Their fallback
+   stacks remain available without importing or distributing those files. */
+:root[data-typography="claude-code"] body {
+  font-weight: var(--chat-weight-regular);
+  font-optical-sizing: none;
+  font-feature-settings: "dlig" 0;
+}
+
 @font-face {
   font-family: "Hush IBM Plex Mono";
   src: url("/assets/fonts/opencode/IBMPlexMono-Text.woff2") format("woff2");

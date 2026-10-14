@@ -15,6 +15,7 @@ import type {
   SkillId,
 } from "@hush/contracts";
 import {
+  ComputerAppIdSchema,
   DEFAULT_TASK_SESSION_NAME,
   findBotTemplate,
   MARKETING_ITEM_KINDS,
@@ -55,14 +56,17 @@ import type {
   WorkspaceEgressGrant,
 } from "@hush/core";
 import {
+  ComputerSignInConflictError,
   MarketingAutopilotConflictError,
   MarketingItemConflictError,
   nextMarketingScanAt,
   TeamExistsError,
 } from "@hush/core";
 import { createPrismaConnectionRepos } from "./connections.js";
+import { createPrismaCodingRepo } from "./coding.js";
 import type { Inference as DbInference, PrismaClient } from "./generated/client.js";
 import { Prisma } from "./generated/client.js";
+import { createPrismaSeoRepo } from "./seo.js";
 
 type AgentCardRecordRow = Omit<AgentCardRecord, "assignedBotIds" | "cardType"> & {
   cardType: string | null;
@@ -566,6 +570,7 @@ function autopilotKinds(channel: MarketingItemChannel): MarketingItem["kind"][] 
 interface MarketingAutopilotRow {
   botId: string;
   pausedAt: Date | null;
+  workPausedAt: Date | null;
   quietFrom: number;
   quietTo: number;
   discloseAi: boolean;
@@ -578,6 +583,7 @@ function toMarketingAutopilot(row: MarketingAutopilotRow): MarketingAutopilot {
   return {
     botId: row.botId,
     pausedAt: row.pausedAt,
+    workPausedAt: row.workPausedAt,
     quietFrom: row.quietFrom,
     quietTo: row.quietTo,
     discloseAi: row.discloseAi,
@@ -1527,6 +1533,8 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
         return spent;
       },
     },
+    seo: createPrismaSeoRepo(prisma),
+    coding: createPrismaCodingRepo(prisma),
     marketingAutopilot: {
       async find(botId) {
         const row = await prisma.marketingAutopilot.findUnique({ where: { botId } });
@@ -1535,6 +1543,7 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
       async save(row, expectedVersion) {
         const fields = {
           pausedAt: row.pausedAt,
+          workPausedAt: row.workPausedAt,
           quietFrom: row.quietFrom,
           quietTo: row.quietTo,
           discloseAi: row.discloseAi,
@@ -1561,6 +1570,29 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
           }
           throw error;
         }
+      },
+    },
+    computerSignIns: {
+      async findByUserId(userId) {
+        const row = await prisma.computerSignIn.findUnique({ where: { userId } });
+        if (!row) return null;
+        const app = ComputerAppIdSchema.safeParse(row.appId);
+        if (!app.success) throw new Error("Private sign-in state is unavailable.");
+        return { ...row, appId: app.data };
+      },
+      async create(row) {
+        try {
+          await prisma.computerSignIn.create({ data: row });
+        } catch (error) {
+          if (hasPrismaCode(error, "P2002")) throw new ComputerSignInConflictError();
+          throw error;
+        }
+      },
+      async delete(userId, expectedId) {
+        const result = await prisma.computerSignIn.deleteMany({
+          where: { userId, id: expectedId },
+        });
+        return result.count === 1;
       },
     },
     rules: {

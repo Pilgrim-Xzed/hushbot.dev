@@ -1,4 +1,5 @@
 import type {
+  CmoSetupIntent,
   MarketingAnswer,
   MarketingBlock,
   MarketingCard as MarketingCardContent,
@@ -9,12 +10,23 @@ import type {
   StandingGrantScope,
 } from "@hush/contracts";
 import {
+  CMO_SLOTS,
+  channelSkill,
   connectionProviderLabel,
   MARKETING_DRAFT_MAX_LENGTH,
   MARKETING_ITEM_BODY_MAX_LENGTH,
   MARKETING_NOTE_MAX_LENGTH,
 } from "@hush/contracts";
-import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  on,
+  onCleanup,
+  Show,
+} from "solid-js";
 import { cmoBrand, withCmoBrand } from "./lib/cmo-brand";
 import {
   destinationName,
@@ -67,6 +79,8 @@ const KIND_NAMES = {
   outreach: "Outreach",
   reply: "Reply",
 } as const;
+/** UI-only choice: preserving the proposed browser route sends no destination override. */
+const BROWSER_DESTINATION = "__browser__";
 
 const FIX_KIND_NAMES: Record<MarketingFix["kind"], string> = {
   title: "Title",
@@ -98,6 +112,7 @@ export type MarketingIdentity = {
   product?: string | undefined;
   pitch?: string | undefined;
   siteUrl?: string | undefined;
+  setupIntent?: CmoSetupIntent | undefined;
 };
 
 /**
@@ -108,13 +123,16 @@ export type MarketingIdentity = {
 export function marketingIdentity(messages: readonly Message[] | undefined): MarketingIdentity {
   let brief: { product: string; promise: string } | undefined;
   let site: string | undefined;
+  let setupIntent: CmoSetupIntent | undefined;
   let fixPage: string | undefined;
   const list = messages ?? [];
-  for (let index = list.length - 1; index >= 0 && !(brief && site); index -= 1) {
+  for (let index = list.length - 1; index >= 0 && !(brief && site && setupIntent); index -= 1) {
     const blocks = list[index]?.blocks ?? [];
     for (let at = blocks.length - 1; at >= 0; at -= 1) {
       const block = blocks[at];
       if (block?.kind === "site") site ??= block.url;
+      if (list[index]?.role === "user" && block?.kind === "text")
+        setupIntent ??= block.cmoSetupIntent;
       if (block?.kind !== "marketing") continue;
       const card = block.response?.snapshot ?? block.card;
       if (card.type === "brief") brief ??= card;
@@ -125,6 +143,7 @@ export function marketingIdentity(messages: readonly Message[] | undefined): Mar
   return {
     ...(brief ? { product: brief.product, pitch: brief.promise } : {}),
     ...(siteUrl ? { siteUrl } : {}),
+    ...(setupIntent ? { setupIntent } : {}),
   };
 }
 
@@ -261,6 +280,9 @@ export function MarketingCard(props: MarketingCardProps) {
     activeDraft: createSignal<string>(),
     revising: createSignal(false),
     note: createSignal(""),
+    workMode: createSignal<"once" | "recurring">(
+      review?.identity().setupIntent ? "recurring" : "once",
+    ),
     /** The owner's destination per publish item: an id, or null for handoff; absent keeps the card's. */
     picks: createSignal<Record<string, string | null>>({}),
     /** The publish item whose destination gets a standing grant. */
@@ -279,6 +301,9 @@ export function MarketingCard(props: MarketingCardProps) {
   const [activeDraft, setActiveDraft] = local.activeDraft;
   const [revising, setRevising] = local.revising;
   const [note, setNote] = local.note;
+  const [workMode, setWorkMode] = local.workMode;
+  const chosenWorkMode = () =>
+    props.block.response?.workMode ?? (props.block.response ? "recurring" : workMode());
   const [picks, setPicks] = local.picks;
   const [grant, setGrant] = local.grant;
   const [sides, setSides] = local.sides;
@@ -286,11 +311,17 @@ export function MarketingCard(props: MarketingCardProps) {
   const [phase, setPhase] = local.phase;
   const [pending, setPending] = local.pending;
   onCleanup(() => review?.close(reviewId));
-  /**
-   * The bot decided the card as it showed it (a newer server marks it with
-   * `auto`): answered and read-only, never waiting on the owner.
-   */
-  const decided = () => "auto" in props.block;
+  /** A server-saved internal artifact continues without an owner approval. */
+  const decided = () => props.block.auto !== undefined;
+  createEffect(
+    on(
+      () => props.entering && props.block.auto?.workMode === "recurring",
+      (arrived) => {
+        const botId = review?.cmoId() ?? review?.botId();
+        if (arrived && botId) review?.refreshWorkCounts?.(botId);
+      },
+    ),
+  );
   const state = (): QuestionState => (decided() ? "answered" : props.state);
   const card = () => props.block.response?.snapshot ?? props.block.card;
   const open = () => state() === "open" && !props.block.response;
@@ -322,6 +353,53 @@ export function MarketingCard(props: MarketingCardProps) {
   const currentDraft = createMemo(
     () => drafts()?.drafts.find((draft) => draft.id === activeDraft()) ?? drafts()?.drafts[0],
   );
+  const planCadence = () => {
+    const skills = new Set((props.block.response?.selectedIds ?? selected()).map(channelSkill));
+    const slots = CMO_SLOTS.filter(
+      (slot) => slot.id === "measure" || slot.skills.some((skill) => skills.has(skill)),
+    );
+    return slots
+      .map((slot) => `${slot.name}: ${slot.days.length === 7 ? "daily" : "Tue, Thu, Sat"}`)
+      .join(" · ");
+  };
+  const modeChoice = () => {
+    const name = createUniqueId();
+    return (
+      <fieldset class="marketing-work-mode" disabled={locked()}>
+        <legend>Work mode</legend>
+        <div>
+          <label>
+            <input
+              type="radio"
+              name={name}
+              checked={chosenWorkMode() === "once"}
+              onChange={() => setWorkMode("once")}
+            />
+            Run once
+          </label>
+          <label>
+            <input
+              type="radio"
+              name={name}
+              checked={chosenWorkMode() === "recurring"}
+              onChange={() => setWorkMode("recurring")}
+            />
+            Keep working
+          </label>
+        </div>
+        <p>
+          {chosenWorkMode() === "recurring"
+            ? planCadence()
+            : "No new recurring work. Existing schedules stay as they are."}
+        </p>
+        <p>
+          {chosenWorkMode() === "recurring"
+            ? "Use plan sets recurring preparation. Paused work stays paused. Publishing still needs your permission."
+            : "Publishing still needs your permission."}
+        </p>
+      </fieldset>
+    );
+  };
   const status = () => {
     const response = props.block.response;
     if (response?.action === "revise") return "Changes requested";
@@ -330,7 +408,7 @@ export function MarketingCard(props: MarketingCardProps) {
     if (response?.action === "apply") return `${response.selectedIds?.length ?? 0} applied`;
     if (response?.action === "experiment") return "Experiment selected";
     if (response) return "Confirmed";
-    if (decided()) return "Decided";
+    if (decided()) return "Saved by autopilot";
     if (phase() === "sent") return "Sent";
     return state() === "passed" ? "Earlier snapshot" : TRAY_STATUS.review;
   };
@@ -382,7 +460,15 @@ export function MarketingCard(props: MarketingCardProps) {
   };
   /** A pick makes the path "api"; a proposal nobody can carry falls back to the owner's hands. */
   const pathOf = (item: MarketingPublishItem) =>
-    !open() ? item.path : placed(item) ? "api" : item.path === "api" ? "handoff" : item.path;
+    !open()
+      ? item.path
+      : picks()[item.id] === null
+        ? "handoff"
+        : placed(item)
+          ? "api"
+          : item.path === "api"
+            ? "handoff"
+            : item.path;
   /**
    * Picks travel wherever the pane's choice differs from the card's, the
    * owner's own or the fallback to their hands alike: what was shown as
@@ -392,7 +478,9 @@ export function MarketingCard(props: MarketingCardProps) {
     (publish()?.items ?? []).flatMap((item) => {
       if (!selected().includes(item.id)) return [];
       const destinationId = placed(item);
-      return destinationId === proposed(item) ? [] : [{ id: item.id, destinationId }];
+      return destinationId === proposed(item) && pathOf(item) === item.path
+        ? []
+        : [{ id: item.id, destinationId }];
     });
   const grantRequest = (): StandingGrantRequest | undefined => {
     const item = publish()?.items.find((entry) => entry.id === grant());
@@ -434,8 +522,9 @@ export function MarketingCard(props: MarketingCardProps) {
       ...(action === "authorize" && picked().length ? { destinations: picked() } : {}),
       ...(action === "authorize" && grantRequest() ? { standingGrant: grantRequest() } : {}),
       ...(note().trim() ? { note: note().trim() } : {}),
-      // A confirmed plan sets daily slots in the owner's zone.
-      ...(action === "confirm" && plan() ? { timeZone: effectiveTimeZone() } : {}),
+      ...(action === "confirm" && plan()
+        ? { timeZone: effectiveTimeZone(), workMode: workMode() }
+        : {}),
     };
     void send({ answer, nonce: crypto.randomUUID() });
   };
@@ -465,6 +554,18 @@ export function MarketingCard(props: MarketingCardProps) {
   };
   /** The summary the heading does not already say, under it at body size. */
   const lead = () => (heading() === summary() ? null : summary());
+  const savedDescription = () => {
+    const value = card();
+    return value.type === "brief" ? `${value.product} · ${value.promise}` : summary();
+  };
+  const savedContext = () => {
+    const value = card();
+    return value.type === "brief"
+      ? `For ${value.audience}`
+      : value.type === "plan"
+        ? value.channels.map((channel) => channel.label).join(" · ")
+        : "";
+  };
 
   const answered = () => props.block.response !== undefined || decided();
   const ownIdentity = (): MarketingIdentity => review?.identity() ?? {};
@@ -636,6 +737,18 @@ export function MarketingCard(props: MarketingCardProps) {
                   <dd>{value().budget}</dd>
                 </div>
               </dl>
+              <Show
+                when={!decided()}
+                fallback={
+                  <Show when={props.block.auto?.workMode === "recurring"}>
+                    <p class="marketing-lead">
+                      Preparation follows your schedule settings. Publishing still needs permission.
+                    </p>
+                  </Show>
+                }
+              >
+                {modeChoice()}
+              </Show>
             </div>
           )}
         </Show>
@@ -859,21 +972,35 @@ export function MarketingCard(props: MarketingCardProps) {
                               </p>
                             )}
                           </Show>
-                          <Show when={open() && optionsFor(item).length > 0}>
+                          <Show
+                            when={
+                              open() && (optionsFor(item).length > 0 || item.path === "browser")
+                            }
+                          >
                             <div class="marketing-item-destination">
                               <label class="marketing-destination-pick">
                                 <span>Send to</span>
                                 <select
                                   aria-label={`Destination for ${item.title}`}
                                   disabled={locked()}
-                                  value={placed(item) ?? ""}
-                                  onChange={(event) =>
-                                    setPicks((current) => ({
-                                      ...current,
-                                      [item.id]: event.currentTarget.value || null,
-                                    }))
+                                  value={
+                                    pathOf(item) === "browser"
+                                      ? BROWSER_DESTINATION
+                                      : (placed(item) ?? "")
                                   }
+                                  onChange={(event) => {
+                                    const value = event.currentTarget.value;
+                                    setPicks((current) => {
+                                      const next = { ...current };
+                                      if (value === BROWSER_DESTINATION) delete next[item.id];
+                                      else next[item.id] = value || null;
+                                      return next;
+                                    });
+                                  }}
                                 >
+                                  <Show when={item.path === "browser"}>
+                                    <option value={BROWSER_DESTINATION}>Bot’s browser</option>
+                                  </Show>
                                   <option value="">You post it</option>
                                   <For each={optionsFor(item)}>
                                     {(destination) => (
@@ -902,6 +1029,12 @@ export function MarketingCard(props: MarketingCardProps) {
                                 )}
                               </Show>
                             </div>
+                          </Show>
+                          <Show when={open() && pathOf(item) === "browser"}>
+                            <p class="marketing-item-meta">
+                              Post this copy to {channelName(item.channel)} using the account you
+                              confirm in the bot’s browser.
+                            </p>
                           </Show>
                           <Show
                             when={
@@ -1062,7 +1195,24 @@ export function MarketingCard(props: MarketingCardProps) {
           {(feedback) => <p class="marketing-owner-note">Your note: {feedback()}</p>}
         </Show>
       </div>
-      <Show when={open() || (phase() === "retry" && !props.block.response)}>
+      <Show when={review?.openPage && props.block.auto?.page}>
+        {(page) => (
+          <footer class="marketing-review-actions">
+            <button
+              type="button"
+              class="btn quiet"
+              onClick={() => {
+                const saved = page();
+                review?.close(reviewId);
+                review?.openPage?.(saved.spaceId, saved.pageId);
+              }}
+            >
+              Open in Spaces
+            </button>
+          </footer>
+        )}
+      </Show>
+      <Show when={open() || (phase() === "retry" && !props.block.response && !decided())}>
         <footer class="marketing-review-actions">
           <Show when={phase() === "retry"}>
             <p role="alert">Couldn’t confirm the response.</p>
@@ -1274,7 +1424,7 @@ export function MarketingCard(props: MarketingCardProps) {
   onCleanup(() => unregisterOpener?.());
 
   return (
-    <Show when={plan()} fallback={documentRow()}>
+    <Show when={decided() ? null : plan()} fallback={documentRow()}>
       {(value) => (
         // A plan reads as its steps: the owner picks channels right here, the
         // pane holds the rationale, and the bar on the composer confirms.
@@ -1321,6 +1471,7 @@ export function MarketingCard(props: MarketingCardProps) {
             <span aria-hidden="true"> · </span>
             <span>Budget</span> {value().budget}
           </p>
+          {modeChoice()}
         </section>
       )}
     </Show>
@@ -1332,14 +1483,34 @@ export function MarketingCard(props: MarketingCardProps) {
         type="button"
         class="marketing-row"
         data-state={state()}
+        data-saved={decided() || undefined}
         aria-label={`${MARKETING_TITLES[card().type]} v${props.block.version}: ${summary()}`}
         aria-expanded={review?.activeId() === reviewId}
         onClick={(event) => openReview(event.currentTarget)}
       >
-        <MarketingGlyph type={card().type} />
-        <span class="marketing-row-title">{MARKETING_TITLES[card().type]}</span>
-        <span class="marketing-row-version">v{props.block.version}</span>
-        <span class="marketing-row-summary">{summary()}</span>
+        <Show
+          when={decided()}
+          fallback={
+            <>
+              <MarketingGlyph type={card().type} />
+              <span class="marketing-row-title">{MARKETING_TITLES[card().type]}</span>
+              <span class="marketing-row-version">v{props.block.version}</span>
+              <span class="marketing-row-summary">{summary()}</span>
+            </>
+          }
+        >
+          <span class="marketing-row-icon" aria-hidden="true">
+            <MarketingGlyph type={card().type} />
+          </span>
+          <span class="marketing-row-document">
+            <span class="marketing-row-heading">
+              <span class="marketing-row-title">{MARKETING_TITLES[card().type]}</span>
+              <span class="marketing-row-version">Saved</span>
+            </span>
+            <span class="marketing-row-description">{savedDescription()}</span>
+            <span class="marketing-row-context">{savedContext()}</span>
+          </span>
+        </Show>
         <svg class="marketing-row-arrow" viewBox="0 0 20 20" aria-hidden="true">
           <path d="M7 13 13 7M8 7h5v5" />
         </svg>

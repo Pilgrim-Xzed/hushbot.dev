@@ -16,7 +16,7 @@ export interface OAuthGrant {
 /**
  * One provider's authorization-code client; the composition root makes one
  * per configured provider. A GitHub App's install flow fits too: its
- * `installation_id` arrives as the `code`. Every rejection is a
+ * verifies its OAuth user code against the separate installation id. Every rejection is a
  * DeliveryError with a fixed reason and no provider text in its message.
  */
 export interface OAuthClient {
@@ -27,7 +27,13 @@ export interface OAuthClient {
    * WordPress needs to build its authorize-application page, unused otherwise.
    */
   authorizeUrl(state: string, codeChallenge: string, target?: string): string;
-  exchange(code: string, codeVerifier: string): Promise<OAuthGrant>;
+  exchange(
+    code: string,
+    codeVerifier: string,
+    context?: { installationId?: string },
+  ): Promise<OAuthGrant>;
+  /** Rejects obsolete or unverified stored credentials before any provider operation. */
+  validateStoredGrant?(grant: { refreshToken?: string }): void;
   /** Rejects with reason "auth" at providers without refresh, so core marks the connection expired. */
   refresh(refreshToken: string): Promise<OAuthGrant>;
   /** Best-effort invalidation at the provider; absent where the provider offers none. */

@@ -31,6 +31,7 @@ import {
   setAutoUpdatePreference,
   subscribeAutoUpdate,
 } from "./lib/auto-update";
+import { claudeFontState, subscribeClaudeFonts } from "./lib/claude-fonts";
 import type { EgressBotLink, EgressLinkState, UpdateState, WhatsNew } from "./lib/desktop";
 import { canSetAutoUpdate, canSetMascot, canSetTextSize } from "./lib/desktop";
 import type { MessageKey } from "./lib/i18n";
@@ -108,6 +109,8 @@ type SettingsViewProps = {
     bots: readonly Bot[];
     botId?: string;
     providers: readonly ConnectionProvider[];
+    provider?: ConnectionProvider | undefined;
+    onReturn?: (() => void) | undefined;
   };
   /** Opens this section on mount, and again on every new request. */
   sectionRequest?: { section: SettingsSection };
@@ -203,6 +206,7 @@ export function SettingsView(props: SettingsViewProps) {
   const preference = createExternalStore(subscribeTheme, themePreference);
   const accent = createExternalStore(subscribeAccent, accentPreference);
   const typography = createExternalStore(subscribeTypography, typographyPreference);
+  const claudeFonts = createExternalStore(subscribeClaudeFonts, claudeFontState);
   const textSize = createExternalStore(subscribeTextSize, textSizePreference);
   const mascot = createExternalStore(subscribeMascot, mascotPreference);
   const language = createExternalStore(subscribeLanguage, languagePreference);
@@ -823,6 +827,17 @@ export function SettingsView(props: SettingsViewProps) {
                   )}
                 </For>
               </div>
+              <Show when={typography() === "claude-code"}>
+                <p class="settings-save-note" role="status">
+                  {t(
+                    claudeFonts() === "ready"
+                      ? "settings.font.claudeReady"
+                      : claudeFonts() === "loading" || claudeFonts() === "idle"
+                        ? "settings.font.claudeLoading"
+                        : "settings.font.claudeFallback",
+                  )}
+                </p>
+              </Show>
               <Show when={typographySaveFailed()}>
                 <p id={`${id}-typography-error`} class="settings-error" role="alert">
                   {t("settings.appearance.fontFailed")}
@@ -1078,7 +1093,18 @@ export function SettingsView(props: SettingsViewProps) {
                   {(bot) => (
                     <Show when={connectionsOpened()}>
                       <Keyed by={() => bot().id}>
-                        {() => <ConnectionsView bot={bot()} providers={connections().providers} />}
+                        {() => (
+                          <ConnectionsView
+                            bot={bot()}
+                            providers={connections().providers}
+                            provider={
+                              bot().id === connections().botId ? connections().provider : undefined
+                            }
+                            onReturn={
+                              bot().id === connections().botId ? connections().onReturn : undefined
+                            }
+                          />
+                        )}
                       </Keyed>
                     </Show>
                   )}
@@ -1403,6 +1429,8 @@ function typographyLabel(t: Translate, value: Typography): { label: string; hint
       return { label: "Hush", hint: "Geist & Inter" };
     case "opencode":
       return { label: t("settings.font.default"), hint: "Inter & IBM Plex" };
+    case "claude-code":
+      return { label: "Claude Code", hint: t("settings.font.claudeHint") };
   }
 }
 

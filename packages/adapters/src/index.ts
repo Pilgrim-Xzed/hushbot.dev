@@ -3,6 +3,7 @@ export * from "./agent-mail.js";
 export * from "./chat-images.js";
 export type { ComputerEgress } from "./computer-control-client.js";
 export { relayDesktopPasswordFor } from "./computer-control-client.js";
+export * from "./connection-runtime.js";
 export * from "./daytona-computer.js";
 export * from "./e2b-computer.js";
 export * from "./envelope-vault.js";
@@ -35,3 +36,10 @@ export * from "./webflow-cms.js";
 export * from "./wordpress-cms.js";
 export * from "./wordpress-com-cms.js";
 export * from "./x-social.js";
+export * from "./fake-coding-runner.js";
+export * from "./opencode-coding-runner.js";
+export * from "./e2b-coding-runtime.js";
+
+export * from "./coding-model-access.js";
+
+export * from "./coding-runtime.js";

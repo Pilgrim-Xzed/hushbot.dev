@@ -17,12 +17,14 @@ import {
   slotTime,
   UpdateScheduleInput,
 } from "@hush/contracts";
+import { pendingAppRequestForSchedule } from "./app-answer.js";
 import type { ChatDeps } from "./chat.js";
 import { enqueueUserMessage, RunActiveError, requireBot } from "./chat.js";
 import type { Schedule } from "./domain.js";
 import { requireEntitlement, SubscriptionRequiredError } from "./entitlements.js";
 import { LimitReachedError } from "./errors.js";
 import type { RunExecutor } from "./executor.js";
+import { seoScheduleId } from "./seo-schedule.js";
 
 /** An occurrence this late (the server was down, say) is recorded missed, not run. */
 export const MISSED_GRACE_MS = 60 * 60_000;
@@ -164,7 +166,7 @@ function orderDays(days: readonly ScheduleDay[]): ScheduleDay[] {
  * Schedule writes for a bot hold this key, never the bare bot id: that one is
  * the run lock, which firing takes afterwards.
  */
-function scheduleLock(botId: string): string {
+export function scheduleLock(botId: string): string {
   return `schedules:${botId}`;
 }
 
@@ -288,13 +290,15 @@ export async function updateSchedule(
  * SlotScheduleError for a template-owned slot, which only its template retires.
  */
 export async function deleteSchedule(
-  deps: Pick<ScheduleDeps, "repos">,
+  deps: Pick<ScheduleDeps, "repos" | "locks">,
   input: { userId: string; botId: string; scheduleId: string },
 ): Promise<void> {
   await requireBot(deps, input.userId, input.botId);
-  const current = await deps.repos.schedules.findById(input.botId, input.scheduleId);
-  if (current?.slot) throw new SlotScheduleError();
-  await deps.repos.schedules.delete(input.botId, input.scheduleId);
+  await deps.locks.withLock(scheduleLock(input.botId), async () => {
+    const current = await deps.repos.schedules.findById(input.botId, input.scheduleId);
+    if (current?.slot) throw new SlotScheduleError();
+    await deps.repos.schedules.delete(input.botId, input.scheduleId);
+  });
 }
 
 /**
@@ -305,10 +309,18 @@ export async function deleteSchedule(
  * options; a model the owner set on a slot stays. Slots count toward the bot's
  * schedule cap. Throws BotNotFoundError, SubscriptionRequiredError (when any
  * slot is on) or LimitReachedError (when a new slot has no room).
+ * preserveExisting is for delegated initial setup: only missing slots are
+ * created, so a retry cannot overwrite later owner changes.
  */
 export async function upsertCmoSlotSchedules(
   deps: ScheduleDeps,
-  input: { userId: string; botId: string; enabledSkills: readonly SkillId[]; timeZone?: string },
+  input: {
+    userId: string;
+    botId: string;
+    enabledSkills: readonly SkillId[];
+    timeZone?: string;
+    preserveExisting?: boolean;
+  },
 ): Promise<Schedule[]> {
   const bot = await requireBot(deps, input.userId, input.botId);
   const timeZone = canonicalTimeZone(
@@ -323,12 +335,16 @@ export async function upsertCmoSlotSchedules(
         slot.skills.length === 0 ||
         slot.skills.some((skill) => input.enabledSkills.includes(skill)),
     }));
-    if (planned.some((entry) => entry.enabled)) {
+    if (planned.some((entry) => entry.enabled && (!input.preserveExisting || !entry.current))) {
       await requireEntitlement(deps, input.userId, { kind: "send" });
     }
     const now = deps.now();
     const result: Schedule[] = [];
     for (const { slot, current, enabled } of planned) {
+      if (current && input.preserveExisting) {
+        result.push(current);
+        continue;
+      }
       const rule = { days: [...slot.days], time: slotTime(slot, bot.userId), timeZone };
       const fields = {
         instruction: slotInstruction(slot, input.enabledSkills),
@@ -453,10 +469,21 @@ export async function claimForRunNow(
   const bot = await requireBot(deps, input.userId, input.botId);
   const found = await deps.repos.schedules.findById(bot.id, input.scheduleId);
   if (!found) throw new ScheduleNotFoundError();
+  if (bot.templateId === "cmo" && (await deps.repos.marketingAutopilot.find(bot.id))?.workPausedAt)
+    return null;
+  if (
+    found.id === seoScheduleId(bot.id) &&
+    !(await deps.repos.seo.binding(bot.id))?.data.autopilot.enabled
+  )
+    return null;
   const now = deps.now();
   const schedule = refreshedSlotFields(found)
     ? await deps.locks.withLock(scheduleLock(bot.id), () => refreshSlot(deps, found, now))
     : found;
+  if (await pendingAppRequestForSchedule(deps, bot.id, schedule.id)) {
+    await deps.repos.schedules.setOutcome(schedule.id, "needs_owner", now);
+    return null;
+  }
   // Sent outside the schedules lock, like a due occurrence: the send holds the
   // run lock, and a plan confirmed under it upserts the slots with the
   // schedules lock, so nesting them the other way here could wait for good.
@@ -520,6 +547,32 @@ async function fireSchedule(
   const claimed = await deps.locks.withLock(scheduleLock(due.botId), async () => {
     const schedule = await deps.repos.schedules.findById(due.botId, due.id);
     if (!schedule?.enabled || schedule.nextRunAt?.getTime() !== dueAt.getTime()) return null;
+    // Keep enabled flags intact: resuming must not enable a slot the owner disabled.
+    // Advance the occurrence without firing, so a long pause never catches up in a burst.
+    const bot = await deps.repos.bots.findById(schedule.botId);
+    if (
+      bot?.templateId === "cmo" &&
+      ((await deps.repos.marketingAutopilot.find(bot.id))?.workPausedAt ||
+        (schedule.id === seoScheduleId(bot.id) &&
+          !(await deps.repos.seo.binding(bot.id))?.data.autopilot.enabled))
+    ) {
+      await deps.repos.schedules.claim(schedule.id, dueAt, {
+        nextRunAt: nextOccurrence(schedule, now),
+        lastRunAt: schedule.lastRunAt,
+        lastOutcome: schedule.lastOutcome,
+        updatedAt: now,
+      });
+      return null;
+    }
+    if (await pendingAppRequestForSchedule(deps, schedule.botId, schedule.id)) {
+      await deps.repos.schedules.claim(schedule.id, dueAt, {
+        nextRunAt: nextOccurrence(schedule, now),
+        lastRunAt: schedule.lastRunAt,
+        lastOutcome: "needs_owner",
+        updatedAt: now,
+      });
+      return null;
+    }
     let outcome: ScheduleOutcome | null = null;
     if (late > MISSED_GRACE_MS) {
       outcome = "missed";

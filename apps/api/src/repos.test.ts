@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveRepos } from "./repos.js";
+import { resolveLocks, resolveRepos } from "./repos.js";
 
 describe("resolveRepos", () => {
   it("defaults to memory repos", async () => {
@@ -16,6 +16,12 @@ describe("resolveRepos", () => {
 
   it("requires DATABASE_URL in prisma mode", async () => {
     await expect(resolveRepos({ HUSH_REPOS: "prisma" })).rejects.toThrow("DATABASE_URL");
+    await expect(resolveLocks({ HUSH_REPOS: "prisma" })).rejects.toThrow("DATABASE_URL");
+  });
+
+  it("keeps the no-configuration lock path offline", async () => {
+    const locks = await resolveLocks({});
+    await expect(locks.withLock("fixture-bot", async () => "done")).resolves.toBe("done");
   });
 
   it("rejects unknown modes", async () => {

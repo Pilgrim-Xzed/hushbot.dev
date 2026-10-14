@@ -12,9 +12,11 @@ import {
 } from "@hush/contracts";
 import type { AgentCardAccount, AgentCardRecord } from "./agent-cards.js";
 import type { AgentMailBinding } from "./agent-mail-bindings.js";
+import { createMemoryCodingRepo } from "./coding-repo.js";
 import type {
   Bot,
   BotSkill,
+  ComputerSignIn,
   Connection,
   EgressGrant,
   LocalComputerGrant,
@@ -38,8 +40,14 @@ import type {
 import { MarketingAutopilotConflictError } from "./errors.js";
 import { nextMarketingScanAt } from "./marketing-items.js";
 import type { Repos } from "./repos.js";
-import { ConnectionConflictError, MarketingItemConflictError, TeamExistsError } from "./repos.js";
+import {
+  ComputerSignInConflictError,
+  ConnectionConflictError,
+  MarketingItemConflictError,
+  TeamExistsError,
+} from "./repos.js";
 import type { SecretRecord } from "./secret-vault.js";
+import { createMemorySeoRepo } from "./seo-repo.js";
 import { startOfUtcDay } from "./standing-grants.js";
 
 /** In-memory repositories for the API's memory mode and unit tests. */
@@ -70,6 +78,7 @@ export function createMemoryRepos(): Repos {
   const secrets = new Map<string, SecretRecord>();
   const standingGrants = new Map<string, StandingGrant>();
   const autopilots = new Map<string, MarketingAutopilot>();
+  const signIns = new Map<string, ComputerSignIn>();
   const messageSeqs = new Map<string, number>();
   const eventSeqs = new Map<string, number>();
 
@@ -106,6 +115,7 @@ export function createMemoryRepos(): Repos {
   };
 
   return {
+    coding: createMemoryCodingRepo(),
     agentMailBindings: {
       async findByWorkspace(workspaceId) {
         const binding = mailBindings.get(workspaceId);
@@ -975,6 +985,7 @@ export function createMemoryRepos(): Repos {
         return used;
       },
     },
+    seo: createMemorySeoRepo(),
     marketingAutopilot: {
       async find(botId) {
         const row = autopilots.get(botId);
@@ -993,6 +1004,21 @@ export function createMemoryRepos(): Repos {
         };
         autopilots.set(row.botId, next);
         return { ...next };
+      },
+    },
+    computerSignIns: {
+      async findByUserId(userId) {
+        const row = signIns.get(userId);
+        return row ? structuredClone(row) : null;
+      },
+      async create(row) {
+        if (signIns.has(row.userId) || [...signIns.values()].some((entry) => entry.id === row.id))
+          throw new ComputerSignInConflictError();
+        signIns.set(row.userId, structuredClone(row));
+      },
+      async delete(userId, expectedId) {
+        if (signIns.get(userId)?.id !== expectedId) return false;
+        return signIns.delete(userId);
       },
     },
   };

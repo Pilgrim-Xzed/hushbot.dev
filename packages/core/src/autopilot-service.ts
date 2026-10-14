@@ -9,6 +9,7 @@ import type {
   Destination,
   ItemNeed,
   MarketingItemChannel,
+  PauseAutopilotInput,
   PauseReason,
   ResumeAutopilotInput,
   SetAutopilotInput,
@@ -46,6 +47,7 @@ import {
 } from "./autopilot.js";
 import type { ChatDeps } from "./chat.js";
 import { requireBot } from "./chat.js";
+import { cmoAutopilotSetup } from "./cmo-autopilot-setup.js";
 import { cmoTimeZone } from "./cmo-slots.js";
 import type { ConnectionDeps } from "./connections.js";
 import { findConnectedDestination, isConnectionConnected } from "./connections.js";
@@ -142,6 +144,7 @@ export async function autopilotSettings(
   return {
     botId,
     pausedAt: null,
+    workPausedAt: null,
     quietFrom: QUIET_FROM_DEFAULT,
     quietTo: QUIET_TO_DEFAULT,
     discloseAi: false,
@@ -158,6 +161,10 @@ async function saveSettings(
   readVersion: number,
 ): Promise<MarketingAutopilot> {
   return deps.repos.marketingAutopilot.save(row, readVersion === 0 ? null : readVersion);
+}
+
+function publishingPaused(settings: MarketingAutopilot): boolean {
+  return Boolean(settings.pausedAt || settings.workPausedAt);
 }
 
 function quietOf(settings: Pick<MarketingAutopilot, "quietFrom" | "quietTo">): QuietHours {
@@ -407,15 +414,16 @@ export async function autopilotView(
   deps: AutopilotDeps,
   input: { userId: string; botId: string },
 ): Promise<AutopilotView> {
-  await requireBot(deps, input.userId, input.botId);
+  const bot = await requireBot(deps, input.userId, input.botId);
   const now = deps.now();
   const settings = await autopilotSettings(deps, input.botId);
   const timeZone = await cmoTimeZone(deps, input.botId);
-  const [grants, connections, skills, schedules] = await Promise.all([
+  const [grants, connections, skills, schedules, messages] = await Promise.all([
     deps.repos.standingGrants.listByBot(input.botId),
     deps.repos.connections.listByBot(input.botId),
     deps.repos.skills.listByBot(input.botId),
     deps.repos.schedules.listByBot(input.botId),
+    deps.repos.messages.listByBot(input.botId),
   ]);
   const connected = connections
     .filter((connection) => isConnectionConnected(connection, now))
@@ -434,7 +442,7 @@ export async function autopilotView(
         live,
         ended,
         connected,
-        botPaused: settings.pausedAt !== null,
+        botPaused: publishingPaused(settings),
         timeZone,
         now,
       }),
@@ -452,9 +460,18 @@ export async function autopilotView(
       at: schedule.lastRunAt.toISOString(),
     });
   }
+  const enabledSchedules = schedules.filter((schedule) => schedule.enabled);
+  const nextWorkAt = settings.workPausedAt
+    ? null
+    : enabledSchedules.reduce<Date | null>(
+        (next, schedule) =>
+          schedule.nextRunAt && (!next || schedule.nextRunAt < next) ? schedule.nextRunAt : next,
+        null,
+      );
   return {
     settings: {
       ...(settings.pausedAt ? { pausedAt: settings.pausedAt.toISOString() } : {}),
+      ...(settings.workPausedAt ? { workPausedAt: settings.workPausedAt.toISOString() } : {}),
       quietFrom: settings.quietFrom,
       quietTo: settings.quietTo,
       timeZone,
@@ -463,6 +480,11 @@ export async function autopilotView(
     },
     rows,
     blocked: blocked.slice(0, CMO_SLOT_IDS.length),
+    work: {
+      enabledSchedules: enabledSchedules.length,
+      nextRunAt: nextWorkAt?.toISOString() ?? null,
+      setupPending: cmoAutopilotSetup(messages, bot),
+    },
   };
 }
 
@@ -658,7 +680,7 @@ export async function routeProposal(
       destinationId,
       mandate,
       destinationConnected: await destinationConnected(deps, bot.id, destinationId, draft.channel),
-      botPaused: settings.pausedAt !== null,
+      botPaused: publishingPaused(settings),
       ownerPublishedBefore: await deps.repos.marketingItems.hasOwnerPublished(
         bot.id,
         draft.channel,
@@ -709,7 +731,7 @@ export async function covers(
   const mandate = await liveMandate(deps, input.botId, scope, now);
   if (!mandate || mandate.destinationId !== input.destinationId) return notCovered;
   if (isMandatePaused(mandate, now)) return notCovered;
-  if ((await autopilotSettings(deps, input.botId)).pausedAt !== null) return notCovered;
+  if (publishingPaused(await autopilotSettings(deps, input.botId))) return notCovered;
   if (!(await destinationConnected(deps, input.botId, input.destinationId, input.channel)))
     return notCovered;
   return { covered: true, cap: mandate.cap };
@@ -735,7 +757,7 @@ export async function regateReturned(
 ): Promise<number> {
   return deps.locks.withLock(autopilotLockKey(botId), async () => {
     const settings = await autopilotSettings(deps, botId);
-    if (settings.pausedAt !== null) return 0;
+    if (publishingPaused(settings)) return 0;
     const timeZone = await cmoTimeZone(deps, botId);
     let scheduled = 0;
     for (const each of scope ? [scope] : AUTOPILOT_SCOPES) {
@@ -834,11 +856,11 @@ export async function checkAtSend(
     grant.destinationId === item.destinationId
       ? grant
       : null;
-  const pending = settings.pausedAt !== null || !mandate || isMandatePaused(mandate, now);
+  const pending = publishingPaused(settings) || !mandate || isMandatePaused(mandate, now);
   if (pending || !scope || !item.destinationId) {
     return sendDecision({
       hub: true,
-      botPaused: settings.pausedAt !== null,
+      botPaused: publishingPaused(settings),
       scope,
       mandate,
       destinationConnected: false,
@@ -1077,21 +1099,22 @@ export async function setAutopilot(
 }
 
 /**
- * The owner's Pause of the whole bot (`autopilot.pause`): sets the settings'
- * `pausedAt` under `autopilotLockKey(botId)` (idempotent), and returns every
+ * Publishing pause by default; `work: all` independently stops recurring
+ * work. Writes its own timestamp under `autopilotLockKey(botId)` and returns every
  * "scheduled" item of the bot to "proposed" with "paused". Returns the fresh
  * view. Throws BotNotFoundError.
  */
 export async function pauseAutopilot(
   deps: AutopilotDeps,
-  input: { userId: string; botId: string },
+  input: PauseAutopilotInput & { userId: string },
 ): Promise<AutopilotView> {
   await requireBot(deps, input.userId, input.botId);
   await deps.locks.withLock(autopilotLockKey(input.botId), async () => {
     const current = await autopilotSettings(deps, input.botId);
-    if (!current.pausedAt) {
+    const field = input.work === "all" ? "workPausedAt" : "pausedAt";
+    if (!current[field]) {
       const now = deps.now();
-      await saveSettings(deps, { ...current, pausedAt: now, updatedAt: now }, current.version);
+      await saveSettings(deps, { ...current, [field]: now, updatedAt: now }, current.version);
     }
     await returnQueuedLocked(deps, input.botId, { needs: "paused" });
   });
@@ -1099,8 +1122,8 @@ export async function pauseAutopilot(
 }
 
 /**
- * The owner's Resume (`autopilot.resume`): without `scope`, clears the bot's
- * `pausedAt`; with one, clears the pause a breaker put on that scope's live
+ * The owner's Resume clears only its selected pause: publishing by default,
+ * all recurring work with `work: all`; with `scope`, clears a breaker's live
  * mandate (targeted `pause(…, null, null)`); both under
  * `autopilotLockKey(botId)`. After the lock, `regateReturned` re-spaces what
  * the pause returned. Returns the fresh view. Throws BotNotFoundError.
@@ -1120,8 +1143,9 @@ export async function resumeAutopilot(
       return;
     }
     const current = await autopilotSettings(deps, input.botId);
-    if (!current.pausedAt) return;
-    await saveSettings(deps, { ...current, pausedAt: null, updatedAt: now }, current.version);
+    const field = input.work === "all" ? "workPausedAt" : "pausedAt";
+    if (!current[field]) return;
+    await saveSettings(deps, { ...current, [field]: null, updatedAt: now }, current.version);
   });
   await regateReturned(deps, input.botId, input.scope);
   return autopilotView(deps, input);

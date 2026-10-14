@@ -5,8 +5,11 @@ official API instead of a browser sign-in on the bot's computer. A CMO bot publi
 it with a provider receipt, measures results from the owner's own Google data, and, where
 the owner grants it, files CMS drafts on a schedule or, under the owner's
 [autopilot](#autopilot), posts to X and publishes articles on its own. Connections live in
-**Settings → Connections**; a CMO bot's chat options open the same place. They are per bot:
-connecting X for one bot connects it for that bot only.
+**Settings → Connections** and a contextual sidebar opened by a CMO chat or Feed item.
+A provider-specific request opens that provider directly and returns to the originating
+work. Connections are per bot: connecting X for one bot connects it for that bot only.
+Browser sign-ins use the separate [private computer handoff](bot-templates.md#contextual-app-access);
+they never create an API connection or a publishing grant.
 
 This runbook covers the operator (self-host client credentials, the vault key, callback
 URLs) and the owner (what to click per provider, what each connection costs and when it
@@ -34,17 +37,24 @@ product yet. This is the one amendment to AGENTS.md invariant 2.
 
 Nothing here is needed to run Hush: with no provider configured, Connections lists nothing
 to connect and every publish item stays a handoff. Each variable below is read only in the
-API composition root, joins the redaction list, and is never logged.
+shared API/worker connection composition, and is never logged. The API also includes
+these secrets in its model-error redaction list.
 
 1. **Vault key.** `HUSH_VAULT_KEY` is 32 random bytes, hex or base64:
    `openssl rand -hex 32`. It is required as soon as any provider is configured; the API
    refuses to start without it and names the variable. Keep it where you keep
    `DATABASE_URL`: losing it loses every connection (owners reconnect; nothing else is
    lost). Use `HUSH_REPOS=prisma`: with the memory repositories, connections vanish on
-   restart. Leave `HUSH_WORKER` empty: the external worker does not read these variables
-   yet, so with `HUSH_WORKER=external` every delivery fails with Reconnect needed, nothing
-   is measured, and autopilot posts wait in Going out (with no connections hub, nothing is
-   sent unchecked).
+   restart. Leave `HUSH_WORKER` empty to run jobs in the API. For
+   `HUSH_WORKER=external`, run `apps/worker` against the same `DATABASE_URL`, and supply
+   the same vault key, optional previous key, public API URL and provider credentials
+   to both processes. The worker reads its process environment; starting it does not
+   import the API bootstrap or load the API's `.env` file. Supply `HUSH_PSI_API_KEY`
+   there too if you use it. Both processes use the same provider registry and
+   PostgreSQL-backed locks; workers serialize each bot's ledger jobs before checking
+   delivery and measurement state. A missing hub sends nothing; a missing provider or
+   unreadable credential cannot fall back to an unchecked send. These paths have offline
+   regression coverage; configuring them still requires an operator deployment.
 2. **Public URL.** `HUSH_PUBLIC_URL` is the API's public `https` origin (`http` only on
    loopback), the one providers send the owner back to. Every browser-flow provider's callback is
    `<HUSH_PUBLIC_URL>/connections/callback/<provider>`; register it exactly, with no
@@ -58,7 +68,7 @@ API composition root, joins the redaction list, and is never logged.
    | Google | `HUSH_GOOGLE_CLIENT_ID`, `HUSH_GOOGLE_CLIENT_SECRET` | `…/connections/callback/google` |
    | X | `HUSH_X_CLIENT_ID`, `HUSH_X_CLIENT_SECRET` | `…/connections/callback/x` |
    | LinkedIn | `HUSH_LINKEDIN_CLIENT_ID`, `HUSH_LINKEDIN_CLIENT_SECRET` | `…/connections/callback/linkedin` |
-   | GitHub | `HUSH_GITHUB_APP_ID`, `HUSH_GITHUB_APP_SLUG`, `HUSH_GITHUB_PRIVATE_KEY`, `HUSH_GITHUB_WEBHOOK_SECRET` | Setup URL `…/connections/callback/github` |
+   | GitHub | `HUSH_GITHUB_APP_ID`, `HUSH_GITHUB_APP_SLUG`, `HUSH_GITHUB_PRIVATE_KEY`, `HUSH_GITHUB_WEBHOOK_SECRET`, `HUSH_GITHUB_CLIENT_ID`, `HUSH_GITHUB_CLIENT_SECRET` | Callback URL `…/connections/callback/github` |
    | WordPress.com | `HUSH_WORDPRESS_COM_CLIENT_ID`, `HUSH_WORDPRESS_COM_CLIENT_SECRET` | `…/connections/callback/wordpress_com` |
    | WordPress, Webflow, Ghost | none: the owner pastes a key the site issued | none |
    | Fake (development) | `HUSH_CONNECTIONS_FAKE=1`, never in production | none |
@@ -155,6 +165,8 @@ Read-only; feeds the Results page, never posts anything.
 
 ### LinkedIn
 
+- **API version.** Requests use `LinkedIn-Version: 202609`; the sunset `202509` version
+  is no longer sent.
 - **Operator.** A LinkedIn app (it needs a LinkedIn Page as its company) with the
   products Share on LinkedIn and Sign In with LinkedIn using OpenID Connect, and the
   callback above under Authorized redirect URLs; LinkedIn accepts only `https`. Company
@@ -172,22 +184,53 @@ Read-only; feeds the Results page, never posts anything.
 
 ### GitHub
 
-For site fixes as pull requests in a later phase; this phase connects and lists repositories.
+Repository SEO uses this connection to read selected website files and open reviewed draft
+pull requests. Browser sign-in alone does not grant repository access.
 
-- **Operator.** Register a GitHub App: permissions Contents read and write, Pull requests
-  read and write, Metadata read; installable on any account; Setup URL
-  `<HUSH_PUBLIC_URL>/connections/callback/github` with Redirect on update ticked, so the
-  installation returns to Hush with the installation id and the state. Set
-  `HUSH_GITHUB_APP_ID`, `HUSH_GITHUB_APP_SLUG` (the app's URL slug, `github.com/apps/<slug>`,
-  which the install page needs), `HUSH_GITHUB_PRIVATE_KEY` (the PEM GitHub issued, base64 on
-  one line: `base64 -i key.pem | tr -d '\n'`) and `HUSH_GITHUB_WEBHOOK_SECRET`; all four or
-  none. The webhook secret is only redacted for now; Hush does not consume webhooks yet.
-- **Owner.** Connect → install the app on selected repositories only → the destinations
-  are those repositories. Hush mints one-hour installation tokens from the app's private
-  key as it needs them; nothing long-lived is stored for GitHub beyond the installation id.
-- **What it does.** The adapter can open a branch, commit files and open or re-use a pull
-  request, and a `repo_prs` grant can be recorded, but no card or scheduled run delivers
-  pull requests yet: fixes stay on the computer and handoff paths until the PR flow lands.
+- **Operator.** Register a GitHub App with Contents and Pull requests read/write,
+  Metadata read, and Checks, Commit statuses and Deployments read for verification.
+  Enable **Request user authorization (OAuth) during installation** and register
+  `<HUSH_PUBLIC_URL>/connections/callback/github` as its **Callback URL**. A setup-only
+  installation callback is insufficient: Hush requires both the user authorization code
+  and installation id, then verifies repository access with the user's GitHub token.
+  Set `HUSH_GITHUB_APP_ID`, `HUSH_GITHUB_APP_SLUG`, `HUSH_GITHUB_PRIVATE_KEY` (base64 PEM),
+  `HUSH_GITHUB_WEBHOOK_SECRET`, `HUSH_GITHUB_CLIENT_ID` and `HUSH_GITHUB_CLIENT_SECRET`;
+  all six or none. The webhook secret is reserved; Hush does not consume webhooks yet.
+- **Owner.** Connect → install on selected repositories → authorize the App. Only
+  repositories the authorizing user can write to become destinations, with at most 500
+  repositories considered per installation. The connection uses a read-only installation
+  token scoped to that intersection. Each repository operation rechecks the user's access
+  and mints a short-lived token for that repository and the required permissions only.
+  Optional check/status/deployment read scopes are used only when the App has them.
+- **Credentials.** The installation id and user OAuth access/refresh credentials stay in
+  the encrypted vault; profile identity is never stored. Expiring user tokens refresh
+  alongside the installation token. Existing installation-id-only credentials cannot be
+  used, even while their old access token is unexpired: reconnect through the verified flow.
+  Missing client configuration fails closed. Revoke ends the current Hush connection;
+  uninstalling the App in GitHub ends its installation grant.
+- **Review.** In the CMO chat, **SEO fixes** opens the repository panel. The owner selects
+  the repository, base branch, website directory and public URL. A prepared change opens
+  on Preview; Files, Diff and Checks show the exact saved patch. **Create pull request**
+  approves that version only. GitHub receives an atomic commit on a separate branch and
+  a draft PR. Hush never merges or deploys it.
+- **Autopilot.** Separate consent allows routine edits to existing static HTML title and
+  description values, up to the chosen limit of one to five draft PRs per UTC week. It
+  also creates one weekly SEO task; the panel shows its cadence, time zone and next run
+  before consent. Other changes still wait for review. Turning it off stops the task and
+  revokes automatic PR creation; the CMO's work pause also blocks repository writes.
+  Changing the repository disables this consent. Neither browser Auto approve nor the
+  legacy `repo_prs` grant enables this workflow.
+  Disabling or deleting the generated schedule also blocks automatic PR creation and
+  retries; an owner can still approve an exact patch manually while only that task is off.
+- **Verification.** Source reads are pinned to a commit. Structural checks are separate
+  from application builds (not run by this workflow) and GitHub CI. A merged PR is not a
+  deployment: Hush follows a successful production deployment for its exact merge commit,
+  then checks the expected public-page output against the recorded baseline. No GitHub
+  deployment evidence means the change stays Merged; it never implies a ranking result.
+- **Recovery.** Approval and PR receipts are durable. API and worker scans resume only
+  saved approval, with bounded retries, and recover an existing matching branch/PR after
+  a lost response. The same database, vault key and provider configuration are required
+  in both processes. Apply the `seo_workflow` database migration before deployment.
 
 ### WordPress (self-hosted)
 
@@ -438,11 +481,11 @@ while rows move from the old one to the new.
 
 1. Generate a new key: `openssl rand -hex 32`.
 2. Set `HUSH_VAULT_KEY` to the new key and move the old one to `HUSH_VAULT_KEY_PREVIOUS`
-   (decrypt-only); restart the API.
+   (decrypt-only); restart the API and any external workers with the same pair of keys.
 3. Every read re-encrypts under the new key: a delivery, a token refresh, a Check. To hurry
    the rest, press Check on each connection.
 4. When `SELECT "keyId", count(*) FROM "Secret" GROUP BY "keyId";` shows only the new
-   key, unset `HUSH_VAULT_KEY_PREVIOUS` and restart.
+   key, unset `HUSH_VAULT_KEY_PREVIOUS` in both processes and restart them.
 
 A key that leaked: rotate as above at once, then revoke every connection from Hush, so the
 providers invalidate what the leaked ciphertext could have decrypted, and let owners
@@ -467,10 +510,13 @@ show as needing reconnection.
 - **The desktop did not pick up `hush://`.** The app registers the scheme on start, which
   macOS honours only for a packaged build (the bundle declares the scheme) and never for
   `electron .`; a Windows or Linux development run works too. The paste form always works.
-- **Check passes but every delivery fails with Reconnect needed.** `HUSH_WORKER=external`:
-  the worker has no connections hub yet. Run jobs in-process (`HUSH_WORKER` empty).
-- **Autopilot posts stay in Going out past their time.** The same `HUSH_WORKER=external`
-  (without a hub nothing is sent unchecked), or the API was down: a late post moves to the
-  next time that fits, so downtime never sends a burst.
+- **Check passes but external deliveries fail.** Check that the API and worker use the
+  same database, vault keys and provider configuration. An API Check does not configure
+  the worker. Missing or mismatched credentials fail closed; inspect the ledger's fixed
+  failure code rather than enabling request, payload or credential logging.
+- **Autopilot posts stay in Going out past their time.** Check that the external worker
+  is running, has the same connection configuration and can reach Postgres. A missing
+  connections hub sends nothing. A pause, quiet hours or downtime may also defer a post:
+  late posts move to the next time that fits, so downtime never sends a burst.
 - **SEO fixes come back as manual.** The companion plugin is not active on the site, or the
   Hush user cannot edit that post.

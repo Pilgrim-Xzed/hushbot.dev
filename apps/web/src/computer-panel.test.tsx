@@ -1237,3 +1237,43 @@ test.each([true, false])(
     expect(fetchFrame).toHaveBeenCalledTimes(accepted ? 3 : 2);
   },
 );
+
+test("private sign-in survives close and the release chord; only Done finishes the exact hold", async () => {
+  const callbacks = handlers();
+  const signIn = {
+    id: "hold-one",
+    botId: "origin-bot",
+    appId: "linkedin" as const,
+    requestBlockId: "app-request",
+    startedAt: "2026-10-13T00:00:00.000Z",
+  };
+  const onFinishSignIn = vi.fn(async () => {});
+  const view = renderWithProps(ComputerSidePanel, {
+    botId: "other-bot",
+    botName: "Archive",
+    state: "running",
+    open: true,
+    runActive: false,
+    control: { holder: "owner", request: null, signIn },
+    pointer: null,
+    ...callbacks,
+    onFinishSignIn,
+  });
+  expect(screen.getByText("Private sign-in")).toBeTruthy();
+  expect(
+    screen.getByText("Press Shift Escape to focus Done. Choose Done to end private sign-in."),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Return control" })).toBeNull();
+  fireEvent.keyDown(document, { key: "Escape", shiftKey: true });
+  expect(callbacks.onReturnControl).not.toHaveBeenCalled();
+  expect(onFinishSignIn).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Done" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close computer" }));
+  expect(callbacks.onClose).toHaveBeenCalledOnce();
+  expect(onFinishSignIn).not.toHaveBeenCalled();
+  view.setProps({ state: "off" });
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  await Promise.resolve();
+  expect(onFinishSignIn).toHaveBeenCalledExactlyOnceWith(signIn);
+  expect(callbacks.onReturnControl).not.toHaveBeenCalled();
+});
