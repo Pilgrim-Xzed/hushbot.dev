@@ -102,6 +102,7 @@ const sdk = vi.hoisted(() => {
     runs: [] as Array<{ cmd: string; opts: Record<string, unknown> }>,
     disconnects: 0,
     pauses: [] as string[],
+    kills: [] as Array<{ sandboxId: string; opts: Record<string, unknown> }>,
     timeouts: [] as Array<{ sandboxId: string; ms: number }>,
   };
   const state = {
@@ -146,6 +147,11 @@ const sdk = vi.hoisted(() => {
       calls.connects.push({ sandboxId, opts });
       if (state.failure) throw state.failure;
       return new Sandbox(sandboxId);
+    }
+    static async kill(sandboxId: string, opts: Record<string, unknown>): Promise<boolean> {
+      calls.kills.push({ sandboxId, opts });
+      if (state.failure) throw state.failure;
+      return true;
     }
     static list(opts: Record<string, unknown>) {
       calls.lists.push(opts);
@@ -227,6 +233,7 @@ function createFakeE2b() {
   const connects: Array<{ sandboxId: string; timeoutMs: number }> = [];
   const starts: Array<{ sandboxId: string; cmd: string; envs: Record<string, string> }> = [];
   const pauses: string[] = [];
+  const kills: string[] = [];
   const extensions: Array<{ sandboxId: string; timeoutMs: number; failed?: true }> = [];
   const egressPosts: Array<{ sandboxId: string; body: unknown }> = [];
   const routesPosts: Array<{ sandboxId: string; body: unknown }> = [];
@@ -313,6 +320,13 @@ function createFakeE2b() {
       sandbox.state = "running";
       return handleFor(sandbox);
     },
+    async kill(sandboxId) {
+      if (control.failure) throw control.failure;
+      kills.push(sandboxId);
+      // Paused or running, the sandbox is gone as it is: never resumed first.
+      const sandbox = find(sandboxId);
+      if (sandbox) sandboxes.splice(sandboxes.indexOf(sandbox), 1);
+    },
     async findByMetadata(metadata) {
       counters.lists += 1;
       if (control.failure) throw control.failure;
@@ -330,6 +344,7 @@ function createFakeE2b() {
     connects,
     starts,
     pauses,
+    kills,
     extensions,
     egressPosts,
     routesPosts,
@@ -361,6 +376,8 @@ interface SeenRequest {
   screen: string | undefined;
   /** The body's `unattended` flag as sent; undefined when absent. */
   unattended: unknown;
+  /** The signal the request was sent with, which bounds it. */
+  signal: AbortSignal | null | undefined;
 }
 
 /** A JSON object body, as the control server reads one. */
@@ -502,6 +519,15 @@ async function startControlStub(fake: FakeE2b) {
         case "/v1/fs/list":
           respondJson(res, 200, { entries: await computer.listFiles(body.path ?? "") });
           return;
+        // Both act on the whole machine, whichever screen asked.
+        case "/v1/restart":
+          await computer.restartDesktop?.();
+          respondJson(res, 200, { ok: true });
+          return;
+        case "/v1/signout":
+          await computer.signOut?.();
+          respondJson(res, 200, { ok: true });
+          return;
         default:
           respondJson(res, 404, { error: "unknown path" });
           return;
@@ -533,6 +559,7 @@ async function startControlStub(fake: FakeE2b) {
       traffic: headers.get("e2b-traffic-access-token"),
       screen: screenOf(url, body),
       unattended: isRecord(body) ? body.unattended : undefined,
+      signal: init?.signal,
     });
     hooks.onRequest?.(url.pathname);
     const sandbox = sandboxId ? fake.find(sandboxId) : undefined;
@@ -1320,6 +1347,77 @@ describe("e2b computer provider", () => {
     }
   });
 
+  it("destroys a paused or running sandbox without resuming it", async () => {
+    const harness = await startHarness();
+    try {
+      // Nothing to destroy is not a failure.
+      await expect(
+        harness.provider.computer(screenOn("m-missing")).destroy?.(),
+      ).resolves.toBeUndefined();
+      expect(harness.fake.kills).toEqual([]);
+
+      harness.fake.seed({ sandboxId: "sbx-asleep", metadata: { hushMachineId: "m-asleep" } });
+      harness.fake.find("sbx-asleep")!.state = "paused";
+      await harness.provider.computer(screenOn("m-asleep")).destroy?.();
+      expect(harness.fake.kills).toEqual(["sbx-asleep"]);
+      expect(harness.fake.connects).toEqual([]);
+      expect(harness.fake.find("sbx-asleep")).toBeUndefined();
+
+      const computer = harness.provider.computer(screenOn("m-reset"));
+      await computer.ensureRunning();
+      await computer.writeFile("notes.txt", "lost with the machine");
+      await computer.destroy?.();
+      expect(harness.fake.kills).toEqual(["sbx-asleep", "sbx-1"]);
+      expect(harness.fake.pauses).toEqual([]);
+      expect(await computer.status()).toBe("off");
+      await expect(computer.exec("ls")).rejects.toThrow("The computer is off.");
+
+      // The next boot is a fresh machine with an empty home.
+      await computer.ensureRunning();
+      expect(harness.fake.creates).toHaveLength(2);
+      expect(harness.fake.connects).toEqual([]);
+      expect(await computer.status()).toBe("running");
+      await expect(computer.readFile("notes.txt")).rejects.toThrow("No such file");
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("restarts the desktop and signs out through the authenticated control channel with the maintenance timeout", async () => {
+    const harness = await startHarness();
+    const timeouts = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const computer = harness.provider.computer(screenOn("m-maintain"));
+      await computer.ensureRunning();
+      await computer.writeFile("notes.txt", "kept through maintenance");
+      const inspect = () => harness.fake.computers.inspect("sbx-1");
+
+      await computer.restartDesktop?.();
+      expect(inspect().restarts).toBe(1);
+      await computer.signOut?.();
+      expect(inspect().signOuts).toBe(1);
+      expect(await computer.readFile("notes.txt")).toBe("kept through maintenance");
+
+      const maintenance = harness.seen.filter(
+        (request) => request.pathname === "/v1/restart" || request.pathname === "/v1/signout",
+      );
+      expect(maintenance.map((request) => request.pathname)).toEqual([
+        "/v1/restart",
+        "/v1/signout",
+      ]);
+      for (const request of maintenance) {
+        expect(request.authorization).toBe(`Bearer ${expectedToken("m-maintain")}`);
+        expect(request.traffic).toBe("traffic-sbx-1");
+        // Bounded by the maintenance timeout, not the ordinary request one.
+        const bound = timeouts.mock.results.findIndex((result) => result.value === request.signal);
+        expect(timeouts.mock.calls[bound]?.[0]).toBe(90_000);
+      }
+    } finally {
+      timeouts.mockRestore();
+      await harness.cleanup();
+    }
+  });
+
   it("redacts every credential from control errors", async () => {
     const harness = await startHarness();
     try {
@@ -1902,6 +2000,7 @@ describe("e2b computer default SDK seam", () => {
     sdk.calls.runs.length = 0;
     sdk.calls.disconnects = 0;
     sdk.calls.pauses.length = 0;
+    sdk.calls.kills.length = 0;
     sdk.calls.timeouts.length = 0;
     sdk.state.rows = [];
     sdk.state.failure = undefined;
@@ -1974,6 +2073,20 @@ describe("e2b computer default SDK seam", () => {
     await sdkProvider().computer(screenOn(machineId)).stop();
     expect(sdk.calls.connects.map((call) => call.sandboxId)).toEqual(["sdk-7"]);
     expect(sdk.calls.pauses).toEqual(["sdk-7"]);
+  });
+
+  it("kills the matching sandbox through the SDK without connecting", async () => {
+    const machineId = "m-sdk-kill";
+    sdk.state.rows = [
+      { sandboxId: "sdk-other", state: "paused", metadata: { hushMachineId: "m-else" } },
+      { sandboxId: "sdk-9", state: "paused", metadata: { hushMachineId: machineId } },
+    ];
+    await sdkProvider().computer(screenOn(machineId)).destroy?.();
+    expect(sdk.calls.kills).toEqual([
+      { sandboxId: "sdk-9", opts: { apiKey: API_KEY, domain: DOMAIN, logger: {} } },
+    ]);
+    expect(sdk.calls.connects).toEqual([]);
+    expect(sdk.calls.pauses).toEqual([]);
   });
 
   it("arms and extends sessions through the SDK", async () => {

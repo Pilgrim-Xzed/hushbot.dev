@@ -279,6 +279,45 @@ report "human check refuses the bot and not the owner" "$ok"
 # The owner closes the check's tab, which leaves the screen clean.
 req /v1/act '{"screen":"smoke-a","holder":"owner","actions":[{"type":"key","keys":"ctrl+w"}]}' >/dev/null 2>&1
 
+# Sign out of all sites: every browser quits, every profile goes, the home's
+# files stay, and a browser relaunched on a screen starts clean: its page
+# keeps reporting an empty cookie to the log, on a path of its own so no
+# report of the earlier browser counts, for long enough that a bridge still
+# holding the cookie would have pushed it. Before egress turns on: a browser
+# under egress proxies loopback too (<-loopback>), and egress fails closed here.
+out=$(req /v1/signout '{}' 2>/dev/null)
+echo "$out" | grep -q '"ok":true'; ok=$?
+if [[ "$ok" -eq 0 ]]; then
+  ok=1
+  for _ in $(seq 1 20); do
+    out=$(req /v1/shell '{"command":"! pgrep -x chromium"}' 2>/dev/null)
+    if echo "$out" | grep -q '"exitCode":0'; then
+      ok=0
+      break
+    fi
+    sleep 0.5
+  done
+fi
+report "signout closes browsers" "$ok"
+out=$(req /v1/shell '{"command":"test ! -d .config/chromium && test ! -d .config/chromium-screens/smoke-b && test -f smoke/hello.txt"}' 2>/dev/null)
+echo "$out" | grep -q '"exitCode":0'; report "signout removes profiles keeps files" $?
+req /v1/fs/write '{"path":"smoke/www/after.html","content":"<script>setInterval(() => fetch(\"/after?\" + document.cookie), 500)</script>"}' >/dev/null 2>&1
+req /v1/shell '{"screen":"smoke-b","command":"setsid chromium http://127.0.0.1:8765/after.html >/dev/null 2>&1 &"}' >/dev/null 2>&1
+ok=1
+for _ in $(seq 1 60); do
+  out=$(req /v1/shell '{"command":"[ \"$(grep -c \"GET /after?\" /tmp/smoke-http.log)\" -ge 6 ]"}' 2>/dev/null)
+  if echo "$out" | grep -q '"exitCode":0'; then
+    ok=0
+    break
+  fi
+  sleep 0.5
+done
+if [[ "$ok" -eq 0 ]]; then
+  out=$(req /v1/shell '{"command":"! grep -q \"GET /after?hush_smoke\" /tmp/smoke-http.log"}' 2>/dev/null)
+  echo "$out" | grep -q '"exitCode":0' || ok=1
+fi
+report "signout forgets the sign-in" "$ok"
+
 # Egress: the first login turns it on (this container booted without
 # HUSH_EGRESS). Open browsers close; then a browser started on a screen
 # carries its display's proxy flag however it was started, even with none of
@@ -322,6 +361,16 @@ req /v1/shell '{"command":"env -i DISPLAY=:1 HOME=/home/hush PATH=/usr/bin:/bin 
 await_flag 30081; report "browser started without the screen's env carries its proxy flag" $?
 out=$(req /v1/shell '{"command":"curl -s -o /dev/null --max-time 5 --socks5-hostname 127.0.0.1:30081 http://example.invalid/; echo \"exit $?\""}' 2>/dev/null)
 echo "$out" | grep -q 'exit 97'; report "egress fails closed" $?
+
+# Restart desktop: every screen's desktop comes back (a named screen on its
+# next request) and the home's files are still there.
+out=$(req /v1/restart '{}' 2>/dev/null)
+echo "$out" | grep -q '"ok":true' \
+  && out=$(req /v1/observe '{"screen":"smoke-a","maxWidth":640}' 2>/dev/null) \
+  && echo "$out" | grep -q "$size" \
+  && out=$(req /v1/shell '{"screen":"smoke-b","command":"cat smoke/shared.txt"}' 2>/dev/null) \
+  && echo "$out" | grep -q 'shared-42'
+report "restart relaunches screens keeps files" $?
 
 if [[ "$FAILED" -eq 0 ]]; then
   echo "smoke: all steps passed"

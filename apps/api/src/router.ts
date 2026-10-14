@@ -8,6 +8,7 @@ import type {
   ComputerStatus,
   EgressState,
   ModelOption,
+  OpenMarketingItemComposerInput,
   SystemStatus,
   BotSkill as WireBotSkill,
   Page as WirePage,
@@ -16,7 +17,13 @@ import type {
   Space as WireSpace,
   Team as WireTeam,
 } from "@hush/contracts";
-import { appContract, autopilotErrors, takeDownErrors } from "@hush/contracts";
+import {
+  appContract,
+  autopilotErrors,
+  computerMaintenanceErrors,
+  isOpenableTarget,
+  takeDownErrors,
+} from "@hush/contracts";
 import type {
   AgentCardProvider,
   AgentMailProvider,
@@ -57,6 +64,7 @@ import {
   ComputerSignInRequiredError,
   claimForRunNow,
   cmoKeyOf,
+  computerOwnerLock,
   confirmBackup,
   createBot,
   createBotSession,
@@ -114,6 +122,7 @@ import {
   MarketingItemTransitionError,
   MarketingItemUrlError,
   marketingFeed,
+  marketingItemComposer,
   marketingSpace,
   markMarketingItemPosted,
   markMarketingItemsStale,
@@ -177,7 +186,7 @@ import { accessCodeMatches } from "./access.js";
 import { createAgentCardsRouter } from "./agent-cards-router.js";
 import { createAgentMailRouter } from "./agent-mail-router.js";
 import { createCodingRouter } from "./coding-router.js";
-import { computerAppCommand } from "./computer-apps.js";
+import { browserLaunchCommand, computerAppCommand } from "./computer-apps.js";
 import { createConnectionsRouter } from "./connections-router.js";
 import type { RateLimiter } from "./rate-limit.js";
 import { createRateLimiter, LOGIN_LIMIT, ONBOARD_LIMIT } from "./rate-limit.js";
@@ -563,6 +572,85 @@ export function createRouter({
       .then(() => boots.start(bot.id, target))
       .catch(() => {});
   };
+  /**
+   * The owner's one shared machine, reached through one of their bots (a root
+   * bot when they have one) and named with every bot on it.
+   */
+  const ownerMachine = async (userId: string) => {
+    const bots = await repos.bots.listByUserId(userId);
+    const bot = bots.find((each) => !each.parentBotId) ?? bots[0];
+    const target = bot ? botComputerFor(computers, bot) : null;
+    if (!bot || !target) throw new ORPCError("NOT_FOUND");
+    return { bot, bots, target };
+  };
+  /**
+   * Settings → Bots' computer: restart its desktop, sign out of every site,
+   * or reset it to a fresh machine. The boot a restart or sign-out needs, and
+   * the fresh boot after a reset, run outside the owner key. Its exclusive
+   * side, which drains every bot's computer work and bars new work, holds
+   * only the refusals, the one short step and the hand-back of every screen.
+   */
+  const maintain = async (userId: string, kind: "restart" | "signOut" | "reset") => {
+    const refused = (code: keyof typeof computerMaintenanceErrors) =>
+      new ORPCError(code, computerMaintenanceErrors[code]);
+    const { bot, bots, target } = await ownerMachine(userId);
+    await serviceCall(() => requireComputerStart(services, userId, bot.id));
+    const boot = async () => {
+      try {
+        await boots.start(bot.id, target);
+      } catch {
+        // The failure already reached the event stream as a computer.status error.
+        throw new ORPCError("INTERNAL_SERVER_ERROR");
+      }
+    };
+    if (kind !== "reset") await boot();
+    // A boot already in flight is waited out here, not under the key; a reset
+    // needs no running machine, so that boot's failure is nobody's.
+    else if (boots.inFlight(bot.id, target.machineId)) {
+      await boots.start(bot.id, target).catch(() => {});
+    }
+    const ids = bots.map((each) => each.id);
+    await locks.withLock(computerOwnerLock(userId), async () => {
+      if (await repos.computerSignIns.findByUserId(userId)) {
+        throw refused("PRIVATE_SIGN_IN");
+      }
+      // A screen the owner holds, or a bot waiting for them, is handed back
+      // below; refusing first keeps a pending request from reading as answered.
+      for (const id of ids) {
+        const { holder, request } = control.snapshot(id, "own");
+        if (holder === "owner" || request !== null) throw refused("DESKTOP_IN_USE");
+      }
+      if (kind === "reset") {
+        for (const id of ids) {
+          if (await repos.runs.findActiveByBot(id)) throw refused("COMPUTER_BUSY");
+        }
+      }
+      try {
+        if (kind === "restart") {
+          await boots.restart(ids, target);
+        } else if (kind === "reset") {
+          await boots.destroy(ids, target);
+        } else {
+          if (!target.computer.signOut) throw new Error("This computer cannot sign out.");
+          await target.computer.signOut();
+          boots.touch(bot.id, target);
+        }
+      } catch (error) {
+        // No provider output enters responses, events or logs.
+        throw new ORPCError(isComputerGone(error) ? "CONFLICT" : "INTERNAL_SERVER_ERROR");
+      }
+      // Every bot looks again before it acts. A request a bot raised during
+      // the step (asking takes no key) is the owner's to answer, not this
+      // hand-back's: resetting it would read as the owner having stepped in.
+      for (const id of ids) {
+        const { holder, request } = control.snapshot(id, "own");
+        if (holder === "owner" || request !== null) continue;
+        await control.reset(id, "own");
+      }
+    });
+    if (kind === "reset") await boot();
+    return { status: { state: "running" as const } };
+  };
   /** Shared secure launch path; a contextual request re-resolves its server-owned app each time. */
   const openBrowserApp = async (
     token: string,
@@ -619,6 +707,64 @@ export function createRouter({
         control: await effectiveComputerControl({ repos, control }, { userId, botId }),
       };
     });
+  };
+  /**
+   * The Feed's "Open on the bot computer": the owner takes the bot's own
+   * screen and a waiting handoff item's composer page, built from the ledger
+   * row alone, opens on it. No sign-in hold: nothing secret is typed, and the
+   * plain takeover already keeps the bot's tools off the screen.
+   */
+  const openPostComposer = async (
+    token: string,
+    userId: string,
+    input: OpenMarketingItemComposerInput,
+  ) => {
+    const authorized = async () => {
+      if (!(await isSessionValid(services, token))) throw new ORPCError("UNAUTHORIZED");
+      const bot = await serviceCall(() => requireComputerStart(services, userId, input.botId));
+      const url = await itemMove(() => marketingItemComposer(chat, { ...input, userId }));
+      return { bot, url };
+    };
+    const initial = await authorized();
+    const target = botComputerFor(computers, initial.bot);
+    if (!target) throw new ORPCError("NOT_FOUND");
+    try {
+      await boots.start(input.botId, target);
+    } catch {
+      throw new ORPCError("INTERNAL_SERVER_ERROR");
+    }
+    // Slow boot never holds the bot lock. Once ready, an answer or newer
+    // message cannot race the final validation, takeover and launch.
+    return locks.withLock(input.botId, () =>
+      locks.withLock(computerOwnerLock(userId), async () => {
+        // Exclusive: every bot's in-flight computer action has landed before
+        // the composer opens, and none starts until it has (as maintain does).
+        const check = async () => {
+          if ((await authorized()).url !== initial.url) throw new ORPCError("CONFLICT");
+        };
+        await check();
+        if (await repos.computerSignIns.findByUserId(userId)) {
+          throw new ORPCError("BAD_REQUEST", { message: "Finish private sign-in first." });
+        }
+        if ((await computerStatus(initial.bot)).state !== "running")
+          throw new ORPCError("CONFLICT");
+        const controlState = await control.takeOver(input.botId, "own");
+        await check();
+        try {
+          const result = await target.computer.exec(
+            browserLaunchCommand(initial.url, isOpenableTarget),
+            { timeoutMs: 5_000 },
+          );
+          if (result.exitCode !== 0) throw new Error("Browser did not open");
+        } catch (error) {
+          // An uncertain launch must preserve privacy. No provider output
+          // enters responses, events or logs. The owner keeps the screen.
+          throw new ORPCError(isComputerGone(error) ? "CONFLICT" : "INTERNAL_SERVER_ERROR");
+        }
+        boots.touch(input.botId, target);
+        return { status: { state: "running" as const }, control: controlState };
+      }),
+    );
   };
   /** The bot whose grant decides this bot's egress: itself, or a task session's parent. */
   const egressRootOf = (userId: string, bot: Bot): Promise<Bot> =>
@@ -1015,6 +1161,9 @@ export function createRouter({
           input.blockId,
         ),
       ),
+      openPost: authed.computer.openPost.handler(({ context, input }) =>
+        openPostComposer(context.token, context.user.id, input),
+      ),
       takeOver: authed.computer.takeOver.handler(async ({ context, input }) => {
         const bot = await serviceCall(() => requireBot(chat, context.user.id, input.botId));
         return withSharedComputerLock(locks, context.user.id, async () => {
@@ -1111,6 +1260,14 @@ export function createRouter({
           return { ok: true as const };
         });
       }),
+      restart: authed.computer.restart.handler(({ context }) =>
+        maintain(context.user.id, "restart"),
+      ),
+      signOutAll: authed.computer.signOutAll.handler(({ context }) =>
+        maintain(context.user.id, "signOut"),
+      ),
+      // The typed word is the contract's to check; a wrong one never reaches here.
+      reset: authed.computer.reset.handler(({ context }) => maintain(context.user.id, "reset")),
       allowLocal: authed.computer.allowLocal.handler(async ({ context, input }) => {
         await serviceCall(() => requireBot(chat, context.user.id, input.botId));
         const grant: LocalComputerGrant = {

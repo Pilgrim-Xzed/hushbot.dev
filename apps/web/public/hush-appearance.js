@@ -8,7 +8,7 @@
  */
 (() => {
   var ACCENTS = ["violet", "blue", "bronze", "rose", "neutral", "mono"];
-  var TYPOGRAPHIES = ["macos", "hush", "opencode", "claude-code"];
+  var TYPOGRAPHIES = ["macos", "hush", "opencode"];
   var LANGUAGES = ["en", "zh"];
   var storage = null;
   var root;

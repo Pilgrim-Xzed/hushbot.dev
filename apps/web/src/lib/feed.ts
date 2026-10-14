@@ -287,12 +287,13 @@ export function canTakeDown(item: MarketingItem, destinations: readonly Destinat
 }
 
 /** Why a row's last action did not land, shown on the row. */
-export type ItemFailure = "link" | "changed" | "refused" | "failed";
+export type ItemFailure = "link" | "changed" | "refused" | "computer" | "failed";
 
 export const FAILURE_COPY: Record<ItemFailure, string> = {
   link: "That link is not for this channel.",
   changed: "That changed elsewhere. Showing the latest.",
   refused: "That item can’t change that way.",
+  computer: "Finish private sign-in, then try again.",
   failed: "Something went wrong.",
 };
 

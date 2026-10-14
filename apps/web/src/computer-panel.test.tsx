@@ -1238,6 +1238,46 @@ test.each([true, false])(
   },
 );
 
+test("pasting on an owner-held screen types the clipboard text; ⌘V itself is not forwarded", async () => {
+  vi.useFakeTimers();
+  const callbacks = handlers();
+  render(() => <Harness control={OWNER_CONTROL} callbacks={callbacks} />);
+  await sendFrame();
+  expect(screen.getByText(/Click the screen to type or paste\./)).toBeTruthy();
+  const desktop = screen.getByRole("application", { name: "Desktop" });
+  // The host's paste chord stays with the browser, so its paste event fires.
+  expect(fireEvent.keyDown(desktop, { key: "v", metaKey: true })).toBe(true);
+  expect(fireEvent.keyDown(desktop, { key: "v", ctrlKey: true })).toBe(true);
+  await settle();
+  expect(callbacks.onInput).not.toHaveBeenCalled();
+  const text = "x".repeat(2500);
+  expect(fireEvent.paste(desktop, { clipboardData: { getData: () => text } })).toBe(false);
+  await settle();
+  expect(callbacks.onInput).toHaveBeenCalledExactlyOnceWith([
+    { type: "type", text: "x".repeat(1000) },
+    { type: "type", text: "x".repeat(1000) },
+    { type: "type", text: "x".repeat(500) },
+  ]);
+});
+
+test("a paste with no text forwards the bot machine's own paste; a watched screen takes none", async () => {
+  vi.useFakeTimers();
+  const callbacks = handlers();
+  render(() => <Harness control={OWNER_CONTROL} callbacks={callbacks} />);
+  await sendFrame();
+  const desktop = screen.getByRole("application", { name: "Desktop" });
+  fireEvent.paste(desktop, { clipboardData: { getData: () => "" } });
+  await settle();
+  expect(callbacks.onInput).toHaveBeenCalledExactlyOnceWith([{ type: "key", keys: "ctrl+v" }]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Return control" }));
+  await settle();
+  const preview = screen.getByRole("group", { name: "Desktop preview" });
+  expect(fireEvent.paste(preview, { clipboardData: { getData: () => "hello" } })).toBe(true);
+  await settle();
+  expect(callbacks.onInput).toHaveBeenCalledOnce();
+});
+
 test("private sign-in survives close and the release chord; only Done finishes the exact hold", async () => {
   const callbacks = handlers();
   const signIn = {

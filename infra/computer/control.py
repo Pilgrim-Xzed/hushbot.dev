@@ -23,7 +23,9 @@ A run nobody watches (a schedule, or Auto approve) says so ("unattended" on
 each of its inputs but a move, a scroll or a wait, the screen's browser names
 the site on screen, and on a social, mail or ads site (HANDS_OFF_HOSTS) the
 run may read and scroll but never click or type. A browser that does not
-answer is refused too. Its shells get no way to the screen: no DISPLAY, and
+answer is refused too. On x.com, linkedin.com and reddit.com (OWNER_ONLY_HOSTS)
+every bot's input is refused the same way, watched or not; only the owner's
+takeover acts there. Its shells get no way to the screen: no DISPLAY, and
 xdotool sits outside every PATH. /v1/observe says this machine enforces it
 ("handsOff"), as a guard against a run's mistakes: the shell shares the uid
 (README). The site is used once and dropped, never stored or logged.
@@ -41,6 +43,7 @@ import os
 import queue
 import secrets
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -189,7 +192,13 @@ HANDS_OFF_HOSTS = frozenset({
     "outlook.cloud.microsoft", "mail.yahoo.com", "mail.proton.me",
     "web.whatsapp.com", "web.telegram.org", "messenger.com",
 })
-# On those sites, the keys that only leave or reload the page (compared
+# The networks the owner posts on by hand from their bot's screen (the Feed
+# opens the composer there): no bot input lands on them, watched or not, so a
+# filled composer left on screen is the owner's alone. The rest of
+# HANDS_OFF_HOSTS is kept from runs nobody watches. A subset of
+# HANDS_OFF_HOSTS (test_control holds it so).
+OWNER_ONLY_HOSTS = frozenset({"x.com", "twitter.com", "linkedin.com", "reddit.com"})
+# On the gated sites, the keys that only leave or reload the page (compared
 # without case, a whole key action at a time).
 HANDS_OFF_KEYS = frozenset({"ctrl+t", "ctrl+w", "alt+left", "f5", "ctrl+r", "escape"})
 # Inputs that never need the site: they point and read.
@@ -201,6 +210,13 @@ SCREEN_ENV_KEYS = ("DISPLAY", "XAUTHORITY", "HUSH_SCREEN")
 # --password-store=basic), which no file route reads, writes or lists. A guard
 # against a bot's mistake, not a boundary: the shell shares the uid (README).
 PROFILE_DIR = HOME + "/.config/chromium"
+# What a sign-out removes, relative to the home: the default screen's profile,
+# every named screen's (90-hush puts one under chromium-screens/<id>) and
+# Chromium's cache. Whole profiles, not cookie databases: localStorage and
+# IndexedDB keep many sites signed in, and the layout varies by version.
+BROWSER_PROFILE_DIRS = (".config/chromium", ".config/chromium-screens", ".cache/chromium")
+# A restart and a sign-out act on the whole machine; they never overlap.
+MAINTENANCE = threading.Lock()
 
 
 class RequestError(Exception):
@@ -208,8 +224,9 @@ class RequestError(Exception):
 
 
 class HandsOff(Exception):
-    """An unattended input refused on the owner's account (or with the site
-    unknown); `performed` inputs of its batch ran first. Carries no site."""
+    """A bot's input refused on the owner's account (unattended on any gated
+    site, any run on OWNER_ONLY_HOSTS, or with the site unknown); `performed`
+    inputs of its batch ran first. Carries no site."""
 
     def __init__(self, performed):
         super().__init__("hands off")
@@ -361,6 +378,18 @@ def _stop_browsers(pids):
         time.sleep(0.05)
 
 
+def _quit_browsers(pids):
+    """Ask browsers to quit (profiles written), then kill whatever outlasts
+    the grace, so none keeps running."""
+    _stop_browsers(pids)
+    for pid in pids:
+        if _alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
 def _await_children(pids, grace):
     """Whether every one of these children is reaped within grace seconds."""
     deadline = time.monotonic() + grace
@@ -421,6 +450,9 @@ class Screen:
         # both under its lock.
         self.leases = 0
         self.last_used = 0.0
+        # Taken down by a restart: never starts again, so no request that got
+        # it just before holds a display Screens has since handed out.
+        self.retired = False
 
     def log_path(self, program):
         suffix = "" if self.id is None else f"-{self.number}"
@@ -430,6 +462,8 @@ class Screen:
         """Bring the desktop up unless its display is running. Concurrent
         callers wait for one start; a display that died starts again."""
         with self._start_lock:
+            if self.retired:
+                raise ScreenError("screen retired")
             if self._xvfb is not None and self._xvfb.returncode is None:
                 return
             if self._replaces is not None:
@@ -556,6 +590,8 @@ class Screens:
         self._clock = clock
         # The named screens the current request thread has leased.
         self._held = threading.local()
+        # Display numbers whose screens are going down (restart).
+        self._retiring = set()
 
     def get(self, screen_id):
         """The screen a request names, started on first use."""
@@ -589,7 +625,8 @@ class Screens:
         """A new screen on a free display; with none free, on the display of
         the least recently used idle screen, which it retires before it
         starts. Called under the lock."""
-        taken = {screen.number for screen in self._named.values()}
+        # Never a display whose X server is still being stopped.
+        taken = {screen.number for screen in self._named.values()} | self._retiring
         numbers = range(DEFAULT_DISPLAY + 1, DEFAULT_DISPLAY + 1 + MAX_SCREENS)
         number = next((n for n in numbers if n not in taken), None)
         retired = None
@@ -618,6 +655,33 @@ class Screens:
     def all(self):
         with self._lock:
             return [self.default, *self._named.values()]
+
+    def restart(self):
+        """Every desktop down and the default one back: browsers quit first
+        (profiles written), every named screen retires, in parallel, then the
+        default screen restarts. Named screens come back on their next
+        request, on a display that is free by then (_retiring). The lock is
+        held only for the swaps, never through a retire, so requests on
+        other screens and new screens never wait on one."""
+        with self._lock:
+            named, self._named = list(self._named.values()), {}
+            self._retiring.update(screen.number for screen in named)
+        _quit_browsers(_browser_pids())
+        threads = [threading.Thread(target=self._retire_one, args=(screen,)) for screen in named]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.default.retire()
+        self.default.ensure_started()
+
+    def _retire_one(self, screen):
+        screen.retired = True
+        try:
+            screen.retire()
+        finally:
+            with self._lock:
+                self._retiring.discard(screen.number)
 
 
 def parse_screen_id(value):
@@ -1115,9 +1179,9 @@ class ScreenFrames:
             return 200, content_type, metadata, payload
 
 
-def hands_off_host(origin):
-    """Whether a site origin is one of HANDS_OFF_HOSTS or under one; an origin
-    that names no host is treated as one."""
+def hands_off_host(origin, hosts=HANDS_OFF_HOSTS):
+    """Whether a site origin is one of `hosts` (HANDS_OFF_HOSTS unless given)
+    or under one; an origin that names no host is treated as one."""
     try:
         host = urllib.parse.urlsplit(origin).hostname
     except ValueError:
@@ -1125,7 +1189,7 @@ def hands_off_host(origin):
     if not host:
         return True
     host = host.rstrip(".").removeprefix("www.")
-    return any(host == blocked or host.endswith("." + blocked) for blocked in HANDS_OFF_HOSTS)
+    return any(host == blocked or host.endswith("." + blocked) for blocked in hosts)
 
 
 def _screen_has_browser(screen):
@@ -1149,20 +1213,21 @@ def _screen_has_browser(screen):
     return False
 
 
-def hands_off_refuses(screen, action):
+def hands_off_refuses(screen, action, hosts=HANDS_OFF_HOSTS):
     """Whether one input of a run nobody watches must not run now. Moves,
     scrolls and waits always run. Anything else asks the screen's browser for
     the site on screen, afresh, since the input before may have changed it: on
-    the owner's accounts only the keys that leave or reload the page run, and
-    a browser that does not answer is refused. A screen with no browser has no
-    site to protect. The site is used here and dropped."""
+    the owner's accounts (`hosts`) only the keys that leave or reload the page
+    run, and a browser that does not answer is refused. A screen with no
+    browser has no site to protect. The site is used here and dropped. A
+    watched run is held off OWNER_ONLY_HOSTS the same way."""
     kind = action.get("type") if isinstance(action, dict) else None
     if kind in HANDS_OFF_FREE:
         return False
     answered, origin = BRIDGE_SERVER.active_origin(screen.id)
     if not answered:
         return _screen_has_browser(screen)
-    if origin is None or not hands_off_host(origin):
+    if origin is None or not hands_off_host(origin, hosts):
         return False
     if kind == "key":
         keys = action.get("keys")
@@ -1195,7 +1260,12 @@ def handle_act(body):
                     report = BRIDGE_SERVER.challenge(screen.id)
                     if report is not None:
                         raise Challenge(report, index)
-                if unattended and hands_off_refuses(screen, action):
+                # The owner's input never asks the browser. A bot's is held
+                # off every gated site unattended and off the posting
+                # networks in every run.
+                if not owner and hands_off_refuses(
+                    screen, action, HANDS_OFF_HOSTS if unattended else OWNER_ONLY_HOSTS
+                ):
                     raise HandsOff(index)
                 try:
                     run_action(action, screen.env)
@@ -1298,14 +1368,7 @@ def turn_egress_on():
             return
         EGRESS.start()
         _raise_egress_flag()
-        pids = _browser_pids()
-        _stop_browsers(pids)
-        for pid in pids:
-            if _alive(pid):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
+        _quit_browsers(_browser_pids())
         EGRESS_ON.set()
         threading.Thread(target=_watch_egress_flag, daemon=True).start()
 
@@ -1368,9 +1431,34 @@ def handle_egress_routes(body):
     return {"ok": True}
 
 
+def handle_restart(_body):
+    """Every screen's desktop down and the default's back up, as the owner's
+    Restart desktop: the home's files and the browser profiles (sign-ins)
+    stay."""
+    with MAINTENANCE:
+        SCREENS.restart()
+    return {"ok": True}
+
+
+def handle_signout(_body):
+    """Every browser quits, every browser profile goes and the bridge forgets
+    the shared sign-ins, as the owner's Sign out of all sites: the home's
+    files stay, and so do the screens. The next browser starts on a clean
+    profile and joins an empty bridge."""
+    with MAINTENANCE:
+        _quit_browsers(_browser_pids())
+        BRIDGE.clear()
+        for name in BROWSER_PROFILE_DIRS:
+            # rmtree refuses a symlinked top (a planted link is left alone
+            # under ignore_errors) and walks the inside by descriptor.
+            shutil.rmtree(os.path.join(HOME, name), ignore_errors=True)
+    return {"ok": True}
+
+
 # /v1/shell, /v1/observe and /v1/act act on the body's "screen"; the file
 # routes on the machine's shared home; /v1/egress on every screen's browser,
-# and /v1/egress/routes on the screens it names.
+# and /v1/egress/routes on the screens it names. /v1/restart and /v1/signout
+# act on the whole machine; neither touches the home's files.
 POST_ROUTES = {
     "/v1/shell": handle_shell,
     "/v1/observe": handle_observe,
@@ -1380,6 +1468,8 @@ POST_ROUTES = {
     "/v1/fs/list": handle_fs_list,
     "/v1/egress": handle_egress,
     "/v1/egress/routes": handle_egress_routes,
+    "/v1/restart": handle_restart,
+    "/v1/signout": handle_signout,
 }
 
 

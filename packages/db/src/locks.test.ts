@@ -28,8 +28,12 @@ function deferred() {
 /** Drains every pending microtask so work a lock wrongly let through has shown up in the log. */
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** A deterministic advisory-lock server shared by independent pool clients. */
-function database() {
+/**
+ * A deterministic advisory-lock server shared by independent pool clients.
+ * With `max`, `connect` queues past that many open clients, as pg-pool does
+ * without a connection timeout, instead of failing.
+ */
+function database(options: { max?: number } = {}) {
   type Mode = "exclusive" | "shared";
   interface KeyState {
     exclusive: Client | null;
@@ -92,17 +96,27 @@ function database() {
     }
     release(destroy?: boolean) {
       this.destroyed = destroy === true;
+      open -= 1;
+      queued.shift()?.();
     }
   }
   const clients: Client[] = [];
+  let open = 0;
+  let peak = 0;
+  const queued: (() => void)[] = [];
   const pool: LockPool = {
     connect: vi.fn(async () => {
+      if (options.max !== undefined && open >= options.max) {
+        await new Promise<void>((resume) => queued.push(resume));
+      }
+      open += 1;
+      peak = Math.max(peak, open);
       const client = new Client();
       clients.push(client);
       return client;
     }),
   };
-  return { clients, pool };
+  return { clients, pool, peak: () => peak };
 }
 
 describe("database locks", () => {
@@ -510,6 +524,46 @@ describe("database locks", () => {
       EXCLUSIVE,
       "COMMIT",
     ]);
+  });
+
+  it("queues shared callers past an eight-connection pool behind an exclusive instead of failing them", async () => {
+    const db = database({ max: 8 });
+    const owner = createDatabaseLocks(db.pool);
+    const entered = deferred();
+    const finish = deferred();
+    const order: string[] = [];
+    const reset = owner.withLock("computer-owner:fixture", async () => {
+      order.push("reset");
+      entered.resolve();
+      await finish.promise;
+      order.push("reset done");
+    });
+    await entered.promise;
+    // Nine bots' shared calls arrive during the section, each from its own process.
+    const bots = Array.from({ length: 9 }, (_, index) =>
+      createDatabaseLocks(db.pool).withLock(
+        "computer-owner:fixture",
+        async () => order.push(`bot-${index}`),
+        { mode: "shared" },
+      ),
+    );
+    // Seven wait on the key, each pinning a connection beside the owner's;
+    // the last two wait for a connection, none fails.
+    await vi.waitFor(() => expect(db.clients).toHaveLength(8));
+    await settle();
+    expect(db.pool.connect).toHaveBeenCalledTimes(10);
+    expect(order).toEqual(["reset"]);
+    finish.resolve();
+    await Promise.all([reset, ...bots]);
+    expect(db.peak()).toBe(8);
+    expect(db.clients).toHaveLength(10);
+    expect(order.slice(0, 2)).toEqual(["reset", "reset done"]);
+    expect([...order.slice(2)].sort()).toEqual(
+      Array.from({ length: 9 }, (_, index) => `bot-${index}`).sort(),
+    );
+    expect(db.clients.map((client) => client.statements.at(-1)?.sql)).toEqual(
+      Array.from({ length: 10 }, () => "COMMIT"),
+    );
   });
 
   it("sizes the lock pool per process, four connections unless asked for more", async () => {

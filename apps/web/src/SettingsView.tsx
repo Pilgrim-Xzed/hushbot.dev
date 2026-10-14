@@ -1,5 +1,6 @@
 import type { Bot, ConnectionProvider, Me, Plan, Rule, RulePolicy } from "@hush/contracts";
 import {
+  COMPUTER_RESET_WORD,
   findPlan,
   isValidTimeZone,
   PLAN_CURRENCY,
@@ -31,7 +32,6 @@ import {
   setAutoUpdatePreference,
   subscribeAutoUpdate,
 } from "./lib/auto-update";
-import { claudeFontState, subscribeClaudeFonts } from "./lib/claude-fonts";
 import type { EgressBotLink, EgressLinkState, UpdateState, WhatsNew } from "./lib/desktop";
 import { canSetAutoUpdate, canSetMascot, canSetTextSize } from "./lib/desktop";
 import type { MessageKey } from "./lib/i18n";
@@ -92,6 +92,8 @@ type SettingsViewProps = {
   onToggleReleaseNotes?: (enabled: boolean) => void;
   /** Whether the server offers the owner's own machine; false or absent in a browser. */
   hostAvailable?: boolean;
+  /** Whether a cloud backend serves the bots' shared computer; false or absent hides its group. */
+  cloudComputer?: boolean;
   /** This Mac's "Through your Mac" links; absent or null hides the Routing group. */
   egress?: EgressLinkState | null;
   /** The saved workspace choice; absent until a bot's routing is known. */
@@ -206,7 +208,6 @@ export function SettingsView(props: SettingsViewProps) {
   const preference = createExternalStore(subscribeTheme, themePreference);
   const accent = createExternalStore(subscribeAccent, accentPreference);
   const typography = createExternalStore(subscribeTypography, typographyPreference);
-  const claudeFonts = createExternalStore(subscribeClaudeFonts, claudeFontState);
   const textSize = createExternalStore(subscribeTextSize, textSizePreference);
   const mascot = createExternalStore(subscribeMascot, mascotPreference);
   const language = createExternalStore(subscribeLanguage, languagePreference);
@@ -236,6 +237,30 @@ export function SettingsView(props: SettingsViewProps) {
       setEgressFailed(true);
     } finally {
       setEgressPending(false);
+    }
+  };
+  const [maintenance, setMaintenance] = createSignal<MaintenanceAction | null>(null);
+  const [maintenanceRefusal, setMaintenanceRefusal] = createSignal<MaintenanceRefusal | null>(null);
+  const [resetOpen, setResetOpen] = createSignal(false);
+  const [resetWord, setResetWord] = createSignal("");
+  const resetWordMatches = () => resetWord().trim() === COMPUTER_RESET_WORD;
+  /** One action at a time on the shared machine; a failure keeps the typed word for a retry. */
+  const maintain = async (action: MaintenanceAction) => {
+    if (maintenance() !== null) return;
+    setMaintenanceRefusal(null);
+    setMaintenance(action);
+    try {
+      if (action === "restart") await rpc.computer.restart({});
+      else if (action === "signOut") await rpc.computer.signOutAll({});
+      else {
+        await rpc.computer.reset({ confirm: COMPUTER_RESET_WORD });
+        setResetOpen(false);
+        setResetWord("");
+      }
+    } catch (error) {
+      setMaintenanceRefusal(maintenanceRefusalOf(error));
+    } finally {
+      setMaintenance(null);
     }
   };
   const subscription = () => props.me.subscription;
@@ -571,6 +596,86 @@ export function SettingsView(props: SettingsViewProps) {
                 </div>
               </section>
             </Show>
+            <Show when={props.cloudComputer}>
+              <section class="settings-group">
+                <span class="settings-group-label">{t("settings.computer.shared")}</span>
+                <div class="settings-card" aria-busy={maintenance() !== null}>
+                  <div class="settings-row">
+                    <div class="settings-row-control">
+                      <button
+                        type="button"
+                        class="settings-action"
+                        disabled={maintenance() !== null}
+                        onClick={() => void maintain("restart")}
+                      >
+                        {t("settings.computer.restart")}
+                      </button>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-row-control">
+                      <button
+                        type="button"
+                        class="settings-action"
+                        disabled={maintenance() !== null}
+                        onClick={() => void maintain("signOut")}
+                      >
+                        {t("settings.computer.signOutAll")}
+                      </button>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-row-control">
+                      <button
+                        type="button"
+                        class="settings-action"
+                        disabled={maintenance() !== null}
+                        aria-expanded={resetOpen()}
+                        onClick={() => setResetOpen(!resetOpen())}
+                      >
+                        {t("settings.computer.reset")}
+                      </button>
+                    </div>
+                  </div>
+                  <Show when={resetOpen()}>
+                    <form
+                      class="settings-rule-form"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        if (resetWordMatches()) void maintain("reset");
+                      }}
+                    >
+                      <p>{t("settings.computer.resetHint")}</p>
+                      <div class="settings-rule-form-row">
+                        <input
+                          class="settings-field"
+                          type="text"
+                          autocomplete="off"
+                          aria-label={t("settings.computer.reset")}
+                          placeholder={COMPUTER_RESET_WORD}
+                          value={resetWord()}
+                          onInput={(event) => setResetWord(event.currentTarget.value)}
+                        />
+                        <button
+                          type="submit"
+                          class="settings-action settings-action-primary"
+                          disabled={!resetWordMatches() || maintenance() !== null}
+                        >
+                          {t("settings.computer.reset")}
+                        </button>
+                      </div>
+                    </form>
+                  </Show>
+                  <Show when={maintenanceRefusal()}>
+                    {(refusal) => (
+                      <p class="settings-error" role="alert">
+                        {t(MAINTENANCE_REFUSALS[refusal()])}
+                      </p>
+                    )}
+                  </Show>
+                </div>
+              </section>
+            </Show>
             {/* The desktop's updater, as one named region under a hairline. */}
             <Show when={props.update}>
               {(update) => (
@@ -827,17 +932,6 @@ export function SettingsView(props: SettingsViewProps) {
                   )}
                 </For>
               </div>
-              <Show when={typography() === "claude-code"}>
-                <p class="settings-save-note" role="status">
-                  {t(
-                    claudeFonts() === "ready"
-                      ? "settings.font.claudeReady"
-                      : claudeFonts() === "loading" || claudeFonts() === "idle"
-                        ? "settings.font.claudeLoading"
-                        : "settings.font.claudeFallback",
-                  )}
-                </p>
-              </Show>
               <Show when={typographySaveFailed()}>
                 <p id={`${id}-typography-error`} class="settings-error" role="alert">
                   {t("settings.appearance.fontFailed")}
@@ -1412,6 +1506,31 @@ function SettingsRow(props: SettingsRowProps) {
   );
 }
 
+type MaintenanceAction = "restart" | "signOut" | "reset";
+type MaintenanceRefusal = "hold" | "desktop" | "busy" | "failed";
+
+const MAINTENANCE_REFUSALS: Record<MaintenanceRefusal, MessageKey> = {
+  hold: "settings.computer.holdRefused",
+  desktop: "settings.computer.desktopRefused",
+  busy: "settings.computer.busyRefused",
+  failed: "settings.computer.actionFailed",
+};
+
+/** Why the shared machine was left alone, from the typed maintenance errors. */
+function maintenanceRefusalOf(error: unknown): MaintenanceRefusal {
+  if (!(error instanceof ORPCError)) return "failed";
+  switch (error.code) {
+    case "PRIVATE_SIGN_IN":
+      return "hold";
+    case "DESKTOP_IN_USE":
+      return "desktop";
+    case "COMPUTER_BUSY":
+      return "busy";
+    default:
+      return "failed";
+  }
+}
+
 type RuleError = "save" | "delete" | "limit";
 
 /** A typed LIMIT_REACHED for the per-account rule cap. */
@@ -1429,8 +1548,6 @@ function typographyLabel(t: Translate, value: Typography): { label: string; hint
       return { label: "Hush", hint: "Geist & Inter" };
     case "opencode":
       return { label: t("settings.font.default"), hint: "Inter & IBM Plex" };
-    case "claude-code":
-      return { label: "Claude Code", hint: t("settings.font.claudeHint") };
   }
 }
 

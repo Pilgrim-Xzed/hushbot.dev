@@ -154,6 +154,12 @@ export function describeComputerConformance(
         await expect(computer.writeFile("x", "y")).rejects.toThrow();
         await expect(computer.listFiles(".")).rejects.toThrow();
       });
+
+      it("can never be restarted, signed out or reset", () => {
+        expect(computer.restartDesktop).toBeUndefined();
+        expect(computer.signOut).toBeUndefined();
+        expect(computer.destroy).toBeUndefined();
+      });
     }
 
     it("observes the desktop as a base64 PNG with its geometry", { timeout }, async () => {
@@ -337,6 +343,39 @@ export function describeComputerConformance(
         expect(await computer.status()).toBe("running");
         expect((await computer.exec("echo refreshed")).stdout).toContain("refreshed");
       });
+
+      it("restarts in place, signs out, and comes back fresh after destroy", {
+        timeout,
+      }, async (context) => {
+        context.skip(
+          !computer.restartDesktop || !computer.signOut || !computer.destroy,
+          "this provider cannot restart, sign out or reset its machines",
+        );
+        await computer.writeFile("conformance/kept.txt", "through a restart and a sign-out");
+        await computer.restartDesktop?.();
+        expect(await computer.status()).toBe("running");
+        expect(await computer.readFile("conformance/kept.txt")).toBe(
+          "through a restart and a sign-out",
+        );
+
+        await computer.signOut?.();
+        expect(await computer.status()).toBe("running");
+        expect(await computer.readFile("conformance/kept.txt")).toBe(
+          "through a restart and a sign-out",
+        );
+        expect((await computer.exec("echo signed out")).stdout).toContain("signed out");
+
+        await computer.destroy?.();
+        expect(await computer.status()).toBe("off");
+        await expect(computer.exec("echo gone")).rejects.toThrow();
+
+        // The next boot is a fresh machine: an empty home, not the old one resumed.
+        await computer.ensureRunning();
+        expect(await computer.status()).toBe("running");
+        await expect(computer.readFile("conformance/kept.txt")).rejects.toThrow();
+        await expect(computer.readFile("conformance/hello.txt")).rejects.toThrow();
+        expect((await computer.exec("echo fresh")).stdout).toContain("fresh");
+      });
     }
   });
 }
@@ -485,6 +524,32 @@ describe("fake computer bookkeeping", () => {
       screen: { width: 1600, height: 1000 },
     });
     expect(await computer.observe({ maxWidth: 1280 })).toMatchObject({ width: 1280, height: 800 });
+  });
+
+  it("counts restarts and sign-outs, and destroy is a new machine with an empty home", async () => {
+    const provider = createFakeComputerProvider();
+    const computer = provider.computer({ machineId: "m1", screenId: "s1" });
+    const record = provider.inspect("m1");
+    await expect(computer.restartDesktop?.()).rejects.toThrow("The computer is off.");
+    await expect(computer.signOut?.()).rejects.toThrow("The computer is off.");
+    expect(record).toMatchObject({ restarts: 0, signOuts: 0, generation: 1 });
+
+    await computer.ensureRunning();
+    await computer.writeFile("notes.txt", "kept");
+    await computer.restartDesktop?.();
+    await computer.signOut?.();
+    expect(record).toMatchObject({ restarts: 1, signOuts: 1, generation: 1, state: "running" });
+    expect(await computer.readFile("notes.txt")).toBe("kept");
+
+    // Destroy works on a machine that is off too, and forgets its boots.
+    await computer.stop();
+    await computer.destroy?.();
+    expect(record).toMatchObject({ generation: 2, state: "off" });
+    expect(record.files.size).toBe(0);
+    expect(record.boots).toEqual([]);
+    await computer.ensureRunning();
+    expect(record.boots).toHaveLength(1);
+    await expect(computer.readFile("notes.txt")).rejects.toThrow("No such file");
   });
 
   it("rejects commands while off and stops back to off", async () => {

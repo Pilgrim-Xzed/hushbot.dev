@@ -1,4 +1,11 @@
-import type { Bot, ChatPreview, ConnectionProvider, Me, SystemStatus } from "@hush/contracts";
+import type {
+  Bot,
+  ChatPreview,
+  ConnectionProvider,
+  MarketingItem,
+  Me,
+  SystemStatus,
+} from "@hush/contracts";
 import type { JSX } from "solid-js";
 import { Match, Show, Switch } from "solid-js";
 import type { OpenRequestedApp, RespondToAppRequest } from "./AppRequestCard";
@@ -85,6 +92,8 @@ type WorkspaceStageProps = {
   onConnectionReturn?: (() => void) | undefined;
   /** Brings the bot's computer forward: where a scheduled run stopped for the owner. */
   onOpenComputer?: (() => void) | undefined;
+  /** Opens a Feed item's composer on the bot's screen, where the workspace has a computer. */
+  onOpenPost?: ((item: MarketingItem) => Promise<void>) | undefined;
   setupRequest?: { phase: "sending" | "failed"; retry: () => void } | undefined;
   onRetryTemplateSetup: (botId: string) => Promise<Bot>;
   onRetryChat: () => void;
@@ -203,6 +212,7 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                         }
                         onOpenComputer={props.onOpenComputer}
                         onOpenPlans={() => props.onPlans()}
+                        onOpenPost={props.onOpenPost}
                       />
                     )}
                   </Keyed>

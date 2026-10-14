@@ -6,11 +6,10 @@
  * every call. No message text crosses this bridge: updater states, a theme
  * name, a text size, a mascot switch, an auto-update switch, the release
  * notes, this install's opaque device id and the status of its links (by bot)
- * come through, along with optional font bytes from a fixed installed app;
- * never a link credential, a local path, or the relay.
+ * come through; never a link credential, a local path, or the relay.
  */
 
-import type { ClaudeFont, EgressLinkState, UpdateState, WhatsNew } from "./bridge.js";
+import type { EgressLinkState, UpdateState, WhatsNew } from "./bridge.js";
 
 import electron = require("electron");
 
@@ -21,7 +20,6 @@ const CHANNELS = {
   updaterCheck: "desktop:updater-check",
   updaterInstall: "desktop:updater-install",
   whatsNew: "desktop:whats-new",
-  loadClaudeFonts: "desktop:load-claude-fonts",
   reportTheme: "desktop:report-theme",
   egressSubscribe: "desktop:egress-subscribe",
   egressUnsubscribe: "desktop:egress-unsubscribe",
@@ -119,8 +117,6 @@ electron.contextBridge.exposeInMainWorld("hushDesktop", {
   },
   whatsNew: (): Promise<WhatsNew | null> =>
     electron.ipcRenderer.invoke(CHANNELS.whatsNew).then((value) => value ?? null),
-  loadClaudeFonts: (): Promise<ClaudeFont[]> =>
-    electron.ipcRenderer.invoke(CHANNELS.loadClaudeFonts).catch(() => []),
   reportTheme: (theme: "light" | "dark"): void =>
     electron.ipcRenderer.send(CHANNELS.reportTheme, theme),
   setTextSize: (size: number): void => electron.ipcRenderer.send(CHANNELS.setTextSize, size),

@@ -641,11 +641,13 @@ test("publish items preview on their networks: Reddit quotes its rule there, X n
 
   fireEvent.click(pane.getByRole("button", { name: "Authorize 3" }));
   await flush(3);
+  // The stored browser reply is the owner's to post: it travels as a handoff.
   expect(onRespond.mock.calls[0]?.[0]).toEqual({
     blockId: "publish-card",
     version: 4,
     action: "authorize",
     selectedIds: ["x-post", "reddit-reply", "hn"],
+    destinations: [{ id: "reddit-reply", destinationId: null }],
   });
 });
 
@@ -773,7 +775,7 @@ test("a publish card shows every item in full with its channel, path and rule, a
   ).toBeTruthy();
   const reply = within(pane.getByRole("region", { name: "Reply in r/sample" }));
   expect(reply.getByText("Reddit · Reply")).toBeTruthy();
-  expect(reply.getByText("Bot posts it")).toBeTruthy();
+  expect(reply.getByText("You post it")).toBeTruthy();
   expect(
     reply.getByText("No self-promotion in the first line.").closest("blockquote"),
   ).toBeTruthy();
@@ -1171,24 +1173,22 @@ test("a publish item offers the connected destinations for its channel, by hand 
     "X account · X",
   ]);
   expect(picker.value).toBe("");
-  // Browser work stays distinct from the owner's manual handoff, even without an adapter.
-  const browser = pane.getByRole<HTMLSelectElement>("combobox", {
-    name: "Destination for Reply in r/sample",
-  });
-  expect([...browser.options].map((option) => option.textContent)).toEqual([
-    "Bot’s browser",
-    "You post it",
-  ]);
-  expect(browser.selectedOptions[0]?.textContent).toBe("Bot’s browser");
+  // A stored social browser item is the owner's to post: no browser route, nothing to pick.
+  expect(pane.queryByRole("combobox", { name: "Destination for Reply in r/sample" })).toBeNull();
+  expect(
+    within(pane.getByRole("region", { name: "Reply in r/sample" })).getByText("You post it"),
+  ).toBeTruthy();
+  expect(pane.queryByText("Bot’s browser")).toBeNull();
   expect(pane.queryByRole("checkbox", { name: /for 30 days$/ })).toBeNull();
   fireEvent.click(pane.getByRole("button", { name: "Authorize 2" }));
   await flush(3);
-  // Nothing picked: the card's own paths stand, and no pick travels.
+  // Nothing picked for the post: its path stands. The stored browser reply travels as the owner's.
   expect(onRespond.mock.calls[0]?.[0]).toEqual({
     blockId: "publish-card",
     version: 4,
     action: "authorize",
     selectedIds: ["x-post", "reddit-reply"],
+    destinations: [{ id: "reddit-reply", destinationId: null }],
   });
 });
 
@@ -1222,48 +1222,67 @@ test("picking a destination sends it for you, and choosing by hand again sends n
   });
 });
 
-test.each([false, true])(
-  "a browser proposal can explicitly hand off or restore browser posting (restore: %s)",
-  async (restore) => {
-    const source = MARKETING_PUBLISH.card;
-    if (source.type !== "publish") throw new Error("Expected publish fixture");
-    const browser: MarketingBlock = {
-      ...MARKETING_PUBLISH,
-      card: { ...source, items: [{ ...source.items[0]!, path: "browser" }] },
-    };
-    const { onRespond } = show(browser);
-    openReview("publish");
-    const pane = within(screen.getByRole("dialog", { name: "Ready to publish" }));
-    const picker = await pane.findByRole<HTMLSelectElement>("combobox", {
-      name: "Destination for Launch post",
-    });
-    await waitFor(() => expect(picker.options.length).toBe(3));
-    expect([...picker.options].map((option) => option.textContent)).toEqual([
-      "Bot’s browser",
-      "You post it",
-      "X account · X",
-    ]);
-    expect(picker.selectedOptions[0]?.textContent).toBe("Bot’s browser");
-    const browserValue = picker.value;
-    expect(pane.getByText(/Post this copy to X using the account you confirm/)).toBeTruthy();
-    fireEvent.change(picker, { target: { value: "" } });
-    expect(pane.getByText("You post it", { selector: ".marketing-badge" })).toBeTruthy();
-    expect(pane.queryByText(/Post this copy to X using the account you confirm/)).toBeNull();
-    if (restore) {
-      fireEvent.change(picker, { target: { value: browserValue } });
-      expect(pane.getByText("Bot posts it", { selector: ".marketing-badge" })).toBeTruthy();
-    }
-    fireEvent.click(pane.getByRole("button", { name: "Authorize 1" }));
-    await flush(3);
-    const answer = onRespond.mock.calls[0]?.[0];
-    expect(answer?.destinations).toEqual(
-      restore ? undefined : [{ id: "x-post", destinationId: null }],
-    );
-    expect(validateMarketingAnswer(browser, answer)?.snapshot).toMatchObject({
-      items: [{ id: "x-post", path: restore ? "browser" : "handoff", body: source.items[0]!.body }],
-    });
-  },
-);
+test("a stored social browser proposal is the owner's to post", async () => {
+  const source = MARKETING_PUBLISH.card;
+  if (source.type !== "publish") throw new Error("Expected publish fixture");
+  const browser: MarketingBlock = {
+    ...MARKETING_PUBLISH,
+    card: { ...source, items: [{ ...source.items[0]!, path: "browser" }] },
+  };
+  const { onRespond } = show(browser);
+  openReview("publish");
+  const pane = within(screen.getByRole("dialog", { name: "Ready to publish" }));
+  const picker = await pane.findByRole<HTMLSelectElement>("combobox", {
+    name: "Destination for Launch post",
+  });
+  await waitFor(() => expect(picker.options.length).toBe(2));
+  expect([...picker.options].map((option) => option.textContent)).toEqual([
+    "You post it",
+    "X account · X",
+  ]);
+  expect(picker.selectedOptions[0]?.textContent).toBe("You post it");
+  expect(pane.getByText("You post it", { selector: ".marketing-badge" })).toBeTruthy();
+  expect(pane.queryByText(/bot’s browser/)).toBeNull();
+  fireEvent.click(pane.getByRole("button", { name: "Authorize 1" }));
+  await flush(3);
+  const answer = onRespond.mock.calls[0]?.[0];
+  expect(answer?.destinations).toEqual([{ id: "x-post", destinationId: null }]);
+  expect(validateMarketingAnswer(browser, answer)?.snapshot).toMatchObject({
+    items: [{ id: "x-post", path: "handoff", body: source.items[0]!.body }],
+  });
+});
+
+test("an own-site browser item keeps the bot's browser route", async () => {
+  const source = MARKETING_PUBLISH_CMS.card;
+  if (source.type !== "publish") throw new Error("Expected publish fixture");
+  const { destinationId: _, ...guide } = source.items[0]!;
+  const browser: MarketingBlock = {
+    ...MARKETING_PUBLISH_CMS,
+    card: { ...source, items: [{ ...guide, path: "browser" }] },
+  };
+  const { onRespond } = show(browser);
+  openReview("publish");
+  const pane = within(screen.getByRole("dialog", { name: "Ready to publish" }));
+  const picker = await pane.findByRole<HTMLSelectElement>("combobox", {
+    name: "Destination for Launch guide",
+  });
+  await waitFor(() => expect(picker.options.length).toBe(3));
+  expect([...picker.options].map((option) => option.textContent)).toEqual([
+    "Bot’s browser",
+    "You post it",
+    "Morrow blog · WordPress",
+  ]);
+  expect(picker.selectedOptions[0]?.textContent).toBe("Bot’s browser");
+  expect(pane.getByText("Bot posts it", { selector: ".marketing-badge" })).toBeTruthy();
+  expect(pane.getByText("Publish this to CMS from the bot’s browser.")).toBeTruthy();
+  fireEvent.click(pane.getByRole("button", { name: "Authorize 1" }));
+  await flush(3);
+  const answer = onRespond.mock.calls[0]?.[0];
+  expect(answer?.destinations).toBeUndefined();
+  expect(validateMarketingAnswer(browser, answer)?.snapshot).toMatchObject({
+    items: [{ id: "guide", path: "browser", body: guide.body }],
+  });
+});
 
 test("a proposed destination that is connected is the default and needs no pick", async () => {
   const { onRespond } = show(MARKETING_PUBLISH_CMS);

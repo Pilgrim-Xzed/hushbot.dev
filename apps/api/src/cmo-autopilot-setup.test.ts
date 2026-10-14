@@ -2,7 +2,7 @@ import { createFakeComputerProvider } from "@hush/adapters";
 import type { appContract, Bot, MarketingCard } from "@hush/contracts";
 import { CMO_PAGE_TITLES } from "@hush/contracts";
 import type { AgentRunRequest, AgentRuntime, AgentToolResult } from "@hush/core";
-import { createMemoryRepos } from "@hush/core";
+import { createMemoryRepos, SOCIAL_BROWSER_REFUSAL } from "@hush/core";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { ContractRouterClient } from "@orpc/contract";
@@ -56,7 +56,6 @@ async function setup(
     extraCardInput?: Record<string, unknown>;
     site?: boolean;
     computer?: boolean;
-    onlyFirstRun?: boolean;
   } = {},
 ) {
   const repos = createMemoryRepos();
@@ -67,10 +66,6 @@ async function setup(
     inference: "standard",
     async *run(request) {
       requests.push(request);
-      if (options.onlyFirstRun && requests.length > 1) {
-        yield { type: "done", text: "Ready to post the authorized copy." };
-        return;
-      }
       const storedBot = (await repos.bots.findById(bot.id))!;
       const team = (await repos.teams.findByOwnerId(storedBot.userId))!;
       let number = 0;
@@ -361,58 +356,26 @@ describe("CMO autopilot setup", () => {
   });
 });
 
-describe("CMO attended browser publishing", () => {
+describe("CMO browser posting", () => {
   const browserPost: MarketingCard = {
     ...publish,
     items: publish.items.map((item) => ({ ...item, path: "browser" as const })),
   };
 
-  it("uses the bot's browser after exact post authorization, without handing the post back", async () => {
-    const f = await setup([brief, plan, browserPost], { computer: true, onlyFirstRun: true });
-    await f.send("autopilot");
-    const chat = await f.snapshot();
-    const card = chat.messages
-      .flatMap((message) => message.blocks)
-      .find((block) => block.kind === "marketing" && block.card.type === "publish");
-    expect(card?.kind).toBe("marketing");
-    if (card?.kind !== "marketing") throw new Error("Missing publish card");
-    expect(card.auto).toBeUndefined();
-    expect(await f.repos.marketingItems.listByBot(f.bot.id)).toHaveLength(0);
-    const authorized = await f.client.chat.send({
-      botId: f.bot.id,
-      text: "Post this copy",
-      clientNonce: "authorize-browser-post",
-      marketingCards: true,
-      appRequests: true,
-      marketingAnswer: {
-        blockId: card.id,
-        version: card.version,
-        action: "authorize",
-        selectedIds: ["launch"],
-      },
-    });
-    expect((await f.settle(authorized.runId)).status).toBe("done");
-    const [item] = await f.repos.marketingItems.listByBot(f.bot.id);
-    expect(item).toMatchObject({
-      path: "browser",
-      status: "authorized",
-      channel: "linkedin",
-      body: publish.items[0]!.body,
-    });
-    expect(item?.remoteId).toBeUndefined();
-    expect(await f.repos.standingGrants.listByBot(f.bot.id)).toHaveLength(0);
-    expect(f.requests.at(-1)?.tools.some((tool) => tool.name === "item_get")).toBe(true);
-  });
-
-  it("does not offer browser posting when the bot has no computer", async () => {
-    const f = await setup([browserPost]);
-    await f.send("review");
-    expect(f.results.at(-1)?.result.isError).toBe(true);
-    expect(
-      (await f.snapshot()).messages
-        .flatMap((message) => message.blocks)
-        .some((block) => block.kind === "marketing"),
-    ).toBe(false);
-    expect(await f.repos.marketingItems.listByBot(f.bot.id)).toHaveLength(0);
-  });
+  it.each([true, false])(
+    "refuses a browser post card with or without a computer (computer: %s)",
+    async (computer) => {
+      const f = await setup([browserPost], { computer });
+      await f.send("review");
+      const last = f.results.at(-1);
+      expect(last?.result.isError).toBe(true);
+      expect(last?.result.parts).toEqual([{ type: "text", text: SOCIAL_BROWSER_REFUSAL }]);
+      expect(
+        (await f.snapshot()).messages
+          .flatMap((message) => message.blocks)
+          .some((block) => block.kind === "marketing"),
+      ).toBe(false);
+      expect(await f.repos.marketingItems.listByBot(f.bot.id)).toHaveLength(0);
+    },
+  );
 });

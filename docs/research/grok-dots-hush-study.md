@@ -909,6 +909,16 @@ M = 1–2 weeks, L = 3–5 weeks, XL = a quarter. Every item must keep the AGENT
   - `packages/core/src/item-tools.test.ts`.
   - `apps/web/src/feed-post.test.tsx`: "Open on the bot computer".
   - Update the two browser-posting cases in `apps/api/src/cmo-autopilot-setup.test.ts`.
+- **Status (2026-10-14, branch `owner-submit`, PR #32):** done, with D8 in the same PR and
+  three changes to the plan. Clipboard staging did not wait for W2-04: a paste on an
+  owner-held screen types the owner's clipboard on the bot machine in 1,000-character pieces
+  over the existing owner-input route, so no tool enters the image. The VM refuses a bot's
+  clicks and typing on x.com, twitter.com, linkedin.com and reddit.com in every run
+  (`OWNER_ONLY_HOSTS`), not only unattended. The refusal covers mail as well as the social
+  networks, and a stored card that still says `browser` for one of them authorizes as the
+  owner's handoff. `openTarget` moved to `@hush/contracts`; `computer.openPost` builds the
+  page from the ledger row under the bot lock and the exclusive owner key, with no sign-in
+  hold. Design: `docs/research/owner-submit-design.md`.
 
 #### W1-03 Computer image and hands-off gate hardening
 
@@ -1546,6 +1556,12 @@ M = 1–2 weeks, L = 3–5 weeks, XL = a quarter. Every item must keep the AGENT
 
 #### W2-14 Computer controls
 
+- **Status (2026-10-14, branch `settings-computer`):** done, E2B only. Three owner-only RPCs
+  (`computer.restart`, `computer.signOutAll`, `computer.reset` with a typed `reset`), each
+  taking the exclusive owner key only for the hold, desktop and busy checks, the one short
+  step and `control.reset`; boots run outside the key. Restart and sign-out are in-VM routes
+  (`POST /v1/restart`, `POST /v1/signout`); reset is a provider kill and a fresh boot. The
+  design is `docs/research/settings-computer-design.md`.
 - **What:** Settings → Computer gets three actions, none callable from bot tools:
   - Restart desktop (keeps files).
   - Sign out of all sites (clears profiles, the jar and tombstones).

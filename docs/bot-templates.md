@@ -126,21 +126,18 @@ stops at brief, script, shot list and captions and never presents a script as re
 video; influencer work shortlists creators from public pages on the Creators page, and
 outreach drafts need the owner's sender address and an opt-out line.
 
-An attended root CMO with its own computer can offer an X or LinkedIn plain post on
-`path: "browser"`. The native card authorizes the exact copy; `item_get` returns that
-immutable body and version for execution. If access is missing, the bot requests private
-sign-in, then verifies the intended account before publishing. Draft approval or sign-in
-alone grants no publication authority. The browser choice remains distinct from a manual
-handoff and a connected API destination. Browser X posts must fit one weighted 280-character
-post; LinkedIn posts must fit 3,000 characters. Owner edits are revalidated, and browser
-threads, replies, comments, mail and future scheduling are not supported. The model must
-observe the live post before `item_update` records its destination ID; this is a browser
-receipt, not independent provider verification. Ambiguous sends must not be blindly retried.
+Social and mail items never use the bot's browser: a publish item for one of them on
+`path: "browser"` is refused at tool input, a stored card that still says so becomes the
+owner's handoff, and `item_get`/`item_update` refuse those channels. The owner posts them by
+hand from the Feed, on their own device or on the bot's computer, where Hush opens the
+composer and the owner presses Post; "I posted it" with the link is the receipt. The
+computer refuses a bot's clicks and typing on X, LinkedIn and Reddit in every run.
 
 Scheduled runs and Auto approve retain the computer's hands-off gate for social sites and
-mail. `propose_post` remains API or handoff; X and CMS can publish under their saved
-integration mandates. LinkedIn has no unattended publishing mandate. Reddit remains a
-manual handoff; Hacker News remains coach-only. Private sign-in never removes these limits.
+mail; on X, LinkedIn and Reddit the gate holds in every run. `propose_post` remains API or
+handoff; X and CMS can publish under their saved integration mandates. LinkedIn has no
+unattended publishing mandate. Reddit remains a manual handoff; Hacker News remains
+coach-only. Private sign-in never removes these limits.
 
 Plan review explicitly chooses `workMode: "once" | "recurring"`; new clients default to
 once. Once records the plan without creating or changing schedules. Recurring maps each selected channel id to a
@@ -315,9 +312,10 @@ Items come from cards and, in scheduled runs, from the propose tools and from
 `publish_draft`, which files an article page as a CMS draft under the owner's standing
 grant ([connections](connections.md)) and names that grant. Authorizing a publish
 card creates one item per selected entry, with the edits applied: path `handoff` starts as
-`waiting` (the owner will post it), `browser` as `authorized` (the bot works it in its own
-browser, subject to the attended channel rules above), and `api` as `authorized` at the owner's connected
-destination, delivered by `publish.deliver` ([connections](connections.md)); a destination
+`waiting` (the owner will post it), `browser` as `authorized` (the owner's own site or CMS
+only, worked from the bot's browser; a social or mail item on that path becomes
+`waiting`/`handoff`), and `api` as `authorized` at the owner's connected destination,
+delivered by `publish.deliver` ([connections](connections.md)); a destination
 that is gone makes it a handoff. Applying a fixes card creates one `fix` item per selected
 fix on channel `site`, `waiting` by handoff, with the body
 `<kind> on <url>: <before> → <after>` and the page's URL.
@@ -463,8 +461,8 @@ twenty of its items as compact text and is offered on every CMO run, as is
 `site_snapshot({ url })`, which queues the site snapshot job; `item_update` moves an
 `authorized` or `delivering` browser item (never an api item: its receipt comes from the
 provider) to `published`, `failed` or `skipped` with its remote id, and is offered only on
-attended root runs and on scheduled runs with a computer, the cases where the bot works
-from its own browser, which the playbooks forbid on social sites.
+attended root runs and on scheduled runs with a computer, the cases where the bot publishes
+to the owner's own site or CMS from its browser; social and mail items are refused.
 
 ## Feed
 

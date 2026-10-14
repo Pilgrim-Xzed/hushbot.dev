@@ -319,6 +319,8 @@ test("the bar authorizes a publish card and applies a fixes card without opening
       version: 4,
       action: "authorize",
       selectedIds: ["x-post", "reddit-reply"],
+      // The stored browser reply is the owner’s to post: it travels as a handoff.
+      destinations: [{ id: "reddit-reply", destinationId: null }],
     },
     {
       blockId: "fixes-card",

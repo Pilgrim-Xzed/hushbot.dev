@@ -264,6 +264,13 @@ class CookieBridge:
             self._peers = {key: state for key, state in self._peers.items() if key in live}
             self._sync(peers)
 
+    def clear(self):
+        """Forgets the shared set, its tombstones and what each browser was
+        last seen holding: the machine's sign-out. A browser that answers
+        next joins as a new one; dead peers are pruned by tick."""
+        with self._lock:
+            self._shared, self._tombstones, self._peers = {}, {}, {}
+
     def join(self, peer):
         """Brings a browser that just connected to the shared set at once, and
         has it reload the pages it opened before it had the machine's

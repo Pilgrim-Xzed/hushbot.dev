@@ -15,8 +15,6 @@ export const BRIDGE_CHANNELS = {
   updaterCheck: "desktop:updater-check",
   updaterInstall: "desktop:updater-install",
   whatsNew: "desktop:whats-new",
-  /** Optional local app appearance, read from fixed installed assets; never accepts a path. */
-  loadClaudeFonts: "desktop:load-claude-fonts",
   reportTheme: "desktop:report-theme",
   egressSubscribe: "desktop:egress-subscribe",
   egressUnsubscribe: "desktop:egress-unsubscribe",
@@ -45,13 +43,6 @@ export type UpdateState =
 
 /** At most five plain-text lines for the versions since the last run. */
 export type WhatsNew = { version: string; items: string[] };
-
-/** In-memory font bytes only; no installation path or file name crosses the bridge. */
-export type ClaudeFont = {
-  family: "sans" | "mono";
-  style: "normal" | "italic";
-  data: Uint8Array;
-};
 
 /**
  * This Mac's links for "Through your Mac": `bots` holds the status of each

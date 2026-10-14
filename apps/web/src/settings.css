@@ -690,15 +690,6 @@ label.settings-row {
 .settings-font-sample[data-font="opencode"] {
   font-family: var(--font-opencode-sans);
 }
-.settings-font-sample[data-font="claude-code"] {
-  font-family: var(--font-claude-sans);
-  font-weight: 400;
-  font-feature-settings: "dlig" 0;
-  letter-spacing: normal;
-}
-:root[data-theme="dark"] .settings-font-sample[data-font="claude-code"] {
-  font-weight: 360;
-}
 .settings-font-copy {
   display: grid;
   gap: 3px;

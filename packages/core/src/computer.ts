@@ -137,6 +137,23 @@ export interface Computer {
    */
   refreshEgress?(): Promise<void>;
   /**
+   * Takes every screen's browsers and desktops down and brings the default
+   * desktop back; files and browser profiles stay. Needs a running machine.
+   * Absent on a computer that cannot (the owner's own machine, by design).
+   */
+  restartDesktop?(): Promise<void>;
+  /**
+   * Quits every browser and removes every browser profile, so every sign-in
+   * is forgotten; files stay and screens stay up. Needs a running machine.
+   */
+  signOut?(): Promise<void>;
+  /**
+   * Machine and home gone, paused or running; the next `ensureRunning`
+   * creates a fresh one. One provider call, no wait for the provider to
+   * finish; the next boot waits that out.
+   */
+  destroy?(): Promise<void>;
+  /**
    * Performs the actions in order. While the screen shows a human check
    * (`ComputerChallenge`), the computer performs none of the bot's and throws
    * `ComputerChallengeError`; the owner's, from their takeover, go through.

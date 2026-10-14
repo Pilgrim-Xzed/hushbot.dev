@@ -287,6 +287,7 @@ describe("rows", () => {
       "That link is not for this channel.",
       "That changed elsewhere. Showing the latest.",
       "That item can’t change that way.",
+      "Finish private sign-in, then try again.",
       "Something went wrong.",
     ]);
   });

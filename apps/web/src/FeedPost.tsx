@@ -4,6 +4,7 @@ import {
   MARKETING_ITEM_BODY_MAX_LENGTH,
   MARKETING_ITEM_URL_MAX_LENGTH,
   marketingNeedLabel,
+  openTarget,
 } from "@hush/contracts";
 import type { JSX } from "solid-js";
 import {
@@ -20,7 +21,6 @@ import { destinationName } from "./lib/connections";
 import { autopilotQueued, clockLabel, editProblem, xCostLabel } from "./lib/feed";
 import type { ItemActions } from "./lib/item-actions";
 import { channelName } from "./lib/item-urls";
-import { openTarget } from "./lib/post-intents";
 import { isComment, postBrand, previewPlatform, previewShowsTitle } from "./lib/post-preview";
 import { siteIconSrc } from "./lib/serp";
 import { ChannelGlyph } from "./MarketingReview";
@@ -48,6 +48,8 @@ export type FeedPostProps = {
   hidden?: boolean | undefined;
   /** Keeps an open review mounted when the owner filters or changes views. */
   onRetain?: ((retain: boolean) => void) | undefined;
+  /** Opens the item's composer on the bot's screen for the owner; absent without a computer. */
+  onOpenPost?: ((item: MarketingItem) => Promise<void>) | undefined;
 };
 
 const KIND_BADGES: Partial<Record<MarketingItem["kind"], string>> = {
@@ -109,6 +111,11 @@ export function FeedPost(props: FeedPostProps) {
   const comment = () => isComment(item());
   const titled = () => previewShowsTitle(platform(), comment());
   const target = createMemo(() => (sendable() ? null : openTarget(item())));
+  /** The server opens a composer only for a waiting handoff; the button shows only there. */
+  const onComputer = () =>
+    target() && item().status === "waiting" && item().path === "handoff"
+      ? props.onOpenPost
+      : undefined;
   /** "Post", "Publish", or the time the proposal carries: "Post at 10:30 AM". */
   const primary = () => {
     const verb = article() ? "Publish" : "Post";
@@ -413,6 +420,21 @@ export function FeedPost(props: FeedPostProps) {
                         >
                           {open().label}
                         </a>
+                      )}
+                    </Show>
+                    <Show when={onComputer()}>
+                      {(open) => (
+                        <button
+                          type="button"
+                          class="btn quiet"
+                          disabled={busy()}
+                          onClick={() => {
+                            void copyAndOpen(target()!.copy);
+                            void props.actions.act(item().id, () => open()(item()), "computer");
+                          }}
+                        >
+                          Open on the bot computer
+                        </button>
                       )}
                     </Show>
                     <button

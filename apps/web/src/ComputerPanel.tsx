@@ -5,7 +5,7 @@ import type {
   ComputerSignInState,
   ComputerState,
 } from "@hush/contracts";
-import { COMPUTER_APPS, COMPUTER_INPUT_MAX_ACTIONS } from "@hush/contracts";
+import { COMPUTER_APPS } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
 import type { Accessor } from "solid-js";
 import {
@@ -33,9 +33,11 @@ import {
   desktopToPointer,
   isReleaseChord,
   keyEventToAction,
+  pasteActions,
   pointerToClick,
   pointerToDesktop,
   pushAction,
+  takeBatch,
 } from "./lib/computer-input";
 import {
   BOOT_STEP_LABELS,
@@ -722,7 +724,7 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                   when={props.control.signIn}
                   fallback={
                     <>
-                      Click the screen to type. <kbd>Shift Esc</kbd> to return control.
+                      Click the screen to type or paste. <kbd>Shift Esc</kbd> to return control.
                     </>
                   }
                 >
@@ -872,7 +874,7 @@ export function ComputerScreen(rawProps: ComputerScreenProps) {
     flushing = true;
     try {
       while (forwarding && queue.length > 0) {
-        const actions = queue.splice(0, COMPUTER_INPUT_MAX_ACTIONS);
+        const actions = takeBatch(queue);
         await send(actions);
         if (forwarding) stream.refresh();
       }
@@ -941,12 +943,39 @@ export function ComputerScreen(rawProps: ComputerScreenProps) {
         props.onReleaseControl();
         return;
       }
+      // The host's paste chord is left to the browser: the paste event below carries the text.
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "v"
+      )
+        return;
       const action = keyEventToAction(event);
       if (action) {
         event.preventDefault();
         hover.flush();
         enqueue(action);
       }
+    },
+  );
+
+  // The owner's clipboard reaches the bot machine only as typing, on the
+  // owner's own paste gesture, in pieces the batch budget takes.
+  createEventListener(
+    () => frame,
+    "paste",
+    (event) => {
+      if (!props.interactive) return;
+      event.preventDefault();
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      hover.flush();
+      // Nothing to type from the owner's clipboard: paste what the bot machine itself holds.
+      if (!text) {
+        enqueue({ type: "key", keys: "ctrl+v" });
+        return;
+      }
+      for (const action of pasteActions(text)) enqueue(action);
     },
   );
 

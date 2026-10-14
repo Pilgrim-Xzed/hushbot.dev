@@ -210,11 +210,13 @@ describe("what an owner's decision sets in motion", () => {
     expect(x?.proposedHash).toBe(
       marketingBodyHash("Fictional launch copy for X, long enough to edit."),
     );
-    const browser = items.find((item) => item.path === "browser");
+    const browser = items.find(
+      (item) => item.id === marketingItemId("bot", "publish-card", "linkedin-post"),
+    );
     expect(browser?.proposedHash).toBe(browser?.bodyHash);
     expect(browser).toMatchObject({
-      status: "authorized",
-      path: "browser",
+      status: "waiting",
+      path: "handoff",
       rule: "Use the approved launch copy",
     });
     expect(
@@ -247,7 +249,9 @@ describe("what an owner's decision sets in motion", () => {
     const f = await setup(bound);
     await f.send(authorize);
     const items = await f.repos.marketingItems.listByBot("bot");
-    const browser = items.find((item) => item.path === "browser");
+    const browser = items.find(
+      (item) => item.id === marketingItemId("bot", "publish-card", "linkedin-post"),
+    );
     expect(browser).not.toHaveProperty("pageId");
     expect(browser).not.toHaveProperty("revision");
     expect(items.find((item) => item.channel === "x")).toMatchObject({

@@ -495,7 +495,6 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       skills.some((skill) => skill.id === "product_marketing");
     const seo = !bot.parentBotId && bot.templateId === "cmo";
     const seoPresent = seo && (started.marketingCards === true || Boolean(scheduled));
-    const attendedBrowserPosts = seo && marketing && ownComputer !== null;
     // A scheduled run's own effort; otherwise the owner's pick for this reply, if any.
     const effort = options ? options.effort : started.effort;
     // The step budget: a scheduled sub task's share from its parent, else the effort's.
@@ -720,6 +719,17 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
               if (event.type === "computer.control" && event.control.signIn) {
                 observedGeneration.own = -1;
                 observedGeneration.local = -1;
+              }
+              // A machine any process announced off or starting (a restart,
+              // a reset, an idle stop) shows nothing the bot has seen; a bot
+              // that has looked at nothing yet has no view to lose.
+              if (
+                event.type === "computer.status" &&
+                event.surface === "own" &&
+                event.status.state !== "running" &&
+                sessions.own.observed
+              ) {
+                observedGeneration.own = -1;
               }
             }
             const before = new Set(imageBlocks.map((image) => image.id));
@@ -1017,7 +1027,6 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           input,
           {
             update: receipts,
-            attendedBrowserPosts,
             drafts: drafts.length > 0,
             propose,
             ...(proposeZone ? { timeZone: proposeZone } : {}),
@@ -1094,15 +1103,11 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       }
       if (isMarketingToolName(name)) {
         if (!marketing) return failure(`Unknown tool: ${name}`);
-        const parsed = normalizeMarketing(
-          input,
-          {
-            voice: { neverSay: template?.neverSay ?? [] },
-            ...(template?.facts ? { facts: template.facts } : {}),
-            brand: lintBrand,
-          },
-          { attendedBrowserPosts },
-        );
+        const parsed = normalizeMarketing(input, {
+          voice: { neverSay: template?.neverSay ?? [] },
+          ...(template?.facts ? { facts: template.facts } : {}),
+          brand: lintBrand,
+        });
         if (!parsed.ok) return failure(parsed.error);
         presentingMarketing = true;
         try {
@@ -1823,7 +1828,6 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           ask: asking,
           marketing,
           autopilotSetup,
-          attendedBrowserPosts,
           seo,
           appRequests,
           autoApprove,

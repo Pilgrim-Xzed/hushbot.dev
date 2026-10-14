@@ -1,7 +1,8 @@
-import type { MarketingItem } from "@hush/contracts";
-import { splitXThread } from "@hush/contracts";
 import { describe, expect, it } from "vitest";
-import { communityOf, isOpenableTarget, openTarget } from "./post-intents";
+import type { MarketingItem } from "./marketing-items.js";
+import { isOwnerPostedChannel, SOCIAL_CHANNELS } from "./marketing-items.js";
+import { communityOf, isOpenableTarget, openTarget } from "./post-intents.js";
+import { splitXThread } from "./x-thread.js";
 
 type Openable = Parameters<typeof openTarget>[0];
 
@@ -34,6 +35,15 @@ describe("openTarget", () => {
     expect(openTarget(item({ body }))?.copy).not.toContain("A");
     // Post 1 is already written in: pasting it again would say it twice.
     expect(openTarget(item({}))?.copy).toBe("");
+  });
+
+  it("encodes apostrophes, parentheses and asterisks so the X page is shell-safe", () => {
+    const body = "It's (not) a *drill*!";
+    const url = openTarget(item({ body }))?.url ?? "";
+    for (const escaped of ["%27", "%28", "%29", "%2A", "%21"]) expect(url).toContain(escaped);
+    expect(url).toMatch(/^[A-Za-z0-9%._~:/?#&=+-]+$/);
+    // The page still reads the post as written.
+    expect(new URL(url).searchParams.get("text")).toBe(body);
   });
 
   it("opens a subreddit's submit page for a post and the thread for a comment", () => {
@@ -110,5 +120,14 @@ describe("communityOf", () => {
     expect(communityOf({ community: "r/SaaS", title: "In r/other" })).toBe("r/SaaS");
     expect(communityOf({ title: "Answer", rule: "Rules of r/startups apply" })).toBe("r/startups");
     expect(communityOf({ title: "Nothing here" })).toBeNull();
+  });
+});
+
+describe("isOwnerPostedChannel", () => {
+  it("is the social channels and mail", () => {
+    for (const channel of SOCIAL_CHANNELS) expect(isOwnerPostedChannel(channel)).toBe(true);
+    expect(isOwnerPostedChannel("mail")).toBe(true);
+    for (const channel of ["site", "cms", "repo", "video", ""])
+      expect(isOwnerPostedChannel(channel)).toBe(false);
   });
 });

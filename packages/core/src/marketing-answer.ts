@@ -22,7 +22,6 @@ import {
   marketingItemsFromResponse,
   standingGrantFromRequest,
 } from "./marketing-items.js";
-import { browserPostError } from "./marketing-tool.js";
 import { announceSpaceChange, editPage, PageConflictError, PageNotFoundError } from "./spaces.js";
 
 /**
@@ -81,16 +80,6 @@ function decision(
   const original = { ...block, response: undefined };
   const response = validateMarketingAnswer(original, parsed.data);
   if (!response || (block.response && !isDeepStrictEqual(block.response, response)))
-    throw new MarketingAnswerError();
-  // New policy must not invalidate a durable server-owned receipt from an
-  // earlier version. Recovery still proves its exact message and snapshot;
-  // execution tools enforce today's scope before any browser work.
-  if (
-    !replay &&
-    response.action === "authorize" &&
-    response.snapshot.type === "publish" &&
-    response.snapshot.items.some((item) => item.path === "browser" && browserPostError(item))
-  )
     throw new MarketingAnswerError();
   return {
     message,

@@ -23,9 +23,8 @@ import {
   parseTextSize,
   parseTheme,
 } from "./appearance.js";
-import type { ClaudeFont, WhatsNew } from "./bridge.js";
+import type { WhatsNew } from "./bridge.js";
 import { BRIDGE_CHANNELS } from "./bridge.js";
-import { createClaudeFontReader } from "./claude-fonts.js";
 import { parseWordPressHandoff, postWordPressHandoff } from "./deep-link.js";
 import { loadDeviceId, MAX_DEVICE_BYTES } from "./device-id.js";
 import type {
@@ -144,7 +143,6 @@ let changelog: Release[] | undefined;
 
 const subscriptions = createSubscriptions();
 const egressSubscriptions = createSubscriptions();
-const loadClaudeFonts = createClaudeFontReader();
 /** Created in start(), once the app is ready and userData is set; no handler runs before that. */
 let updater!: UpdaterController;
 /** This install's opaque id (device.json), read in start(). */
@@ -676,12 +674,6 @@ function onWhatsNew(event: Sender): WhatsNew | null {
   return isMainSender(event) ? whatsNew() : null;
 }
 
-/** The main app frame may request the fixed font set, never choose a file or directory. */
-async function onLoadClaudeFonts(event: Sender, ...args: unknown[]): Promise<ClaudeFont[]> {
-  if (!isMainSender(event) || args.length !== 0) return [];
-  return loadClaudeFonts();
-}
-
 /**
  * The app origin's static files come from the bundled web app; everything
  * else on it, and every other origin, goes to the network through the same
@@ -778,7 +770,6 @@ function start() {
   ipcMain.handle(BRIDGE_CHANNELS.updaterCheck, onUpdaterCheck);
   ipcMain.handle(BRIDGE_CHANNELS.updaterInstall, onUpdaterInstall);
   ipcMain.handle(BRIDGE_CHANNELS.whatsNew, onWhatsNew);
-  ipcMain.handle(BRIDGE_CHANNELS.loadClaudeFonts, onLoadClaudeFonts);
   ipcMain.handle(BRIDGE_CHANNELS.egressSubscribe, onEgressSubscribe);
   ipcMain.handle(BRIDGE_CHANNELS.egressUnsubscribe, onEgressUnsubscribe);
   ipcMain.handle(BRIDGE_CHANNELS.egressSync, onEgressSync);

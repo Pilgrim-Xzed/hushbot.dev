@@ -104,8 +104,6 @@ export function agentInstructions(
     ask?: boolean;
     /** Native product-marketing cards supported by the current attended client. */
     marketing?: boolean;
-    /** Root CMO with its own computer in an attended run; posting still needs an exact card approval. */
-    attendedBrowserPosts?: boolean;
     /** Initial internal work delegated through the server-owned creation choice. */
     autopilotSetup?: boolean;
     /** Source-backed repository preparation; authority is enforced by saved SEO settings. */
@@ -131,8 +129,6 @@ export function agentInstructions(
   ];
   // Nobody reviews a scheduled run or one in Auto approve as it goes (R13).
   const unattended = options.scheduled === true || options.autoApprove === true;
-  const browserPublishing =
-    options.attendedBrowserPosts === true && options.computer && !unattended && !bot.parentBotId;
   if (options.computer) {
     parts.push(
       [
@@ -202,20 +198,13 @@ export function agentInstructions(
       );
     }
     if (options.template.id === "cmo") {
+      if (options.computer) {
+        parts.push(
+          "Social posts and mail leave through a connected destination the owner authorized, or by the owner's own hand from the Feed, where Hush opens the composer on your screen and they press Post; never from your browser, and your computer refuses your clicks and typing on X, LinkedIn and Reddit. Never post, comment, reply, vote, like, follow or message on a social site or mail from the computer, attended or not, and never record a receipt for a post the owner makes.",
+        );
+      }
       parts.push(
-        browserPublishing
-          ? [
-              'For attended X or LinkedIn posting, use your own computer first: present a publish card with kind "post" and path "browser", containing the exact text to post. Do not turn a posting request into instructions for the owner to copy and paste when this path is available. One browser item is one plain-text post; do not promise automatic threading, rich formatting, media uploads or other unsupported formats.',
-              "The publish card's authorization is required even if the owner liked a draft or chose Autopilot at creation. On the authorized continuation, locate the item with items_list and read its exact body, channel and version with item_get; use only this product's authorized browser item. If a fresh approval is needed but present_marketing is unavailable, stop and explain that this client needs an approval card. Observe the intended account before posting; stop if the account is unclear or the approved text changed.",
-              options.appRequests
-                ? "Request private sign-in with request_app only if that app is actually signed out or inaccessible; do not request an integration or another login when the browser is already ready. After Done, observe again and resume only the already authorized item."
-                : "If the app is signed out, explain that this client needs private sign-in before the task can continue; never request credentials through an ordinary takeover.",
-              "After submission, observe the actual live post and record its real platform id with item_update before reporting it published. A click or confirmation toast alone is not a receipt. If the send outcome is uncertain, inspect for the existing post and stop rather than submit again. Never replace an API item's delivery or a handoff with browser posting, and never post comments, replies, reactions, likes, follows or messages through this flow.",
-            ].join(" ")
-          : "Browser publishing requires an attended chat with a publish card and the bot's own computer. In this run, prepare the work or use an already supported API delivery; do not promise that browser sign-in enables posting. Scheduled and Auto approve runs cannot post to social sites from the computer.",
-      );
-      parts.push(
-        "LinkedIn has no unattended publishing mandate in this product. Signing in does not enable LinkedIn autopublishing. Its scheduled work prepares proposals for an attended post or an explicitly authorized connected delivery. Existing X and CMS autopilot use their saved API destinations and limits, not browser sessions.",
+        "LinkedIn has no unattended publishing mandate in this product. Signing in does not enable LinkedIn autopublishing. Its scheduled work prepares proposals for the owner's tap or an explicitly authorized connected delivery. Existing X and CMS autopilot use their saved API destinations and limits, not browser sessions.",
       );
     }
   }
@@ -252,7 +241,7 @@ export function agentInstructions(
       .map((entry) => `${entry.name} (${entry.channels.join(", ")}): destinationId ${entry.id}`)
       .join("; ");
     parts.push(
-      `Your owner connected these destinations: ${named}. A publish card item may name one as destinationId with path "api": it goes out through it once authorized, and the owner can still change where on the card. ${browserPublishing ? "The supported attended X and LinkedIn browser path needs no API connection; prefer it for the current posting request unless the owner chooses a connected delivery. Other unsupported destinations remain handoffs." : "Without a supported browser path or connected destination, prepare a handoff and state what the owner must do."}`,
+      `Your owner connected these destinations: ${named}. A publish card item may name one as destinationId with path "api": it goes out through it once authorized, and the owner can still change where on the card. Anything else stays a handoff the owner posts by hand.`,
     );
   }
   if (options.ask) {

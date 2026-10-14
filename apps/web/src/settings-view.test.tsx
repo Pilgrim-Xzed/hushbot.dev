@@ -26,7 +26,8 @@ import { renderWithProps } from "./test-solid";
 
 const rules = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), delete: vi.fn() }));
 const connections = vi.hoisted(() => ({ list: vi.fn() }));
-vi.mock("./lib/rpc", () => ({ rpc: { rules, connections } }));
+const computer = vi.hoisted(() => ({ restart: vi.fn(), signOutAll: vi.fn(), reset: vi.fn() }));
+vi.mock("./lib/rpc", () => ({ rpc: { rules, connections, computer } }));
 
 const ME: Me = {
   userId: "test-account-id",
@@ -169,13 +170,12 @@ test("font choices are native radios that apply immediately without changing the
   open("Appearance");
   const fonts = within(screen.getByRole("group", { name: "Interface font" }));
   const radios = fonts.getAllByRole<HTMLInputElement>("radio");
-  expect(radios).toHaveLength(4);
+  expect(radios).toHaveLength(3);
   expect(new Set(radios.map((radio) => radio.name)).size).toBe(1);
   expect(fonts.getByRole<HTMLInputElement>("radio", { name: "Hush" }).checked).toBe(true);
   for (const [label, value] of [
     ["macOS", "macos"],
     ["Default", "opencode"],
-    ["Claude Code", "claude-code"],
     ["Hush", "hush"],
   ]) {
     const radio = fonts.getByRole<HTMLInputElement>("radio", { name: label });
@@ -187,7 +187,6 @@ test("font choices are native radios that apply immediately without changing the
   }
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "System" }).checked).toBe(true);
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Violet" }).checked).toBe(true);
-  expect(fonts.getByText("Font, color & spacing")).toBeTruthy();
 });
 
 test("font controls follow changes from another mounted control or window", () => {
@@ -201,12 +200,6 @@ test("font controls follow changes from another mounted control or window", () =
   );
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Default" }).checked).toBe(true);
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "macOS" }).checked).toBe(false);
-  localStorage.setItem("hush-typography", "claude-code");
-  window.dispatchEvent(
-    new StorageEvent("storage", { key: "hush-typography", newValue: "claude-code" }),
-  );
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Claude Code" }).checked).toBe(true);
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Default" }).checked).toBe(false);
 });
 
 test("a failed font save stays selected and does not lose its warning on theme changes", () => {
@@ -502,6 +495,166 @@ test("a native connection alone never guesses the workspace choice", () => {
   const computer = open("General");
   expect(computer.getByText("Connected")).toBeTruthy();
   expect(computer.queryByRole("switch", { name: "Through your Mac" })).toBeNull();
+});
+
+/** The Bots’ computer card and, once Reset is open, its typed-word form. */
+function openSharedComputer(cloudComputer = true) {
+  const rendered = renderSettings(ME, { cloudComputer });
+  const general = open("General");
+  const label = general.getByText("Bots’ computer");
+  const card = label.parentElement?.querySelector<HTMLElement>(".settings-card");
+  if (!card) throw new Error("No card for the bots’ computer");
+  return { ...rendered, general, card: within(card), cardElement: card };
+}
+
+/** The reset primary: the submit beside the field, not the row button that opens the form. */
+function resetPrimary(card: ReturnType<typeof openSharedComputer>["card"]): HTMLButtonElement {
+  const form = card.getByRole<HTMLInputElement>("textbox", { name: "Reset computer" }).form;
+  if (!form) throw new Error("The reset field is outside its form");
+  return within(form).getByRole<HTMLButtonElement>("button", { name: "Reset computer" });
+}
+
+test("the bots' computer group restarts, signs out, and resets only with the typed word", async () => {
+  computer.restart.mockResolvedValue({ status: { state: "running" } });
+  computer.signOutAll.mockResolvedValue({ status: { state: "running" } });
+  computer.reset.mockResolvedValue({ status: { state: "running" } });
+  const { card } = openSharedComputer();
+  expect(card.getAllByRole("button").map((button) => button.textContent)).toEqual([
+    "Restart desktop",
+    "Sign out of all sites",
+    "Reset computer",
+  ]);
+  expect(card.queryByRole("textbox")).toBeNull();
+  fireEvent.click(card.getByRole("button", { name: "Restart desktop" }));
+  expect(computer.restart).toHaveBeenCalledExactlyOnceWith({});
+  await waitFor(() =>
+    expect(card.getByRole<HTMLButtonElement>("button", { name: "Restart desktop" }).disabled).toBe(
+      false,
+    ),
+  );
+  fireEvent.click(card.getByRole("button", { name: "Sign out of all sites" }));
+  expect(computer.signOutAll).toHaveBeenCalledExactlyOnceWith({});
+  await waitFor(() =>
+    expect(
+      card.getByRole<HTMLButtonElement>("button", { name: "Sign out of all sites" }).disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(card.getByRole("button", { name: "Reset computer" }));
+  expect(card.getByText("Files and sign-ins on the computer are lost.")).toBeTruthy();
+  const field = card.getByRole<HTMLInputElement>("textbox", { name: "Reset computer" });
+  expect(field.placeholder).toBe("reset");
+  expect(resetPrimary(card).disabled).toBe(true);
+  fireEvent.input(field, { target: { value: "rese" } });
+  expect(resetPrimary(card).disabled).toBe(true);
+  fireEvent.submit(field.form as HTMLFormElement);
+  expect(computer.reset).not.toHaveBeenCalled();
+  fireEvent.input(field, { target: { value: " reset " } });
+  expect(resetPrimary(card).disabled).toBe(false);
+  fireEvent.click(resetPrimary(card));
+  expect(computer.reset).toHaveBeenCalledExactlyOnceWith({ confirm: "reset" });
+  await waitFor(() => expect(card.queryByRole("textbox")).toBeNull());
+  expect(card.queryByRole("alert")).toBeNull();
+  fireEvent.click(card.getByRole("button", { name: "Reset computer" }));
+  expect(card.getByRole<HTMLInputElement>("textbox", { name: "Reset computer" }).value).toBe("");
+});
+
+test("while an action is pending every button is disabled and the card is busy", async () => {
+  let finish: () => void = () => {};
+  computer.restart.mockImplementation(
+    () =>
+      new Promise<{ status: { state: "running" } }>((resolve) => {
+        finish = () => resolve({ status: { state: "running" } });
+      }),
+  );
+  const { card, cardElement } = openSharedComputer();
+  expect(cardElement.getAttribute("aria-busy")).toBe("false");
+  fireEvent.click(card.getByRole("button", { name: "Restart desktop" }));
+  expect(cardElement.getAttribute("aria-busy")).toBe("true");
+  const buttons = card.getAllByRole<HTMLButtonElement>("button");
+  expect(buttons).toHaveLength(3);
+  expect(buttons.every((button) => button.disabled)).toBe(true);
+  expect(card.queryByText(/working|restarting/i)).toBeNull();
+  finish();
+  await waitFor(() => expect(cardElement.getAttribute("aria-busy")).toBe("false"));
+  expect(card.getAllByRole<HTMLButtonElement>("button").some((button) => button.disabled)).toBe(
+    false,
+  );
+});
+
+test("a failed reset keeps the word for a retry and a wrong word disables the primary again", async () => {
+  computer.reset.mockRejectedValueOnce(new Error("unavailable"));
+  computer.reset.mockResolvedValueOnce({ status: { state: "running" } });
+  const { card } = openSharedComputer();
+  fireEvent.click(card.getByRole("button", { name: "Reset computer" }));
+  const field = card.getByRole<HTMLInputElement>("textbox", { name: "Reset computer" });
+  fireEvent.input(field, { target: { value: "reset" } });
+  fireEvent.click(resetPrimary(card));
+  expect((await card.findByRole("alert")).textContent).toBe("Didn’t work. Try again.");
+  expect(field.value).toBe("reset");
+  expect(resetPrimary(card).disabled).toBe(false);
+  fireEvent.input(field, { target: { value: "rest" } });
+  expect(resetPrimary(card).disabled).toBe(true);
+  fireEvent.input(field, { target: { value: "reset" } });
+  fireEvent.click(resetPrimary(card));
+  expect(computer.reset).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(card.queryByRole("textbox")).toBeNull());
+  expect(card.queryByRole("alert")).toBeNull();
+});
+
+test("maintenance refusals read as the hold, the desktop or a working bot", async () => {
+  computer.restart.mockRejectedValueOnce(new ORPCError("PRIVATE_SIGN_IN", { status: 409 }));
+  computer.signOutAll.mockRejectedValueOnce(new ORPCError("DESKTOP_IN_USE", { status: 409 }));
+  computer.reset.mockRejectedValueOnce(new ORPCError("COMPUTER_BUSY", { status: 409 }));
+  const { card } = openSharedComputer();
+  fireEvent.click(card.getByRole("button", { name: "Restart desktop" }));
+  expect((await card.findByRole("alert")).textContent).toBe("Finish the private sign-in first.");
+  fireEvent.click(card.getByRole("button", { name: "Sign out of all sites" }));
+  await waitFor(() =>
+    expect(card.getByRole("alert").textContent).toBe("Finish with the desktop first."),
+  );
+  fireEvent.click(card.getByRole("button", { name: "Reset computer" }));
+  fireEvent.input(card.getByRole("textbox", { name: "Reset computer" }), {
+    target: { value: "reset" },
+  });
+  fireEvent.click(resetPrimary(card));
+  await waitFor(() => expect(card.getByRole("alert").textContent).toBe("Stop the bots first."));
+  expect(card.getByRole<HTMLInputElement>("textbox", { name: "Reset computer" }).value).toBe(
+    "reset",
+  );
+});
+
+test("in zh the owner still types the English word", () => {
+  setLanguagePreference("zh");
+  renderSettings(ME, { cloudComputer: true });
+  fireEvent.click(screen.getByRole("button", { name: "通用" }));
+  const general = within(screen.getByRole("region", { name: "通用" }));
+  const card = within(
+    general.getByText("机器人的电脑").parentElement?.querySelector<HTMLElement>(".settings-card") ??
+      document.body,
+  );
+  expect(card.getByRole("button", { name: "重启桌面" })).toBeTruthy();
+  expect(card.getByRole("button", { name: "退出所有网站" })).toBeTruthy();
+  fireEvent.click(card.getByRole("button", { name: "重置电脑" }));
+  const field = card.getByRole<HTMLInputElement>("textbox", { name: "重置电脑" });
+  expect(field.placeholder).toBe("reset");
+  const form = field.form as HTMLFormElement;
+  const primary = within(form).getByRole<HTMLButtonElement>("button", { name: "重置电脑" });
+  fireEvent.input(field, { target: { value: "重置" } });
+  expect(primary.disabled).toBe(true);
+  fireEvent.input(field, { target: { value: "reset" } });
+  expect(primary.disabled).toBe(false);
+});
+
+test("the group is absent without a cloud computer", () => {
+  const { general, setProps } = openSharedComputer();
+  setProps({ cloudComputer: false });
+  expect(general.queryByText("Bots’ computer")).toBeNull();
+  expect(general.queryByRole("button", { name: "Restart desktop" })).toBeNull();
+  cleanup();
+  renderSettings();
+  const panel = open("General");
+  expect(panel.queryByText("Bots’ computer")).toBeNull();
+  expect(panel.queryByRole("button", { name: "Reset computer" })).toBeNull();
 });
 
 test("rules load the first time the tab opens and read as sentences with their policy", async () => {
