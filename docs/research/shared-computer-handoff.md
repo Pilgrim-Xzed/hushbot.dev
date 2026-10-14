@@ -14,7 +14,7 @@ which of them are done, which decisions are already taken, and what tripped us u
 | W1-01 "sign-in hold reminds after 15 min idle, releases after 60" | done | `computer-signin.ts` (`sweepComputerSignIns`), migration `20261014020000_computer_sign_in_idle` |
 | W1-01 "land the in-flight work" | landed as one checkpoint commit (`2656771`), **not** split into reviewed PRs; see §3 | — |
 | D7 GitHub token scope | decided by code: the connection grant mints only for repositories the owner can write to; "readable for review" is not implemented | `packages/adapters/src/oauth/github-app.ts` |
-| Image | `docker.io/xzed/hush-computer:v0.0.7@sha256:e8bb5bdd…` published 2026-10-14 (supersedes the 2026-10-13 build `1f924ff0…`); E2B template `hush-computer` rebuilt from it; Daytona not in use | `infra/computer/README.md` |
+| Image | `docker.io/xzed/hush-computer:v0.0.8@sha256:f7c9f369…` published 2026-10-14 evening (same packages and config as v0.0.7 `e8bb5bdd…`; only `control.py` and `browser.py` changed: the `OWNER_ONLY_HOSTS` gate in every run, `/v1/restart`, `/v1/signout`, the bridge's clear). Pin in `packages/adapters/scripts/computer-image.ts`; E2B template `hush-computer` rebuilt from it the same evening. Next image is v0.0.9: never re-point a published tag. |
 | Infra | Cloud SQL flag `client_connection_check_interval=10000` applied by hand (`terraform apply`, 0/1/0) | `infra/gcp/terraform/sql.tf` |
 | Releases | desktop 0.6.0 (notes in `apps/desktop/CHANGELOG.md`); landing page says one shared computer, a screen per bot, one sign-in | — |
 
