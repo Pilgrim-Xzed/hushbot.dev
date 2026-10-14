@@ -1,6 +1,3 @@
-import type { CodingRunner } from "./coding-runner.js";
-import { CODE_TASK_TOOL, CodeTaskInput, CodeStatusInput, CodeCancelInput, codingToolDefs, codingTaskReceipt } from "./coding-tools.js";
-import { startCodingTask, getCodingWorkspace, getCodingTask, cancelCodingTask, CodingWorkflowError } from "./coding.js";
 import { randomUUID } from "node:crypto";
 import type {
   AppRequestBlock,
@@ -49,6 +46,22 @@ import { cmoAutopilotSetup, savedSetupPage } from "./cmo-autopilot-setup.js";
 import type { DigestAutopilot } from "./cmo-digest.js";
 import { slotWork } from "./cmo-digest.js";
 import { cmoTimeZone, ensureCmoSlots, planChannelSkills } from "./cmo-slots.js";
+import {
+  CodingWorkflowError,
+  cancelCodingTask,
+  getCodingTask,
+  getCodingWorkspace,
+  startCodingTask,
+} from "./coding.js";
+import type { CodingRunner } from "./coding-runner.js";
+import {
+  CODE_TASK_TOOL,
+  CodeCancelInput,
+  CodeStatusInput,
+  CodeTaskInput,
+  codingTaskReceipt,
+  codingToolDefs,
+} from "./coding-tools.js";
 import type { BotComputer, ComputerAction, ComputerProvider } from "./computer.js";
 import { botComputerFor, isComputerGone, localComputerFor } from "./computer.js";
 import type { ComputerBoots } from "./computer-boot.js";
@@ -497,7 +510,13 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     // A slot's schedule as it stands: the owner's zone counts the propose tools' days.
     const slotSchedule = options && "slot" in options && options.slot ? options : null;
     // A question or marketing card is the one terminal interaction for this reply.
-    let interaction: "ask" | "present_marketing" | "request_app" | "present_seo" | "code_task" | null = null;
+    let interaction:
+      | "ask"
+      | "present_marketing"
+      | "request_app"
+      | "present_seo"
+      | "code_task"
+      | null = null;
 
     // Concurrent tool calls share one boot of the bot's own machine, and join a
     // boot another bot on it began. A failed boot is retried once per run;
@@ -787,31 +806,88 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       if (interaction) return failure("Your owner has a review on screen; end your reply.");
       if (presentingMarketing)
         return failure("Wait for the marketing card to finish before continuing.");
-      if ([CODE_TASK_TOOL,"code_status","code_cancel"].includes(name)) {
-        if (bot.parentBotId || seoScheduled) return failure("Use the main bot chat for repository tasks.");
-        const codingDeps = { repos:deps.repos, now:deps.now, locks:deps.locks, connections:deps.connections ?? null, runner:deps.codingRunner ?? null,
-          ...(deps.jobs ? {queue:deps.jobs} : {}), onChanged:async(targetBotId:string,taskId:string,version:number)=>{await deps.events.append(targetBotId,(seq)=>({type:"coding.changed",seq,taskId,version}));} };
+      if ([CODE_TASK_TOOL, "code_status", "code_cancel"].includes(name)) {
+        if (bot.parentBotId || seoScheduled)
+          return failure("Use the main bot chat for repository tasks.");
+        const codingDeps = {
+          repos: deps.repos,
+          now: deps.now,
+          locks: deps.locks,
+          connections: deps.connections ?? null,
+          runner: deps.codingRunner ?? null,
+          ...(deps.jobs ? { queue: deps.jobs } : {}),
+          onChanged: async (targetBotId: string, taskId: string, version: number) => {
+            await deps.events.append(targetBotId, (seq) => ({
+              type: "coding.changed",
+              seq,
+              taskId,
+              version,
+            }));
+          },
+        };
         try {
           if (name === CODE_TASK_TOOL) {
-            const parsed=CodeTaskInput.safeParse(input);
-            if (!parsed.success) return failure("Choose a mode, title and precise instruction. Only review takes a pull request number.");
-            const task=await startCodingTask(codingDeps,bot.userId,{...parsed.data,botId,requestId:run.id},{authority:scheduled?"scheduled":"agent"});
+            const parsed = CodeTaskInput.safeParse(input);
+            if (!parsed.success)
+              return failure(
+                "Choose a mode, title and precise instruction. Only review takes a pull request number.",
+              );
+            const task = await startCodingTask(
+              codingDeps,
+              bot.userId,
+              { ...parsed.data, botId, requestId: run.id },
+              { authority: scheduled ? "scheduled" : "agent" },
+            );
             closeText();
-            const block = {kind:"coding" as const,id:randomUUID(),taskId:task.id};
-            blocks.push(block); await persist(); publishBlock(block); interaction="code_task";
-            return {parts:[{type:"text",text:JSON.stringify(codingTaskReceipt(task))}]};
+            const block = { kind: "coding" as const, id: randomUUID(), taskId: task.id };
+            blocks.push(block);
+            await persist();
+            publishBlock(block);
+            interaction = "code_task";
+            return { parts: [{ type: "text", text: JSON.stringify(codingTaskReceipt(task)) }] };
           }
           if (name === "code_status") {
-            const parsed=CodeStatusInput.safeParse(input);
-            if(!parsed.success)return failure("Supply a saved taskId or no arguments.");
-            const value=parsed.data.taskId ? codingTaskReceipt(await getCodingTask(codingDeps,bot.userId,{botId,taskId:parsed.data.taskId})) : await getCodingWorkspace(codingDeps,bot.userId,botId);
-            return {parts:[{type:"text",text:JSON.stringify(value)}]};
+            const parsed = CodeStatusInput.safeParse(input);
+            if (!parsed.success) return failure("Supply a saved taskId or no arguments.");
+            const value = parsed.data.taskId
+              ? codingTaskReceipt(
+                  await getCodingTask(codingDeps, bot.userId, {
+                    botId,
+                    taskId: parsed.data.taskId,
+                  }),
+                )
+              : await getCodingWorkspace(codingDeps, bot.userId, botId);
+            return { parts: [{ type: "text", text: JSON.stringify(value) }] };
           }
-          const parsed=CodeCancelInput.safeParse(input);
-          if(!parsed.success)return failure("Supply the saved taskId to stop.");
-          const task=await getCodingTask(codingDeps,bot.userId,{botId,taskId:parsed.data.taskId});
-          return {parts:[{type:"text",text:JSON.stringify(codingTaskReceipt(await cancelCodingTask(codingDeps,bot.userId,{botId,taskId:task.id,expectedVersion:task.version})))}]};
-        } catch(error) { return failure(error instanceof CodingWorkflowError ? `Coding work needs attention (${error.reason}). Use the coding card to continue.` : "Coding work could not be started. Check its saved status before retrying."); }
+          const parsed = CodeCancelInput.safeParse(input);
+          if (!parsed.success) return failure("Supply the saved taskId to stop.");
+          const task = await getCodingTask(codingDeps, bot.userId, {
+            botId,
+            taskId: parsed.data.taskId,
+          });
+          return {
+            parts: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  codingTaskReceipt(
+                    await cancelCodingTask(codingDeps, bot.userId, {
+                      botId,
+                      taskId: task.id,
+                      expectedVersion: task.version,
+                    }),
+                  ),
+                ),
+              },
+            ],
+          };
+        } catch (error) {
+          return failure(
+            error instanceof CodingWorkflowError
+              ? `Coding work needs attention (${error.reason}). Use the coding card to continue.`
+              : "Coding work could not be started. Check its saved status before retrying.",
+          );
+        }
       }
       if (isSeoToolName(name)) {
         if (!seo) return failure(`Unknown tool: ${name}`);
@@ -1393,7 +1469,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           block.kind === "question" ||
           (block.kind === "marketing" && !block.auto) ||
           block.kind === "app" ||
-          block.kind === "seo" || block.kind === "coding",
+          block.kind === "seo" ||
+          block.kind === "coding",
       );
       if (review >= 0) blocks.push(...blocks.splice(review, 1));
       if (status === "done" && blocks.length === 0) {

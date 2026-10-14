@@ -1,5 +1,3 @@
-import type { CodingRunner } from "@hush/core";
-import { createCodingRouter } from "./coding-router.js";
 import { randomUUID } from "node:crypto";
 import type { ComputerEgress } from "@hush/adapters";
 import { relayDesktopPasswordFor } from "@hush/adapters";
@@ -27,6 +25,7 @@ import type {
   BotEvents,
   BotLocks,
   BotSkill,
+  CodingRunner,
   Computer,
   ComputerBoots,
   ComputerControl,
@@ -175,6 +174,7 @@ import { implement, ORPCError } from "@orpc/server";
 import { accessCodeMatches } from "./access.js";
 import { createAgentCardsRouter } from "./agent-cards-router.js";
 import { createAgentMailRouter } from "./agent-mail-router.js";
+import { createCodingRouter } from "./coding-router.js";
 import { computerAppCommand } from "./computer-apps.js";
 import { createConnectionsRouter } from "./connections-router.js";
 import type { RateLimiter } from "./rate-limit.js";
@@ -671,7 +671,17 @@ export function createRouter({
     agentCards: createAgentCardsRouter({ repos, now, cardProvider, returnUrl: cardReturnUrl }),
     connections: hubRouter.connections,
     grants: hubRouter.grants,
-    coding: createCodingRouter({ repos, now, locks, connections:hub, runner:codingRunner, ...(jobs ? {queue:jobs} : {}), onChanged:async(botId,taskId,version)=>{await events.append(botId,(seq)=>({type:"coding.changed",seq,taskId,version}));} }),
+    coding: createCodingRouter({
+      repos,
+      now,
+      locks,
+      connections: hub,
+      runner: codingRunner,
+      ...(jobs ? { queue: jobs } : {}),
+      onChanged: async (botId, taskId, version) => {
+        await events.append(botId, (seq) => ({ type: "coding.changed", seq, taskId, version }));
+      },
+    }),
     seo: createSeoRouter({ repos, now, locks, hub, fetch }),
     health: {
       ping: os.health.ping.handler(async () => ({ ok: true })),
