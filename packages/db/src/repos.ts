@@ -62,8 +62,8 @@ import {
   nextMarketingScanAt,
   TeamExistsError,
 } from "@hush/core";
-import { createPrismaConnectionRepos } from "./connections.js";
 import { createPrismaCodingRepo } from "./coding.js";
+import { createPrismaConnectionRepos } from "./connections.js";
 import type { Inference as DbInference, PrismaClient } from "./generated/client.js";
 import { Prisma } from "./generated/client.js";
 import { createPrismaSeoRepo } from "./seo.js";
@@ -1591,6 +1591,40 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
       async delete(userId, expectedId) {
         const result = await prisma.computerSignIn.deleteMany({
           where: { userId, id: expectedId },
+        });
+        return result.count === 1;
+      },
+      async listIdle(remindSince, releaseSince) {
+        const rows = await prisma.computerSignIn.findMany({
+          where: {
+            OR: [
+              { remindedAt: null, lastInputAt: { lte: remindSince } },
+              { lastInputAt: { lte: releaseSince } },
+            ],
+          },
+          orderBy: { lastInputAt: "asc" },
+        });
+        return rows.map((row) => {
+          const app = ComputerAppIdSchema.safeParse(row.appId);
+          if (!app.success) throw new Error("Private sign-in state is unavailable.");
+          return { ...row, appId: app.data };
+        });
+      },
+      async touch(userId, expectedId, at, unlessAfter) {
+        const result = await prisma.computerSignIn.updateMany({
+          where: {
+            userId,
+            id: expectedId,
+            OR: [{ lastInputAt: { lte: unlessAfter } }, { remindedAt: { not: null } }],
+          },
+          data: { lastInputAt: at, remindedAt: null },
+        });
+        return result.count === 1;
+      },
+      async remind(userId, expectedId, at) {
+        const result = await prisma.computerSignIn.updateMany({
+          where: { userId, id: expectedId, remindedAt: null },
+          data: { remindedAt: at },
         });
         return result.count === 1;
       },

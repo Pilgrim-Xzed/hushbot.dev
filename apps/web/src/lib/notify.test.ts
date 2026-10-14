@@ -28,6 +28,7 @@ import {
   shouldNotify,
   showAutopilotNotice,
   showNeedsYou,
+  showSignInIdle,
 } from "./notify";
 
 const ZONE = "America/New_York";
@@ -267,5 +268,34 @@ describe("autopilot notices", () => {
     expect(shown).toEqual([
       { title: "Hush", options: { body: "Paused X: a post was removed.", tag: "hush-autopilot" } },
     ]);
+  });
+});
+
+describe("a sign-in reminder", () => {
+  it("carries its fixed body and nothing else", () => {
+    const shown: { title: string; options: NotificationOptions }[] = [];
+    class FakeNotification {
+      static permission = "granted";
+      onclick: (() => void) | null = null;
+      constructor(title: string, options: NotificationOptions) {
+        shown.push({ title, options });
+      }
+      close = vi.fn();
+    }
+    vi.stubGlobal("Notification", FakeNotification);
+    const onOpen = vi.fn();
+    const focus = vi.spyOn(window, "focus").mockImplementation(() => {});
+    // An earlier case may have spied on focus already; only this click counts.
+    focus.mockClear();
+    const notification = showSignInIdle(onOpen) as unknown as FakeNotification;
+    expect(shown).toEqual([
+      { title: "Hush", options: { body: "Bots are waiting on your sign-in", tag: "hush-sign-in" } },
+    ]);
+    notification.onclick?.();
+    expect(focus).toHaveBeenCalledOnce();
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(notification.close).toHaveBeenCalledOnce();
+    vi.stubGlobal("Notification", { permission: "denied" });
+    expect(showSignInIdle(onOpen)).toBeNull();
   });
 });

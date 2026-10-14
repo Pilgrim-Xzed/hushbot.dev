@@ -1346,3 +1346,60 @@ test("private sign-in survives close and the release chord; only Done finishes t
   expect(onFinishSignIn).toHaveBeenCalledExactlyOnceWith(signIn);
   expect(callbacks.onReturnControl).not.toHaveBeenCalled();
 });
+
+test("shows the reminder line under private sign-in with Done still enabled", async () => {
+  const callbacks = handlers();
+  const signIn = {
+    id: "hold-one",
+    botId: "origin-bot",
+    appId: "linkedin" as const,
+    startedAt: "2026-10-13T00:00:00.000Z",
+  };
+  const onFinishSignIn = vi.fn(async () => {});
+  const view = renderWithProps(ComputerSidePanel, {
+    botId: "origin-bot",
+    botName: "Archive",
+    state: "running",
+    open: true,
+    runActive: false,
+    control: { holder: "owner", request: null, signIn },
+    pointer: null,
+    ...callbacks,
+    onFinishSignIn,
+  });
+  expect(screen.queryByText("Bots are waiting. Choose Done when you’re signed in.")).toBeNull();
+  view.setProps({ control: { holder: "owner", request: null, signIn, notice: "sign-in-idle" } });
+  expect(screen.getByText("Private sign-in")).toBeTruthy();
+  expect(screen.getByText("Bots are waiting. Choose Done when you’re signed in.")).toBeTruthy();
+  const done = screen.getByRole<HTMLButtonElement>("button", { name: "Done" });
+  expect(done.disabled).toBe(false);
+  fireEvent.click(done);
+  await Promise.resolve();
+  expect(onFinishSignIn).toHaveBeenCalledExactlyOnceWith(signIn);
+  // Input after the reminder clears the line without any other change.
+  view.setProps({ control: { holder: "owner", request: null, signIn } });
+  expect(screen.queryByText("Bots are waiting. Choose Done when you’re signed in.")).toBeNull();
+  expect(screen.getByText("Private sign-in")).toBeTruthy();
+});
+
+test("shows why the hold ended under the bot's control bar", () => {
+  const callbacks = handlers();
+  const view = renderWithProps(ComputerSidePanel, {
+    botId: "origin-bot",
+    botName: "Archive",
+    state: "running",
+    open: true,
+    runActive: false,
+    control: { holder: "bot", request: null, notice: "sign-in-ended" },
+    pointer: null,
+    ...callbacks,
+  });
+  expect(barText()).toBe("Archive has control");
+  expect(screen.getByText("Sign-in ended after an hour away.")).toBeTruthy();
+  expect(screen.queryByText("Private sign-in")).toBeNull();
+  expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+  // The next transition carries no notice: the line goes with it.
+  view.setProps({ control: OWNER_CONTROL });
+  expect(screen.queryByText("Sign-in ended after an hour away.")).toBeNull();
+  expect(barText()).toBe("You have control");
+});

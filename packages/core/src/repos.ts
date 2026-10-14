@@ -459,6 +459,18 @@ export interface ComputerSignInRepo {
   create(row: ComputerSignIn): Promise<void>;
   /** An older completion can never release a newer private sign-in. */
   delete(userId: string, expectedId: string): Promise<boolean>;
+  /**
+   * Holds due for a reminder (unreminded, `lastInputAt <= remindSince`) or
+   * for release (`lastInputAt <= releaseSince`), oldest `lastInputAt` first.
+   */
+  listIdle(remindSince: Date, releaseSince: Date): Promise<ComputerSignIn[]>;
+  /**
+   * Records owner input and clears the reminder, only when `lastInputAt <=
+   * unlessAfter` or a reminder stands; true when written.
+   */
+  touch(userId: string, expectedId: string, at: Date, unlessAfter: Date): Promise<boolean>;
+  /** Marks the reminder once; false when one already stands or the hold is gone. */
+  remind(userId: string, expectedId: string, at: Date): Promise<boolean>;
 }
 
 /** The connections hub's slice of the repositories, for a store that builds it apart. */

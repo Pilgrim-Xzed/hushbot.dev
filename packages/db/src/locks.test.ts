@@ -352,6 +352,42 @@ describe("database locks", () => {
     expect(order).toEqual(["s1", "x", "s2"]);
   });
 
+  it("an exclusive sweep request drains a shared input holder and bars a later shared input", async () => {
+    const db = database();
+    const api = createDatabaseLocks(db.pool);
+    const sweeper = createDatabaseLocks(db.pool);
+    const entered = deferred();
+    const finish = deferred();
+    const order: string[] = [];
+    const input = api.withLock(
+      "computer-owner:fixture",
+      async () => {
+        order.push("input");
+        entered.resolve();
+        await finish.promise;
+        order.push("input done");
+      },
+      { mode: "shared" },
+    );
+    await entered.promise;
+    const sweep = sweeper.withLock("computer-owner:fixture", async () => order.push("sweep"));
+    await vi.waitFor(() => expect(db.clients[1]?.statements.at(-1)?.sql).toBe(EXCLUSIVE));
+    const later = api.withLock("computer-owner:fixture", async () => order.push("later input"), {
+      mode: "shared",
+    });
+    await vi.waitFor(() => expect(db.clients[2]?.statements.at(-1)?.sql).toBe(SHARED));
+    await settle();
+    expect(order).toEqual(["input"]);
+    finish.resolve();
+    await Promise.all([input, sweep, later]);
+    expect(order).toEqual(["input", "input done", "sweep", "later input"]);
+    expect(db.clients.map((client) => client.statements.at(-1)?.sql)).toEqual([
+      "COMMIT",
+      "COMMIT",
+      "COMMIT",
+    ]);
+  });
+
   it("nests a shared key inside an exclusive transaction on the one connection", async () => {
     const db = database();
     const locks = createDatabaseLocks(db.pool);

@@ -404,6 +404,8 @@ export const ComputerControlSchema = z.object({
       kind: z.literal("human-check").optional(),
     })
     .nullable(),
+  /** Why the hold looks the way it does: the owner has been away, or it ended for that reason. */
+  notice: z.enum(["sign-in-idle", "sign-in-ended"]).optional(),
 });
 export type ComputerControl = z.infer<typeof ComputerControlSchema>;
 
@@ -583,7 +585,12 @@ export const BotEventSchema = z.discriminatedUnion("type", [
    * refetches. Ids only — never a name, title or page text.
    */
   z.object({ type: z.literal("space.changed"), seq, spaceId: Id }),
-  z.object({ type: z.literal("coding.changed"), seq, taskId: Id, version:z.number().int().positive() }),
+  z.object({
+    type: z.literal("coding.changed"),
+    seq,
+    taskId: Id,
+    version: z.number().int().positive(),
+  }),
   /** The owner turned routing this bot's browser through their Mac on or off. */
   z.object({ type: z.literal("computer.egress"), seq, egress: EgressStateSchema }),
 ]);

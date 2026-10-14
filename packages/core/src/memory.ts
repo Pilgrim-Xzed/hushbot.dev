@@ -1020,6 +1020,30 @@ export function createMemoryRepos(): Repos {
         if (signIns.get(userId)?.id !== expectedId) return false;
         return signIns.delete(userId);
       },
+      async listIdle(remindSince, releaseSince) {
+        return [...signIns.values()]
+          .filter(
+            (row) =>
+              (row.remindedAt === null && row.lastInputAt <= remindSince) ||
+              row.lastInputAt <= releaseSince,
+          )
+          .sort((a, b) => a.lastInputAt.getTime() - b.lastInputAt.getTime())
+          .map((row) => structuredClone(row));
+      },
+      async touch(userId, expectedId, at, unlessAfter) {
+        const row = signIns.get(userId);
+        if (row?.id !== expectedId) return false;
+        if (row.lastInputAt > unlessAfter && row.remindedAt === null) return false;
+        row.lastInputAt = new Date(at);
+        row.remindedAt = null;
+        return true;
+      },
+      async remind(userId, expectedId, at) {
+        const row = signIns.get(userId);
+        if (row?.id !== expectedId || row.remindedAt !== null) return false;
+        row.remindedAt = new Date(at);
+        return true;
+      },
     },
   };
 }

@@ -132,16 +132,18 @@ model Bot {
   @@index([parentBotId])
 }
 
-/// Only the owner's explicit completion removes a private sign-in hold.
+/// Only the owner's explicit completion, or an hour without their input, removes a private sign-in hold.
 model ComputerSignIn {
-  id             String   @id
-  userId         String   @unique
+  id             String    @id
+  userId         String    @unique
   botId          String
   appId          String
   requestBlockId String?
   startedAt      DateTime
-  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  bot            Bot      @relation(fields: [botId], references: [id], onDelete: Restrict)
+  lastInputAt    DateTime
+  remindedAt     DateTime?
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bot            Bot       @relation(fields: [botId], references: [id], onDelete: Restrict)
 
   @@index([botId])
 }

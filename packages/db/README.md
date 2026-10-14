@@ -368,3 +368,8 @@ without migration history, use [`prisma/upgrades/computer-sign-in.sql`](prisma/u
 with writers stopped after testing a restorable backup. The script is one-time and
 transactional. Offline tests exercise both scripts and stale completion against the real
 repository over PostgreSQL, plus the memory implementation.
+
+`20261014020000_computer_sign_in_idle` adds `lastInputAt` and `remindedAt` (timestamps only).
+Existing holds get `lastInputAt = startedAt`. Without migration history:
+`pnpm --filter @hush/db exec prisma db execute --file prisma/upgrades/computer-sign-in-idle.sql`,
+then `pnpm db:generate`.

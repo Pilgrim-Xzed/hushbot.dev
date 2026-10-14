@@ -61,7 +61,7 @@ import {
 import { createTranslator } from "../lib/i18n";
 import { localComputerAllowed, subscribeLocalComputer } from "../lib/local-computer";
 import { localDeviceId, localDeviceLabel } from "../lib/local-device";
-import { checkCmoNotices } from "../lib/notify";
+import { checkCmoNotices, notifyEnabled, showSignInIdle } from "../lib/notify";
 import type { QuestionAnswer } from "../lib/question";
 import { answerMessage, messageText, openQuestion } from "../lib/question";
 import { rpc } from "../lib/rpc";
@@ -445,6 +445,23 @@ export function Home(rawProps: HomeProps) {
       }
       if (frame.kind === "event" && frame.event.type === "run.completed") {
         runCompleted(frame.botId);
+      }
+      // The owner's private sign-in has waited a quarter hour: one notice from the hold's
+      // bot while Hush is in the background; its click opens that bot's computer.
+      if (
+        frame.kind === "event" &&
+        frame.event.type === "computer.control" &&
+        frame.event.surface === "own" &&
+        frame.event.control.notice === "sign-in-idle" &&
+        frame.event.control.signIn?.botId === frame.botId &&
+        notifyEnabled() &&
+        !document.hasFocus()
+      ) {
+        const { botId } = frame;
+        showSignInIdle(() => {
+          openConversation(botId);
+          showComputer();
+        });
       }
     },
     onReconnected: () => session.resnapshot(),

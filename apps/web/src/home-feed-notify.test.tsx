@@ -330,3 +330,61 @@ test("never at night, nor while Hush is focused, and nothing is marked seen", as
   expect(shown).toHaveLength(0);
   expect(localStorage.getItem("hush.autopilot.seen")).toBeNull();
 });
+
+/* The private sign-in's reminder: the hold's bot says the owner has been away a quarter hour. */
+
+const HOLD = {
+  id: "hold-one",
+  botId: CMO.id,
+  appId: "linkedin" as const,
+  startedAt: "2026-10-12T11:40:00.000Z",
+};
+const reminded = (botId: string, seq: number) =>
+  emit(botId, {
+    type: "computer.control",
+    surface: "own",
+    seq,
+    control: { holder: "owner", request: null, signIn: HOLD, notice: "sign-in-idle" },
+  });
+
+test("a sign-in reminder notifies once in the background and opens that bot's computer", async () => {
+  localStorage.setItem("hush.feed.notify", "1");
+  await mount(false);
+  // Every owner bot announces the reminder; only the hold's bot speaks for it.
+  await reminded(SCOUT.id, 1);
+  await reminded(CMO.id, 1);
+  await flush(10);
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toMatchObject({
+    title: "Hush",
+    options: { body: "Bots are waiting on your sign-in", tag: "hush-sign-in" },
+  });
+  expect(rpc.feed.get).not.toHaveBeenCalled();
+
+  // Its click brings Hush forward on the hold's bot with the computer open.
+  vi.spyOn(window, "focus").mockImplementation(() => {});
+  instances[0]?.onclick?.();
+  expect(await screen.findByRole("heading", { name: CMO.name })).toBeTruthy();
+  expect(screen.getByRole("complementary", { name: "Computer" })).toBeTruthy();
+  expect(instances[0]?.close).toHaveBeenCalledOnce();
+});
+
+test("a sign-in reminder says nothing while Hush is focused, with the switch off, or from the local screen", async () => {
+  await mount(true);
+  await reminded(CMO.id, 1);
+  localStorage.setItem("hush.feed.notify", "1");
+  await reminded(CMO.id, 2);
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  localStorage.removeItem("hush.feed.notify");
+  await reminded(CMO.id, 3);
+  // The hold is an own-screen matter: a local control event never carries it to the owner.
+  localStorage.setItem("hush.feed.notify", "1");
+  await emit(CMO.id, {
+    type: "computer.control",
+    surface: "local",
+    seq: 4,
+    control: { holder: "owner", request: null, signIn: HOLD, notice: "sign-in-idle" },
+  });
+  await flush(10);
+  expect(shown).toHaveLength(0);
+});

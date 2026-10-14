@@ -169,6 +169,8 @@ describe("scheduled app request continuation", () => {
       appId: "gmail" as const,
       requestBlockId: f.block.id,
       startedAt: now(),
+      lastInputAt: now(),
+      remindedAt: null,
     };
     await f.repos.computerSignIns.create(hold);
     await f.send();
@@ -192,6 +194,8 @@ describe("scheduled app request continuation", () => {
         appId: mismatch === "app" ? "x" : "gmail",
         requestBlockId: mismatch === "block" ? "other" : f.block.id,
         startedAt: now(),
+        lastInputAt: now(),
+        remindedAt: null,
       });
       await f.send();
       const receipt = (await f.repos.messages.listByBot("bot")).at(-1)!;

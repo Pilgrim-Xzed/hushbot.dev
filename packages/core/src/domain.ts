@@ -53,6 +53,9 @@ export interface ComputerSignIn {
   appId: ComputerAppId;
   requestBlockId: string | null;
   startedAt: Date;
+  /** Timestamps of owner input only. */
+  lastInputAt: Date;
+  remindedAt: Date | null;
 }
 
 export interface Bot {

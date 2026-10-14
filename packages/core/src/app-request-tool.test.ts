@@ -8,7 +8,12 @@ import { enqueueUserMessage, sendMessage } from "./chat.js";
 import type { Computer, ComputerProvider } from "./computer.js";
 import { createComputerBoots } from "./computer-boot.js";
 import { createComputerControl } from "./computer-control.js";
-import { beginComputerSignIn, finishComputerSignIn } from "./computer-signin.js";
+import {
+  beginComputerSignIn,
+  finishComputerSignIn,
+  SIGN_IN_RELEASE_IDLE_MS,
+  sweepComputerSignIns,
+} from "./computer-signin.js";
 import type { Schedule } from "./domain.js";
 import { createBotEvents } from "./events.js";
 import { createRunExecutor } from "./executor.js";
@@ -30,12 +35,12 @@ const resultsCard = {
   nextExperiment: "Test one title",
 };
 
-async function fixture(runtime: AgentRuntime, available = true) {
+async function fixture(runtime: AgentRuntime, available = true, clock: () => Date = now) {
   const repos = createMemoryRepos();
   const locks = createBotLocks();
   const events = createBotEvents(repos.events, repos.bots);
   const liveRuns = createLiveRuns();
-  const deps = { repos, locks, events, liveRuns, now };
+  const deps = { repos, locks, events, liveRuns, now: clock };
   await seedEntitlement(repos, "owner");
   const bot = await createBot(deps, { userId: "owner", name: "CMO", templateId: "cmo" });
   const control = createComputerControl({ events, idleReturnMs: 0 });
@@ -351,6 +356,61 @@ describe("contextual request_app runtime lifecycle", () => {
     await f.executor.wait(sent.runId);
     expect(results.map((result) => result.isError ?? false)).toEqual([false, true, false, false]);
     expect(f.computer.act).toHaveBeenCalledTimes(1);
+  });
+
+  it("a Continue receipt replays as a no-op after an idle release", async () => {
+    const results: AgentToolResult[] = [];
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run(request) {
+        results.push(await request.executeTool("computer_observe", {}));
+        yield { type: "done", text: "Carrying on." };
+      },
+    };
+    const clock = { ms: now().getTime() };
+    const f = await fixture(runtime, true, () => new Date(clock.ms));
+    const signInDeps = { ...f.deps, control: f.control };
+    await f.repos.messages.append(f.bot.id, (seq) => ({
+      id: "app-proposal",
+      botId: f.bot.id,
+      seq,
+      role: "bot",
+      blocks: [requestBlock],
+      createdAt: now(),
+    }));
+    const hold = await beginComputerSignIn(signInDeps, {
+      userId: "owner",
+      botId: f.bot.id,
+      appId: "linkedin",
+      requestBlockId: requestBlock.id,
+    });
+    const sent = await sendMessage(f.deps, {
+      userId: "owner",
+      botId: f.bot.id,
+      text: "Continue",
+      clientNonce: "owner-continue",
+      appAnswer: { blockId: requestBlock.id, action: "continue" },
+    });
+    // The owner walked away before the run started; the hold ended on its own.
+    clock.ms += SIGN_IN_RELEASE_IDLE_MS + 60_000;
+    expect(await sweepComputerSignIns(signInDeps)).toEqual({ reminded: 0, released: 1 });
+    const ended = { holder: "bot", request: null, notice: "sign-in-ended" };
+    expect(f.control.snapshot(f.bot.id)).toEqual(ended);
+    f.executor.start(sent.runId, { appRequests: true });
+    await f.executor.wait(sent.runId);
+    expect((await f.repos.runs.findById(sent.runId))?.status).toBe("done");
+    expect(results.map((result) => result.isError ?? false)).toEqual([false]);
+    expect(f.computer.observe).toHaveBeenCalledTimes(1);
+    expect(
+      await finishComputerSignIn(signInDeps, {
+        userId: "owner",
+        botId: f.bot.id,
+        signInId: hold.id,
+        requestBlockId: requestBlock.id,
+      }),
+    ).toBe(false);
+    expect(await f.repos.computerSignIns.findByUserId("owner")).toBeNull();
+    expect(f.control.snapshot(f.bot.id)).toEqual(ended);
   });
 
   it("persists a scheduled CMO app request and skips a duplicate queued occurrence", async () => {

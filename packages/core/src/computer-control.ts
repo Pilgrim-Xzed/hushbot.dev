@@ -44,10 +44,17 @@ export interface ComputerControl {
   generation(botId: string, surface?: ComputerSurface): number;
   takeOver(botId: string, surface?: ComputerSurface): Promise<ControlState>;
   returnControl(botId: string, surface?: ComputerSurface): Promise<ControlState>;
-  /** Mirrors the durable owner hold; no idle timeout or generic hand-back may release it. */
-  protectSignIn(botId: string, signIn: ComputerSignInState): Promise<void>;
-  /** Called only after the durable exact-id hold was explicitly removed. */
-  releaseSignIn(botId: string, signInId: string): Promise<void>;
+  /**
+   * Mirrors the durable owner hold; no idle timeout or generic hand-back may
+   * release it. The notice rides the own surface only: a reminder that the
+   * owner has been away.
+   */
+  protectSignIn(botId: string, signIn: ComputerSignInState, notice?: "sign-in-idle"): Promise<void>;
+  /**
+   * Called only after the durable exact-id hold was removed: explicitly, or
+   * by the idle sweep, which says so on the own surface.
+   */
+  releaseSignIn(botId: string, signInId: string, notice?: "sign-in-ended"): Promise<void>;
   /** The active holder is using the surface; postpones the idle hand-back. */
   touch(botId: string, surface?: ComputerSurface): void;
   /**
@@ -89,6 +96,9 @@ interface ControlRecord {
   generation: number;
   signIn?: ComputerSignInState;
   announcedSignInId?: string;
+  notice?: ControlState["notice"];
+  /** The notice the last successful hold announcement carried; a failed one is retried. */
+  announcedNotice?: ControlState["notice"];
   idleTimer: ReturnType<typeof setTimeout> | undefined;
   /** Woken on every transition; each waiter re-checks what it waits for. */
   waiters: Set<() => void>;
@@ -124,6 +134,7 @@ export function createComputerControl(options: ComputerControlOptions): Computer
     ...(record.signIn ? { signIn: { ...record.signIn } } : {}),
     holder: record.holder,
     request: record.request ? { ...record.request } : null,
+    ...(record.notice ? { notice: record.notice } : {}),
   });
 
   const wake = (record: ControlRecord): void => {
@@ -232,6 +243,7 @@ export function createComputerControl(options: ComputerControlOptions): Computer
       }
       setHolder(record, "owner");
       record.request = null;
+      delete record.notice;
       syncIdle(botId, record);
       wake(record);
       const [result] = await Promise.all([announce(botId, record), ...released]);
@@ -250,37 +262,48 @@ export function createComputerControl(options: ComputerControlOptions): Computer
       }
       setHolder(record, "bot");
       record.request = null;
+      delete record.notice;
       syncIdle(botId, record);
       wake(record);
       const [result] = await Promise.all([announce(botId, record), ...released]);
       return result;
     },
 
-    async protectSignIn(botId, signIn) {
+    async protectSignIn(botId, signIn, notice) {
       for (const surface of ["own", "local"] as const) {
         const record = recordFor(botId, surface);
+        // Local never carries a notice, so its announcement is as before.
+        const next = surface === "own" ? notice : undefined;
         const changed =
           record.signIn?.id !== signIn.id ||
           record.holder !== "owner" ||
-          record.announcedSignInId !== signIn.id;
+          record.announcedSignInId !== signIn.id ||
+          record.announcedNotice !== next;
         clearIdle(record);
         setHolder(record, "owner");
         record.signIn = { ...signIn };
         record.request = null;
+        if (next) record.notice = next;
+        else delete record.notice;
         wake(record);
         if (changed) {
           await announce(botId, record);
           record.announcedSignInId = signIn.id;
+          record.announcedNotice = next;
         }
       }
     },
 
-    async releaseSignIn(botId, signInId) {
+    async releaseSignIn(botId, signInId, notice) {
       for (const surface of ["own", "local"] as const) {
         const record = recordFor(botId, surface);
         if (record.signIn?.id !== signInId) continue;
         delete record.signIn;
         delete record.announcedSignInId;
+        delete record.announcedNotice;
+        // The own announcement says why an idle hold ended; local returns plainly.
+        if (surface === "own" && notice) record.notice = notice;
+        else delete record.notice;
         // Explicit completion returns only the sandbox. A local grant still
         // requires a fresh hand-off after private sign-in.
         await giveToDefault(botId, record).catch(() => {});
@@ -310,6 +333,7 @@ export function createComputerControl(options: ComputerControlOptions): Computer
       // The reason reaches the owner either way: as the pending request, or
       // on the control bar while they already hold the desktop.
       record.request = kind ? { reason, kind } : { reason };
+      delete record.notice;
       await announce(botId, record);
       if (record.holder === "bot") {
         // The clock runs only until the owner shows up; once they hold the
@@ -352,6 +376,7 @@ export function createComputerControl(options: ComputerControlOptions): Computer
       clearIdle(record);
       record.holder = resting;
       record.request = null;
+      delete record.notice;
       record.generation += 1;
       wake(record);
       if (changed) await announce(botId, record).catch(() => {});

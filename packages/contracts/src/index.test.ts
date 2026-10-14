@@ -22,6 +22,7 @@ import {
   ChatPreviewSchema,
   CheckoutResultSchema,
   COMPUTER_HANDOFF_REASON_MAX_LENGTH,
+  ComputerControlSchema,
   ComputerInputInput,
   ComputerStatusSchema,
   CreateBotInput,
@@ -706,6 +707,18 @@ describe("computer surface", () => {
       control: BOT_CONTROL,
     });
     expect(local.type === "computer.control" && local.surface).toBe("local");
+  });
+
+  it("computer.control parses with and without notice, and rejects other notices", () => {
+    expect(ComputerControlSchema.parse(BOT_CONTROL)).toEqual(BOT_CONTROL);
+    for (const notice of ["sign-in-idle", "sign-in-ended"] as const) {
+      const control = { ...BOT_CONTROL, notice };
+      expect(ComputerControlSchema.parse(control)).toEqual(control);
+      const event = { type: "computer.control", seq: 5, surface: "own", control };
+      expect(BotEventSchema.parse(event)).toEqual(event);
+    }
+    expect(ComputerControlSchema.safeParse({ ...BOT_CONTROL, notice: "idle" }).success).toBe(false);
+    expect(ComputerControlSchema.safeParse({ ...BOT_CONTROL, notice: null }).success).toBe(false);
   });
 });
 

@@ -188,6 +188,87 @@ describe("computer control", () => {
       { holder: "bot", request: null },
     ]);
   });
+
+  it("a notice rides the own release announcement only and clears on the next transition", async () => {
+    const { control, controls } = setup({ idleReturnMs: 5 });
+    const signIn = {
+      id: "hold",
+      botId: "bot-1",
+      appId: "linkedin" as const,
+      startedAt: "2026-01-02T00:00:00.000Z",
+    };
+    const held = { holder: "owner", request: null, signIn };
+    const reminded = { ...held, notice: "sign-in-idle" };
+    const ended = { holder: "bot", request: null, notice: "sign-in-ended" };
+    await control.protectSignIn("bot-1", signIn);
+    await control.protectSignIn("bot-1", signIn, "sign-in-idle");
+    // Repeating the reminder announces nothing; local never carries it.
+    await control.protectSignIn("bot-1", signIn, "sign-in-idle");
+    expect(control.snapshot("bot-1")).toEqual(reminded);
+    expect(control.snapshot("bot-1", "local")).toEqual(held);
+    // Clearing the reminder is one own announcement.
+    await control.protectSignIn("bot-1", signIn);
+    expect(control.snapshot("bot-1")).toEqual(held);
+    await control.protectSignIn("bot-1", signIn, "sign-in-idle");
+    await control.releaseSignIn("bot-1", "hold", "sign-in-ended");
+    expect(control.snapshot("bot-1")).toEqual(ended);
+    expect(control.snapshot("bot-1", "local")).toEqual({ holder: "owner", request: null });
+    // Touches and the idle clock change nothing while the bot holds.
+    control.touch("bot-1");
+    await sleep(10);
+    expect(control.snapshot("bot-1")).toEqual(ended);
+    expect(await control.takeOver("bot-1")).toEqual({ holder: "owner", request: null });
+    await control.returnControl("bot-1");
+
+    await control.protectSignIn("bot-1", signIn);
+    await control.releaseSignIn("bot-1", "hold", "sign-in-ended");
+    const controller = new AbortController();
+    const asked = control.requestOwner("bot-1", "Approve the login.", controller.signal);
+    await sleep(1);
+    expect(control.snapshot("bot-1")).toEqual({
+      holder: "bot",
+      request: { reason: "Approve the login." },
+    });
+    controller.abort();
+    expect(await asked).toBe("aborted");
+
+    await control.protectSignIn("bot-1", signIn);
+    await control.releaseSignIn("bot-1", "hold", "sign-in-ended");
+    expect(control.snapshot("bot-1")).toEqual(ended);
+    await control.reset("bot-1");
+    expect(control.snapshot("bot-1")).toEqual({ holder: "bot", request: null });
+
+    // An explicit finish announces the plain return.
+    await control.protectSignIn("bot-1", signIn, "sign-in-idle");
+    await control.releaseSignIn("bot-1", "hold");
+    expect(control.snapshot("bot-1")).toEqual({ holder: "bot", request: null });
+
+    expect(await controls()).toEqual([
+      held,
+      held, // local
+      reminded,
+      held,
+      reminded,
+      ended,
+      { holder: "owner", request: null }, // local
+      { holder: "owner", request: null },
+      { holder: "bot", request: null },
+      held,
+      held, // local
+      ended,
+      { holder: "owner", request: null }, // local
+      { holder: "bot", request: { reason: "Approve the login." } },
+      { holder: "bot", request: null },
+      held,
+      held, // local
+      ended,
+      { holder: "owner", request: null }, // local
+      reminded,
+      held, // local
+      { holder: "bot", request: null },
+      { holder: "owner", request: null }, // local
+    ]);
+  });
 });
 
 describe("computer control — local surface", () => {

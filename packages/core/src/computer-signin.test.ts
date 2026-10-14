@@ -1,3 +1,4 @@
+import type { BotEvent, ComputerSurface } from "@hush/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { createComputerControl } from "./computer-control.js";
 import type { ComputerSignInDeps } from "./computer-signin.js";
@@ -6,6 +7,12 @@ import {
   ComputerSignInRequiredError,
   effectiveComputerControl,
   finishComputerSignIn,
+  SIGN_IN_RELEASE_IDLE_MS,
+  SIGN_IN_REMIND_IDLE_MS,
+  SIGN_IN_TOUCH_MS,
+  sweepComputerSignIns,
+  touchComputerSignIn,
+  wireComputerSignIn,
   withComputerAccess,
   withSharedComputerLock,
 } from "./computer-signin.js";
@@ -78,6 +85,29 @@ function blockedAccess(
  * or a deferred. One microtask tick cannot tell those apart.
  */
 const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+const MINUTE = 60_000;
+
+/** The same deps on a clock the test moves. */
+async function timed() {
+  const clock = { ms: now().getTime() };
+  const deps = { ...(await setup()), now: () => new Date(clock.ms) };
+  return { deps, clock };
+}
+
+/** Every control announced on one surface of a bot, in order. */
+async function controls(
+  deps: Pick<ComputerSignInDeps, "repos">,
+  botId: string,
+  surface: ComputerSurface,
+) {
+  return (await deps.repos.events.listSince(botId, 0))
+    .filter(
+      (event): event is Extract<BotEvent, { type: "computer.control" }> =>
+        event.type === "computer.control" && event.surface === surface,
+    )
+    .map((event) => event.control);
+}
 
 describe("durable private computer sign-in", () => {
   it("drains an in-flight operation before showing private sign-in and blocks every owner bot", async () => {
@@ -356,5 +386,230 @@ describe("durable private computer sign-in", () => {
       holder: "bot",
       request: null,
     });
+  });
+});
+
+describe("the expiring private sign-in hold", () => {
+  it("records owner input and clears a reminder at once", async () => {
+    const { deps, clock } = await timed();
+    const hold = await beginComputerSignIn(deps, start);
+    expect(hold.lastInputAt).toEqual(hold.startedAt);
+    expect(hold.remindedAt).toBeNull();
+    const signIn = wireComputerSignIn(hold);
+    clock.ms += 10_000;
+    expect(await touchComputerSignIn(deps, "owner", signIn)).toBeNull();
+    clock.ms += 21_000;
+    expect(await touchComputerSignIn(deps, "owner", signIn)).toEqual(new Date(clock.ms));
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.lastInputAt).toEqual(
+      new Date(clock.ms),
+    );
+    clock.ms += 16 * MINUTE;
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 1, released: 0 });
+    for (const botId of ["one", "two"]) {
+      const own = await controls(deps, botId, "own");
+      expect(own.map((control) => control.notice)).toEqual([undefined, "sign-in-idle"]);
+      expect(own.at(-1)).toMatchObject({ holder: "owner", signIn: { id: hold.id } });
+      expect((await controls(deps, botId, "local")).map((control) => control.notice)).toEqual([
+        undefined,
+      ]);
+    }
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.remindedAt).toEqual(
+      new Date(clock.ms),
+    );
+    expect(await touchComputerSignIn(deps, "owner", signIn)).toEqual(new Date(clock.ms));
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.remindedAt).toBeNull();
+    for (const botId of ["one", "two"]) {
+      const own = await controls(deps, botId, "own");
+      expect(own).toHaveLength(3);
+      expect(own.at(-1)).toEqual({ holder: "owner", request: null, signIn });
+      expect(await controls(deps, botId, "local")).toHaveLength(1);
+    }
+    expect(await touchComputerSignIn(deps, "owner", signIn)).toBeNull();
+  });
+
+  it("reminds once and survives restart", async () => {
+    const { deps, clock } = await timed();
+    const hold = await beginComputerSignIn(deps, start);
+    clock.ms += 16 * MINUTE;
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 1, released: 0 });
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 0, released: 0 });
+    for (const botId of ["one", "two"]) {
+      expect(
+        (await controls(deps, botId, "own")).filter((control) => control.notice === "sign-in-idle"),
+      ).toHaveLength(1);
+    }
+    const restarted = { ...deps, control: createComputerControl({ events: deps.events }) };
+    expect(await effectiveComputerControl(restarted, { userId: "owner", botId: "two" })).toEqual({
+      holder: "owner",
+      request: null,
+      signIn: wireComputerSignIn(hold),
+      notice: "sign-in-idle",
+    });
+  });
+
+  it("releases an untouched hold behind a shared owner route and says why", async () => {
+    const { deps, clock } = await timed();
+    const hold = await beginComputerSignIn(deps, start);
+    clock.ms += SIGN_IN_RELEASE_IDLE_MS + MINUTE;
+    let endRoute!: () => void;
+    let enterRoute!: () => void;
+    const routeEntered = new Promise<void>((resolve) => {
+      enterRoute = resolve;
+    });
+    const route = withSharedComputerLock(deps.locks, "owner", async () => {
+      enterRoute();
+      await new Promise<void>((resolve) => {
+        endRoute = resolve;
+      });
+    });
+    await routeEntered;
+    let swept = false;
+    const sweeping = sweepComputerSignIns(deps).then((result) => {
+      swept = true;
+      return result;
+    });
+    await settled();
+    expect(swept).toBe(false);
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.id).toBe(hold.id);
+    endRoute();
+    await route;
+    expect(await sweeping).toEqual({ reminded: 0, released: 1 });
+    expect(await deps.repos.computerSignIns.findByUserId("owner")).toBeNull();
+    for (const botId of ["one", "two"]) {
+      expect(deps.control.snapshot(botId, "own")).toEqual({
+        holder: "bot",
+        request: null,
+        notice: "sign-in-ended",
+      });
+      expect(deps.control.snapshot(botId, "local")).toEqual({ holder: "owner", request: null });
+    }
+    expect(await withComputerAccess(deps, "owner", async () => "allowed")).toBe("allowed");
+    expect(await deps.control.takeOver("one")).toEqual({ holder: "owner", request: null });
+    expect(deps.control.snapshot("one")).toEqual({ holder: "owner", request: null });
+  });
+
+  it("the own stream at release is exactly hold, reminder, ended", async () => {
+    const { deps, clock } = await timed();
+    const hold = await beginComputerSignIn(deps, start);
+    const signIn = wireComputerSignIn(hold);
+    clock.ms += 16 * MINUTE;
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 1, released: 0 });
+    clock.ms += 45 * MINUTE;
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 0, released: 1 });
+    for (const botId of ["one", "two"]) {
+      expect(await controls(deps, botId, "own")).toEqual([
+        { holder: "owner", request: null, signIn },
+        { holder: "owner", request: null, signIn, notice: "sign-in-idle" },
+        { holder: "bot", request: null, notice: "sign-in-ended" },
+      ]);
+      expect(await controls(deps, botId, "local")).toEqual([
+        { holder: "owner", request: null, signIn },
+        { holder: "owner", request: null },
+      ]);
+    }
+  });
+
+  it("a re-begin after a reminder clears the line with one plain event per bot", async () => {
+    const { deps, clock } = await timed();
+    const hold = await beginComputerSignIn(deps, start);
+    const signIn = wireComputerSignIn(hold);
+    clock.ms += 16 * MINUTE;
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 1, released: 0 });
+    const again = await beginComputerSignIn(deps, start);
+    expect(again.id).toBe(hold.id);
+    expect(again.remindedAt).toBeNull();
+    expect(again.lastInputAt).toEqual(new Date(clock.ms));
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.remindedAt).toBeNull();
+    for (const botId of ["one", "two"]) {
+      expect(await controls(deps, botId, "own")).toEqual([
+        { holder: "owner", request: null, signIn },
+        { holder: "owner", request: null, signIn, notice: "sign-in-idle" },
+        { holder: "owner", request: null, signIn },
+      ]);
+      expect(await controls(deps, botId, "local")).toHaveLength(1);
+    }
+    expect(await effectiveComputerControl(deps, { userId: "owner", botId: "one" })).toEqual({
+      holder: "owner",
+      request: null,
+      signIn,
+    });
+  });
+
+  it("input in the last seconds keeps the hold", async () => {
+    const { deps, clock } = await timed();
+    const hold = await beginComputerSignIn(deps, start);
+    clock.ms += SIGN_IN_RELEASE_IDLE_MS - 1_000;
+    expect(await touchComputerSignIn(deps, "owner", wireComputerSignIn(hold))).toEqual(
+      new Date(clock.ms),
+    );
+    clock.ms += MINUTE + 1_000;
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 0, released: 0 });
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.id).toBe(hold.id);
+    expect(deps.control.snapshot("one").signIn?.id).toBe(hold.id);
+  });
+
+  it("never fires before the hour or the quarter", async () => {
+    const { deps, clock } = await timed();
+    const hold = await beginComputerSignIn(deps, start);
+    clock.ms += SIGN_IN_RELEASE_IDLE_MS - 20_000;
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 1, released: 0 });
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.id).toBe(hold.id);
+    clock.ms += SIGN_IN_TOUCH_MS + 20_000;
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 0, released: 1 });
+
+    const fresh = await beginComputerSignIn(deps, start);
+    clock.ms += SIGN_IN_REMIND_IDLE_MS - 20_000;
+    // Even a listing that names the hold cannot make the sweep remind early.
+    const row = await deps.repos.computerSignIns.findByUserId("owner");
+    vi.spyOn(deps.repos.computerSignIns, "listIdle").mockResolvedValueOnce([row!]);
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 0, released: 0 });
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.remindedAt).toBeNull();
+    clock.ms += SIGN_IN_TOUCH_MS + 20_000;
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 1, released: 0 });
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.id).toBe(fresh.id);
+  });
+
+  it("ignores a hold replaced between listing and locking", async () => {
+    const { deps, clock } = await timed();
+    const old = await beginComputerSignIn(deps, start);
+    clock.ms += SIGN_IN_RELEASE_IDLE_MS + MINUTE;
+    const stale = await deps.repos.computerSignIns.findByUserId("owner");
+    await finishComputerSignIn(deps, { ...start, signInId: old.id });
+    const newer = await beginComputerSignIn(deps, { ...start, appId: "reddit" });
+    vi.spyOn(deps.repos.computerSignIns, "listIdle").mockResolvedValueOnce([stale!]);
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 0, released: 0 });
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.id).toBe(newer.id);
+    for (const botId of ["one", "two"]) {
+      expect(deps.control.snapshot(botId)).toEqual({
+        holder: "owner",
+        request: null,
+        signIn: wireComputerSignIn(newer),
+      });
+    }
+  });
+
+  it("retries a reminder whose announcement failed", async () => {
+    const { deps, clock } = await timed();
+    await beginComputerSignIn(deps, start);
+    clock.ms += 16 * MINUTE;
+    const append = deps.events.append.bind(deps.events);
+    let announcements = 0;
+    const spy = vi.spyOn(deps.events, "append").mockImplementation(async (botId, build) => {
+      announcements += 1;
+      if (announcements === 2) throw new Error("Event unavailable");
+      return append(botId, build);
+    });
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 0, released: 0 });
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.remindedAt).toBeNull();
+    const reminders = async (botId: string) =>
+      (await controls(deps, botId, "own")).filter((control) => control.notice === "sign-in-idle");
+    expect([...(await reminders("one")), ...(await reminders("two"))]).toHaveLength(1);
+    spy.mockRestore();
+    expect(await sweepComputerSignIns(deps)).toEqual({ reminded: 1, released: 0 });
+    expect(await reminders("one")).toHaveLength(1);
+    expect(await reminders("two")).toHaveLength(1);
+    expect((await deps.repos.computerSignIns.findByUserId("owner"))?.remindedAt).toEqual(
+      new Date(clock.ms),
+    );
   });
 });

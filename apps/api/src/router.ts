@@ -140,6 +140,7 @@ import {
   retryMarketingItem,
   revokeTeamInvite,
   ScheduleNotFoundError,
+  SIGN_IN_TOUCH_MS,
   SiteUrlError,
   SkillNotFoundError,
   SlotScheduleError,
@@ -158,6 +159,7 @@ import {
   TeamMemberExistsError,
   TeamNotFoundError,
   takeDownMarketingItem,
+  touchComputerSignIn,
   toWireSubscription,
   turnOffAutopilot,
   updatePage,
@@ -500,6 +502,8 @@ export function createRouter({
       await markMarketingItemsStale(chat, bot.id, page, previousTitle).catch(() => {});
     }
   };
+  /** Last owner input per owner this process has forwarded to the hold; keeps hover batches off the repository. */
+  const signInTouches = new Map<string, { id: string; at: number }>();
   /** The owner's own machine for a bot, or null when the host is off or there is no active grant. */
   const localComputerForBot = async (botId: string): Promise<Computer | null> => {
     const grant = await repos.localGrants.findByBot(botId).catch(() => null);
@@ -1048,7 +1052,11 @@ export function createRouter({
             { userId: context.user.id, ...input },
           ),
         );
-        if (!finished) throw new ORPCError("CONFLICT");
+        // A Done for a hold that already ended answers with the current control;
+        // one naming a different standing hold is a conflict.
+        if (!finished && (await repos.computerSignIns.findByUserId(context.user.id))) {
+          throw new ORPCError("CONFLICT");
+        }
         return {
           control: await effectiveComputerControl(
             { repos, control },
@@ -1074,6 +1082,26 @@ export function createRouter({
           const computer = surface === "local" ? await localComputerForBot(bot.id) : own?.computer;
           if (!computer) throw new ORPCError("NOT_FOUND");
           control.touch(input.botId, surface);
+          // Owner input keeps the private hold alive: one repository statement
+          // per SIGN_IN_TOUCH_MS, at once while a reminder stands, and before
+          // the act so a slow one never delays it. The holder check above has
+          // confined this to the hold's bot on its own screen.
+          if (state.signIn) {
+            const last = signInTouches.get(context.user.id);
+            const ms = now().getTime();
+            if (
+              state.notice === "sign-in-idle" ||
+              last?.id !== state.signIn.id ||
+              ms - last.at >= SIGN_IN_TOUCH_MS
+            ) {
+              await touchComputerSignIn(
+                { repos, locks, control, now },
+                context.user.id,
+                state.signIn,
+              );
+              signInTouches.set(context.user.id, { id: state.signIn.id, at: ms });
+            }
+          }
           try {
             await computer.act(input.actions, { holder: "owner" });
           } catch (error) {

@@ -109,6 +109,8 @@ function createHarness(
     computerIdleMs?: number;
     /** Off unless a test drives schedules, so timer counts stay the app's own. */
     scheduleTickMs?: number;
+    /** Off unless a test drives idle sign-ins, for the same reason. */
+    signInSweepMs?: number;
   } = {},
 ) {
   const repos = options.repos ?? createMemoryRepos();
@@ -116,6 +118,7 @@ function createHarness(
     repos,
     secureCookies: options.secureCookies ?? false,
     scheduleTickMs: options.scheduleTickMs ?? 0,
+    signInSweepMs: options.signInSweepMs ?? 0,
     runtime: options.runtime ?? null,
     computers: options.computers ?? null,
     egress: options.egress ?? null,
@@ -3608,6 +3611,14 @@ describe("computer idle stop", () => {
     clock.ms += IDLE_MS * 100;
     await sweep();
     expect(computers.inspect(await machineOf(client)).state).toBe("running");
+  });
+
+  it("signInSweepMs 0 never ticks", () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    createHarness({ computerIdleMs: 0 });
+    expect(vi.getTimerCount()).toBe(0);
+    createHarness({ computerIdleMs: 0, signInSweepMs: IDLE_SWEEP_MS });
+    expect(vi.getTimerCount()).toBe(1);
   });
 });
 

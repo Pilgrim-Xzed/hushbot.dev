@@ -312,6 +312,13 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
   // The reason renders for both holders: the owner may already hold the
   // desktop when the bot asks. The emphasized button stays a bot-side call.
   const request = () => props.control.request;
+  // Why a private sign-in looks the way it does: the owner has been away, or it ended for that.
+  const noticeText = () =>
+    props.control.notice === "sign-in-idle"
+      ? "Bots are waiting. Choose Done when you’re signed in."
+      : props.control.notice === "sign-in-ended"
+        ? "Sign-in ended after an hour away."
+        : undefined;
   const screenEnabled = () =>
     props.state === "running" || (props.state === null && props.screenHint);
 
@@ -561,6 +568,9 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                   </p>
                   <Show when={!props.control.signIn && request()}>
                     {(asked) => <p class="computer-bar-reason">{asked().reason}</p>}
+                  </Show>
+                  <Show when={noticeText()}>
+                    {(text) => <p class="computer-bar-reason">{text()}</p>}
                   </Show>
                   <button
                     ref={controlButton}
