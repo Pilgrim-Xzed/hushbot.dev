@@ -52,16 +52,17 @@ Which machines have it:
 uses the shell but performs no computer action**: observe never says `handsOff`, and the app
 refuses to act without it.
 
-**v0.0.7 is the published image** (`docker.io/xzed/hush-computer:v0.0.7@sha256:e8bb5bdd…`,
+**v0.0.8 is the published image** (`docker.io/xzed/hush-computer:v0.0.8@sha256:f7c9f369…`,
 pinned once in `packages/adapters/scripts/computer-image.ts` as `COMPUTER_IMAGE`, which both
-`build-e2b-template.ts` and `build-daytona-snapshot.ts` read). It adds `git`, `ffmpeg`, `jq`
-and `python3-bs4` for the CMO bot's channel skills (site fixes as pull requests, video crops
-and captions, JSON in the shell, and parsing the pages it fetches) and the gate above. v0.0.7 was first
-published on 2026-10-13 (digest `1f924ff0…`: the four tools, the hands-off gate) and republished
-on 2026-10-14 (digest `e8bb5bdd…`: plus `install.sh`, the 409 challenge, the profile denial and
-thirteen more gated hosts); the pin and the pilot's E2B template follow the 2026-10-14 build.
-A machine created before 2026-10-14 keeps the build it was created with until it is recreated:
-the 2026-10-13 one lacks the hardening above, v0.0.6 also lacks the four tools and the gate.
+`build-e2b-template.ts` and `build-daytona-snapshot.ts` read). Published 2026-10-14 from the
+same Dockerfile and package set as v0.0.7 (the 471 Debian packages, Chromium included, are
+the same versions; only `control.py` and `browser.py` changed): it adds the `OWNER_ONLY_HOSTS`
+gate in every run, the `/v1/restart` and `/v1/signout` routes behind Settings → Bots' computer,
+and the cookie bridge's clear. v0.0.7 (2026-10-13, digest `1f924ff0…`: `git`, `ffmpeg`, `jq`,
+`python3-bs4` for the CMO bot's channel skills and the hands-off gate; republished 2026-10-14,
+digest `e8bb5bdd…`: plus `install.sh`, the 409 challenge, the profile denial and thirteen more
+gated hosts) stays published; v0.0.6 lacks the four tools and the gate. A machine keeps the
+build it was created with until it is recreated.
 
 Publishing is a deliberate step, never part of a merge:
 
@@ -80,8 +81,8 @@ Rollout of the gate, in order:
 2. Rerun `pnpm computer:e2b-template`: sandboxes created afterwards carry the gate; existing
    and paused ones keep the old runtime, and an unattended run on them looks but does not
    act until they are recreated.
-3. Same release: `pnpm computer:publish docker.io/xzed/hush-computer:v0.0.7`, move
-   `COMPUTER_IMAGE`, and rerun `pnpm computer:e2b-template` (done 2026-10-14). Daytona is not
+3. Same release: publish the image, move `COMPUTER_IMAGE`, and rerun
+   `pnpm computer:e2b-template` (v0.0.7 and v0.0.8 both done 2026-10-14). Daytona is not
    in use; its snapshot would need `pnpm computer:daytona-snapshot` the same way.
 
 ## What is in it
