@@ -54,8 +54,12 @@ export type ComputerSurfaces = {
   egress: EgressState | null;
 };
 
-/** The run side of a chat that decides whether the bot is busy. */
-export type RunActivity = { run: Run | null; live: LiveRun | null };
+/**
+ * The run side of a chat that decides whether the bot is busy: the run the
+ * status follows, the reply in flight, and the runs of messages sent while
+ * the bot worked, waiting their turn (absent where only `run` is known).
+ */
+export type RunActivity = { run: Run | null; live: LiveRun | null; queued?: readonly Run[] };
 
 export function initialComputerSurfaces(): ComputerSurfaces {
   return {
@@ -220,9 +224,24 @@ export function reduceComputerEvent<S extends ComputerSurfaces>(state: S, event:
 
 const ACTIVE_STATUSES: readonly RunStatus[] = RUN_ACTIVE_STATUSES;
 
-/** Busy while a reply streams or the latest run has not settled. */
+/** Busy while a reply streams, the latest run has not settled, or a message waits its turn. */
 export function isRunActive(chat: RunActivity): boolean {
-  return chat.live !== null || (chat.run !== null && ACTIVE_STATUSES.includes(chat.run.status));
+  return (
+    chat.live !== null ||
+    (chat.run !== null && ACTIVE_STATUSES.includes(chat.run.status)) ||
+    (chat.queued?.length ?? 0) > 0
+  );
+}
+
+/**
+ * The run whose reply the chat shows as under way: the one streaming, else
+ * the one the status follows while it is active, else the first waiting its
+ * turn. Undefined for an idle bot.
+ */
+export function activeRunId(chat: RunActivity): string | undefined {
+  if (chat.live) return chat.live.runId;
+  if (chat.run && ACTIVE_STATUSES.includes(chat.run.status)) return chat.run.id;
+  return chat.queued?.[0]?.id;
 }
 
 export function hasConversation(chat: RunActivity & { messages: readonly Message[] }): boolean {

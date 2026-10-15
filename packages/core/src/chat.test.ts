@@ -117,12 +117,74 @@ describe("sendMessage", () => {
     expect(await repos.messages.listByBot("bot-1")).toHaveLength(1);
   });
 
-  it("rejects a send while a run is active", async () => {
-    const { deps } = await setup();
+  it("queues a send while a run is active, in the order sent, with how each asked for its reply", async () => {
+    const { deps, repos } = await setup();
+    const first = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "a",
+      clientNonce: "n1",
+      options: { questions: true, effort: "low" },
+    });
+    const running = (await repos.runs.findById(first.runId))!;
+    running.status = "running";
+    await repos.runs.update(running);
+    const second = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "b",
+      clientNonce: "n2",
+      options: { questions: true, autoApprove: true },
+    });
+    const third = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "c",
+      clientNonce: "n3",
+    });
+    expect(second).toEqual({ runId: expect.any(String), replayed: false });
+    expect(await repos.runs.findRunningByBot("bot-1")).toMatchObject({
+      id: first.runId,
+      options: { questions: true, effort: "low" },
+    });
+    expect((await repos.runs.listQueuedByBot("bot-1")).map((run) => [run.id, run.options])).toEqual(
+      [
+        [second.runId, { questions: true, autoApprove: true }],
+        [third.runId, undefined],
+      ],
+    );
+    expect(await repos.runs.findNextQueuedByBot("bot-1")).toMatchObject({ id: second.runId });
+    // The bot is on the first; the snapshot says which wait behind it.
+    const snapshot = await getChat(deps, { userId: "user-1", botId: "bot-1" });
+    expect(snapshot.run?.id).toBe(first.runId);
+    expect(snapshot.queued.map((run) => run.id)).toEqual([second.runId, third.runId]);
+    // Every message went in, each announced with its own run.
+    expect((await repos.messages.listByBot("bot-1")).map((m) => [m.runId, m.blocks])).toEqual([
+      [first.runId, [{ kind: "text", text: "a" }]],
+      [second.runId, [{ kind: "text", text: "b" }]],
+      [third.runId, [{ kind: "text", text: "c" }]],
+    ]);
+    // Once nothing runs, the next in line is the run the chat is on.
+    running.status = "done";
+    await repos.runs.update(running);
+    const idle = await getChat(deps, { userId: "user-1", botId: "bot-1" });
+    expect(idle.run).toMatchObject({ id: second.runId, status: "queued" });
+    expect(idle.queued.map((run) => run.id)).toEqual([second.runId, third.runId]);
+  });
+
+  it("never queues a schedule's instruction behind a working bot", async () => {
+    const { deps, repos } = await setup();
+    const bot = (await repos.bots.findById("bot-1"))!;
     await sendMessage(deps, { userId: "user-1", botId: "bot-1", text: "a", clientNonce: "n1" });
     await expect(
-      sendMessage(deps, { userId: "user-1", botId: "bot-1", text: "b", clientNonce: "n2" }),
+      enqueueUserMessage(deps, {
+        bot,
+        text: "Check the inbox.",
+        clientNonce: "sched:s1:1",
+        scheduleId: "s1",
+      }),
     ).rejects.toBeInstanceOf(RunActiveError);
+    expect(await repos.messages.listByBot("bot-1")).toHaveLength(1);
   });
 
   it("recreates the run when a nonce replay finds the run row missing", async () => {
@@ -241,6 +303,46 @@ describe("sendMessage", () => {
     await expect(
       sendMessage(deps, { userId: "user-1", botId: "bot-1", text: "again", clientNonce: "n2" }),
     ).resolves.toMatchObject({ replayed: false });
+  });
+
+  it("reconcileStaleRuns keeps the runs still waiting their turn and hands back the next per bot", async () => {
+    const { deps, repos } = await setup();
+    await repos.bots.create({
+      id: "bot-2",
+      userId: "user-1",
+      name: "Second",
+      description: "",
+      character: "hush",
+      createdAt: now(),
+    });
+    const send = (botId: string, text: string) =>
+      sendMessage(deps, { userId: "user-1", botId, text, clientNonce: `${botId}:${text}` });
+    const { runId: running } = await send("bot-1", "a");
+    const run = (await repos.runs.findById(running))!;
+    run.status = "running";
+    await repos.runs.update(run);
+    const { runId: second } = await send("bot-1", "b");
+    const { runId: third } = await send("bot-1", "c");
+    // A send whose process died before its run could start: nothing ran, nothing was lost.
+    const { runId: orphan } = await send("bot-2", "x");
+
+    const resume = await reconcileStaleRuns(deps);
+
+    expect(resume.map((next) => [next.botId, next.id]).sort()).toEqual([
+      ["bot-1", second],
+      ["bot-2", orphan],
+    ]);
+    expect((await repos.runs.findById(running))?.status).toBe("cancelled");
+    expect((await repos.runs.listQueuedByBot("bot-1")).map((item) => item.id)).toEqual([
+      second,
+      third,
+    ]);
+    expect(
+      (await repos.events.listSince("bot-1", 0)).filter((event) => event.type === "run.cancelled"),
+    ).toHaveLength(1);
+    expect(
+      (await repos.events.listSince("bot-2", 0)).some((event) => event.type === "run.cancelled"),
+    ).toBe(false);
   });
 
   it("rejects other users' bots indistinguishably from missing ones", async () => {
@@ -426,6 +528,45 @@ describe("answering a question", () => {
       expect((await questionIn(repos, "reply-1"))?.answer).toBeUndefined();
       expect(await types(repos)).toEqual([]);
     }
+  });
+
+  it("never records a message sent during a run as that reply's answer", async () => {
+    const { deps, repos } = await setup();
+    const { runId } = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Plan my week.",
+      clientNonce: "n1",
+    });
+    const run = (await repos.runs.findById(runId))!;
+    run.status = "running";
+    await repos.runs.update(run);
+    // The reply under way has reached its question, stored at that boundary.
+    await repos.messages.append("bot-1", (seq) => ({
+      id: "reply-1",
+      botId: "bot-1",
+      seq,
+      role: "bot",
+      blocks: [question],
+      runId,
+      createdAt: now(),
+    }));
+    const queued = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Mornings.",
+      clientNonce: "n2",
+      answering: { blockId: question.id, selected: [0] },
+    });
+    expect((await repos.runs.findById(queued.runId))?.status).toBe("queued");
+    const reply = (await repos.messages.listByBot("bot-1"))[1]!;
+    expect(reply.blocks[0]).toMatchObject({ kind: "question" });
+    expect(reply.blocks[0]).not.toHaveProperty("answer");
+    expect(
+      (await repos.events.listSince("bot-1", 0)).filter(
+        (event) => event.type === "message.updated",
+      ),
+    ).toHaveLength(0);
   });
 
   it("never applies an answer from a replayed send", async () => {
@@ -687,6 +828,7 @@ describe("getChat", () => {
       messages: [],
       cursor: 0,
       run: null,
+      queued: [],
       live: null,
     });
     const { runId } = await sendMessage(deps, {

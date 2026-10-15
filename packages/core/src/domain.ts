@@ -90,6 +90,39 @@ export interface Message {
   createdAt: Date;
 }
 
+/**
+ * What the client that sent a run's prompt can show, and what its owner
+ * chose for the reply; only the sender knows. Stored with the run, so one
+ * that waits its turn behind another starts as it was sent, whoever starts it.
+ */
+export interface RunStartOptions {
+  /**
+   * It shows the bot's questions, so the bot may ask one. Off unless said:
+   * a client from before questions would drop the question and leave the
+   * reply waiting on an answer nobody can see.
+   */
+  questions?: boolean;
+  /** This client can render native product-marketing review cards. */
+  marketingCards?: boolean;
+  /** Client can render contextual browser app requests and respond durably. */
+  appRequests?: boolean;
+  /** The model the owner picked for this reply; the default when absent or not on offer. */
+  model?: string;
+  /** The owner's effort for this reply: its step budget and reasoning. Absent keeps the runtime's. */
+  effort?: ScheduleEffort;
+  /**
+   * The owner isn't waiting to review: no question or marketing card, the
+   * bot decides those itself. Sign-ins, passwords, codes and human checks
+   * still go to the owner.
+   */
+  autoApprove?: boolean;
+  /**
+   * A scheduled sub task's share of its parent's step budget, set by the
+   * delegate tool; ignored for any other run.
+   */
+  maxSteps?: number;
+}
+
 export interface Run {
   id: string;
   botId: string;
@@ -99,6 +132,8 @@ export interface Run {
   /** Metering, written when the run settles: tool calls plus model turns, and tokens used. */
   steps?: number;
   tokens?: number;
+  /** How its sender asked for the reply; written once, with the run. Absent: the defaults. */
+  options?: RunStartOptions;
   createdAt: Date;
   finishedAt?: Date;
 }

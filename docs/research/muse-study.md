@@ -392,7 +392,7 @@ ships; "before" is the committed tree it started from.
 | One thought per bubble | Bubbles mark where a thought ends | One bubble per text block, several per reply, cards mount as their own blocks (`apps/web/src/ChatThread.tsx`, `segmentsOf`) | **parity** |
 | Working signal | Status under the name, animated avatar, three-dot bubble | Paced status line in message position with the tool's words; the same words under the bot's name in the heading (`apps/web/src/ChatTopbar.tsx`); no avatar motion | **parity** on words, **behind** on the avatar (declined, see 7.2) |
 | Waiting on the owner | "Waiting for you · Sign-in required"; approvals in the client UI | Cards are the state; *Waiting for you* under the name until answered, said once for screen readers, *Needs you* in the sidebar and on the pet's bell (`apps/web/src/lib/question.ts`, `awaitsAnswer`); coding and SEO review cards are not yet counted | **parity** for questions, app requests and reviews; **behind** for coding and SEO cards |
-| Turn-taking | Not turn by turn: send while it works | One run per bot (`packages/core/src/chat.ts`, `RunActiveError`); the composer now says *Waiting for reply…* instead of hiding Send without a word | **behind** (follow-up 1) |
+| Turn-taking | Not turn by turn: send while it works | A message sent while the bot works waits its turn: a queued run per bot, drained in order (`packages/core/src/chat.ts`, `enqueueUserMessage`; `packages/core/src/executor.ts`, the claim and the drain); Send stays, Stop moves beside the field, the receipt reads *Sent · Queued* (7.3) | **parity** |
 | Proactive messages | Messages first when something matters; background results on return; notifies when it needs you | Scheduled runs write into the chat; a bot that stops to ask notifies once in the background, gated on the Notify me switch, which lives in the CMO Feed; a scheduled run with nothing to do still writes "Nothing due…" | **behind** (follow-ups 3 and 4) |
 | Deterministic cards | Allow once / for this task / for this site / Always / Deny, Task summary | Question, app-request, marketing, coding and SEO cards, server-owned, moved last in the reply; vocabulary differs per card; no grant scopes | **parity** on the principle, **behind** on one grammar |
 | Artifacts | Files and pages attached under a short message; Library | Space pages linked from the reply as chips; images attached by the server; a page the model forgot to link is not attached | **parity**, **behind** on deterministic hand-back |
@@ -448,10 +448,9 @@ What ships, beyond 7.1:
   has stopped on a card, until the owner answers.
 - **The settled wait is said once.** A reply that ended on a question, request or review adds
   one visually hidden status with *Waiting for you*, for readers who cannot see the card.
-- **The composer says why Send is gone.** *Waiting for reply…* under the field while a run is
-  active, and when the server refused a send because a reply was already on its way; the
-  line is not announced, the reply row already is. The field stays editable for the next
-  draft; the lock itself is unchanged.
+- **The composer keeps Send.** A message sent while the bot works waits its turn (7.3); the
+  line *Waiting for reply…* remains only for a server from before queues that refused the
+  send, unannounced, the reply row already is.
 - **Needs you.** The sidebar row shows a soft *Needs you* badge where a receipt would go when
   the bot stopped to ask (never for a new bot's opening question), and the pet's bell counts
   it and leads to it. The pet's alert face stays for computer handoffs.
@@ -481,16 +480,75 @@ Declined, with the reason:
 - A client-side guess at which scheduled instructions are unread: off by one in a batch; fix
   once, server-side, with an outcome field.
 
+### 7.3 Send while the bot works (2026-10-15)
+
+Muse: "You can interrupt it or send multiple tasks at once without waiting" (stated). How
+Muse shows a message sent while it is busy was never observed first-hand; the design below
+follows messengers, where a second message simply lands under the first and the replies
+come after both.
+
+What ships: a per-bot queue. An owner's message sent while the bot works is stored at once
+and its run is created `queued` behind the one under way; the executor starts it when that
+one ends, in the order the messages were sent. Nothing is refused and nothing is
+interrupted. Stop ends the reply being written and nothing else.
+
+Server (`packages/core`):
+
+- `enqueueUserMessage` no longer throws `RunActiveError` for an owner's message; it creates
+  the queued run. The run's start options (`questions`, `marketingCards`, `appRequests`,
+  `model`, `effort`, `autoApprove`, a delegate's `maxSteps`) are stored on the run row
+  (`Run.options`, a JSON column, no content), so a run that starts later starts as it was
+  sent, whoever starts it. A run is dated strictly after the bot's latest, so the queue's
+  order never depends on ids.
+- `RunRepo` gains `findRunningByBot`, `findNextQueuedByBot` and `listQueuedByBot`
+  (createdAt, then id); `findActiveByBot` is the running run, else the oldest queued one.
+- The executor's claim takes a run only when nothing runs for its bot *and* the run is the
+  bot's oldest queued one; any other start keeps its place. When a run finalizes, the drain
+  (in `execute`, under the bot lock) finds the next queued run and starts it. `wait(runId)`
+  resolves once the run has actually run, its wait in the queue included.
+- `reconcileStaleRuns` cancels only the runs left `running` by a dead process. Runs still
+  `queued` keep their place; it hands back the oldest per bot and the API starts them on
+  boot, so a message that waited through a restart is answered after it.
+- The model's history for a queued message: everything before it, plus the replies that
+  landed after it to the messages ahead of it, never a message sent after it. In the
+  transcript the replies come after both messages, as in a messenger: [A][reply A][B][C]
+  [reply B][reply C].
+
+Invariants, as they stand now:
+
+| Invariant | Rule |
+| --- | --- |
+| One running run per bot | Unchanged: the claim refuses while `active` holds the bot; `run.live` stays one snapshot per bot. Queued runs have no live copy. |
+| Stop | Ends the running reply only (`run.cancelled`, partial blocks kept). Queued messages still get their turn, each with its own Stop as it starts. A stopped bot that quietly dropped words the owner typed would lose them; two Stops for two messages is the honest cost. |
+| `clientNonce` replay | Unchanged. A retried send of a queued message returns the same queued run. |
+| The nonce-heal race | Unchanged: a replay that finds its run row missing while another run is active is refused (`RunActiveError`); its message is older than the one under way and a reply to it would land out of order. |
+| Question answers | Recorded only on a question in the latest message whose run is over. A message sent while the reply under way has reached its question is stored and queued, never recorded as that reply's answer (`questionAnswered`); the client sends no `answering` while a run is active anyway. |
+| Marketing and app decisions | Unchanged: the card must be the latest message of an idle bot; a decision sent while a run is active is refused (`RunActiveError`, `CONFLICT`). The client disables card buttons while active. |
+| CMO setup's first message | Unchanged: `setupIntent` only while no owner message exists. |
+| Schedules | A schedule's instruction never waits in the queue: `claimForRunNow` and `fireDueSchedules` leave a busy bot (`busy` after the retry window), and `enqueueUserMessage` refuses a scheduled message while any run is active. |
+| The delegate tool | Unchanged: a sub task is a fresh session, its run claims at once; `RunActiveError` there is only the race. |
+| Receipts | `Sent · Queued` for a message whose run waits; `Replying` for the one the chat is on; `Read` once a reply with content carries its run id, whatever landed between. |
+| The store's run | `chat.run` is the run the status follows (running, or settled last, or next to start); `chat.queued` lists the runs waiting, from the snapshot and from every tail `message.created` whose run the store has not met, each leaving on its `run.started`. `isCurrent` is unchanged: live frames come only after `run.started`. A terminal event for a queued run never displaces an active `chat.run`. |
+| Busy | `isRunActive` is true while a reply streams, the run is active, or a message waits; the heading and the row say *Queued* between two replies. |
+
+Client (`apps/web`): Send keeps its place while a run is active; Stop takes the microphone's
+slot beside the field (a quiet tool-sized square), back to the microphone once the reply
+ends; `Home.send` no longer refuses plain text during a run; the composer's *Waiting for
+reply…* line shows only after a `CONFLICT` from a server before queues. The sidebar's
+*Working…* and *Queued* words and the pet's bell are unchanged and stay truthful because the
+server's `run` is the running run, else the next queued one.
+
+To try it offline (`hush-dev-muse`, the scripted model): a message containing *take your
+time* makes the scripted reply pause four seconds before it answers, long enough to send
+the next message and watch its receipt, or to press Stop.
+
 ## 8. Follow-ups
 
 In the order the evidence weighs them:
 
-1. **Send while the bot works.** A per-bot queue (the message becomes the next run) or
-   interrupt-and-redirect. Touches the one-run invariant in `packages/core/src/chat.ts`,
-   the executor claim, the per-bot live snapshot, startup reconcile, and every card's
-   latest-message rule; needs its own spec, including what Stop cancels and what a queued
-   message does to an open question. First collect first-hand observations of how Muse shows
-   a message sent while it is busy; none were found.
+1. **Send while the bot works.** Shipped: see 7.3. Left open there: a visible way to
+   withdraw a message still waiting its turn, and a stop marker on the interrupted bubble
+   (item 7).
 2. **A computer progress card in the thread** with an Open chip, sharing the computer pane's
    verbs; rename the pane's *Typing* caption so it does not collide with the row's word.
 3. **Silent scheduled outcomes.** "Nothing due. No model or computer used." and its variants

@@ -397,10 +397,13 @@ export function createApp(options: AppOptions): Hono {
     // fast, and the owner's site is never crawled for a reply nobody writes.
     fetch: runtime ? (options.fetch ?? null) : null,
   });
-  // Close out runs stranded by a previous process so bots accept sends again.
-  const reconciled = reconcileStaleRuns({ repos: options.repos, events, now, locks }).catch(
-    () => {},
-  );
+  // Close out runs stranded by a previous process; messages still waiting
+  // their turn get it now, oldest first per bot, the executor draining the rest.
+  const reconciled = reconcileStaleRuns({ repos: options.repos, events, now, locks })
+    .then((queued) => {
+      for (const run of queued) executor.start(run.id);
+    })
+    .catch(() => {});
   const scheduleTickMs = options.scheduleTickMs ?? SCHEDULE_TICK_MS;
   if (scheduleTickMs > 0) {
     // Every tick waits for that, so a stranded run never makes a bot look busy.

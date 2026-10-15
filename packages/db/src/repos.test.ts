@@ -238,6 +238,47 @@ interface CounterUpdate {
   nextEventSeq?: { increment: number };
 }
 
+type RunQuery = {
+  where: { botId: string; status?: string | { in: string[] } };
+  orderBy?: Record<string, "asc" | "desc">[];
+};
+
+/** Prisma's `where` and `orderBy` semantics for the queries the run repo makes. */
+function queryRuns(runs: RunRow[], args: RunQuery): RunRow[] {
+  const { status } = args.where;
+  const matching = runs.filter(
+    (row) =>
+      row.botId === args.where.botId &&
+      (status === undefined ||
+        (typeof status === "string" ? row.status === status : status.in.includes(row.status))),
+  );
+  const keys = args.orderBy ?? [];
+  const value = (row: RunRow, key: string): number | string =>
+    key === "createdAt" ? row.createdAt.getTime() : key === "id" ? row.id : row.status;
+  matching.sort((a, b) => {
+    for (const entry of keys) {
+      for (const [key, direction] of Object.entries(entry)) {
+        const left = value(a, key);
+        const right = value(b, key);
+        if (left === right) continue;
+        const sign = left < right ? -1 : 1;
+        return direction === "asc" ? sign : -sign;
+      }
+    }
+    return 0;
+  });
+  return matching;
+}
+
+/** Prisma's DbNull marker: an object enum value, never a plain JSON object. */
+function isDbNull(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.getOwnPropertySymbols(value).some((symbol) => String(symbol).includes("prisma"))
+  );
+}
+
 /** Shaped like Prisma's unique-constraint error (only the code matters). */
 function uniqueViolation(): Error {
   return Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
@@ -505,29 +546,19 @@ function createStubPrisma() {
       },
     },
     run: {
-      create: async ({ data }: { data: RunRow }) => {
-        runs.push({ ...data });
-        return { ...data };
+      create: async ({ data }: { data: RunRow & { options?: unknown } }) => {
+        // Prisma writes DbNull as SQL NULL and reads it back as null.
+        const row = { ...data, options: isDbNull(data.options) ? null : data.options };
+        runs.push(row);
+        return { ...row };
       },
       findUnique: async ({ where }: { where: { id: string } }) =>
         runs.find((row) => row.id === where.id) ?? null,
-      findFirst: async (args: {
-        where: { botId: string; status?: { in: string[] } };
-        orderBy?: unknown;
-      }) => {
+      findFirst: async (args: RunQuery) => {
         runFindFirstCalls.push(args);
-        const matching = runs.filter(
-          (row) =>
-            row.botId === args.where.botId &&
-            (args.where.status === undefined || args.where.status.in.includes(row.status)),
-        );
-        if (args.orderBy) {
-          matching.sort(
-            (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id),
-          );
-        }
-        return matching[0] ?? null;
+        return queryRuns(runs, args)[0] ?? null;
       },
+      findMany: async (args: RunQuery) => queryRuns(runs, args),
       update: async ({ where, data }: { where: { id: string }; data: Partial<RunRow> }) => {
         const row = runs.find((candidate) => candidate.id === where.id);
         if (!row) throw new Error(`no run ${where.id}`);
@@ -1448,7 +1479,10 @@ describe("createPrismaRepos", () => {
     expect(await repos.runs.findActiveByBot("bot-1")).toMatchObject({ id: "run-2" });
     expect(await repos.runs.findLatestByBot("bot-1")).toMatchObject({ id: "run-2" });
     expect(runFindFirstCalls).toEqual([
-      { where: { botId: "bot-1", status: { in: ["queued", "running"] } } },
+      {
+        where: { botId: "bot-1", status: { in: ["queued", "running"] } },
+        orderBy: [{ status: "desc" }, { createdAt: "asc" }, { id: "asc" }],
+      },
       { where: { botId: "bot-1" }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] },
     ]);
     await repos.runs.update(
@@ -1459,6 +1493,63 @@ describe("createPrismaRepos", () => {
       error: "fake error",
     });
     expect(await repos.runs.findActiveByBot("bot-1")).toBeNull();
+  });
+
+  it("orders a bot's queue: the running run first, then the oldest queued, by creation then id", async () => {
+    const { prisma } = createStubPrisma();
+    const repos = createPrismaRepos(prisma);
+    const at = (offset: number) => new Date(CREATED_AT.getTime() + offset);
+    const run = (id: string, status: Run["status"], createdAt: Date, botId = "bot-1"): Run => ({
+      id,
+      botId,
+      status,
+      createdAt,
+    });
+    await repos.runs.create(run("run-c", "queued", at(2)));
+    await repos.runs.create(run("run-b2", "queued", at(1)));
+    await repos.runs.create(run("run-b1", "queued", at(1)));
+    await repos.runs.create(run("run-a", "running", at(3)));
+    await repos.runs.create(run("run-z", "done", at(0)));
+    await repos.runs.create(run("run-other", "queued", at(0), "bot-2"));
+    expect(await repos.runs.findRunningByBot("bot-1")).toMatchObject({ id: "run-a" });
+    expect(await repos.runs.findActiveByBot("bot-1")).toMatchObject({ id: "run-a" });
+    expect(await repos.runs.findNextQueuedByBot("bot-1")).toMatchObject({ id: "run-b1" });
+    expect((await repos.runs.listQueuedByBot("bot-1")).map((item) => item.id)).toEqual([
+      "run-b1",
+      "run-b2",
+      "run-c",
+    ]);
+    await repos.runs.update({ ...run("run-a", "done", at(3)), finishedAt: at(4) });
+    expect(await repos.runs.findRunningByBot("bot-1")).toBeNull();
+    expect(await repos.runs.findActiveByBot("bot-1")).toMatchObject({ id: "run-b1" });
+    expect(await repos.runs.findRunningByBot("bot-2")).toBeNull();
+    expect(await repos.runs.findNextQueuedByBot("bot-2")).toMatchObject({ id: "run-other" });
+  });
+
+  it("stores how a run's sender asked for the reply once, and keeps it through updates", async () => {
+    const { prisma, runs } = createStubPrisma();
+    const repos = createPrismaRepos(prisma);
+    const asked: Run = {
+      id: "run-1",
+      botId: "bot-1",
+      status: "queued",
+      options: { questions: true, model: "test/model", effort: "low", autoApprove: false },
+      createdAt: CREATED_AT,
+    };
+    await repos.runs.create(asked);
+    expect(await repos.runs.findById("run-1")).toEqual(asked);
+    await repos.runs.update({ ...asked, status: "running" });
+    expect(runs[0]).toMatchObject({ status: "running", options: asked.options });
+    expect(await repos.runs.findById("run-1")).toEqual({ ...asked, status: "running" });
+    // A run from before the column, or sent with the defaults, reads without options.
+    await repos.runs.create({
+      id: "run-2",
+      botId: "bot-1",
+      status: "queued",
+      createdAt: CREATED_AT,
+    });
+    expect(runs[1]).toMatchObject({ options: null });
+    expect(await repos.runs.findById("run-2")).not.toHaveProperty("options");
   });
 
   it("counts a bot's runs created at or after a moment, any status", async () => {

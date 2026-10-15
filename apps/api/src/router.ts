@@ -1019,6 +1019,7 @@ export function createRouter({
           messages: snapshot.messages.map(wireMessage),
           cursor: snapshot.cursor,
           run: snapshot.run ? wireRun(snapshot.run) : null,
+          queued: snapshot.queued.map(wireRun),
           live: snapshot.live,
         };
       }),
@@ -1039,19 +1040,23 @@ export function createRouter({
             ...(input.answering ? { answering: input.answering } : {}),
             ...(input.marketingAnswer ? { marketingAnswer: input.marketingAnswer } : {}),
             ...(input.appAnswer ? { appAnswer: input.appAnswer } : {}),
+            // Stored with the run: a message that waits its turn behind a
+            // reply under way starts later, as it was sent.
+            options: {
+              questions: input.questions === true,
+              marketingCards: input.marketingCards === true,
+              appRequests: input.appRequests === true,
+              ...(input.model !== undefined ? { model: input.model } : {}),
+              ...(input.effort !== undefined ? { effort: input.effort } : {}),
+              autoApprove: input.autoApprove === true,
+            },
           }),
         );
         // Unconditional: start() claims only queued runs, so a replayed send
         // whose run already finished (or is running) is a no-op, while one
-        // whose driver died gets a new driver.
-        executor.start(runId, {
-          questions: input.questions === true,
-          marketingCards: input.marketingCards === true,
-          appRequests: input.appRequests === true,
-          ...(input.model !== undefined ? { model: input.model } : {}),
-          ...(input.effort !== undefined ? { effort: input.effort } : {}),
-          autoApprove: input.autoApprove === true,
-        });
+        // whose driver died gets a new driver; one behind a reply under way
+        // keeps its place and starts when that reply ends.
+        executor.start(runId);
         // A sub task's first message names it; every open client hears.
         if (bot) events.publishBot(bot);
         return { runId, ...(bot ? { bot: wireBot(bot) } : {}) };

@@ -158,8 +158,17 @@ export interface MessageRepo {
 export interface RunRepo {
   create(run: Run): Promise<void>;
   findById(id: string): Promise<Run | null>;
-  /** The queued or running run for a bot, if any. */
+  /**
+   * The run a bot is on, or the one it takes next: its running run, else
+   * the oldest queued one. Null for an idle bot.
+   */
   findActiveByBot(botId: string): Promise<Run | null>;
+  /** The bot's running run; at most one at a time. */
+  findRunningByBot(botId: string): Promise<Run | null>;
+  /** The oldest queued run of a bot (createdAt, then id): the next to start. */
+  findNextQueuedByBot(botId: string): Promise<Run | null>;
+  /** A bot's queued runs in the order they start: oldest first. */
+  listQueuedByBot(botId: string): Promise<Run[]>;
   /** The most recently created run for a bot, any status. */
   findLatestByBot(botId: string): Promise<Run | null>;
   /** Every queued or running run, across bots (startup reconciliation). */

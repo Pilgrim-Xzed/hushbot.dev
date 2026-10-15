@@ -4410,6 +4410,107 @@ test("a bot frame adds a bot to the sidebar and renames it without another list 
   });
 });
 
+test("a message sent while the bot works goes out and reads Sent · Queued until its turn", async () => {
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  const asked: Message = {
+    id: "test-asked",
+    seq: 1,
+    role: "user",
+    blocks: [{ kind: "text", text: "Sort the sample notes." }],
+    runId: "run-1",
+    createdAt: "2026-10-05T09:00:00.000Z",
+  };
+  const shell: Message = {
+    id: "test-shell",
+    seq: 2,
+    role: "bot",
+    blocks: [],
+    runId: "run-1",
+    createdAt: "2026-10-05T09:00:01.000Z",
+  };
+  chat.get.mockResolvedValue({
+    messages: [asked, shell],
+    cursor: 2,
+    run: { id: "run-1", status: "running", createdAt: asked.createdAt },
+    queued: [],
+    live: { runId: "run-1", message: structuredClone(shell) },
+  });
+  chat.send.mockResolvedValue({ runId: "run-2" });
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: `Message ${EXISTING_BOT.name}`,
+  });
+  const log = within(await screen.findByRole("log"));
+  await waitFor(() => expect(log.getAllByText("Replying")).toHaveLength(1));
+  expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+
+  // Send keeps its place while the bot works; nothing waits for the reply.
+  fireEvent.input(input, { target: { value: "Also this." } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await settle();
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ botId: EXISTING_BOT.id, text: "Also this." }),
+  );
+  expect(input.value).toBe("");
+
+  // Stored, its run waits its turn: the receipt says so, the bot stays busy on the first.
+  await emit({
+    type: "message.created",
+    seq: 3,
+    message: {
+      id: "test-later",
+      seq: 3,
+      role: "user",
+      blocks: [{ kind: "text", text: "Also this." }],
+      runId: "run-2",
+      createdAt: "2026-10-05T09:00:05.000Z",
+    },
+  });
+  expect(log.getByText("Queued")).toBeTruthy();
+  expect(log.getAllByText("Replying")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+
+  // The first reply over, the next starts; the receipt follows its run.
+  await emit({
+    type: "message.updated",
+    seq: 4,
+    message: {
+      ...shell,
+      blocks: [{ kind: "text", id: "t1", text: "Sorted.", status: "done" }],
+    },
+  });
+  await emit({ type: "run.completed", seq: 5, runId: "run-1" });
+  // Between the two replies the status row says so too, beside the receipt.
+  expect(log.getAllByText("Queued")).toHaveLength(2);
+  expect(log.getByRole("status").textContent).toBe("Queued");
+  expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+  await emit({
+    type: "message.created",
+    seq: 6,
+    message: {
+      id: "test-shell-2",
+      seq: 6,
+      role: "bot",
+      blocks: [],
+      runId: "run-2",
+      createdAt: "2026-10-05T09:00:06.000Z",
+    },
+  });
+  await emit({ type: "run.started", seq: 7, runId: "run-2" });
+  // The word on its way out of the status rows is a fade, not a state.
+  expect(log.queryByText("Queued", { ignore: "[data-leaving]" })).toBeNull();
+  expect(log.getAllByText("Replying")).toHaveLength(1);
+  expect(log.getByText("Read")).toBeTruthy();
+  await emit({ type: "run.completed", seq: 8, runId: "run-2" });
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+});
+
 test("a dropped stream resubscribes from the applied cursors and re-reads the open chat", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   const emit = streamEvents();

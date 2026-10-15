@@ -42,7 +42,7 @@ import { ChatImage } from "./ChatImage";
 import { CodingWorkflow } from "./CodingWorkflow";
 import { botArt } from "./lib/bot-identity";
 import type { RunActivity } from "./lib/chat-state";
-import { isRunActive } from "./lib/chat-state";
+import { activeRunId as activeRunIdOf, isRunActive } from "./lib/chat-state";
 import { Markdown, StableMarkdown } from "./lib/markdown";
 import { narrationBoundary } from "./lib/message-content";
 import type { MessageReceipt } from "./lib/message-receipt";
@@ -132,7 +132,10 @@ const GESTURE_EVENTS = ["wheel", "touchstart", "pointerdown", "mousedown", "keyd
  * the work card all say the same thing from this one place.
  */
 export function activityLabelOf(chat: RunActivity): string {
-  if (chat.run?.status === "queued" && chat.live === null) return "Queued";
+  // Queued: the reply next on screen has not started. A running reply with no
+  // live block yet is thinking, whatever waits behind it.
+  const started = chat.live !== null || chat.run?.status === "running";
+  if (!started && (chat.run?.status === "queued" || chat.queued?.length)) return "Queued";
   const blocks = chat.live?.message.blocks ?? [];
   // An open text block: the bot is writing, and its words arrive whole when
   // it closes, for a tool call or the step's end. Nothing of them shows before.
@@ -190,6 +193,7 @@ export function ChatThread(props: ChatThreadProps) {
       chat.messages[chat.messages.length - 1]?.id,
       chat.run?.id,
       chat.run?.status,
+      chat.queued?.length,
       chat.live?.runId,
       chat.live?.message.blocks.length,
     ].join("\u001f");
@@ -233,7 +237,7 @@ export function ChatThread(props: ChatThreadProps) {
     onCleanup(() => observer.disconnect());
   });
 
-  const activeRunId = () => props.chat.live?.runId ?? props.chat.run?.id;
+  const activeRunId = () => activeRunIdOf(props.chat);
   /** The reply the active run claimed, once `message.created` delivered it. */
   const shellId = createMemo(() => {
     if (!isRunActive(props.chat)) return undefined;
@@ -253,7 +257,9 @@ export function ChatThread(props: ChatThreadProps) {
       !isRunActive(props.chat) &&
       awaitsAnswer({ run: props.chat.run, message: props.chat.messages.at(-1) ?? null }),
   );
-  const receipts = createMemo(() => getMessageReceipts(props.chat.messages, props.chat.run));
+  const receipts = createMemo(() =>
+    getMessageReceipts(props.chat.messages, props.chat.run, props.chat.queued),
+  );
   const latestId = createMemo(() => props.chat.messages.at(-1)?.id);
 
   const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)");
@@ -400,12 +406,22 @@ export function ChatThread(props: ChatThreadProps) {
                 </article>
               )}
             </Match>
-            <Match when={props.chat.run?.status === "failed" && !workflowReply()}>
+            <Match
+              when={
+                props.chat.run?.status === "failed" && !isRunActive(props.chat) && !workflowReply()
+              }
+            >
               <p class="thread-failed" role="status">
                 Something went wrong.
               </p>
             </Match>
-            <Match when={props.chat.run?.status === "cancelled" && !workflowReply()}>
+            <Match
+              when={
+                props.chat.run?.status === "cancelled" &&
+                !isRunActive(props.chat) &&
+                !workflowReply()
+              }
+            >
               <p class="thread-stopped" role="status">
                 Response stopped.
               </p>

@@ -62,18 +62,18 @@ export function MessageComposer(rawProps: MessageComposerProps) {
   let composing = false;
   const [busy, setBusy] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
-  // The server refused the send because a reply was already on its way (a
-  // second window sent first): the same wait as a run of this window's own.
+  // A server from before message queues refused the send because a reply was
+  // already on its way; the line under the field says so until the run ends.
   const [conflict, setConflict] = createSignal(false);
   createEffect(
     on(
       () => props.running,
       (running) => {
-        if (running) setConflict(false);
+        if (!running) setConflict(false);
       },
     ),
   );
-  const waiting = () => !props.locked && (props.running || conflict());
+  const waiting = () => !props.locked && conflict();
   const [notice, setNotice] = createSignal("");
   const [dictating, setDictating] = createSignal(false);
   const [checkingMic, setCheckingMic] = createSignal(false);
@@ -82,16 +82,16 @@ export function MessageComposer(rawProps: MessageComposerProps) {
   let speechRequest: AbortController | null = null;
   let dictationBase = "";
   // A memo, so the teardown effect below runs when this flips, not on every input to it.
-  const toolsDisabled = createMemo(() => props.disabled || props.locked || props.running || busy());
+  const toolsDisabled = createMemo(() => props.disabled || props.locked || busy());
   const textLength = () => props.value.trim().length;
   // Choices about replies mean nothing while the plan or a missing model stops them.
   const settings = () =>
     props.locked || !props.modelConnected || !props.onSettings ? undefined : props.settings;
+  // A bot still working takes the message into its queue: Send stays.
   const canSend = createMemo(
     () =>
       !props.disabled &&
       !props.locked &&
-      !props.running &&
       !busy() &&
       !dictating() &&
       !checkingMic() &&
@@ -282,7 +282,24 @@ export function MessageComposer(rawProps: MessageComposerProps) {
             props.onChange(event.currentTarget.value);
           }}
         />
-        <Show when={!props.running}>
+        {/* While the bot works, Stop takes the microphone's place beside the
+            field; Send keeps its own, since the next message simply waits. */}
+        <Show
+          when={!props.running || dictating()}
+          fallback={
+            <button
+              type="button"
+              class="composer-tool composer-stop"
+              aria-label="Stop"
+              title="Stop the reply"
+              onClick={() => props.onStop()}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="7" y="7" width="10" height="10" rx="1.5" />
+              </svg>
+            </button>
+          }
+        >
           <button
             type="button"
             class="composer-tool composer-record"
@@ -324,18 +341,6 @@ export function MessageComposer(rawProps: MessageComposerProps) {
             </button>
           }
         >
-          <Match when={props.running}>
-            <button
-              type="button"
-              class="btn message-composer-send"
-              aria-label="Stop"
-              onClick={() => props.onStop()}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="7" y="7" width="10" height="10" rx="1.5" />
-              </svg>
-            </button>
-          </Match>
           <Match when={textLength() > 0}>
             <button
               type="button"
@@ -376,7 +381,7 @@ export function MessageComposer(rawProps: MessageComposerProps) {
         Enter to send. Shift+Enter for a new line.
       </span>
       <div class="message-composer-note" data-controls={settings() ? "" : undefined}>
-        {/* The reply row already announces the wait; the line here only shows it. */}
+        {/* The reply row already announces a wait; the line here only shows it. */}
         <span
           id="composer-status"
           aria-live={waiting() ? "off" : "polite"}

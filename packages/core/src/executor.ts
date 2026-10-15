@@ -102,7 +102,7 @@ import {
   SCHEDULED_DELEGATES_MAX,
   scheduledChildBudget,
 } from "./delegate-tool.js";
-import type { Bot, Message, OwnerRule, Run } from "./domain.js";
+import type { Bot, Message, OwnerRule, Run, RunStartOptions } from "./domain.js";
 import type { DraftLintBrand } from "./draft-lint.js";
 import { requireEntitlement } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
@@ -229,44 +229,21 @@ export interface ExecutorDeps {
   codingRunner?: CodingRunner | null;
 }
 
-/**
- * What the client that sent a run's prompt can show, and what its owner
- * chose for the reply; only the sender knows.
- */
-export interface RunStartOptions {
-  /**
-   * It shows the bot's questions, so the bot may ask one. Off unless said:
-   * a client from before questions would drop the question and leave the
-   * reply waiting on an answer nobody can see.
-   */
-  questions?: boolean;
-  /** This client can render native product-marketing review cards. */
-  marketingCards?: boolean;
-  /** Client can render contextual browser app requests and respond durably. */
-  appRequests?: boolean;
-  /** The model the owner picked for this reply; the default when absent or not on offer. */
-  model?: string;
-  /** The owner's effort for this reply: its step budget and reasoning. Absent keeps the runtime's. */
-  effort?: ScheduleEffort;
-  /**
-   * The owner isn't waiting to review: no question or marketing card, the
-   * bot decides those itself. Sign-ins, passwords, codes and human checks
-   * still go to the owner.
-   */
-  autoApprove?: boolean;
-  /**
-   * A scheduled sub task's share of its parent's step budget, set by the
-   * delegate tool; ignored for any other run.
-   */
-  maxSteps?: number;
-}
-
 export interface RunExecutor {
-  /** Fire-and-forget; failures end up on the run record, never thrown. */
+  /**
+   * Fire-and-forget; failures end up on the run record, never thrown. A run
+   * whose bot is busy, or that is not the bot's oldest queued run, keeps its
+   * place and starts when its turn comes. `options` given here outrank the
+   * ones stored with the run; left out, the stored ones apply.
+   */
   start(runId: string, options?: RunStartOptions): void;
-  /** Aborts the bot's active run and the sub tasks it delegated. True when there was one. */
+  /**
+   * Aborts the bot's running run and the sub tasks it delegated. True when
+   * there was one. Runs queued behind it keep their turn: Stop ends the
+   * reply being written, nothing the owner sent meanwhile.
+   */
   stop(botId: string): Promise<boolean>;
-  /** Resolves when the given run has finished (for tests and shutdown). */
+  /** Resolves when the given run has finished, its wait in the queue included (for tests and shutdown). */
   wait(runId: string): Promise<void>;
 }
 
@@ -276,37 +253,71 @@ interface ActiveRun {
   finished: Promise<void>;
 }
 
+/** A run's end, as `wait` sees it: settled once it ran, or once it turned out never to. */
+interface RunEnd {
+  promise: Promise<void>;
+  settle: () => void;
+}
+
 export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
   const active = new Map<string, ActiveRun>();
   // One computer task per bot at a time, as one screen takes one driver. A
   // bot's run lives in this one process (`active`), so an in-process lock is
   // the whole truth; the owner's key in `deps.locks` spans processes.
   const computerTurns = createBotLocks();
-  const finishedByRun = new Map<string, Promise<void>>();
+  const finishedByRun = new Map<string, RunEnd>();
   /** Sub tasks each run delegated and still waits on, by run id, so stops cascade. */
   const children = new Map<string, Set<string>>();
   const retryBaseMs = deps.retryBaseMs ?? RETRY_BASE_MS;
 
-  const start = (runId: string, options: RunStartOptions = {}): void => {
-    const finished = execute(runId, options).catch(() => {
-      // execute() already recorded the failure on the run.
+  const endOf = (runId: string): RunEnd => {
+    const known = finishedByRun.get(runId);
+    if (known) return known;
+    let settle: () => void = () => {};
+    const promise = new Promise<void>((resolve) => {
+      settle = resolve;
     });
-    const tracked = finished.finally(() => {
-      if (finishedByRun.get(runId) === tracked) finishedByRun.delete(runId);
-    });
-    finishedByRun.set(runId, tracked);
+    const end: RunEnd = {
+      promise,
+      settle: () => {
+        if (finishedByRun.get(runId) === end) finishedByRun.delete(runId);
+        settle();
+      },
+    };
+    finishedByRun.set(runId, end);
+    return end;
   };
 
-  const execute = async (runId: string, options: RunStartOptions): Promise<void> => {
+  const start = (runId: string, options?: RunStartOptions): void => {
+    const end = endOf(runId);
+    execute(runId, options).then(
+      (outcome) => {
+        // A run that kept its place in the queue ends when its turn ran.
+        if (outcome !== "waiting") end.settle();
+      },
+      () => end.settle(), // execute() already recorded the failure on the run.
+    );
+  };
+
+  const execute = async (
+    runId: string,
+    options: RunStartOptions | undefined,
+  ): Promise<"ran" | "waiting" | "gone"> => {
     // Peek to learn the bot; the authoritative claim happens under the lock
     // so a concurrent stop() cannot cancel a run this driver then resurrects.
     const peek = await deps.repos.runs.findById(runId);
-    if (peek?.status !== "queued") return;
+    if (peek?.status !== "queued") return "gone";
     const claimed = await deps.locks.withLock(peek.botId, async () => {
       const run = await deps.repos.runs.findById(runId);
-      if (run?.status !== "queued" || active.has(run.botId)) return null;
+      if (run?.status !== "queued") return "gone";
+      // One run per bot at a time, in the order the messages were sent: a
+      // run behind the running one, or behind an older queued one, waits
+      // for the drain at the end of that run.
+      if (active.has(run.botId)) return "waiting";
+      const next = await deps.repos.runs.findNextQueuedByBot(run.botId);
+      if (next && next.id !== runId) return "waiting";
       const bot = await deps.repos.bots.findById(run.botId);
-      if (!bot) return null;
+      if (!bot) return "gone";
       run.status = "running";
       await deps.repos.runs.update(run);
       // A scheduled run uses its schedule's model (the owner set it there, not
@@ -314,13 +325,15 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       // A scheduled sub task follows its root bot's schedule.
       const prompt = await deps.repos.messages.findLatestByBot(bot.id).catch(() => null);
       const scheduleId = prompt?.runId === runId ? prompt.scheduleId : undefined;
+      // The sender's choices: given with this start, else stored with the run.
+      const started = options ?? run.options ?? {};
       const model = scheduleId
         ? (
             await deps.repos.schedules
               .findById(bot.parentBotId ?? bot.id, scheduleId)
               .catch(() => null)
           )?.model
-        : options.model;
+        : started.model;
       const runtime = (model ? deps.runtimeFor?.(model) : undefined) ?? deps.runtime;
       // The reply shell: written now, filled at each block boundary.
       const reply = await deps.repos.messages.append(bot.id, (seq) => ({
@@ -344,17 +357,29 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       const entry: ActiveRun = {
         runId,
         controller,
-        finished: finishedByRun.get(runId) ?? Promise.resolve(),
+        finished: finishedByRun.get(runId)?.promise ?? Promise.resolve(),
       };
       active.set(run.botId, entry);
-      return { run, bot, runtime, reply, live, entry, controller };
+      return { run, bot, runtime, reply, live, entry, controller, started };
     });
-    if (!claimed) return;
+    if (typeof claimed === "string") return claimed;
+    const { botId } = claimed.run;
     try {
-      await drive(claimed, claimed.controller.signal, options);
+      await drive(claimed, claimed.controller.signal, claimed.started);
     } finally {
-      if (active.get(claimed.run.botId) === claimed.entry) active.delete(claimed.run.botId);
+      // The drain: the bot's oldest queued run, if any, takes the next turn.
+      // Decided under the lock, so a send landing now either sees this run
+      // still active and waits, or finds the bot free and claims; the start
+      // itself runs after the section, as the lock's rules ask.
+      const next = await deps.locks
+        .withLock(botId, async () => {
+          if (active.get(botId) === claimed.entry) active.delete(botId);
+          return deps.repos.runs.findNextQueuedByBot(botId);
+        })
+        .catch(() => null);
+      if (next) start(next.id);
     }
+    return "ran";
   };
 
   /** Stops every sub task `runId` still waits on; each stop is idempotent. */
@@ -404,11 +429,21 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       siteBlock && !scheduled && bot.templateId === "cmo" && !bot.parentBotId
         ? siteBlock.url
         : null;
-    // A fresh start still posts into the bot's one chat; the model just sees none of it.
+    // A fresh start still posts into the bot's one chat; the model just sees
+    // none of it. Otherwise: everything said before the prompt, and the
+    // replies that landed after it to the messages ahead of it (a message
+    // sent while the bot worked sits before the reply to the one before it).
+    // Never a message sent after this one: it waits its turn.
     const turns: AgentHistoryMessage[] = options?.freshStart
       ? []
       : all
-          .slice(0, promptIndex >= 0 ? promptIndex : all.length)
+          .filter(
+            (message) =>
+              !promptMessage ||
+              (message.id !== promptMessage.id &&
+                message.runId !== run.id &&
+                (message.role === "bot" || message.seq < promptMessage.seq)),
+          )
           .map((message) => ({
             role: message.role === "user" ? ("user" as const) : ("assistant" as const),
             text: historyText(message),
@@ -1973,8 +2008,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         entry.controller.abort();
         return entry;
       }
-      // An active run with no live driver (e.g. after a restart) closes out.
-      const run = await deps.repos.runs.findActiveByBot(botId);
+      // A running run with no live driver (e.g. after a restart) closes out.
+      // A queued one has no driver yet by design and keeps its turn.
+      const run = await deps.repos.runs.findRunningByBot(botId);
       if (!run) return false;
       await deps.events.pruneTransient(botId, run.id);
       run.status = "cancelled";
@@ -1992,14 +2028,14 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     // Bounded: an in-flight tool call can take a while to notice the abort;
     // the run still finalizes as cancelled once it returns.
     await Promise.race([
-      finishedByRun.get(aborted.runId) ?? aborted.finished,
+      finishedByRun.get(aborted.runId)?.promise ?? aborted.finished,
       new Promise((resolve) => setTimeout(resolve, STOP_WAIT_MS)),
     ]);
     return true;
   };
 
   const wait = async (runId: string): Promise<void> => {
-    await (finishedByRun.get(runId) ?? Promise.resolve());
+    await (finishedByRun.get(runId)?.promise ?? Promise.resolve());
   };
 
   return { start, stop, wait };

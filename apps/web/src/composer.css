@@ -169,6 +169,18 @@
   background: transparent;
 }
 
+/* Stop, in the microphone's place while the bot works: the square, filled. */
+.composer-stop {
+  margin-block-end: 4px;
+  background: transparent;
+  color: var(--ink);
+}
+
+.composer-stop rect {
+  fill: currentColor;
+  stroke: none;
+}
+
 .composer-record[aria-pressed="true"] {
   color: var(--primary);
   background: var(--primary-soft);
@@ -474,11 +486,6 @@ button.composer-control:hover,
   display: flex;
   justify-content: center;
   gap: 8px;
-}
-
-.message-composer[data-running] .message-composer-send svg {
-  fill: currentColor;
-  stroke-width: 0;
 }
 
 @keyframes composer-voice-breathe {

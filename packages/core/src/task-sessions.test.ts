@@ -403,7 +403,8 @@ describe("blank sub task conversations", () => {
     const child = await createBotSession(deps, { userId: "owner", botId: parent.id });
     const chat = { ...deps, events: createBotEvents(repos.events) };
     const text = "Detailed ".repeat(800);
-    const sends = await Promise.allSettled([
+    // Both land, in order: the first names the session, the second waits its turn behind it.
+    const sends = await Promise.all([
       sendMessage(chat, { userId: "owner", botId: child.id, clientNonce: "one", text }),
       sendMessage(chat, {
         userId: "owner",
@@ -412,7 +413,9 @@ describe("blank sub task conversations", () => {
         text: "Later title",
       }),
     ]);
-    expect(sends.filter((item) => item.status === "fulfilled")).toHaveLength(1);
+    expect((await repos.runs.listQueuedByBot(child.id)).map((run) => run.id)).toEqual(
+      sends.map((sent) => sent.runId),
+    );
     const bot = (await repos.bots.findById(child.id))!;
     expect(bot.name.length).toBeLessThanOrEqual(56);
     expect(bot.name).not.toBe("Later title");

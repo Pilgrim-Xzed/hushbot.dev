@@ -514,12 +514,22 @@ export function createMemoryRepos(): Repos {
         return run ? { ...run } : null;
       },
       async findActiveByBot(botId) {
+        return (await this.findRunningByBot(botId)) ?? (await this.findNextQueuedByBot(botId));
+      },
+      async findRunningByBot(botId) {
         for (const run of runs.values()) {
-          if (run.botId === botId && (run.status === "queued" || run.status === "running")) {
-            return { ...run };
-          }
+          if (run.botId === botId && run.status === "running") return { ...run };
         }
         return null;
+      },
+      async findNextQueuedByBot(botId) {
+        return (await this.listQueuedByBot(botId))[0] ?? null;
+      },
+      async listQueuedByBot(botId) {
+        return [...runs.values()]
+          .filter((run) => run.botId === botId && run.status === "queued")
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
+          .map((run) => ({ ...run }));
       },
       async listActive() {
         return [...runs.values()]

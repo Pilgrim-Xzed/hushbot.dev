@@ -269,7 +269,14 @@ export const appContract = {
         z.object({
           messages: z.array(MessageSchema),
           cursor: z.number().int().min(0),
+          /** The run the bot is on or takes next, else its latest. */
           run: RunSchema.nullable(),
+          /**
+           * Messages sent while the bot worked, as the runs waiting their
+           * turn, oldest first; `run` is the first of them while none runs.
+           * Absent from a server that answers one message at a time.
+           */
+          queued: z.array(RunSchema).optional(),
           live: LiveRunSchema.nullable(),
         }),
       ),

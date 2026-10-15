@@ -230,6 +230,8 @@ model Run {
   /// Metering, set when the run settles: tool calls plus model turns, and tokens used. Counts only.
   steps      Int?
   tokens     Int?
+  /// How its sender asked for the reply (capabilities, model, effort, approval); written once. No content.
+  options    Json?
   createdAt  DateTime
   finishedAt DateTime?
   bot        Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)

@@ -1610,6 +1610,168 @@ describe("run executor", () => {
     expect(events.at(-1)?.type).toBe(terminals[0]?.type);
   });
 
+  it("answers messages sent while it works one after the other, in the order sent", async () => {
+    const holding = deferred();
+    const release = deferred();
+    const requests: AgentRunRequest[] = [];
+    const runtime = scriptedRuntime(async function* (_executeTool, _signal, request) {
+      requests.push(request);
+      if (request.prompt === "first") {
+        holding.resolve();
+        await release.promise;
+      }
+      yield { type: "done", text: `Finished ${request.prompt}.` };
+    });
+    const { repos, executor, deps } = await setup(runtime, null);
+    const send = (text: string, options?: Parameters<typeof sendMessage>[1]["options"]) =>
+      sendMessage(deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        text,
+        clientNonce: `n-${text}`,
+        ...(options ? { options } : {}),
+      });
+    const first = await send("first");
+    executor.start(first.runId);
+    await holding.promise;
+    // Sent while the first reply is under way, each asking for its own reply.
+    const second = await send("second", { questions: true });
+    const third = await send("third");
+    executor.start(second.runId);
+    executor.start(third.runId);
+    let thirdDone = false;
+    const waiting = executor.wait(third.runId).then(() => {
+      thirdDone = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(requests.map((request) => request.prompt)).toEqual(["first"]);
+    expect((await repos.runs.listQueuedByBot("bot-1")).map((run) => run.id)).toEqual([
+      second.runId,
+      third.runId,
+    ]);
+    expect(thirdDone).toBe(false);
+
+    release.resolve();
+    await waiting;
+    expect(requests.map((request) => request.prompt)).toEqual(["first", "second", "third"]);
+    // Each later turn reads the exchange before it.
+    expect(requests[2]?.history.map((turn) => turn.text)).toEqual([
+      "first",
+      "Finished first.",
+      "second",
+      "Finished second.",
+    ]);
+    // The drained run started as it was sent: it could ask, the others could not.
+    expect(requests.map((request) => request.tools.some((tool) => tool.name === "ask"))).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    // As in a messenger: the words sent while the bot worked sit before the
+    // replies, each reply claimed as its turn came.
+    expect((await repos.messages.listByBot("bot-1")).map((m) => [m.role, m.runId])).toEqual([
+      ["user", first.runId],
+      ["bot", first.runId],
+      ["user", second.runId],
+      ["user", third.runId],
+      ["bot", second.runId],
+      ["bot", third.runId],
+    ]);
+    const types = (await repos.events.listSince("bot-1", 0)).map((event) =>
+      "runId" in event && event.runId ? `${event.type}:${event.runId}` : event.type,
+    );
+    const ordered = types.filter((type) => /^run\.(started|completed)/.test(type));
+    expect(ordered).toEqual([
+      `run.started:${first.runId}`,
+      `run.completed:${first.runId}`,
+      `run.started:${second.runId}`,
+      `run.completed:${second.runId}`,
+      `run.started:${third.runId}`,
+      `run.completed:${third.runId}`,
+    ]);
+    expect(await repos.runs.findActiveByBot("bot-1")).toBeNull();
+  });
+
+  it("starts a run only in its turn: an older queued run goes first, then the rest drain", async () => {
+    const prompts: string[] = [];
+    const runtime = scriptedRuntime(async function* (_executeTool, _signal, request) {
+      prompts.push(request.prompt);
+      yield { type: "done", text: `Finished ${request.prompt}.` };
+    });
+    const { repos, executor, deps } = await setup(runtime, null);
+    const older = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "older",
+      clientNonce: "n1",
+    });
+    const newer = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "newer",
+      clientNonce: "n2",
+    });
+    // Started out of turn, the newer run keeps its place behind the older one.
+    executor.start(newer.runId);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(prompts).toEqual([]);
+    expect((await repos.runs.findById(newer.runId))?.status).toBe("queued");
+    executor.start(older.runId);
+    await executor.wait(newer.runId);
+    expect(prompts).toEqual(["older", "newer"]);
+    expect((await repos.runs.findById(newer.runId))?.status).toBe("done");
+  });
+
+  it("stop() ends the reply under way; a message sent meanwhile still gets its turn", async () => {
+    const holding = deferred();
+    const prompts: string[] = [];
+    const runtime = scriptedRuntime(async function* (_executeTool, signal, request) {
+      prompts.push(request.prompt);
+      if (request.prompt === "first") {
+        yield { type: "text", delta: "On it…" };
+        holding.resolve();
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) return resolve();
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+      yield { type: "done", text: `Finished ${request.prompt}.` };
+    });
+    const { repos, executor, deps } = await setup(runtime, null);
+    const first = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "first",
+      clientNonce: "n1",
+    });
+    executor.start(first.runId);
+    await holding.promise;
+    const second = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "second",
+      clientNonce: "n2",
+    });
+    executor.start(second.runId);
+    expect(await executor.stop("bot-1")).toBe(true);
+    await executor.wait(second.runId);
+
+    expect((await repos.runs.findById(first.runId))?.status).toBe("cancelled");
+    expect((await repos.runs.findById(second.runId))?.status).toBe("done");
+    expect(prompts).toEqual(["first", "second"]);
+    const messages = await repos.messages.listByBot("bot-1");
+    expect(messages[1]?.blocks).toEqual([textBlock("On it…")]);
+    expect(messages[3]?.blocks).toEqual([textBlock("Finished second.")]);
+    const terminals = (await repos.events.listSince("bot-1", 0)).flatMap((event) =>
+      event.type === "run.cancelled" || event.type === "run.completed"
+        ? [`${event.type}:${event.runId}`]
+        : [],
+    );
+    expect(terminals).toEqual([`run.cancelled:${first.runId}`, `run.completed:${second.runId}`]);
+    // Nothing waits any more: a stop with the bot idle changes nothing.
+    expect(await executor.stop("bot-1")).toBe(false);
+  });
+
   it("reports unknown tools without a computer provider", async () => {
     const results: AgentToolResult[] = [];
     const runtime = scriptedRuntime(async function* (executeTool) {

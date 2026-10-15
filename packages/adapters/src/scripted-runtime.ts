@@ -93,9 +93,17 @@ const SCRIPTED_POSTS = [
 ];
 let scriptedPostTurn = 0;
 
+/** How long a run told to take its time thinks before it answers. */
+export const SCRIPTED_PAUSE_MS = 4_000;
+
 async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntimeEvent> {
   if (request.signal.aborted) return;
   const hasTool = (name: string) => request.tools.some((tool) => tool.name === name);
+  if (/\btake your time\b/i.test(request.prompt)) {
+    // A slow reply to try offline: what a message sent meanwhile does, and Stop.
+    await pause(SCRIPTED_PAUSE_MS, request.signal);
+    if (request.signal.aborted) return;
+  }
   if (request.system === CRITIC_SYSTEM) {
     // The copy critic: offline, every draft passes.
     yield { type: "text", delta: "PASS" };
@@ -188,6 +196,20 @@ async function* callTool(
     durationMs: Date.now() - startedAt,
   };
   return result;
+}
+
+/** Waits `ms`, or until the run is stopped. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const timer = setTimeout(done, ms);
+    function done() {
+      signal.removeEventListener("abort", done);
+      clearTimeout(timer);
+      resolve();
+    }
+    signal.addEventListener("abort", done, { once: true });
+  });
 }
 
 function endsTurn(request: AgentRunRequest, name: string): boolean {

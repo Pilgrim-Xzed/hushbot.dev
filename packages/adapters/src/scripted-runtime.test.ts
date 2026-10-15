@@ -1,8 +1,8 @@
 import type { AgentRunRequest, AgentRuntimeEvent } from "@hush/core";
 import { CRITIC_SYSTEM } from "@hush/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as z from "zod";
-import { createScriptedRuntime } from "./scripted-runtime.js";
+import { createScriptedRuntime, SCRIPTED_PAUSE_MS } from "./scripted-runtime.js";
 
 function request(overrides: Partial<AgentRunRequest>): {
   request: AgentRunRequest;
@@ -59,5 +59,34 @@ describe("the default scripted run", () => {
     const { request: content, calls } = request({ prompt: "Slot Content. Read it.", tools });
     expect(await drain(createScriptedRuntime().run(content))).toContain("Hello.");
     expect(calls).toEqual([]);
+  });
+
+  it("takes its time when told to, and stops at once when the run is stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      const slow = request({ prompt: "Take your time: what is due?" });
+      const reply = drain(createScriptedRuntime().run(slow.request));
+      let settled = false;
+      void reply.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(SCRIPTED_PAUSE_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await reply).toContain("Hello.");
+
+      const controller = new AbortController();
+      const stopped = request({ prompt: "take your time", signal: controller.signal });
+      const events: AgentRuntimeEvent[] = [];
+      const run = (async () => {
+        for await (const event of createScriptedRuntime().run(stopped.request)) events.push(event);
+      })();
+      controller.abort();
+      await run;
+      expect(events).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

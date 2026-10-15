@@ -80,7 +80,6 @@ test.each<[string, Partial<ComposerProps>]>([
   ["a missing model", { modelConnected: false }],
   ["an unloaded chat", { disabled: true }],
   ["a plan that does not cover sending", { locked: true }],
-  ["an active run", { running: true }],
   ["an oversized draft", { value: "x".repeat(MESSAGE_TEXT_MAX_LENGTH + 1) }],
 ])("neither Enter nor the send button sends with %s", (_reason, overrides) => {
   const { input, props } = renderComposer(overrides);
@@ -190,6 +189,27 @@ test("the active run's stop button calls only onStop", () => {
 
   expect(props.onStop).toHaveBeenCalledOnce();
   expect(props.onSend).not.toHaveBeenCalled();
+});
+
+test("a draft still sends while the bot works: Send keeps its place, Stop takes the microphone's", async () => {
+  const { input, props, setProps } = renderComposer({ running: true });
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  expect(send.disabled).toBe(false);
+  const stop = screen.getByRole("button", { name: "Stop" });
+  expect(stop.classList.contains("composer-tool")).toBe(true);
+  expect(stop.classList.contains("message-composer-send")).toBe(false);
+  expect(screen.queryByRole("button", { name: "Record voice input" })).toBeNull();
+  expect(document.getElementById("composer-status")?.textContent).toBe("");
+
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(props.onSend).toHaveBeenCalledOnce();
+  expect(props.onStop).not.toHaveBeenCalled();
+
+  // The reply done, the microphone is back where Stop stood.
+  setProps({ running: false });
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Record voice input" })).toBeTruthy();
 });
 
 test("the unchanged draft resizes when its container narrows and ignores height-only changes", () => {
@@ -430,27 +450,24 @@ test("the row under the field offers the reply choices beside any status", async
   expect(screen.queryByRole("img", { name: /context/ })).toBeNull();
 });
 
-test("the line under the field says a reply is on its way, without announcing it, and clears after", () => {
-  const { setProps } = renderComposer({ running: true });
-  const status = () => document.getElementById("composer-status");
-  expect(status()?.textContent).toBe("Waiting for reply…");
-  expect(status()?.getAttribute("aria-live")).toBe("off");
-  setProps({ running: false });
-  expect(status()?.textContent).toBe("");
-  expect(status()?.getAttribute("aria-live")).toBe("polite");
-});
-
-test("a send refused because a reply was already on its way reads the same wait, not a failure", async () => {
+test("a send refused because a reply was already on its way reads as a wait, not a failure, until the run ends", async () => {
   const onSend = vi.fn(async () => {
     throw new ORPCError("CONFLICT", { status: 409 });
   });
-  const { input } = renderComposer({ onSend });
+  const { input, setProps } = renderComposer({ onSend, running: true });
+  const status = () => document.getElementById("composer-status");
+  // A reply under way says nothing here: the next message simply waits its turn.
+  expect(status()?.textContent).toBe("");
   fireEvent.keyDown(input, { key: "Enter" });
   await flush(2);
   expect(onSend).toHaveBeenCalledOnce();
-  const status = () => document.getElementById("composer-status");
   expect(status()?.textContent).toBe("Waiting for reply…");
+  expect(status()?.getAttribute("aria-live")).toBe("off");
   expect(status()?.classList.contains("text-danger")).toBe(false);
+  setProps({ running: false });
+  expect(status()?.textContent).toBe("");
+  expect(status()?.getAttribute("aria-live")).toBe("polite");
+  setProps({ running: true });
   // Any other failure still says so, aloud.
   onSend.mockRejectedValueOnce(new Error("offline"));
   fireEvent.keyDown(input, { key: "Enter" });

@@ -2,6 +2,7 @@ import type { BootProgress, BotEvent, Message } from "@hush/contracts";
 import { expect, test } from "vitest";
 import type { ComputerSurfaces } from "./chat-state";
 import {
+  activeRunId,
   applyComputerStatus,
   applyEgress,
   applyLocalComputer,
@@ -369,4 +370,18 @@ test("a bot is busy while a reply streams or its run has not settled", () => {
   expect(hasConversation({ run: null, live: null, messages: [] })).toBe(false);
   expect(hasConversation({ run: null, live: null, messages: [botMessage()] })).toBe(true);
   expect(hasConversation({ run, live: null, messages: [] })).toBe(true);
+});
+
+test("a message waiting its turn keeps the bot busy, and is the reply next on screen", () => {
+  const done = { id: "run-1", status: "done" as const, createdAt: "2026-01-01T00:00:00.000Z" };
+  const waiting = { id: "run-2", status: "queued" as const, createdAt: "2026-01-01T00:00:01.000Z" };
+  expect(isRunActive({ run: done, live: null, queued: [] })).toBe(false);
+  expect(isRunActive({ run: done, live: null, queued: [waiting] })).toBe(true);
+  expect(activeRunId({ run: done, live: null, queued: [waiting] })).toBe("run-2");
+  expect(activeRunId({ run: done, live: null })).toBeUndefined();
+  expect(activeRunId({ run: { ...done, status: "running" }, live: null, queued: [waiting] })).toBe(
+    "run-1",
+  );
+  const live = { runId: "run-1", message: botMessage() };
+  expect(activeRunId({ run: done, live, queued: [waiting] })).toBe("run-1");
 });

@@ -111,6 +111,15 @@ once. Follow the backup, test-copy and stopped-writer procedure above, then rege
 Prisma client. Memory repositories require no upgrade. Offline tests cover schema
 creation, ownership isolation, version conflicts, pending-work selection and cascades.
 
+### Run options
+
+`20261015000000_run_options` adds the nullable JSON column `Run.options`: how the sender asked
+for the reply (client capabilities, model, effort, approval), written once with the run so a
+message that waits its turn behind another starts as it was sent, after a restart too. No
+content, no identifiers. For a database without this repository's migration history,
+[`prisma/upgrades/run-options.sql`](prisma/upgrades/run-options.sql) adds the column in one
+transaction; then `pnpm db:generate`. Rows from before the column read as runs without options.
+
 ### Bot task sessions
 
 `Bot.parentBotId` and `Bot.task` are nullable additions. Existing bots keep their original

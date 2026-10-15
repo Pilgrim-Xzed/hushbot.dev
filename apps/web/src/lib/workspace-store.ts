@@ -42,8 +42,14 @@ export type BotChat = ComputerSurfaces & {
   cursor: number;
   /** Ascending seq; upserted by id with identity preserved for untouched entries. */
   messages: Message[];
-  /** The latest run known. */
+  /** The run the status follows: the one running or settled last, or the next to start. */
   run: Run | null;
+  /**
+   * Messages sent while the bot worked, as their runs, oldest first: each
+   * leaves when its `run.started` arrives. `run` is the first of them while
+   * nothing runs.
+   */
+  queued: Run[];
   /** The running reply; its message supersedes the same id in `messages` while it runs. */
   live: LiveRun | null;
   /** The model call is being retried; live only, cleared when the run settles. */
@@ -101,6 +107,7 @@ export function emptyBotChat(): BotChat {
     cursor: 0,
     messages: [],
     run: null,
+    queued: [],
     live: null,
     retry: null,
     ...initialComputerSurfaces(),
@@ -256,12 +263,49 @@ export function createWorkspaceStore(): WorkspaceStore {
     };
   };
 
+  /** Forgets a run that waited its turn, once it started or ended. */
+  const dequeue = (botId: string, runId: string): boolean => {
+    const chat = ensure(botId);
+    if (!chat.queued.some((run) => run.id === runId)) return false;
+    setState(
+      "chats",
+      botId,
+      "queued",
+      chat.queued.filter((run) => run.id !== runId),
+    );
+    return true;
+  };
+
+  /**
+   * An owner's message appended at the tail with a run the store does not
+   * know is one waiting its turn: its `run.started` has not arrived (and
+   * precedes every live frame of its run). A re-announced older message, as
+   * a recorded card answer, names a run already known or long settled.
+   */
+  const noteQueued = (botId: string, message: Message) => {
+    const chat = ensure(botId);
+    const runId = message.runId;
+    if (
+      message.role !== "user" ||
+      runId === undefined ||
+      message.seq <= (chat.messages.at(-1)?.seq ?? 0) ||
+      chat.run?.id === runId ||
+      chat.queued.some((run) => run.id === runId)
+    )
+      return;
+    setState("chats", botId, "queued", [
+      ...chat.queued,
+      { id: runId, status: "queued", createdAt: message.createdAt },
+    ]);
+  };
+
   const applyEvent = (botId: string, event: BotEvent) => {
     const chat = ensure(botId);
     if (event.seq <= chat.cursor) return;
     setState("chats", botId, "cursor", event.seq);
     switch (event.type) {
       case "run.started":
+        dequeue(botId, event.runId);
         setRun(botId, event.runId, "running");
         // Whatever an older run left live is over; its terminal event already passed.
         if (chat.live !== null && chat.live.runId !== event.runId) {
@@ -271,6 +315,7 @@ export function createWorkspaceStore(): WorkspaceStore {
         break;
       case "message.created":
       case "message.updated": {
+        if (event.type === "message.created") noteQueued(botId, event.message);
         upsertMessage(botId, event.message);
         const written = writtenAt.get(botId) ?? new Map<string, number>();
         written.set(event.message.id, event.seq);
@@ -279,7 +324,18 @@ export function createWorkspaceStore(): WorkspaceStore {
       }
       case "run.completed":
       case "run.failed":
-      case "run.cancelled":
+      case "run.cancelled": {
+        // A run that ended before its turn leaves the queue; the run the
+        // status follows stays while it is another one, still active.
+        const waited = dequeue(botId, event.runId);
+        const current = chat.run;
+        if (
+          waited &&
+          current !== null &&
+          current.id !== event.runId &&
+          ACTIVE_STATUSES.includes(current.status)
+        )
+          break;
         setRun(
           botId,
           event.runId,
@@ -293,6 +349,7 @@ export function createWorkspaceStore(): WorkspaceStore {
         setState("chats", botId, "live", null);
         setState("chats", botId, "retry", null);
         break;
+      }
       default:
         break;
     }
@@ -420,8 +477,11 @@ export function createWorkspaceStore(): WorkspaceStore {
         });
         const messages = [...current, ...kept].sort((a, b) => a.seq - b.seq);
         const run = streamAhead && chat.run ? chat.run : snapshot.run;
+        // The stream, when ahead, has seen every run start and end since.
+        const queued = streamAhead ? chat.queued : (snapshot.queued ?? []);
         setState("chats", botId, "messages", reconcile(messages));
         setState("chats", botId, "run", reconcile(run));
+        setState("chats", botId, "queued", reconcile(queued));
         setState(
           "chats",
           botId,

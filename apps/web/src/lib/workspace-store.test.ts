@@ -842,3 +842,106 @@ test("connected follows the stream", () => {
   store.setConnected(false);
   expect(store.state.connected).toBe(false);
 });
+
+test("a message sent while the bot works is a run waiting its turn, until its run.started", () => {
+  const store = createWorkspaceStore();
+  store.apply(streamedReply("bot-a", "run-1", "m2", 2));
+  const chat = store.state.chats["bot-a"];
+  // The owner's own words, appended at the tail with a run the store has not met.
+  const later = message({
+    id: "m3",
+    seq: 4,
+    runId: "run-2",
+    createdAt: "2026-01-01T00:00:04.000Z",
+  });
+  store.apply([event("bot-a", { type: "message.created", seq: 4, message: later })]);
+  expect(chat?.queued).toEqual([
+    { id: "run-2", status: "queued", createdAt: "2026-01-01T00:00:04.000Z" },
+  ]);
+  expect(chat?.run).toMatchObject({ id: "run-1", status: "running" });
+  // Its live frames are still the current ones.
+  store.apply([
+    live("bot-a", {
+      type: "block.updated",
+      runId: "run-1",
+      messageId: "m2",
+      block: { kind: "text", id: "t1", text: "Hello!", status: "done" },
+    }),
+  ]);
+  expect(chat?.live?.message.blocks[0]).toMatchObject({ text: "Hello!" });
+  // The first reply over, the bot is still busy: the next message waits.
+  store.apply([event("bot-a", { type: "run.completed", seq: 5, runId: "run-1" })]);
+  expect(chat?.run).toMatchObject({ id: "run-1", status: "done" });
+  expect(chat?.queued.map((run) => run.id)).toEqual(["run-2"]);
+  expect(chat && isRunActive(chat)).toBe(true);
+  store.apply([
+    event("bot-a", { type: "message.created", seq: 6, message: shell("m4", 6, "run-2") }),
+    event("bot-a", { type: "run.started", seq: 7, runId: "run-2" }),
+  ]);
+  expect(chat?.queued).toEqual([]);
+  expect(chat?.run).toMatchObject({ id: "run-2", status: "running" });
+  // Re-announced or repeated, a message names no new run.
+  store.apply([event("bot-a", { type: "message.created", seq: 8, message: later })]);
+  store.apply([
+    event("bot-a", { type: "message.created", seq: 9, message: message({ id: "m1", seq: 1 }) }),
+  ]);
+  expect(chat?.queued).toEqual([]);
+});
+
+test("a run that ends before its turn leaves the queue without displacing the running one", () => {
+  const store = createWorkspaceStore();
+  store.apply([
+    ...streamedReply("bot-a", "run-1", "m2", 2),
+    event("bot-a", {
+      type: "message.created",
+      seq: 4,
+      message: message({ id: "m3", seq: 4, runId: "run-2" }),
+    }),
+    event("bot-a", { type: "run.cancelled", seq: 5, runId: "run-2" }),
+  ]);
+  const chat = store.state.chats["bot-a"];
+  expect(chat?.queued).toEqual([]);
+  expect(chat?.run).toMatchObject({ id: "run-1", status: "running" });
+  expect(chat?.live?.runId).toBe("run-1");
+});
+
+test("loadChat takes the snapshot's queue unless the stream is ahead of it", () => {
+  const store = createWorkspaceStore();
+  const waiting = { id: "run-2", status: "queued" as const, createdAt: "2026-01-01T00:00:04.000Z" };
+  store.loadChat("bot-a", {
+    messages: [message({ id: "m1", seq: 1, runId: "run-1" })],
+    cursor: 1,
+    run: { id: "run-1", status: "running", createdAt: "2026-01-01T00:00:00.000Z" },
+    queued: [waiting],
+    live: null,
+  });
+  const chat = store.state.chats["bot-a"];
+  expect(chat?.queued).toEqual([waiting]);
+  // A server from before queues says nothing of one.
+  store.loadChat("bot-a", {
+    messages: [message({ id: "m1", seq: 1, runId: "run-1" })],
+    cursor: 1,
+    run: { id: "run-1", status: "running", createdAt: "2026-01-01T00:00:00.000Z" },
+    live: null,
+  });
+  expect(chat?.queued).toEqual([]);
+  // The stream, ahead, has seen the queued run start: the stale snapshot does not bring it back.
+  store.apply([
+    event("bot-a", {
+      type: "message.created",
+      seq: 2,
+      message: message({ id: "m3", seq: 2, runId: "run-2" }),
+    }),
+    event("bot-a", { type: "run.completed", seq: 3, runId: "run-1" }),
+    event("bot-a", { type: "run.started", seq: 4, runId: "run-2" }),
+  ]);
+  store.loadChat("bot-a", {
+    messages: [message({ id: "m1", seq: 1, runId: "run-1" })],
+    cursor: 1,
+    run: { id: "run-1", status: "running", createdAt: "2026-01-01T00:00:00.000Z" },
+    queued: [waiting],
+    live: null,
+  });
+  expect(chat?.queued).toEqual([]);
+  expect(chat?.run).toMatchObject({ id: "run-2", status: "running" });
+});

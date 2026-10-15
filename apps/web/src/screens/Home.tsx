@@ -1325,13 +1325,13 @@ export function Home(rawProps: HomeProps) {
   }) => {
     const bot = selected();
     const current = chat();
+    // A bot still working takes the message into its queue; nothing waits here.
     if (
       given !== undefined &&
       (!bot ||
         locked() ||
         !current ||
         chatFailed() ||
-        (isRunActive(current) && !given.marketingAnswer && !given.appAnswer) ||
         (!system()?.modelConnected && !given.appAnswer))
     ) {
       throw new Error("Chat is not ready.");

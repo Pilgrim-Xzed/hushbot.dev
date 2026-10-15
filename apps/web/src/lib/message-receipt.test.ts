@@ -37,6 +37,27 @@ test.each(["queued", "running", "done", "failed", "cancelled"] as const)(
   },
 );
 
+test("a message whose run waits its turn behind the chat's run reads Queued", () => {
+  const later: Message = { ...user, id: "message-later", seq: 3, runId: "run-two" };
+  const running: Run = { id: "run-one", status: "running", createdAt: user.createdAt };
+  const waiting: Run = { id: "run-two", status: "queued", createdAt: later.createdAt };
+  expect(getMessageReceipts([user, reply, later], running, [waiting])).toEqual([
+    { delivery: "read", runStatus: "running" },
+    null,
+    { delivery: "sent", runStatus: "queued" },
+  ]);
+  expect(getMessageReceipt(later, [user, reply, later], running, [waiting])).toEqual({
+    delivery: "sent",
+    runStatus: "queued",
+  });
+  // Its turn come, the chat's run is its own; nothing waits.
+  expect(getMessageReceipts([user, reply, later], { ...waiting, status: "running" }, [])).toEqual([
+    { delivery: "read", runStatus: null },
+    null,
+    { delivery: "sent", runStatus: "running" },
+  ]);
+});
+
 test("only a later bot reply from the same run proves Read", () => {
   expect(getMessageReceipt(user, [user, reply], null)).toEqual({
     delivery: "read",

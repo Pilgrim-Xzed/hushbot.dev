@@ -377,7 +377,15 @@ focused on the current account, workspace, plan or bot choice.
   `Read` requires a later, durable bot reply with content and the same non-null run id.
   A queued or running request, a connection flag, or a completed run without that reply
   does not prove reading. Show `Queued`, `Replying`, `Stopped`, or `Reply failed` only for
-  the matching run and its actual status; bot messages do not receive owner-delivery marks.
+  the matching run and its actual status, and `Queued` for every message whose run still
+  waits its turn; bot messages do not receive owner-delivery marks.
+- The chat is not turn by turn. A message sent while the bot works is stored at once and
+  waits its turn: its run starts when the reply under way ends, in the order sent, and its
+  reply lands after it as in a messenger (`[A][reply A][B][C][reply B][reply C]`). Between
+  two replies the status row and the heading say `Queued`. Stop ends the reply being
+  written and nothing else: messages sent meanwhile still get their turn, each with its own
+  Stop. A schedule's instruction and a card decision never wait; a busy bot refuses them.
+  See [the Muse study](research/muse-study.md), section 7.3, for the invariants.
 - A scheduled task that fires posts its instruction into the bot's own chat, and the bot's
   reply follows it like any other. The instruction is not the owner's message: it keeps the
   inline-end side but drops the owner's voice — `--canvas` with a dashed `--line-strong`
@@ -405,7 +413,7 @@ focused on the current account, workspace, plan or bot choice.
   replace the conversation and the dock; the draft waits in memory and returns with
   the chat. A failed chat load shows `Couldn’t load this chat.` and `Try again` in the
   conversation area without removing the draft field.
-- Use a compact neutral rounded field, at least 52px high, with a 40px inline Send/Stop
+- Use a compact neutral rounded field, at least 52px high, with a 40px inline Send
   button. The textarea starts at one row and 40px high; grow with its content to 140px,
   then scroll inside it. The dock is transparent so the doodles continue behind it.
   Enter sends; Shift+Enter adds a newline. Keep this keyboard hint available to assistive
@@ -414,7 +422,9 @@ focused on the current account, workspace, plan or bot choice.
   `MESSAGE_TEXT_MAX_LENGTH` limit, not a separate UI limit.
 - Keep drafting possible while loading or working. Disable Send for an empty or whitespace
   draft, an oversized draft, an unavailable model, an unloaded or failed chat, and a send
-  already in flight. An active run shows Stop and cannot accept another send. A disconnected
+  already in flight. An active run keeps Send: the next message waits its turn. Stop takes
+  the microphone's place beside the field while the bot works, a quiet tool-sized square,
+  and gives it back once the reply ends. A disconnected
   model shows `No model connected`; there are no simulated sends or attachment controls.
   Without an active plan, every bot's composer is locked, including the permanent Hush
   assistant: drafting stays possible, Send stays

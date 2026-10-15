@@ -44,6 +44,7 @@ import type {
   Page,
   Repos,
   Run,
+  RunStartOptions,
   Schedule,
   ScheduleClaimPatch,
   Session,
@@ -128,6 +129,8 @@ interface RunRow {
   error: string | null;
   steps: number | null;
   tokens: number | null;
+  /** Absent on rows read before the column existed. */
+  options?: unknown;
   createdAt: Date;
   finishedAt: Date | null;
 }
@@ -188,12 +191,15 @@ function toRun(row: RunRow): Run {
     error: row.error ?? undefined,
     ...(row.steps !== null ? { steps: row.steps } : {}),
     ...(row.tokens !== null ? { tokens: row.tokens } : {}),
+    ...(row.options && typeof row.options === "object" && !Array.isArray(row.options)
+      ? { options: row.options as RunStartOptions }
+      : {}),
     createdAt: row.createdAt,
     finishedAt: row.finishedAt ?? undefined,
   };
 }
 
-/** The columns a run update writes; id, botId and createdAt never change. */
+/** The columns a run update writes; id, botId, createdAt and options never change. */
 function runFields(run: Run) {
   return {
     status: run.status,
@@ -1091,7 +1097,14 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
     runs: {
       async create(run: Run): Promise<void> {
         await prisma.run.create({
-          data: { id: run.id, botId: run.botId, ...runFields(run), createdAt: run.createdAt },
+          data: {
+            id: run.id,
+            botId: run.botId,
+            ...runFields(run),
+            // A nullable JSON column stores SQL NULL only through DbNull.
+            options: run.options ? (run.options as Prisma.InputJsonObject) : Prisma.DbNull,
+            createdAt: run.createdAt,
+          },
         });
       },
       async findById(id: string): Promise<Run | null> {
@@ -1099,10 +1112,31 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
         return row ? toRun(row) : null;
       },
       async findActiveByBot(botId: string): Promise<Run | null> {
+        // "running" sorts after "queued", so the running run comes first,
+        // then the oldest queued one: one query for the run the bot is on.
         const row = await prisma.run.findFirst({
           where: { botId, status: { in: [...RUN_ACTIVE_STATUSES] } },
+          orderBy: [{ status: "desc" }, { createdAt: "asc" }, { id: "asc" }],
         });
         return row ? toRun(row) : null;
+      },
+      async findRunningByBot(botId: string): Promise<Run | null> {
+        const row = await prisma.run.findFirst({ where: { botId, status: "running" } });
+        return row ? toRun(row) : null;
+      },
+      async findNextQueuedByBot(botId: string): Promise<Run | null> {
+        const row = await prisma.run.findFirst({
+          where: { botId, status: "queued" },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        });
+        return row ? toRun(row) : null;
+      },
+      async listQueuedByBot(botId: string): Promise<Run[]> {
+        const rows = await prisma.run.findMany({
+          where: { botId, status: "queued" },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        });
+        return rows.map(toRun);
       },
       async findLatestByBot(botId: string): Promise<Run | null> {
         const row = await prisma.run.findFirst({

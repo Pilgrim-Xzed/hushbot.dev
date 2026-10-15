@@ -53,9 +53,12 @@ import {
   ComputerFrameUnsupportedError,
   cmoPageId,
   cmoSectionId,
+  createBotEvents,
+  createBotLocks,
   createMemoryRepos,
   egressGrantState,
   egressRoutesFor,
+  enqueueUserMessage,
   hashSessionToken,
   IDLE_SWEEP_MS,
   planCmoStructure,
@@ -877,6 +880,140 @@ describe("rpc", () => {
     }
   });
 
+  it("takes a message sent while the bot works into its queue and answers both in order", async () => {
+    const holding = gate();
+    const release = gate();
+    const prompts: string[] = [];
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run(request) {
+        prompts.push(request.prompt);
+        if (request.prompt === "first") {
+          holding.open();
+          await release.opened;
+        }
+        yield { type: "done", text: `Finished ${request.prompt}.` };
+      },
+    };
+    const { client } = createHarness({ runtime, computers: createFakeComputerProvider() });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    try {
+      const first = await client.chat.send({ botId: bot.id, text: "first", clientNonce: "q-1" });
+      await holding.opened;
+      // Not refused: the message is stored, its run waits its turn.
+      const second = await client.chat.send({ botId: bot.id, text: "second", clientNonce: "q-2" });
+      expect(second.runId).not.toBe(first.runId);
+      const during = await client.chat.get({ botId: bot.id });
+      expect(during.run).toMatchObject({ id: first.runId, status: "running" });
+      expect(during.queued).toMatchObject([{ id: second.runId, status: "queued" }]);
+      expect(during.messages.map((message) => [message.role, message.runId])).toEqual([
+        ["user", first.runId],
+        ["bot", first.runId],
+        ["user", second.runId],
+      ]);
+      expect(
+        (await client.chat.previews()).previews.find((preview) => preview.botId === bot.id)?.run,
+      ).toMatchObject({ id: first.runId, status: "running" });
+      // A retry of the queued send replays it, still queued.
+      expect(await client.chat.send({ botId: bot.id, text: "second", clientNonce: "q-2" })).toEqual(
+        second,
+      );
+
+      release.open();
+      await untilSettled(client, bot.id, 4);
+      const after = await client.chat.get({ botId: bot.id });
+      expect(after.queued).toEqual([]);
+      expect(after.run).toMatchObject({ id: second.runId, status: "done" });
+      expect(after.messages.map((message) => [message.role, message.runId])).toEqual([
+        ["user", first.runId],
+        ["bot", first.runId],
+        ["user", second.runId],
+        ["bot", second.runId],
+      ]);
+      expect(after.messages[3]?.blocks).toEqual([
+        { kind: "text", id: expect.any(String), text: "Finished second.", status: "done" },
+      ]);
+      expect(prompts).toEqual(["first", "second"]);
+    } finally {
+      release.open();
+    }
+  });
+
+  it("stop ends the reply under way and the queued message still gets its turn", async () => {
+    const holding = gate();
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run(request) {
+        if (request.prompt === "first") {
+          yield { type: "text", delta: "On it…" };
+          holding.open();
+          await new Promise<void>((resolve) =>
+            request.signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+          request.signal.throwIfAborted();
+        }
+        yield { type: "done", text: `Finished ${request.prompt}.` };
+      },
+    };
+    const { client } = createHarness({ runtime, computers: createFakeComputerProvider() });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const first = await client.chat.send({ botId: bot.id, text: "first", clientNonce: "s-1" });
+    await holding.opened;
+    const second = await client.chat.send({ botId: bot.id, text: "second", clientNonce: "s-2" });
+    expect(await client.chat.stop({ botId: bot.id })).toEqual({ ok: true });
+    await untilSettled(client, bot.id, 4);
+    const events = await consumeStream(
+      client,
+      { [bot.id]: 0 },
+      (frame) =>
+        settles(bot.id)(frame) && frame.kind === "event" && frame.event.type === "run.completed",
+    );
+    const terminals = events.flatMap((frame) =>
+      frame.kind === "event" &&
+      (frame.event.type === "run.cancelled" || frame.event.type === "run.completed")
+        ? [`${frame.event.type}:${frame.event.runId}`]
+        : [],
+    );
+    expect(terminals).toEqual([`run.cancelled:${first.runId}`, `run.completed:${second.runId}`]);
+    const { messages, run, queued } = await client.chat.get({ botId: bot.id });
+    expect(run).toMatchObject({ id: second.runId, status: "done" });
+    expect(queued).toEqual([]);
+    expect(messages.map((message) => message.blocks)).toEqual([
+      [{ kind: "text", text: "first" }],
+      [{ kind: "text", id: expect.any(String), text: "On it…", status: "done" }],
+      [{ kind: "text", text: "second" }],
+      [{ kind: "text", id: expect.any(String), text: "Finished second.", status: "done" }],
+    ]);
+  });
+
+  it("answers a message left waiting by a previous process once the app is back", async () => {
+    const repos = createMemoryRepos();
+    const before = createHarness({ runtime: createTestRuntime(), repos });
+    await signIn(before.client);
+    const { bot } = await before.client.bots.create({ name: "Scout" });
+    // The previous process stored the message and its run, and died before starting it.
+    const { runId } = await enqueueUserMessage(
+      {
+        repos,
+        events: createBotEvents(repos.events, repos.bots),
+        now: () => new Date(),
+        locks: createBotLocks(),
+      },
+      { bot: (await repos.bots.findById(bot.id))!, text: "Still here?", clientNonce: "restart-1" },
+    );
+    expect((await repos.runs.findById(runId))?.status).toBe("queued");
+
+    const after = createHarness({ runtime: createTestRuntime(), repos });
+    // The same account, back on the restarted app.
+    const { client } = connect(after.app, { cookie: before.jar.cookie ?? "" });
+    await untilSettled(client, bot.id, 2);
+    const { messages, run } = await client.chat.get({ botId: bot.id });
+    expect(run).toMatchObject({ id: runId, status: "done" });
+    expect(messages.map((message) => message.role)).toEqual(["user", "bot"]);
+  });
+
   it("provisions a persistent workspace assistant explicitly without a subscription", async () => {
     const { client } = createHarness();
     await client.auth.onboard();
@@ -1213,6 +1350,7 @@ describe("rpc", () => {
     expect(await client.chat.get({ botId: bot.id })).toEqual({
       messages: [],
       cursor: 2,
+      queued: [],
       run: null,
       live: null,
     });

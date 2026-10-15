@@ -19,7 +19,7 @@ import {
 } from "@hush/contracts";
 import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
-import { ChatThread, INTRO_TYPING_MS } from "./ChatThread";
+import { activityLabelOf, ChatThread, INTRO_TYPING_MS } from "./ChatThread";
 import chatStyles from "./chat.css?raw";
 import type { BotChat } from "./lib/workspace-store";
 import { emptyBotChat } from "./lib/workspace-store";
@@ -404,6 +404,33 @@ test("assistant replies render safe markdown while user text stays literal", () 
   expect(live.querySelector(".msg-bubble .markdown strong")?.textContent).toBe("clear");
   expect(live.querySelector("pre code")?.textContent).toBe("const pending = 2;");
   expect(live.querySelector(".msg-bubble img")).toBeNull();
+});
+
+test("the activity word follows the reply next on screen: Queued only before it starts", () => {
+  const createdAt = "2026-01-01T00:00:00.000Z";
+  const waiting = { id: "run-2", status: "queued" as const, createdAt };
+  expect(activityLabelOf({ run: { id: "run-1", status: "queued", createdAt }, live: null })).toBe(
+    "Queued",
+  );
+  // The first reply is under way, nothing of it live yet: thinking, with one waiting behind.
+  expect(
+    activityLabelOf({
+      run: { id: "run-1", status: "running", createdAt },
+      live: null,
+      queued: [waiting],
+    }),
+  ).toBe("Thinking");
+  // Between two replies, the next waits.
+  expect(
+    activityLabelOf({
+      run: { id: "run-1", status: "done", createdAt },
+      live: null,
+      queued: [waiting],
+    }),
+  ).toBe("Queued");
+  expect(
+    activityLabelOf({ run: { id: "run-1", status: "done", createdAt }, live: null, queued: [] }),
+  ).toBe("Thinking");
 });
 
 test("queued and active work use only a compact accessible indicator until a reply arrives", () => {

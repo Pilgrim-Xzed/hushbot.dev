@@ -31,7 +31,7 @@ import {
   replayAppAnswer,
   storedAppAnswer,
 } from "./app-answer.js";
-import type { Bot, Message, Run } from "./domain.js";
+import type { Bot, Message, Run, RunStartOptions } from "./domain.js";
 import { requireEntitlement, SubscriptionRequiredError } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
 import type { LiveRuns } from "./live-runs.js";
@@ -68,7 +68,13 @@ export class BotNotFoundError extends Error {
   }
 }
 
-/** Thrown when a send arrives while the bot is already working. */
+/**
+ * Thrown for the sends that never wait their turn behind a working bot: a
+ * schedule's instruction (its occurrence records "busy" instead), a card
+ * decision (the card must be the latest message of an idle chat), and the
+ * heal of an interrupted send, whose old message would otherwise be answered
+ * out of order. An owner's message queues instead.
+ */
 export class RunActiveError extends Error {
   constructor() {
     super("A run is already active");
@@ -165,8 +171,8 @@ export function messageText(message: Pick<Message, "blocks">): string {
               : block.kind === "coding"
                 ? ["Repository coding task"]
                 : block.kind === "seo"
-                ? ["Repository SEO review"]
-                : [],
+                  ? ["Repository SEO review"]
+                  : [],
     )
     .join("\n\n")
     .trim();
@@ -190,12 +196,14 @@ export function historyText(message: Pick<Message, "blocks">): string {
               : block.kind === "app"
                 ? [appRequestText(block)]
                 : block.kind === "coding"
-                  ? [`Coding task ${block.taskId}. Read code_status for current progress and verified results; this card is not approval.`]
-                  : block.kind === "seo"
                   ? [
-                      `Repository SEO ${block.purpose}${block.changeId ? `: ${block.changeId}` : ""}. Read seo_get for current status; this card is not approval.`,
+                      `Coding task ${block.taskId}. Read code_status for current progress and verified results; this card is not approval.`,
                     ]
-                  : [],
+                  : block.kind === "seo"
+                    ? [
+                        `Repository SEO ${block.purpose}${block.changeId ? `: ${block.changeId}` : ""}. Read seo_get for current status; this card is not approval.`,
+                      ]
+                    : [],
     )
     .join("\n\n")
     .trim();
@@ -229,7 +237,10 @@ export async function requireComputerStart(
 export interface ChatSnapshot {
   messages: Message[];
   cursor: number;
+  /** The run the bot is on or takes next, else its latest. */
   run: Run | null;
+  /** The runs waiting their turn, in order; `run` is the first of them while nothing runs. */
+  queued: Run[];
   /** The reply in flight, so a chat opened mid-run shows it at once. */
   live: LiveRun | null;
   /** Internal only: a durable owner decision whose interrupted run can now continue. */
@@ -249,10 +260,12 @@ export async function getChat(
   const messages = await deps.repos.messages.listByBot(input.botId);
   const active = await deps.repos.runs.findActiveByBot(input.botId);
   const run = active ?? (await deps.repos.runs.findLatestByBot(input.botId));
+  const queued = active ? await deps.repos.runs.listQueuedByBot(input.botId) : [];
   return {
     messages,
     cursor,
     run,
+    queued,
     live: deps.liveRuns.get(input.botId),
     ...(recoveredRunId ? { recoveredRunId } : {}),
   };
@@ -332,6 +345,8 @@ export async function sendMessage(
     answering?: QuestionAnswer;
     marketingAnswer?: MarketingAnswer;
     appAnswer?: AppAnswer;
+    /** How the sender asks for the reply; stored with the run, applied whenever it starts. */
+    options?: RunStartOptions;
   },
 ): Promise<{ runId: string; replayed: boolean; bot?: Bot }> {
   // Ownership first, so someone else's bot stays indistinguishable from a missing one.
@@ -345,6 +360,7 @@ export async function sendMessage(
     ...(input.answering ? { answering: input.answering } : {}),
     ...(input.marketingAnswer ? { marketingAnswer: input.marketingAnswer } : {}),
     ...(input.appAnswer ? { appAnswer: input.appAnswer } : {}),
+    ...(input.options ? { options: input.options } : {}),
   });
   const updated = bot.parentBotId ? await deps.repos.bots.findById(bot.id) : null;
   return { ...result, ...(updated ? { bot: updated } : {}) };
@@ -399,9 +415,10 @@ interface AnsweredQuestion {
 
 /**
  * The question `answering` names, when it is still open in the bot's latest
- * message and the picks fit it. Anything else (a stale or answered question,
- * picks it doesn't offer, a failed read) is null: the owner's message sends
- * either way, and only the card's record of the pick is lost.
+ * message, that message's run is over, and the picks fit it. Anything else
+ * (a stale or answered question, one in a reply still being written, picks
+ * it doesn't offer, a failed read) is null: the owner's message sends either
+ * way, and only the card's record of the pick is lost.
  */
 async function questionAnswered(
   deps: ChatDeps,
@@ -410,6 +427,10 @@ async function questionAnswered(
 ): Promise<AnsweredQuestion | null> {
   const latest = await deps.repos.messages.findLatestByBot(botId).catch(() => null);
   if (latest?.role !== "bot") return null;
+  // A message sent while the bot works waits its turn behind the reply under
+  // way; it is never that reply's answer, whatever block it names.
+  const running = await deps.repos.runs.findRunningByBot(botId).catch(() => null);
+  if (running && running.id === latest.runId) return null;
   const block = latest.blocks.find(
     (candidate): candidate is QuestionBlock =>
       candidate.kind === "question" && candidate.id === answering.blockId,
@@ -464,6 +485,13 @@ function acceptedSiteUrl(bot: Bot, site: string, scheduled: boolean): string {
  * starts the executor. `answering` marks the open question the message
  * answers; it never makes the send fail. `site` makes the message a site
  * block (the address, never the text) and the run a research run.
+ *
+ * A bot already working takes an owner's message into its queue: the run is
+ * created queued behind the one under way and the executor starts it when
+ * that one ends, in the order the messages were sent. A schedule's
+ * instruction never waits (RunActiveError; the occurrence records "busy"),
+ * nor does a marketing or app decision: its card is the latest message of
+ * an idle chat, or the decision is refused.
  */
 export async function enqueueUserMessage(
   deps: ChatDeps,
@@ -477,6 +505,8 @@ export async function enqueueUserMessage(
     answering?: QuestionAnswer;
     marketingAnswer?: MarketingAnswer;
     appAnswer?: AppAnswer;
+    /** How the sender asks for the reply; stored with the run. */
+    options?: RunStartOptions;
   },
 ): Promise<{ runId: string; replayed: boolean }> {
   const { bot } = input;
@@ -534,8 +564,8 @@ export async function enqueueUserMessage(
       await initializeSessionFromMessage(deps, bot, existing);
       // Heal a send that crashed between message and run creation: recreate
       // the run the stored message already points at, and let it start. Never
-      // beside another active run: the claim would refuse the newcomer and
-      // leave it queued, blocking every later send.
+      // beside another active run: the healed message is older than the one
+      // under way, and a reply to it after that one would read out of order.
       const run = await deps.repos.runs.findById(existing.runId);
       if ((marketing || app || storedIntent) && !run) {
         const latest = await deps.repos.messages.findLatestByBot(bot.id);
@@ -553,6 +583,7 @@ export async function enqueueUserMessage(
           id: existing.runId,
           botId: bot.id,
           status: "queued",
+          ...(input.options ? { options: input.options } : {}),
           createdAt: deps.now(),
         });
       }
@@ -565,7 +596,13 @@ export async function enqueueUserMessage(
       }
       return { runId: existing.runId, replayed: run !== null };
     }
-    if (await deps.repos.runs.findActiveByBot(bot.id)) throw new RunActiveError();
+    // A schedule or a card decision finds the bot busy and leaves; the
+    // owner's own words wait their turn.
+    if (
+      (input.scheduleId !== undefined || input.marketingAnswer || input.appAnswer) &&
+      (await deps.repos.runs.findActiveByBot(bot.id))
+    )
+      throw new RunActiveError();
     if (
       input.setupIntent &&
       (await deps.repos.messages.listByBot(bot.id)).some((message) => message.role === "user")
@@ -583,7 +620,13 @@ export async function enqueueUserMessage(
     const app = input.appAnswer ? await appAnswered(deps, bot.id, input.appAnswer) : null;
 
     const runId = randomUUID();
-    const createdAt = deps.now();
+    // Runs start in the order their messages were sent: a run created in the
+    // same millisecond as the bot's latest, or behind a clock that stepped
+    // back, is dated just after it, so the queue's order never depends on ids.
+    const latest = await deps.repos.runs.findLatestByBot(bot.id);
+    const createdAt = new Date(
+      Math.max(deps.now().getTime(), latest ? latest.createdAt.getTime() + 1 : 0),
+    );
     const message = await deps.repos.messages.append(bot.id, (seq) => ({
       id: randomUUID(),
       botId: bot.id,
@@ -640,7 +683,13 @@ export async function enqueueUserMessage(
     await initializeSessionFromMessage(deps, bot, message);
     if (marketing) await recordMarketingAnswer(deps, bot.id, marketing);
     if (app) await recordAppAnswer(deps, bot.id, app);
-    await deps.repos.runs.create({ id: runId, botId: bot.id, status: "queued", createdAt });
+    await deps.repos.runs.create({
+      id: runId,
+      botId: bot.id,
+      status: "queued",
+      ...(input.options ? { options: input.options } : {}),
+      createdAt,
+    });
     // Announced just ahead of the message, so the card is answered as it arrives.
     if (answered) await recordAnswer(deps, bot.id, answered);
     await deps.events.append(bot.id, (seq) => ({
@@ -685,17 +734,26 @@ const leftRunning = (block: MessageBlock): boolean =>
   (block.kind === "tool" || block.kind === "workflow") && block.status === "running";
 
 /**
- * Closes out runs left queued/running by a previous process (crash or kill):
- * their transient events are pruned, a reply left mid-way keeps the blocks it
+ * Closes out runs left running by a previous process (crash or kill): their
+ * transient events are pruned, a reply left mid-way keeps the blocks it
  * reached with any running tool marked stopped and any running workflow
  * settled as stopped, and a terminal event is appended so clients and the
- * active-run guard recover. Called once at API startup.
+ * active-run guard recover. Runs still queued keep their place: their
+ * messages were sent and never answered, so the caller starts the oldest
+ * per bot, handed back here, and the executor drains the rest in order.
+ * Called once at API startup.
  */
-export async function reconcileStaleRuns(deps: ChatDeps): Promise<void> {
+export async function reconcileStaleRuns(deps: ChatDeps): Promise<Run[]> {
+  const resume = new Map<string, Run>();
   for (const run of await deps.repos.runs.listActive()) {
     await deps.locks.withLock(run.botId, async () => {
       const fresh = await deps.repos.runs.findById(run.id);
       if (!fresh || (fresh.status !== "queued" && fresh.status !== "running")) return;
+      if (fresh.status === "queued") {
+        const next = await deps.repos.runs.findNextQueuedByBot(run.botId);
+        if (next) resume.set(run.botId, next);
+        return;
+      }
       await deps.events.pruneTransient(run.botId, run.id);
       const reply = (await deps.repos.messages.listByBot(run.botId)).findLast(
         (message) => message.role === "bot" && message.runId === run.id,
@@ -727,4 +785,5 @@ export async function reconcileStaleRuns(deps: ChatDeps): Promise<void> {
       }));
     });
   }
+  return [...resume.values()];
 }
