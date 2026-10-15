@@ -889,7 +889,11 @@ describe("rpc", () => {
         ),
       ).toHaveLength(2);
 
-      await client.chat.stop({ botId: first.id });
+      expect(await client.chat.stop({ botId: first.id })).toEqual({
+        ok: true,
+        state: "stopped",
+        runId: firstRun.runId,
+      });
       expect((await consumeRun(client, first.id)).at(-1)?.type).toBe("run.cancelled");
       expect((await client.chat.get({ botId: second.id })).run?.status).toBe("running");
       finish.open();
@@ -912,6 +916,119 @@ describe("rpc", () => {
       ]);
     } finally {
       finish.open();
+    }
+  });
+
+  it("chat.stop on another account's bot is NOT_FOUND and stops nothing", async () => {
+    const started = gate();
+    const finish = gate();
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run(request) {
+        started.open();
+        await Promise.race([
+          finish.opened,
+          new Promise<void>((resolve) =>
+            request.signal.addEventListener("abort", () => resolve(), { once: true }),
+          ),
+        ]);
+        yield { type: "text", delta: "Finished." };
+        yield { type: "done", text: "Finished." };
+      },
+    };
+    const { app, client, repos } = createHarness({ runtime });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Sample bot" });
+    try {
+      const { runId } = await client.chat.send({ botId: bot.id, text: "go", clientNonce: "n1" });
+      await started.opened;
+      const stranger = connect(app).client;
+      await signIn(stranger);
+
+      await expect(stranger.chat.stop({ botId: bot.id })).rejects.toMatchObject({
+        code: "NOT_FOUND",
+        status: 404,
+      });
+      // Nothing of the owner's run moved: no abort, no mark.
+      const run = await repos.runs.findById(runId);
+      expect(run).toMatchObject({ status: "running" });
+      expect(run).not.toHaveProperty("stopRequestedAt");
+      expect((await repos.events.listSince(bot.id, 0)).map((event) => event.type)).not.toContain(
+        "run.stopping",
+      );
+      finish.open();
+      expect((await consumeRun(client, bot.id)).at(-1)).toMatchObject({
+        type: "run.completed",
+        runId,
+      });
+    } finally {
+      finish.open();
+    }
+  });
+
+  it("a stop mid-tool reads stopping, and chat.get carries the mark until run.cancelled", async () => {
+    const entered = gate();
+    const release = gate();
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run() {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        entered.open();
+        // The call ignores the abort and returns on its own, as the model adapter reports it.
+        await release.opened;
+        yield { type: "tool.completed", name: "shell", callId: "c1", outcome: "ok", durationMs: 7 };
+      },
+    };
+    const { client, repos } = createHarness({ runtime });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Sample bot" });
+    try {
+      const { runId } = await client.chat.send({ botId: bot.id, text: "go", clientNonce: "n1" });
+      await entered.opened;
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const stopping = client.chat.stop({ botId: bot.id });
+        // The mark lands before the bounded wait starts.
+        while (
+          !(await repos.events.listSince(bot.id, 0)).some((event) => event.type === "run.stopping")
+        )
+          await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await stopping).toEqual({ ok: true, state: "stopping", runId });
+      } finally {
+        vi.useRealTimers();
+      }
+      const marked = (await client.chat.get({ botId: bot.id })).run;
+      expect(marked).toMatchObject({
+        id: runId,
+        status: "running",
+        stopRequestedAt: expect.any(String),
+      });
+
+      release.open();
+      const events = await consumeRun(client, bot.id);
+      expect(events.slice(-3).map((event) => event.type)).toEqual([
+        "run.stopping",
+        "message.updated",
+        "run.cancelled",
+      ]);
+      expect(events.at(-1)).toMatchObject({ runId, outcome: "stopped", reason: "owner_stop" });
+      const { run, messages } = await client.chat.get({ botId: bot.id });
+      expect(run).toMatchObject({
+        id: runId,
+        status: "cancelled",
+        outcome: "stopped",
+        reason: "owner_stop",
+        stopRequestedAt: marked?.stopRequestedAt,
+      });
+      // The call returned after the stop: its result stands.
+      expect(messages.at(-1)?.blocks).toMatchObject([
+        { kind: "tool", name: "shell", status: "complete", durationMs: 7 },
+      ]);
+      expect(await client.chat.stop({ botId: bot.id })).toEqual({ ok: true, state: "idle" });
+    } finally {
+      release.open();
     }
   });
 
@@ -1023,7 +1140,7 @@ describe("rpc", () => {
     expect(await repos.schedules.listByBot(bot.id)).toEqual([]);
     expect((await client.chat.get({ botId: bot.id })).messages).toEqual([]);
     expect((await client.computer.status({ botId: bot.id })).status.state).toBe("off");
-    expect(await client.chat.stop({ botId: bot.id })).toEqual({ ok: true });
+    expect(await client.chat.stop({ botId: bot.id })).toEqual({ ok: true, state: "idle" });
   });
 
   it("never provisions the workspace assistant through a GET request", async () => {

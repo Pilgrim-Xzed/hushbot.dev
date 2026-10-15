@@ -1103,8 +1103,12 @@ export function createRouter({
       }),
       stop: authed.chat.stop.handler(async ({ context, input }) => {
         await serviceCall(() => requireBot(chat, context.user.id, input.botId));
-        await executor.stop(input.botId);
-        return { ok: true as const };
+        const result = await executor.stop(input.botId);
+        return {
+          ok: true as const,
+          state: result.state,
+          ...(result.runId ? { runId: result.runId } : {}),
+        };
       }),
     },
     events: {

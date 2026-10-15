@@ -1,9 +1,25 @@
-import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "@hush/core";
+import type { AgentMailThreadMessages } from "@hush/contracts";
+import { toolCallTally } from "@hush/contracts";
+import type {
+  AgentMailProvider,
+  AgentRunRequest,
+  AgentRuntime,
+  AgentRuntimeEvent,
+  AgentToolResult,
+} from "@hush/core";
 import {
   computerToolDefs,
+  createBotEvents,
+  createBotLocks,
+  createComputerBoots,
+  createComputerControl,
+  createLiveRuns,
+  createMemoryRepos,
+  createRunExecutor,
   marketingToolDefs,
   normalizeQuestion,
   questionToolDefs,
+  sendMessage,
   spaceToolDefs,
 } from "@hush/core";
 import type { ModelMessage, streamText } from "ai";
@@ -1050,6 +1066,442 @@ describe("gateway runtime", () => {
     const events = await collect(gatewayRuntime(impl), request);
 
     expect(events).toEqual([{ type: "text", delta: "partial" }]);
+  });
+
+  /**
+   * A call held open by the test: `entered` once it ran, `release` returns its result, `fail`
+   * makes it throw.
+   */
+  function heldCall<T = AgentToolResult>() {
+    let enter = () => {};
+    let release: (result: T) => void = () => {};
+    let fail: (error: Error) => void = () => {};
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const result = new Promise<T>((resolve, reject) => {
+      release = resolve;
+      fail = reject;
+    });
+    return { entered, enter, release, fail, result };
+  }
+
+  const shellDone = { parts: [{ type: "text" as const, text: "exit code: 0" }] };
+
+  /** The completion the runtime reports for a shell call. */
+  const shellCompleted = (callId: string, outcome: "ok" | "error") => ({
+    type: "tool.completed",
+    name: "shell",
+    callId,
+    outcome,
+    durationMs: expect.any(Number),
+  });
+
+  /** One model step that calls shell once per id, through the real SDK. */
+  function shellStep(callIds: readonly string[]) {
+    const usage = {
+      inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 1, text: 1, reasoning: 0 },
+    };
+    return new MockLanguageModelV4({
+      doStream: [
+        {
+          stream: convertArrayToReadableStream([
+            ...callIds.map((toolCallId) => ({
+              type: "tool-call" as const,
+              toolCallId,
+              toolName: "shell",
+              input: JSON.stringify({ command: "echo hush" }),
+            })),
+            {
+              type: "finish" as const,
+              finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+              usage,
+            },
+          ]),
+        },
+      ],
+    });
+  }
+
+  /** Whether a pending iterator step is still pending once queued work has run. */
+  async function stillPending(step: Promise<unknown>): Promise<boolean> {
+    let settled = false;
+    void step.then(() => {
+      settled = true;
+    });
+    for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    return !settled;
+  }
+
+  it("a tool that returns after the abort still reports its completion", async () => {
+    for (const { settle, outcome } of [
+      { settle: "returns", outcome: "ok" },
+      { settle: "returns an error", outcome: "error" },
+      // A handler that throws after the stop reports an error, never ok.
+      { settle: "throws", outcome: "error" },
+    ] as const) {
+      await returnsAfterAbort(settle, outcome);
+    }
+  });
+
+  async function returnsAfterAbort(
+    settle: "returns" | "returns an error" | "throws",
+    outcome: "ok" | "error",
+  ) {
+    const held = heldCall();
+    const { request, controller } = makeRequest({
+      async executeTool() {
+        held.enter();
+        return held.result;
+      },
+    });
+    const runtime = createModelRuntime({ model: shellStep(["c1"]), inference: "standard" });
+    const iterator = runtime.run(request)[Symbol.asyncIterator]();
+    const before: AgentRuntimeEvent[] = [];
+    for (;;) {
+      const step = await iterator.next();
+      if (step.done) throw new Error("ended before the call");
+      before.push(step.value);
+      if (step.value.type === "tool.called") break;
+    }
+    expect(before.at(-1)).toEqual({ type: "tool.called", name: "shell", callId: "c1" });
+    const next = iterator.next();
+    await held.entered;
+    controller.abort();
+    expect(await stillPending(next)).toBe(true);
+
+    if (settle === "throws") held.fail(new Error("handler failed"));
+    else
+      held.release({ ...shellDone, ...(settle === "returns an error" ? { isError: true } : {}) });
+    const after: AgentRuntimeEvent[] = [];
+    for (let step = await next; !step.done; step = await iterator.next()) after.push(step.value);
+
+    expect(after).toEqual([shellCompleted("c1", outcome)]);
+    expect([...before, ...after].some((event) => event.type === "done")).toBe(false);
+  }
+
+  it("parallel calls: the runtime waits for every call the SDK left running and reports each as it settles", async () => {
+    for (const { c1Error, first } of [
+      { c1Error: false, first: "c1" },
+      { c1Error: true, first: "c1" },
+      // Settle order, not the order the calls started in.
+      { c1Error: false, first: "c2" },
+    ] as const) {
+      await parallelAfterAbort(c1Error, first);
+    }
+  });
+
+  async function parallelAfterAbort(c1Error: boolean, first: "c1" | "c2") {
+    const held = { c1: heldCall(), c2: heldCall() };
+    const order: string[] = [];
+    let calls = 0;
+    const { request, controller } = makeRequest({
+      async executeTool() {
+        // The SDK runs a step's calls in order of their parts.
+        const call = calls === 0 ? held.c1 : held.c2;
+        calls += 1;
+        call.enter();
+        return call.result;
+      },
+    });
+    const runtime = createModelRuntime({ model: shellStep(["c1", "c2"]), inference: "standard" });
+    const iterator = runtime.run(request)[Symbol.asyncIterator]();
+    const called: string[] = [];
+    while (called.length < 2) {
+      const step = await iterator.next();
+      if (step.done) throw new Error("ended before both calls");
+      if (step.value.type === "tool.called") called.push(step.value.callId ?? "");
+      order.push(step.value.type);
+    }
+    expect(called).toEqual(["c1", "c2"]);
+    const next = iterator.next();
+    await Promise.all([held.c1.entered, held.c2.entered]);
+    controller.abort();
+    expect(await stillPending(next)).toBe(true);
+
+    const [early, late] = first === "c1" ? (["c1", "c2"] as const) : (["c2", "c1"] as const);
+    const settle = (callId: "c1" | "c2") => {
+      const isError = callId === "c1" && c1Error;
+      held[callId].release({ ...shellDone, ...(isError ? { isError } : {}) });
+      return shellCompleted(callId, isError ? "error" : "ok");
+    };
+    const earlyCompleted = settle(early);
+    // Reported as soon as it settles, whichever call started first.
+    expect(await stillPending(next)).toBe(false);
+    expect(await next).toEqual({ done: false, value: earlyCompleted });
+    // The other call still runs: the runtime does not end before it reports.
+    const second = iterator.next();
+    expect(await stillPending(second)).toBe(true);
+
+    const lateCompleted = settle(late);
+    expect(await second).toEqual({ done: false, value: lateCompleted });
+    expect(await iterator.next()).toEqual({ done: true, value: undefined });
+    expect(order).not.toContain("done");
+    expect(calls).toBe(2);
+  }
+
+  it("a call that reported before the abort is not reported again", async () => {
+    for (const settle of ["returns", "throws"] as const) await reportedOnce(settle);
+  });
+
+  async function reportedOnce(settle: "returns" | "throws") {
+    const held = heldCall();
+    let calls = 0;
+    const { request, controller } = makeRequest({
+      async executeTool() {
+        calls += 1;
+        // c0 settles at once, as a result or as a tool error; c1 is still out at the abort.
+        if (calls === 1) {
+          if (settle === "throws") throw new Error("refused at once");
+          return shellDone;
+        }
+        held.enter();
+        return held.result;
+      },
+    });
+    const runtime = createModelRuntime({ model: shellStep(["c0", "c1"]), inference: "standard" });
+    const iterator = runtime.run(request)[Symbol.asyncIterator]();
+    for (;;) {
+      const step = await iterator.next();
+      if (step.done) throw new Error("ended before c0 reported");
+      if (step.value.type !== "tool.completed") continue;
+      expect(step.value).toEqual(shellCompleted("c0", settle === "returns" ? "ok" : "error"));
+      break;
+    }
+    await held.entered;
+    controller.abort();
+    const next = iterator.next();
+    expect(await stillPending(next)).toBe(true);
+
+    held.release(shellDone);
+    const after: AgentRuntimeEvent[] = [];
+    for (let step = await next; !step.done; step = await iterator.next()) after.push(step.value);
+    expect(after).toEqual([shellCompleted("c1", "ok")]);
+  }
+
+  it("reports a call still out when the stream throws after the abort", async () => {
+    const held = heldCall();
+    const { request, controller } = makeRequest({
+      async executeTool() {
+        held.enter();
+        return held.result;
+      },
+    });
+    const { impl } = fakeStreamText(async function* (args) {
+      yield { type: "tool-call", toolCallId: "c1", toolName: "shell", input: { command: "echo" } };
+      const shell = args.tools?.shell as FakeTool;
+      // The SDK runs the call, and the stream breaks underneath before its result passes through.
+      void shell.execute({ command: "echo" }, toolCallOptions("c1")).catch(() => {});
+      await held.entered;
+      controller.abort();
+      throw new Error("aborted underneath");
+    });
+    const iterator = gatewayRuntime(impl).run(request)[Symbol.asyncIterator]();
+    expect(await iterator.next()).toEqual({
+      done: false,
+      value: { type: "tool.called", name: "shell", callId: "c1" },
+    });
+    const next = iterator.next();
+    expect(await stillPending(next)).toBe(true);
+
+    held.release(shellDone);
+    expect(await next).toEqual({ done: false, value: shellCompleted("c1", "ok") });
+    expect(await iterator.next()).toEqual({ done: true, value: undefined });
+  });
+
+  it("a consumer that stops reading after the abort still waits for every call the SDK left running", async () => {
+    const held = { c1: heldCall(), c2: heldCall() };
+    let calls = 0;
+    const { request, controller } = makeRequest({
+      async executeTool() {
+        const call = calls === 0 ? held.c1 : held.c2;
+        calls += 1;
+        call.enter();
+        return call.result;
+      },
+    });
+    const runtime = createModelRuntime({ model: shellStep(["c1", "c2"]), inference: "standard" });
+    const iterator = runtime.run(request)[Symbol.asyncIterator]();
+    for (;;) {
+      const step = await iterator.next();
+      if (step.done) throw new Error("ended before the call");
+      if (step.value.type === "tool.called") break;
+    }
+    await Promise.all([held.c1.entered, held.c2.entered]);
+    controller.abort();
+    // The step's other call was already on its way down the stream: it still arrives.
+    expect(await iterator.next()).toEqual({
+      done: false,
+      value: { type: "tool.called", name: "shell", callId: "c2" },
+    });
+
+    // Closed early: it ends only once both calls have returned.
+    const closed = iterator.return!();
+    expect(await stillPending(closed)).toBe(true);
+    held.c1.release(shellDone);
+    expect(await stillPending(closed)).toBe(true);
+    held.c2.fail(new Error("cut short"));
+    expect(await closed).toEqual({ done: true, value: undefined });
+    expect(calls).toBe(2);
+  });
+
+  it("under the run executor, a Stop between a step's calls reads stopping until both return, and each call keeps a block", async () => {
+    const now = () => new Date("2026-01-02T03:04:05.000Z");
+    const repos = createMemoryRepos();
+    await repos.users.create({
+      id: "user-1",
+      accountHash: "hash",
+      createdAt: now(),
+      backupConfirmedAt: null,
+    });
+    await repos.teams.create({ id: "team-1", ownerId: "user-1", name: "Team", createdAt: now() });
+    await repos.subscriptions.save({
+      teamId: "team-1",
+      planId: "top_secret",
+      term: "month",
+      provider: "local",
+      currentPeriodEnd: new Date("2100-01-01T00:00:00.000Z"),
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    await repos.bots.create({
+      id: "bot-1",
+      userId: "user-1",
+      name: "Testbot",
+      description: "",
+      character: "hush",
+      createdAt: now(),
+    });
+    const mailbox = { id: "a".repeat(64), address: "shared@example.test" };
+    await repos.agentMailBindings.claim({ workspaceId: "user-1", mailboxId: mailbox.id }, null);
+    // Two reads of the shared inbox in one step, each held until the test lets it return.
+    const threads = {
+      "thread-a": heldCall<AgentMailThreadMessages>(),
+      "thread-b": heldCall<AgentMailThreadMessages>(),
+    };
+    const mailProvider: AgentMailProvider = {
+      get: vi.fn(async () => mailbox),
+      list: vi.fn(async () => [mailbox]),
+      create: vi.fn(async () => mailbox),
+      threads: vi.fn(async () => ({ threads: [] })),
+      thread: vi.fn(async (_scope, threadId: string) => {
+        const held = threads[threadId as keyof typeof threads];
+        held.enter();
+        return held.result;
+      }),
+    };
+    const usage = {
+      inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 1, text: 1, reasoning: 0 },
+    };
+    const model = new MockLanguageModelV4({
+      doStream: [
+        {
+          stream: convertArrayToReadableStream([
+            ...(["a", "b"] as const).map((letter, index) => ({
+              type: "tool-call" as const,
+              toolCallId: `c${index + 1}`,
+              toolName: "mail_thread",
+              input: JSON.stringify({ threadId: `thread-${letter}` }),
+            })),
+            {
+              type: "finish" as const,
+              finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+              usage,
+            },
+          ]),
+        },
+      ],
+    });
+    const events = createBotEvents(repos.events, repos.bots);
+    const liveRuns = createLiveRuns();
+    const locks = createBotLocks();
+    const control = createComputerControl({ events });
+    const executor = createRunExecutor({
+      repos,
+      events,
+      liveRuns,
+      runtime: createModelRuntime({ model, inference: "standard" }),
+      computers: null,
+      localComputers: null,
+      boots: createComputerBoots({ events, control }),
+      control,
+      now,
+      locks,
+      mailProvider,
+    });
+    // The executor's write of c1's block is held, so the Stop lands before it reads c2's call.
+    const persistC1 = heldCall<void>();
+    const update = repos.messages.update.bind(repos.messages);
+    let holdC1 = true;
+    repos.messages.update = async (message) => {
+      const calls = message.blocks.flatMap((block) =>
+        block.kind === "tool" ? [block.callId] : [],
+      );
+      if (holdC1 && calls.length === 1 && calls[0] === "c1") {
+        holdC1 = false;
+        persistC1.enter();
+        await persistC1.result;
+      }
+      return update(message);
+    };
+    const toolBlocks = async () =>
+      (
+        (await repos.messages.listByBot("bot-1")).findLast((message) => message.role === "bot")
+          ?.blocks ?? []
+      ).filter((block) => block.kind === "tool");
+
+    const { runId } = await sendMessage(
+      { repos, events, now, locks },
+      { userId: "user-1", botId: "bot-1", text: "Read both threads.", clientNonce: "n1" },
+    );
+    executor.start(runId);
+    await Promise.all([
+      persistC1.entered,
+      threads["thread-a"].entered,
+      threads["thread-b"].entered,
+    ]);
+    const stopped = executor.stop("bot-1");
+    await vi.waitFor(async () =>
+      expect((await repos.runs.findById(runId))?.stopRequestedAt).toEqual(now()),
+    );
+    persistC1.release();
+
+    // c2's call reached the executor after the abort: it gets its block, and nothing settles.
+    await vi.waitFor(async () => expect(await toolBlocks()).toHaveLength(2));
+    expect(await stillPending(stopped)).toBe(true);
+    expect(await repos.runs.findById(runId)).toMatchObject({ status: "running" });
+
+    threads["thread-a"].release({
+      messages: [
+        {
+          id: "message-a",
+          from: "sender@example.test",
+          to: [mailbox.address],
+          text: "Your code arrived.",
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+    });
+    expect(await stillPending(stopped)).toBe(true);
+    threads["thread-b"].fail(new Error("provider down"));
+
+    expect(await stopped).toEqual({ state: "stopped", runId });
+    const blocks = await toolBlocks();
+    // c1 returned after the stop: it happened. c2 failed after it: interrupted.
+    expect(blocks).toMatchObject([
+      { kind: "tool", name: "mail_thread", callId: "c1", status: "complete" },
+      { kind: "tool", name: "mail_thread", callId: "c2", status: "stopped" },
+    ]);
+    expect(toolCallTally(blocks)).toEqual({ finished: 1, interrupted: 1 });
+    expect(await repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+      stopRequestedAt: now(),
+    });
+    expect(mailProvider.thread).toHaveBeenCalledTimes(2);
   });
 
   it("throws stream errors out of the iterable", async () => {

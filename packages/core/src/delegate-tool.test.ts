@@ -1,6 +1,6 @@
 import type { StreamFrame } from "@hush/contracts";
 import { DEFAULT_TASK_SESSION_NAME } from "@hush/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "./agent.js";
 import { sendMessage } from "./chat.js";
 import { createComputerBoots } from "./computer-boot.js";
@@ -213,7 +213,7 @@ describe("delegate tool", () => {
     const [child] = await fixture.children();
     expect((await fixture.repos.runs.findActiveByBot(child!.id))?.status).toBe("running");
 
-    expect(await fixture.executor.stop("bot-1")).toBe(true);
+    expect(await fixture.executor.stop("bot-1")).toEqual({ state: "stopped", runId });
     await fixture.executor.wait(runId);
     expect(await fixture.repos.runs.findLatestByBot("bot-1")).toMatchObject({
       status: "cancelled",
@@ -229,6 +229,186 @@ describe("delegate tool", () => {
     expect(results[0]).toEqual({ parts: [{ type: "text", text: "Run stopped." }], isError: true });
     // The child kept what it said.
     expect(await fixture.replyText(child!.id)).toBe("Waiting");
+  });
+
+  it("a parent whose sub task is still settling reads stopping and stays marked until the sub task settles", async () => {
+    const childEntered = deferred();
+    const release = deferred();
+    const results: AgentToolResult[] = [];
+    let holdNext = false;
+    let toolRuns = 0;
+    const fixture = await setup(async function* (request, execute) {
+      if (request.prompt === "Go.") {
+        yield { type: "tool.called", name: "delegate", callId: "d1" };
+        const result = await execute("delegate", { task: "Hold the line." });
+        results.push(result);
+        yield {
+          type: "tool.completed",
+          name: "delegate",
+          callId: "d1",
+          outcome: result.isError ? "error" : "ok",
+          durationMs: 1,
+        };
+        yield { type: "done", text: "never" };
+        return;
+      }
+      yield { type: "tool.called", name: "spaces_list", callId: "s1" };
+      holdNext = true;
+      // The call ignores the abort and returns on its own.
+      const result = await execute("spaces_list", {});
+      yield {
+        type: "tool.completed",
+        name: "spaces_list",
+        callId: "s1",
+        outcome: result.isError ? "error" : "ok",
+        durationMs: 3,
+      };
+    });
+    const listByTeamId = fixture.repos.spaces.listByTeamId.bind(fixture.repos.spaces);
+    fixture.repos.spaces.listByTeamId = async (teamId) => {
+      if (holdNext) {
+        holdNext = false;
+        toolRuns += 1;
+        childEntered.resolve();
+        await release.promise;
+      }
+      return listByTeamId(teamId);
+    };
+    const runId = await fixture.send("bot-1", "Go.");
+    await childEntered.promise;
+    const [child] = await fixture.children();
+    const childRunId = (await fixture.repos.runs.findLatestByBot(child!.id))!.id;
+
+    vi.useFakeTimers();
+    try {
+      const stopping = fixture.executor.stop("bot-1");
+      // The sub task's bounded wait, then the parent's own.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await stopping).toEqual({ state: "stopping", runId });
+    } finally {
+      vi.useRealTimers();
+    }
+    // Both read Stopping…: their marks are durable while the sub task's call settles.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "running",
+      stopRequestedAt: now(),
+    });
+    expect(
+      (await fixture.repos.messages.listByBot("bot-1")).findLast((m) => m.role === "bot")?.blocks,
+    ).toMatchObject([{ kind: "tool", name: "delegate", status: "running" }]);
+    expect(await fixture.repos.runs.findById(childRunId)).toMatchObject({
+      status: "running",
+      stopRequestedAt: now(),
+    });
+    for (const botId of ["bot-1", child!.id]) {
+      const marks = (await fixture.repos.events.listSince(botId, 0)).filter(
+        (event) => event.type === "run.stopping",
+      );
+      expect(marks).toHaveLength(1);
+    }
+
+    release.resolve();
+    await fixture.executor.wait(runId);
+    // The sub task kept its call's result and records its parent ended it.
+    expect(toolRuns).toBe(1);
+    expect(await fixture.repos.runs.findById(childRunId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "parent_stop",
+    });
+    expect(
+      (await fixture.repos.messages.listByBot(child!.id)).findLast((m) => m.role === "bot")?.blocks,
+    ).toMatchObject([{ kind: "tool", name: "spaces_list", status: "complete", durationMs: 3 }]);
+    // The parent settled after it: its delegate call reads interrupted.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+    expect(
+      (await fixture.repos.messages.listByBot("bot-1")).findLast((m) => m.role === "bot")?.blocks,
+    ).toMatchObject([{ kind: "tool", name: "delegate", status: "stopped" }]);
+    expect(results[0]).toEqual({ parts: [{ type: "text", text: "Run stopped." }], isError: true });
+    const cancelled = fixture.frames.flatMap((frame) =>
+      frame.kind === "event" && frame.event.type === "run.cancelled" ? [frame.botId] : [],
+    );
+    expect(cancelled).toEqual([child!.id, "bot-1"]);
+  });
+
+  it("a parent whose own run ended before its sub task still reads stopping while the sub task settles", async () => {
+    const childEntered = deferred();
+    const release = deferred();
+    let holdNext = false;
+    let delegated: Promise<AgentToolResult> | undefined;
+    const fixture = await setup(async function* (request, execute) {
+      if (request.prompt === "Go.") {
+        yield { type: "tool.called", name: "delegate", callId: "d1" };
+        // A runtime that ends at the stop without waiting for its delegate call.
+        delegated = execute("delegate", { task: "Hold the line." });
+        await new Promise<void>((resolve) => {
+          if (request.signal.aborted) return resolve();
+          request.signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        yield { type: "text", delta: "Trailing words." };
+        return;
+      }
+      yield { type: "tool.called", name: "spaces_list", callId: "s1" };
+      holdNext = true;
+      // The call ignores the abort and returns on its own.
+      const result = await execute("spaces_list", {});
+      yield {
+        type: "tool.completed",
+        name: "spaces_list",
+        callId: "s1",
+        outcome: result.isError ? "error" : "ok",
+        durationMs: 3,
+      };
+    });
+    const listByTeamId = fixture.repos.spaces.listByTeamId.bind(fixture.repos.spaces);
+    fixture.repos.spaces.listByTeamId = async (teamId) => {
+      if (holdNext) {
+        holdNext = false;
+        childEntered.resolve();
+        await release.promise;
+      }
+      return listByTeamId(teamId);
+    };
+    const runId = await fixture.send("bot-1", "Go.");
+    await childEntered.promise;
+    const [child] = await fixture.children();
+    const childRunId = (await fixture.repos.runs.findLatestByBot(child!.id))!.id;
+
+    vi.useFakeTimers();
+    try {
+      const stopping = fixture.executor.stop("bot-1");
+      await vi.advanceTimersByTimeAsync(10_000);
+      // The parent's run is over, but its sub task still works: not stopped yet.
+      expect(await stopping).toEqual({ state: "stopping", runId });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+    expect(await fixture.repos.runs.findById(childRunId)).toMatchObject({
+      status: "running",
+      stopRequestedAt: now(),
+    });
+
+    release.resolve();
+    await fixture.executor.wait(childRunId);
+    expect(await delegated).toEqual({
+      parts: [{ type: "text", text: "Run stopped." }],
+      isError: true,
+    });
+    expect(await fixture.repos.runs.findById(childRunId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "parent_stop",
+    });
+    expect(await fixture.executor.stop("bot-1")).toEqual({ state: "idle" });
   });
 
   it("turns a sub task's failure, or its owner stopping it, into a tool error", async () => {
@@ -257,7 +437,7 @@ describe("delegate tool", () => {
     await childStarted.promise;
     const lingering = (await fixture.children()).find((bot) => bot.task === "Linger please.");
     // The owner stops the second child from its own chat.
-    expect(await fixture.executor.stop(lingering!.id)).toBe(true);
+    expect(await fixture.executor.stop(lingering!.id)).toMatchObject({ state: "stopped" });
     await fixture.executor.wait(runId);
 
     const children = await fixture.children();
@@ -428,10 +608,23 @@ describe("delegate tool", () => {
     const [child] = await fixture.children();
     const childRunId = (await fixture.repos.runs.findLatestByBot(child!.id))?.id;
     expect((await fixture.repos.runs.findLatestByBot(child!.id))?.status).toBe("queued");
+    const childCancelled = deferred();
+    fixture.events.subscribeAccount("user-1", (frame) => {
+      if (
+        frame.kind === "event" &&
+        frame.botId === child!.id &&
+        frame.event.type === "run.cancelled"
+      )
+        childCancelled.resolve();
+    });
 
-    expect(await fixture.executor.stop("bot-1")).toBe(true);
-    await fixture.executor.wait(runId);
+    const stopped = fixture.executor.stop("bot-1");
+    // The parent settles only once its sub task's driver has: release the held claim after
+    // the stop closed the child's run, so it finds the run settled.
+    await childCancelled.promise;
     claimRelease.resolve();
+    expect(await stopped).toEqual({ state: "stopped", runId });
+    await fixture.executor.wait(runId);
     await fixture.executor.wait(childRunId!);
 
     expect(results[0]).toEqual({ parts: [{ type: "text", text: "Run stopped." }], isError: true });

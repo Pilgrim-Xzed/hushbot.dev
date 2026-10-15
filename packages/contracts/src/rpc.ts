@@ -18,6 +18,7 @@ import {
   MessageSchema,
   RunSchema,
   SendMessageInput,
+  StopStateSchema,
   StreamCursorsInput,
   StreamFrameSchema,
   SystemStatusSchema,
@@ -312,7 +313,11 @@ export const appContract = {
           bot: BotSchema.optional(),
         }),
       ),
-    stop: oc.input(botTarget).output(ok),
+    /** `ok` stays for older clients; `state` says whether the reply settled within the wait or something is still settling. */
+    stop: oc
+      .errors({ NOT_FOUND: { status: 404, message: "Bot not found" } })
+      .input(botTarget)
+      .output(ok.extend({ state: StopStateSchema, runId: Id.optional() })),
   },
   events: {
     /**

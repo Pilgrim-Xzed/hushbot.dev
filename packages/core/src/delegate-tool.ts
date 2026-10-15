@@ -158,6 +158,9 @@ export async function executeDelegateTool(
     await Promise.race([deps.executor.wait(childRunId), aborted(run.signal)]);
     if (run.signal.aborted) {
       await deps.executor.stop(child.id, "parent_stop");
+      // The parent settles only once its sub task has: a call the child still settles keeps the
+      // parent's run settling too, so the parent's Stop never reads stopped while work goes on.
+      await deps.executor.wait(childRunId);
       return failure("Run stopped.");
     }
   } finally {

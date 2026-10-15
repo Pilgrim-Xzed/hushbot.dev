@@ -6,6 +6,7 @@ import type {
   MarketingAnswer,
   MessageBlock,
   QuestionBlock,
+  RunReason,
   Bot as WireBot,
   Message as WireMessage,
   Run as WireRun,
@@ -725,52 +726,68 @@ export async function introduceBot(deps: ChatDeps, bot: Bot): Promise<Message | 
 const leftRunning = (block: MessageBlock): boolean =>
   (block.kind === "tool" || block.kind === "workflow") && block.status === "running";
 
+/** Why a run with no driver in this process is closed out: somebody's Stop (the owner, a parent, paused work) or a restart. Codes only. */
+export type StrandedCause = Extract<
+  RunReason,
+  "owner_stop" | "parent_stop" | "paused" | "process_restart"
+>;
+
 /**
- * Closes out runs left queued/running by a previous process (crash or kill):
- * their transient events are pruned, a reply left mid-way keeps the blocks it
- * reached with any running tool marked stopped and any running workflow
- * settled as stopped, and a terminal event is appended so clients and the
- * active-run guard recover. Called once at API startup.
+ * Closes out a run that has no driver in this process. The caller holds the
+ * bot lock and has checked the run is still queued/running. Its transient
+ * events are pruned, a reply left mid-way keeps the blocks it reached with any
+ * running tool marked stopped (nobody knows whether it finished) and any
+ * running workflow settled as stopped, and the run is cancelled with its
+ * terminal event: stopped/<cause> when somebody chose to end it,
+ * incomplete/process_restart when a restart found it.
  */
+export async function closeStrandedRun(
+  deps: ChatDeps,
+  run: Run,
+  cause: StrandedCause,
+): Promise<void> {
+  await deps.events.pruneTransient(run.botId, run.id);
+  const reply = (await deps.repos.messages.listByBot(run.botId)).findLast(
+    (message) => message.role === "bot" && message.runId === run.id,
+  );
+  if (reply?.blocks.some(leftRunning)) {
+    reply.blocks = reply.blocks.map((block) => {
+      if (block.kind === "tool" && block.status === "running")
+        return { ...block, status: "stopped" };
+      if (block.kind !== "workflow" || block.status !== "running") return block;
+      const stopped = structuredClone(block);
+      settleWorkflow(stopped, "stopped");
+      return stopped;
+    });
+    await deps.repos.messages.update(reply);
+    await deps.events.append(run.botId, (seq) => ({
+      type: "message.updated",
+      seq,
+      message: wireMessage(reply),
+    }));
+  }
+  const outcome = cause === "process_restart" ? "incomplete" : "stopped";
+  run.status = "cancelled";
+  run.outcome = outcome;
+  run.reason = cause;
+  run.finishedAt = deps.now();
+  await deps.repos.runs.update(run);
+  await deps.events.append(run.botId, (seq) => ({
+    type: "run.cancelled",
+    seq,
+    runId: run.id,
+    outcome,
+    reason: cause,
+  }));
+}
+
+/** Closes out runs left queued/running by a previous process (crash or kill). Called once at API startup. */
 export async function reconcileStaleRuns(deps: ChatDeps): Promise<void> {
   for (const run of await deps.repos.runs.listActive()) {
     await deps.locks.withLock(run.botId, async () => {
       const fresh = await deps.repos.runs.findById(run.id);
       if (!fresh || (fresh.status !== "queued" && fresh.status !== "running")) return;
-      await deps.events.pruneTransient(run.botId, run.id);
-      const reply = (await deps.repos.messages.listByBot(run.botId)).findLast(
-        (message) => message.role === "bot" && message.runId === run.id,
-      );
-      if (reply?.blocks.some(leftRunning)) {
-        reply.blocks = reply.blocks.map((block) => {
-          if (block.kind === "tool" && block.status === "running") {
-            return { ...block, status: "stopped" };
-          }
-          if (block.kind !== "workflow" || block.status !== "running") return block;
-          const stopped = structuredClone(block);
-          settleWorkflow(stopped, "stopped");
-          return stopped;
-        });
-        await deps.repos.messages.update(reply);
-        await deps.events.append(run.botId, (seq) => ({
-          type: "message.updated",
-          seq,
-          message: wireMessage(reply),
-        }));
-      }
-      // A restart, not a Stop: the work fell short, nobody chose to end it.
-      fresh.status = "cancelled";
-      fresh.outcome = "incomplete";
-      fresh.reason = "process_restart";
-      fresh.finishedAt = deps.now();
-      await deps.repos.runs.update(fresh);
-      await deps.events.append(run.botId, (seq) => ({
-        type: "run.cancelled",
-        seq,
-        runId: run.id,
-        outcome: "incomplete",
-        reason: "process_restart",
-      }));
+      await closeStrandedRun(deps, fresh, "process_restart");
     });
   }
 }

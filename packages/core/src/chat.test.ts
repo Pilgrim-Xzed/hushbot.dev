@@ -15,10 +15,12 @@ import {
   RunSchema as WireRunSchema,
 } from "@hush/contracts";
 import { describe, expect, it } from "vitest";
+import type { StrandedCause } from "./chat.js";
 import {
   AppAnswerError,
   BotNotFoundError,
   CmoSetupError,
+  closeStrandedRun,
   enqueueUserMessage,
   getChat,
   historyText,
@@ -257,6 +259,80 @@ describe("sendMessage", () => {
     await expect(
       sendMessage(deps, { userId: "user-1", botId: "bot-1", text: "again", clientNonce: "n2" }),
     ).resolves.toMatchObject({ replayed: false });
+  });
+
+  it("closeStrandedRun marks what a driverless run left running and ends it with one terminal event", async () => {
+    const cases: Array<{
+      cause: StrandedCause;
+      outcome: "stopped" | "incomplete";
+      marked: boolean;
+    }> = [
+      { cause: "owner_stop", outcome: "stopped", marked: true },
+      { cause: "parent_stop", outcome: "stopped", marked: false },
+      { cause: "paused", outcome: "stopped", marked: false },
+      { cause: "process_restart", outcome: "incomplete", marked: true },
+    ];
+    const markedAt = new Date("2026-01-02T03:04:00.000Z");
+    for (const { cause, outcome, marked } of cases) {
+      const { deps, repos } = await setup();
+      const { runId } = await sendMessage(deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        text: "go",
+        clientNonce: "n1",
+      });
+      const run = (await repos.runs.findById(runId))!;
+      run.status = "running";
+      if (marked) run.stopRequestedAt = markedAt;
+      await repos.runs.update(run);
+      await repos.messages.append("bot-1", (seq) => ({
+        id: "reply-1",
+        botId: "bot-1",
+        seq,
+        role: "bot",
+        blocks: [
+          { kind: "text", id: "t1", text: "On it.", status: "done" },
+          { kind: "tool", id: "x0", name: "shell", callId: "c0", status: "complete" },
+          { kind: "tool", id: "x1", name: "shell", callId: "c1", status: "running" },
+        ],
+        runId,
+        createdAt: now(),
+      }));
+      await deps.events.append("bot-1", (seq) => ({
+        type: "computer.action",
+        seq,
+        runId,
+        surface: "own",
+        kind: "move",
+        x: 1,
+        y: 2,
+      }));
+
+      const stranded = (await repos.runs.findById(runId))!;
+      await deps.locks.withLock("bot-1", () => closeStrandedRun(deps, stranded, cause));
+
+      const settled = await repos.runs.findById(runId);
+      expect(settled).toMatchObject({ status: "cancelled", outcome, reason: cause });
+      expect(settled?.finishedAt).toEqual(now());
+      // The mark is the stop's to write: closing out neither adds nor clears it.
+      if (marked) expect(settled?.stopRequestedAt).toEqual(markedAt);
+      else expect(settled).not.toHaveProperty("stopRequestedAt");
+      const events = await repos.events.listSince("bot-1", 0);
+      expect(events.some((event) => event.type === "computer.action")).toBe(false);
+      expect(events.filter((event) => event.type === "run.cancelled")).toEqual([
+        { type: "run.cancelled", seq: expect.any(Number), runId, outcome, reason: cause },
+      ]);
+      expect(events.slice(-2).map((event) => event.type)).toEqual([
+        "message.updated",
+        "run.cancelled",
+      ]);
+      // A call that never reported may or may not have finished: interrupted, never complete.
+      expect((await repos.messages.listByBot("bot-1")).at(-1)?.blocks).toMatchObject([
+        { kind: "text", text: "On it." },
+        { kind: "tool", callId: "c0", status: "complete" },
+        { kind: "tool", callId: "c1", status: "stopped" },
+      ]);
+    }
   });
 
   it("rejects other users' bots indistinguishably from missing ones", async () => {

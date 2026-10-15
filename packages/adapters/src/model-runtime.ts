@@ -32,6 +32,12 @@ export interface ModelRuntimeOptions {
 
 type ModelToolOutput = Awaited<ReturnType<NonNullable<Tool["toModelOutput"]>>>;
 
+/** A call the SDK started, with how it settled once it has; its tool name only, never its input. */
+interface UnreportedCall {
+  name: string;
+  settled: Promise<{ isError: boolean; durationMs: number }>;
+}
+
 /**
  * Model runtime over any AI SDK language model. The SDK owns the multi-step
  * tool loop; every tool call is delegated back through `request.executeTool`,
@@ -51,6 +57,11 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
     inference: options.inference,
     async *run(request) {
       const durations = new Map<string, number>();
+      /**
+       * Calls the SDK started, until their tool-result or tool-error part passes through.
+       * An abort can close the stream while some still run, so each carries its own settlement.
+       */
+      const unreported = new Map<string, UnreportedCall>();
       const budgetSteps = request.maxSteps ?? maxSteps;
       const budget = stepCountIs(budgetSteps);
       const endsTurn = new Set(request.tools.filter((def) => def.endsTurn).map((def) => def.name));
@@ -58,7 +69,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
         model: options.model,
         system: request.system,
         messages: buildMessages(request),
-        tools: buildTools(request, durations),
+        tools: buildTools(request, durations, unreported),
         stopWhen: endsTurn.size > 0 ? [budget, turnEnded(endsTurn)] : budget,
         ...(request.reasoning ? { reasoning: request.reasoning } : {}),
         abortSignal: request.signal,
@@ -74,6 +85,31 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
       // (Not named `turnEnded`: that module function builds stopWhen above, and a `let` would shadow it.)
       let steps = 0;
       let endedTurn = false;
+      /**
+       * Reports every call still out, in the order they settle; the runtime ends only once all
+       * have. Each leaves `unreported` only once it settled, so a consumer that stops reading
+       * mid-drain still waits for the rest (the `finally` below).
+       */
+      const drain = async function* () {
+        while (unreported.size > 0) {
+          const [callId, result] = await Promise.race(
+            [...unreported].map(([id, call]) =>
+              call.settled.then((settled) => [id, settled] as const),
+            ),
+          );
+          const call = unreported.get(callId);
+          unreported.delete(callId);
+          durations.delete(callId);
+          if (!call) continue;
+          yield {
+            type: "tool.completed" as const,
+            name: call.name,
+            callId,
+            outcome: result.isError ? ("error" as const) : ("ok" as const),
+            durationMs: result.durationMs,
+          };
+        }
+      };
       try {
         for await (const part of result.fullStream) {
           switch (part.type) {
@@ -97,6 +133,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
               yield { type: "tool.called" as const, name: part.toolName, callId: part.toolCallId };
               break;
             case "tool-result": {
+              unreported.delete(part.toolCallId);
               const output = part.output as AgentToolResult | undefined;
               if (endsTurn.has(part.toolName) && !output?.isError) endedTurn = true;
               yield {
@@ -109,6 +146,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
               break;
             }
             case "tool-error":
+              unreported.delete(part.toolCallId);
               yield {
                 type: "tool.completed" as const,
                 name: part.toolName,
@@ -118,6 +156,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
               };
               break;
             case "abort":
+              yield* drain();
               return;
             case "error": {
               const error = part.error;
@@ -141,8 +180,18 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
           }
         }
       } catch (error) {
-        if (request.signal.aborted || isAbortError(error)) return;
+        if (request.signal.aborted || isAbortError(error)) {
+          yield* drain();
+          return;
+        }
         throw error;
+      } finally {
+        // A consumer that closes the runtime after an abort (it stopped reading mid-step, or a
+        // write of its own failed) still waits here, without a word, for every call the SDK left
+        // running: the runtime never ends while one of them does.
+        if (request.signal.aborted && unreported.size > 0) {
+          await Promise.all([...unreported.values()].map((call) => call.settled));
+        }
       }
     },
   };
@@ -157,7 +206,11 @@ function buildMessages(request: AgentRunRequest): ModelMessage[] {
   ];
 }
 
-function buildTools(request: AgentRunRequest, durations: Map<string, number>): ToolSet {
+function buildTools(
+  request: AgentRunRequest,
+  durations: Map<string, number>,
+  unreported: Map<string, UnreportedCall>,
+): ToolSet {
   const tools: ToolSet = {};
   for (const def of request.tools) {
     tools[def.name] = tool({
@@ -165,8 +218,17 @@ function buildTools(request: AgentRunRequest, durations: Map<string, number>): T
       inputSchema: def.inputSchema,
       execute: async (input, { toolCallId }) => {
         const startedAt = Date.now();
+        const call = request.executeTool(def.name, input);
+        // Noted before it settles: an abort can close the stream while this call still runs.
+        unreported.set(toolCallId, {
+          name: def.name,
+          settled: call.then(
+            (output) => ({ isError: Boolean(output.isError), durationMs: Date.now() - startedAt }),
+            () => ({ isError: true, durationMs: Date.now() - startedAt }),
+          ),
+        });
         try {
-          return await request.executeTool(def.name, input);
+          return await call;
         } finally {
           durations.set(toolCallId, Date.now() - startedAt);
         }

@@ -1471,6 +1471,25 @@ describe("appContract", () => {
     expect(output?.parse(replay)).toEqual(replay);
     expect(output?.safeParse({ ...replay, replayed: "yes" }).success).toBe(false);
   });
+
+  it("chat.stop reports a state beside ok and declares the bot can be missing", () => {
+    const output = appContract.chat.stop["~orpc"].outputSchema;
+    const settling = { ok: true, state: "stopping", runId: "r1" };
+    expect(output?.parse(settling)).toEqual(settling);
+    expect(output?.parse({ ok: true, state: "idle" })).toEqual({ ok: true, state: "idle" });
+    expect(output?.parse({ ok: true, state: "stopped", runId: "r1" })).toEqual({
+      ok: true,
+      state: "stopped",
+      runId: "r1",
+    });
+    expect(output?.safeParse({ ok: true, state: "done" }).success).toBe(false);
+    expect(output?.safeParse({ ok: true }).success).toBe(false);
+    const errorMap = (appContract.chat.stop as unknown as { "~orpc": { errorMap: unknown } })[
+      "~orpc"
+    ].errorMap;
+    expect(errorMap).toEqual({ NOT_FOUND: { status: 404, message: "Bot not found" } });
+    expect(Object.keys(appContract.chat)).toEqual(["previews", "get", "send", "stop"]);
+  });
 });
 
 describe("reply blocks and live events", () => {
