@@ -321,32 +321,61 @@
   height: 14px;
 }
 .seo-card {
-  margin-top: var(--space-4);
-  padding: var(--space-5);
+  inline-size: min(100%, 560px);
+  margin-block: 6px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-card);
+  border-inline-start: 3px solid var(--line-strong);
+  border-radius: 6px;
   background: var(--surface);
-  max-width: 580px;
 }
 .seo-card-head {
   justify-content: flex-start;
+  gap: 10px;
 }
 .seo-card h3 {
   margin: 0;
-  font-family: var(--font-opencode-sans);
-  font-size: var(--type-section-size);
-  font-weight: 600;
+  font-family: var(--font);
+  font-size: var(--type-attachment-size);
+  line-height: var(--type-ui-leading);
+  font-weight: 700;
 }
 .seo-card-head p {
-  margin: var(--space-1) 0 0;
+  margin: 2px 0 0;
   font-size: var(--type-caption-size);
   color: var(--ink-muted);
 }
 .seo-card-summary {
-  margin: var(--space-4) 0;
+  margin: 8px 0;
   font-size: var(--type-ui-size);
-  line-height: 1.6;
+  line-height: var(--type-ui-leading);
   overflow-wrap: anywhere;
+}
+.seo-card .seo-binding-icon {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+}
+.seo-card .seo-binding-icon :is(svg, img) {
+  width: 20px;
+  height: 20px;
+}
+.seo-card .btn {
+  min-block-size: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: none;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  font-weight: 700;
+}
+.seo-card .btn:hover:not(:disabled) {
+  background: var(--emphasis);
 }
 @media (max-width: 600px) {
   .seo-workspace {
@@ -357,5 +386,11 @@
   }
   .seo-progress {
     gap: var(--space-2);
+  }
+}
+
+@media (pointer: coarse) {
+  .seo-card .btn {
+    min-block-size: 36px;
   }
 }

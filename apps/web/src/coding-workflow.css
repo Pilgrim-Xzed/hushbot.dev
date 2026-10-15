@@ -1,8 +1,9 @@
 .coding-card {
   inline-size: min(100%, 560px);
-  margin-block: var(--space-4);
+  margin-block: 6px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-card);
+  border-inline-start: 3px solid var(--line-strong);
+  border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
   font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
@@ -19,10 +20,10 @@
 .coding-card-open {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: 10px;
   inline-size: 100%;
   min-inline-size: 0;
-  padding: var(--space-4);
+  padding: 10px 12px;
   border: 0;
   border-radius: inherit;
   background: transparent;
@@ -57,11 +58,19 @@
   display: grid;
   flex: 1;
   min-inline-size: 0;
-  gap: var(--space-1);
+  gap: 2px;
 }
 .coding-card-title {
-  font-weight: 500;
+  font-size: var(--type-attachment-size);
+  font-weight: 700;
   overflow-wrap: anywhere;
+}
+.coding-card .coding-icon {
+  inline-size: 24px;
+  block-size: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
 }
 .coding-card-meta,
 .coding-muted {

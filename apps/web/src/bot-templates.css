@@ -1,46 +1,144 @@
-/* A bot before it exists: the identity card scrolls as one piece, and the
-   type question sits under it as the bot's first message would, in the
-   thread's own row. */
+/* Creation shares the workspace's flat surfaces and compact form controls. */
 .workspace-stage .new-bot-main {
+  block-size: 100%;
+  min-inline-size: 0;
+  align-items: start;
   overflow-y: auto;
+  padding: 24px;
+  scroll-padding-block: 24px;
 }
 
-.new-bot-main .new-bot-intro {
-  flex-shrink: 0;
-}
-
-.new-bot-type {
+.new-bot-type,
+.new-bot-type .question-card {
+  inline-size: 100%;
   max-inline-size: 100%;
-  margin-block-start: 4px;
+}
+
+.new-bot-type .question-card::before {
+  display: none;
 }
 
 .new-bot-identity {
   display: grid;
-  justify-items: center;
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
 }
 .new-bot-identity[hidden] {
   display: none;
 }
+.new-bot-name-row {
+  display: flex;
+  align-items: end;
+  gap: 12px;
+}
+.new-bot-avatar {
+  flex: 0 0 36px;
+  inline-size: 36px;
+  block-size: 36px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--profile-surface);
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.new-bot-name-field {
+  flex: 1;
+  min-inline-size: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 18px;
+}
+.new-bot-look {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  inline-size: 56px;
+  padding: 4px;
+  border-radius: 6px;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.new-bot-look input {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.new-bot-look-art {
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--profile-surface);
+}
+.new-bot-look-art img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.new-bot-look:has(input:checked) {
+  color: var(--ink);
+  font-weight: 700;
+}
+.new-bot-look input:checked + .new-bot-look-art {
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+.new-bot-look:hover:has(input:enabled) .new-bot-look-art {
+  border-color: var(--ink-muted);
+}
+.new-bot-look:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.new-bot-look:has(input:disabled) {
+  opacity: 0.6;
+  cursor: default;
+}
+.new-bot-actions {
+  display: flex;
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 16px;
+}
 .new-cmo-setup {
   display: grid;
-  gap: var(--space-3);
-  inline-size: min(100%, 460px);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  inline-size: 100%;
   text-align: start;
 }
 .new-cmo-setup h3 {
-  margin: var(--space-3) 0 0;
-  font: 500 var(--type-section-size) / var(--type-section-leading) var(--font-display);
+  margin: 0;
+  font: 700 14px / 20px var(--font);
 }
 .new-cmo-setup > input,
 .new-cmo-setup > textarea {
+  min-inline-size: 0;
   inline-size: 100%;
-  padding: var(--space-3);
+  min-block-size: 36px;
+  padding: 7px 10px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
+  border-radius: 6px;
   background: var(--canvas);
   color: var(--ink);
-  font: inherit;
+  font: 400 15px / 20px var(--font);
+}
+.new-cmo-setup > input:focus-visible,
+.new-cmo-setup > textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .new-cmo-setup > textarea {
   min-block-size: 88px;
@@ -48,48 +146,73 @@
 }
 .new-cmo-setup > .text-btn {
   justify-self: start;
+  min-block-size: 30px;
+  padding: 4px 0;
+  font-size: 13px;
 }
 .new-cmo-mode {
   display: grid;
-  gap: var(--space-2);
-  margin: var(--space-2) 0 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  min-inline-size: 0;
+  margin: 6px 0 0;
   padding: 0;
   border: 0;
 }
 .new-cmo-mode legend {
-  margin-block-end: var(--space-2);
-  color: var(--ink-muted);
-  font-size: var(--type-caption-size);
+  margin-block-end: 6px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
 }
 .new-cmo-mode label {
   display: flex;
   align-items: start;
-  gap: var(--space-3);
-  padding: var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--surface);
+  gap: 10px;
+  padding: 10px 0;
+  border-block-end: 1px solid var(--line);
   cursor: pointer;
 }
-.new-cmo-mode label:has(:checked) {
-  border-color: var(--ink-muted);
-  background: var(--canvas);
+.new-cmo-mode label:last-child {
+  border: 0;
 }
 .new-cmo-mode input {
+  flex-shrink: 0;
+  inline-size: 16px;
+  block-size: 16px;
+  margin: 0;
   margin-block-start: 3px;
   accent-color: var(--ink);
 }
 .new-cmo-mode span {
+  min-inline-size: 0;
   display: grid;
-  gap: 4px;
+  gap: 2px;
+  overflow-wrap: anywhere;
 }
 .new-cmo-mode strong {
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
 }
 .new-cmo-mode small {
   color: var(--ink-muted);
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 18px;
 }
 .new-cmo-customize {
-  margin-block-start: var(--space-2);
+  margin-block-start: 0;
+}
+
+@media (pointer: coarse) {
+  .new-bot-create,
+  .new-cmo-setup > .text-btn {
+    min-block-size: 44px;
+  }
+}
+
+@media (max-width: 520px) {
+  .workspace-stage .new-bot-main {
+    padding: 20px;
+  }
 }

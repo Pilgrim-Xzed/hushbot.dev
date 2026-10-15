@@ -5,12 +5,13 @@
   align-self: start;
   gap: var(--space-2);
   min-inline-size: 0;
-  max-inline-size: min(100%, 520px);
+  max-inline-size: min(100%, 560px);
   min-block-size: 34px;
   padding: var(--space-1) var(--space-3) var(--space-1) 10px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--canvas);
+  border-inline-start: 3px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
   color: var(--ink);
   font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
   text-align: start;
@@ -31,12 +32,13 @@
 }
 .marketing-row-title {
   flex: none;
-  font-weight: 500;
+  font: 700 var(--type-attachment-size, var(--type-ui-size)) / var(--type-ui-leading) var(--font);
   white-space: nowrap;
 }
 .marketing-row-version {
   flex: none;
   color: var(--ink-muted);
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
 }
 .marketing-row-summary {
   min-inline-size: 0;
@@ -57,21 +59,16 @@
 /* Saved setup documents stay readable together, with context before opening. */
 .marketing-row[data-saved] {
   align-items: start;
-  gap: var(--space-3);
-  inline-size: min(100%, 520px);
-  margin-block: var(--space-2);
-  padding: var(--space-4);
-  border-radius: var(--radius-small);
+  gap: var(--space-2);
+  inline-size: min(100%, 560px);
+  padding: var(--space-3);
 }
 .marketing-row-icon {
   display: grid;
   flex: none;
   place-items: center;
-  inline-size: var(--space-8);
-  block-size: var(--space-8);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--surface);
+  inline-size: var(--space-6);
+  block-size: var(--space-6);
   color: var(--ink-muted);
 }
 .marketing-row-icon > svg {
@@ -108,7 +105,7 @@
 }
 .marketing-row-description {
   color: var(--ink);
-  font-family: var(--font-sans);
+  font: var(--type-body-size) / var(--type-body-leading) var(--font-sans);
   -webkit-line-clamp: 2;
 }
 .marketing-row-context {
@@ -405,10 +402,11 @@
   gap: var(--space-2);
   inline-size: min(100%, 560px);
   min-inline-size: 0;
-  padding: var(--space-1) var(--space-3) var(--space-3);
+  padding: var(--space-2) var(--space-3) var(--space-3);
   border: 1px solid var(--line);
-  border-radius: var(--radius-small);
-  background: var(--canvas);
+  border-inline-start: 3px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
   color: var(--ink);
   font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
 }
@@ -420,11 +418,11 @@
   align-items: center;
   gap: var(--space-2);
   min-inline-size: 0;
-  min-block-size: 32px;
+  min-block-size: 30px;
   margin-inline: calc(var(--space-1) * -1);
   padding: 0 var(--space-1);
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: 6px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -453,6 +451,7 @@
   margin: 0;
 }
 .marketing-plan-objective {
+  font: var(--type-body-size) / var(--type-body-leading) var(--font-sans);
   overflow-wrap: anywhere;
 }
 .marketing-plan-steps {
@@ -467,7 +466,7 @@
   align-items: flex-start;
   gap: var(--space-2);
   padding: 6px var(--space-2);
-  border-radius: var(--radius-control);
+  border-radius: 6px;
   cursor: pointer;
 }
 .marketing-plan-steps label:hover:not(:has(input:disabled)) {
@@ -773,6 +772,6 @@ a.marketing-fix-url:focus-visible {
   margin: var(--space-2) 0 0;
 }
 .marketing-plan > .marketing-work-mode {
-  margin-inline: var(--space-4);
-  margin-block-end: var(--space-3);
+  margin: 0;
+  padding-block-start: var(--space-2);
 }

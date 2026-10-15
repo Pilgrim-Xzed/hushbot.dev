@@ -282,7 +282,7 @@ test("an unavailable clipboard gives selectable-text guidance", async () => {
   expect(screen.getByRole("status").textContent).toBe("Couldn’t copy. Select the text to copy it.");
 });
 
-test("message headers identify the author and server time without changing delivery receipts", () => {
+test("message headers identify the author and server time without delivery receipts", () => {
   const nextDay: Message = {
     ...user,
     id: "message-next",
@@ -303,9 +303,9 @@ test("message headers identify the author and server time without changing deliv
       time.getAttribute("datetime"),
     ),
   ).toEqual(messages.map((message) => message.createdAt));
-  const outgoing = screen.getAllByRole("article", { name: "Your message" });
-  expect(within(outgoing[0]!).getByText("Read")).toBeTruthy();
-  expect(within(outgoing[1]!).getByText("Sent")).toBeTruthy();
+  expect(within(thread).queryByText("Read")).toBeNull();
+  expect(within(thread).queryByText("Sent")).toBeNull();
+  expect(within(thread).getAllByRole("button", { name: "Copy message" })).toHaveLength(2);
   expect(
     screen.getByRole("article", { name: "Archive's message" }).querySelector(".msg-bubble")
       ?.textContent,
@@ -418,8 +418,9 @@ test("queued and active work use only a compact accessible indicator until a rep
   });
   const { setProps } = renderWithProps(ChatThread, { bot, chat: queued });
   expect(screen.getByRole("status").textContent).toBe("Queued");
-  expect(screen.getAllByText("Queued")).toHaveLength(2);
+  expect(screen.getAllByText("Queued")).toHaveLength(1);
   expect(screen.queryByText("Read")).toBeNull();
+  expect(screen.queryByText("Sent")).toBeNull();
 
   const shell: Message = { ...reply, blocks: [] };
   const active: BotChat = {
@@ -467,7 +468,7 @@ test("queued and active work use only a compact accessible indicator until a rep
   expect(screen.queryByText("Read")).toBeNull();
 });
 
-test("a cancelled run shows Stopped without implying an unread message was read", () => {
+test("a cancelled run shows its status once without message delivery labels", () => {
   render(() => (
     <ChatThread
       bot={bot}
@@ -478,8 +479,8 @@ test("a cancelled run shows Stopped without implying an unread message was read"
     />
   ));
 
-  expect(screen.getByText("Sent")).toBeTruthy();
-  expect(screen.getByText("Stopped")).toBeTruthy();
+  expect(screen.queryByText("Sent")).toBeNull();
+  expect(screen.queryByText("Stopped")).toBeNull();
   expect(screen.getByRole("status").textContent).toBe("Response stopped.");
   expect(screen.queryByText("Read")).toBeNull();
   expect(screen.queryByRole("article", { name: "Archive's response" })).toBeNull();
@@ -496,7 +497,9 @@ test("a failed run says so once it has settled", () => {
     />
   ));
   expect(screen.getByRole("status").textContent).toBe("Something went wrong.");
-  expect(screen.getByText("Reply failed")).toBeTruthy();
+  expect(screen.queryByText("Reply failed")).toBeNull();
+  expect(screen.queryByText("Sent")).toBeNull();
+  expect(screen.queryByText("Read")).toBeNull();
   expect(screen.queryByText("Sample")).toBeNull();
 });
 
@@ -897,11 +900,11 @@ test("a question shows after the bot's words, in block order, and answers throug
     "question-card",
     "msg-footer",
   ]);
-  // The question ends the reply: no working line, and the owner's message reads as read.
+  // The question ends the reply without a working line or a delivery label on the owner's message.
   expect(message.querySelector(".chat-activity")).toBeNull();
   expect(
-    within(screen.getByRole("article", { name: "Your message" })).getByText("Read"),
-  ).toBeTruthy();
+    within(screen.getByRole("article", { name: "Your message" })).queryByText(/^(Read|Sent)$/),
+  ).toBeNull();
 
   const group = within(message).getByRole("radiogroup", { name: "Where should we start?" });
   fireEvent.click(within(group).getByRole("radio", { name: "Deep dive" }));
@@ -1241,9 +1244,8 @@ test("the owner's website is a chip: a secure address links out, a plain one sho
   expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   expect(link.classList.contains("msg-bubble")).toBe(true);
   expect(bubble().querySelector(".msg-text")).toBeNull();
-  // The chip keeps the receipts every owner bubble has.
-  expect(within(bubble()).getByText("Sent")).toBeTruthy();
-  expect(within(bubble()).getByText("Replying")).toBeTruthy();
+  // The URL remains copyable without delivery or run labels attached to the owner's message.
+  expect(within(bubble()).queryByText(/^(Sent|Read|Replying)$/)).toBeNull();
   fireEvent.click(within(bubble()).getByRole("button", { name: "Copy message" }));
   await flush(2);
   expect(writeText).toHaveBeenCalledExactlyOnceWith("https://acme.example/");
@@ -1354,8 +1356,8 @@ test("settled, a research reply's card sums up in one line and shows only the wo
     "msg-footer",
   ]);
   expect(
-    within(screen.getByRole("article", { name: "Your message" })).getByText("Read"),
-  ).toBeTruthy();
+    within(screen.getByRole("article", { name: "Your message" })).queryByText(/^(Read|Sent)$/),
+  ).toBeNull();
 });
 
 test("the card opens its workflow in the side pane, with the tokens of the reply's own run once it settles", () => {
@@ -1438,10 +1440,9 @@ test("a research run that failed or stopped says so on its card alone, and Try a
   });
   expect(screen.queryByText("Something went wrong.")).toBeNull();
   expect(screen.queryByText("Sample")).toBeNull();
-  // A reply holding only its card is still a reply: the owner's chip reads as read.
+  // The workflow card carries its failure; the owner's chip has no delivery or run labels.
   const chip = within(screen.getByRole("article", { name: "Your message" }));
-  expect(chip.getByText("Read")).toBeTruthy();
-  expect(chip.getByText("Reply failed")).toBeTruthy();
+  expect(chip.queryByText(/^(Read|Sent|Reply failed)$/)).toBeNull();
   expect(
     screen.getByRole("button", { name: "Stopped before the brief, workflow, failed" }),
   ).toBeTruthy();

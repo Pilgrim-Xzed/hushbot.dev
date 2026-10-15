@@ -670,11 +670,11 @@ test("the styles keep entrances, the open width and the badges' give where they 
   expect(rule(".question-card::before")).toContain("inline-size: 0;");
   expect(rule(".question-card::before")).toContain("transition: inline-size");
   expect(rule('.question-card[data-state="open"]::before')).toContain("inline-size: calc(440px");
-  // A soft badge in the app's own font, borderless on a tint of the ink.
+  // The compact keyboard key retains its neutral fill and visible edge.
   const key = rule(".question-key");
-  expect(key).toContain("font: 500 11px / 1 var(--font);");
+  expect(key).toContain("font: 700 11px / 1 var(--font);");
   expect(key).toContain("background: color-mix(in srgb, var(--ink) var(--key-tint), transparent);");
-  expect(key).not.toContain("border:");
+  expect(key).toContain("border: 1px solid var(--line);");
   // It gives under a press, pointer or keyboard, and that give is motion, kept out of reduced motion.
   const motion = questionStyles.slice(
     questionStyles.indexOf("@media (prefers-reduced-motion: no-preference)"),
