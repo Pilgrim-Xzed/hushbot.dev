@@ -1,5 +1,5 @@
 import type { AgentHistoryMessage } from "./agent.js";
-import { BotNotFoundError, historyText, requireBot } from "./chat.js";
+import { BotNotFoundError, historyText, modelHistoryText, requireBot } from "./chat.js";
 import type { Bot } from "./domain.js";
 import type { Repos } from "./repos.js";
 
@@ -62,7 +62,7 @@ export async function threadContext(deps: { repos: Repos }, bot: Bot) {
         .map(
           (message): AgentHistoryMessage => ({
             role: message.role === "user" ? "user" : "assistant",
-            text: historyText(message),
+            text: modelHistoryText(message),
           }),
         )
         .filter((message) => message.text.length > 0),
