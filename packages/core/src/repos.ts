@@ -149,8 +149,11 @@ export interface MessageRepo {
    */
   update(message: Message): Promise<void>;
   findByClientNonce(botId: string, clientNonce: string): Promise<Message | null>;
-  /** The highest persisted per-bot sequence, without loading the history. */
-  findLatestByBot(botId: string): Promise<Message | null>;
+  /**
+   * The highest persisted per-bot sequence, without loading the history;
+   * `spoken` passes over the messages of silent scheduled occurrences.
+   */
+  findLatestByBot(botId: string, options?: { spoken?: boolean }): Promise<Message | null>;
   /** Ordered by seq ascending. */
   listByBot(botId: string): Promise<Message[]>;
 }

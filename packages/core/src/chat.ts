@@ -110,6 +110,7 @@ export function wireMessage(message: Message): WireMessage {
     blocks: structuredClone(message.blocks),
     ...(message.runId ? { runId: message.runId } : {}),
     ...(message.scheduleId ? { scheduleId: message.scheduleId } : {}),
+    ...(message.outcome ? { outcome: message.outcome } : {}),
     ...(message.inference ? { inference: message.inference } : {}),
     ...(message.contextTokens !== undefined ? { contextTokens: message.contextTokens } : {}),
     createdAt: message.createdAt.toISOString(),
@@ -296,20 +297,29 @@ async function recoverInteractiveSend(
   });
 }
 
-/** Bounded chat data for the current user's bots, without reading their histories. */
+/**
+ * Bounded chat data for the current user's bots, without reading their
+ * histories: the latest message that said something, the chat's latest seq
+ * (a silent occurrence's pair counts there, so a client can tell it read),
+ * and the run.
+ */
 export async function listChatPreviews(
   deps: ChatDeps,
   userId: string,
-): Promise<{ botId: string; message: Message | null; run: Run | null }[]> {
+): Promise<{ botId: string; message: Message | null; seq?: number; run: Run | null }[]> {
   const bots = await deps.repos.bots.listByUserId(userId);
   return Promise.all(
     bots.map(async (bot) => {
-      const [message, active] = await Promise.all([
+      const [latest, active] = await Promise.all([
         deps.repos.messages.findLatestByBot(bot.id),
         deps.repos.runs.findActiveByBot(bot.id),
       ]);
+      const message =
+        latest?.outcome === undefined
+          ? latest
+          : await deps.repos.messages.findLatestByBot(bot.id, { spoken: true });
       const run = active ?? (await deps.repos.runs.findLatestByBot(bot.id));
-      return { botId: bot.id, message, run };
+      return { botId: bot.id, message, ...(latest ? { seq: latest.seq } : {}), run };
     }),
   );
 }
@@ -399,16 +409,19 @@ interface AnsweredQuestion {
 
 /**
  * The question `answering` names, when it is still open in the bot's latest
- * message and the picks fit it. Anything else (a stale or answered question,
- * picks it doesn't offer, a failed read) is null: the owner's message sends
- * either way, and only the card's record of the pick is lost.
+ * message (a silent scheduled occurrence since does not close it) and the
+ * picks fit it. Anything else (a stale or answered question, picks it
+ * doesn't offer, a failed read) is null: the owner's message sends either
+ * way, and only the card's record of the pick is lost.
  */
 async function questionAnswered(
   deps: ChatDeps,
   botId: string,
   answering: QuestionAnswer,
 ): Promise<AnsweredQuestion | null> {
-  const latest = await deps.repos.messages.findLatestByBot(botId).catch(() => null);
+  const latest = await deps.repos.messages
+    .findLatestByBot(botId, { spoken: true })
+    .catch(() => null);
   if (latest?.role !== "bot") return null;
   const block = latest.blocks.find(
     (candidate): candidate is QuestionBlock =>

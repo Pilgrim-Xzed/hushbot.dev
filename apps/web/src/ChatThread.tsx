@@ -43,7 +43,7 @@ import { CodingWorkflow } from "./CodingWorkflow";
 import { botArt } from "./lib/bot-identity";
 import { isRunActive } from "./lib/chat-state";
 import { Markdown, MarkdownStream } from "./lib/markdown";
-import { narrationBoundary } from "./lib/message-content";
+import { isSilent, lastSpoken, narrationBoundary } from "./lib/message-content";
 import type { MessageReceipt } from "./lib/message-receipt";
 import { getMessageReceipts } from "./lib/message-receipt";
 import type { QuestionAnswer, QuestionState } from "./lib/question";
@@ -224,7 +224,8 @@ export function ChatThread(props: ChatThreadProps) {
     return running ? (ACTIVITY_LABELS[toolLabel(running.name)] ?? "Thinking") : "Thinking";
   });
   const receipts = createMemo(() => getMessageReceipts(props.chat.messages, props.chat.run));
-  const latestId = createMemo(() => props.chat.messages.at(-1)?.id);
+  // A silent scheduled occurrence since leaves the last reply that spoke the latest.
+  const latestId = createMemo(() => lastSpoken(props.chat.messages)?.id);
 
   const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)");
   const introArrival = (): IntroArrival | undefined => {
@@ -331,30 +332,35 @@ export function ChatThread(props: ChatThreadProps) {
         <div class="thread-content" ref={transcript}>
           <For each={props.chat.messages}>
             {(message, index) => (
-              <MessageRow
-                bot={props.bot}
-                chat={props.chat}
-                message={message}
-                newDay={newDay(index())}
-                receipt={receipts()[index()] ?? null}
-                active={shellId() === message.id}
-                latest={latestId() === message.id}
-                arriving={arrival()?.messageId === message.id}
-                typing={
-                  arrival()?.messageId === message.id &&
-                  arrival()?.typing === true &&
-                  latestId() === message.id
-                }
-                activityLabel={activityLabel()}
-                reply={replyTo(index())}
-                site={siteBefore(index())}
-                onAnswer={props.onAnswer}
-                onMarketingResponse={props.onMarketingResponse}
-                onOpenApp={props.onOpenApp}
-                onAppResponse={props.onAppResponse}
-                onRetryResearch={props.onRetryResearch}
-                appState={appState}
-              />
+              <Show
+                when={!isSilent(message)}
+                fallback={<QuietRow message={message} newDay={newDay(index())} />}
+              >
+                <MessageRow
+                  bot={props.bot}
+                  chat={props.chat}
+                  message={message}
+                  newDay={newDay(index())}
+                  receipt={receipts()[index()] ?? null}
+                  active={shellId() === message.id}
+                  latest={latestId() === message.id}
+                  arriving={arrival()?.messageId === message.id}
+                  typing={
+                    arrival()?.messageId === message.id &&
+                    arrival()?.typing === true &&
+                    latestId() === message.id
+                  }
+                  activityLabel={activityLabel()}
+                  reply={replyTo(index())}
+                  site={siteBefore(index())}
+                  onAnswer={props.onAnswer}
+                  onMarketingResponse={props.onMarketingResponse}
+                  onOpenApp={props.onOpenApp}
+                  onAppResponse={props.onAppResponse}
+                  onRetryResearch={props.onRetryResearch}
+                  appState={appState}
+                />
+              </Show>
             )}
           </For>
           <Switch>
@@ -582,11 +588,7 @@ function MessageRow(props: {
   return (
     <>
       <Show when={props.newDay}>
-        <div class="thread-day">
-          <time class="thread-day-label" datetime={props.message.createdAt}>
-            {dateFormatter.format(date())}
-          </time>
-        </div>
+        <DayLabel createdAt={props.message.createdAt} />
       </Show>
       <article
         class={`msg msg-${props.message.role}`}
@@ -789,6 +791,42 @@ function MessageRow(props: {
           </span>
         </Show>
       </article>
+    </>
+  );
+}
+
+/** The day a stretch of the conversation happened on, before its first message. */
+function DayLabel(props: { createdAt: string }) {
+  return (
+    <div class="thread-day">
+      <time class="thread-day-label" datetime={props.createdAt}>
+        {dateFormatter.format(new Date(props.createdAt))}
+      </time>
+    </div>
+  );
+}
+
+/**
+ * A scheduled occurrence that had nothing to say: its instruction shows
+ * nothing, its reply one muted line with the time, so the owner can see the
+ * schedule fired without being spoken to. The Schedule panel says why.
+ */
+function QuietRow(props: { message: Message; newDay: boolean }) {
+  return (
+    <>
+      <Show when={props.newDay}>
+        <DayLabel createdAt={props.message.createdAt} />
+      </Show>
+      <Show when={props.message.role === "bot"}>
+        <div class="thread-quiet" data-outcome={props.message.outcome}>
+          <span class="thread-quiet-label">
+            Checked ·{" "}
+            <time datetime={props.message.createdAt}>
+              {timeFormatter.format(new Date(props.message.createdAt))}
+            </time>
+          </span>
+        </div>
+      </Show>
     </>
   );
 }

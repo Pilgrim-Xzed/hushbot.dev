@@ -1,7 +1,7 @@
 import type { Bot, ChatPreview, Message } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
 import { expect, test } from "vitest";
-import { adoptSeen, advanceSeen, mergeStoredSeen } from "./seen";
+import { adoptSeen, advanceSeen, latestSeq, mergeStoredSeen } from "./seen";
 
 const bot = (id: string): Bot => ({
   id,
@@ -40,6 +40,26 @@ test("a bot first seen adopts its current seq; known bots and unknown previews a
 
 test("nothing to adopt answers null", () => {
   expect(adoptSeen({ a: 1 }, [bot("a"), bot("b")], { a: preview("a", 2) })).toBeNull();
+});
+
+test("a known bot moves past silent occurrences, never past something unread", () => {
+  // The chat is at seq 7, its last word at 5: the mark at 5 has read it all.
+  const quiet = { ...preview("a", 5), seq: 7 };
+  expect(adoptSeen({ a: 5 }, [bot("a")], { a: quiet })).toEqual({ a: 7 });
+  expect(adoptSeen({ a: 6 }, [bot("a")], { a: quiet })).toEqual({ a: 7 });
+  expect(adoptSeen({ a: 7 }, [bot("a")], { a: quiet })).toBeNull();
+  // The reply at 5 is unread: the mark stays until the chat is read.
+  expect(adoptSeen({ a: 4 }, [bot("a")], { a: quiet })).toBeNull();
+  // A chat that only ever heard silence is read.
+  expect(adoptSeen({ a: 0 }, [bot("a")], { a: { ...preview("a"), seq: 2 } })).toEqual({ a: 2 });
+  // A new bot adopts the latest seq, silent or not.
+  expect(adoptSeen({}, [bot("a")], { a: quiet })).toEqual({ a: 7 });
+});
+
+test("the latest seq is the server's, or the message's from an older server", () => {
+  expect(latestSeq({ ...preview("a", 5), seq: 7 })).toBe(7);
+  expect(latestSeq(preview("a", 5))).toBe(5);
+  expect(latestSeq(preview("a"))).toBeUndefined();
 });
 
 test("the open chat's mark only ever moves forward", () => {

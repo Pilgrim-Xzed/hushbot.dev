@@ -1,7 +1,7 @@
-import type { MessageBlock, ToolBlock } from "@hush/contracts";
+import type { Message, MessageBlock, ToolBlock } from "@hush/contracts";
 import { expect, test } from "vitest";
 import { MARKETING_BRIEF } from "../test-marketing";
-import { narrationBoundary, visibleMessageBlocks } from "./message-content";
+import { isSilent, lastSpoken, narrationBoundary, visibleMessageBlocks } from "./message-content";
 
 const text = (value: string): MessageBlock => ({ kind: "text", text: value });
 const tool = (name: string, status: ToolBlock["status"] = "complete"): ToolBlock => ({
@@ -142,4 +142,35 @@ test("the narration boundary is the last working tool; interaction tools and no 
     ]),
   ).toBe(1);
   expect(narrationBoundary([tool("shell", "error"), tool("present_marketing")])).toBe(0);
+});
+
+test("a silent occurrence's messages are told apart, and the last that spoke found past them", () => {
+  const spoke: Message = {
+    id: "spoke",
+    seq: 1,
+    role: "bot",
+    blocks: [text("Hello.")],
+    createdAt: "2026-10-01T00:00:00.000Z",
+  };
+  const instruction: Message = {
+    ...spoke,
+    id: "quiet-instruction",
+    seq: 2,
+    role: "user",
+    scheduleId: "daily",
+    outcome: "nothing_due",
+  };
+  const reply: Message = {
+    ...spoke,
+    id: "quiet-reply",
+    seq: 3,
+    blocks: [],
+    outcome: "nothing_due",
+  };
+  expect(isSilent(spoke)).toBe(false);
+  expect(isSilent(instruction)).toBe(true);
+  expect(isSilent(reply)).toBe(true);
+  expect(lastSpoken([spoke, instruction, reply])).toBe(spoke);
+  expect(lastSpoken([instruction, reply])).toBeUndefined();
+  expect(lastSpoken([])).toBeUndefined();
 });

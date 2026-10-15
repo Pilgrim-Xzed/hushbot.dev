@@ -285,6 +285,9 @@ describe("notes", () => {
       blockedLine({ slot: "communities", outcome: "needs_owner", at: "2026-10-12T09:00:00.000Z" }),
     ).toBe("Communities stopped: it needs you on the computer.");
     expect(
+      blockedLine({ slot: "social", outcome: "waiting_app", at: "2026-10-12T09:00:00.000Z" }),
+    ).toBe("Social is waiting for your app request.");
+    expect(
       blockedLine({ slot: "social", outcome: "needs_plan", at: "2026-10-12T09:00:00.000Z" }),
     ).toBeNull();
     expect(planEnded(AUTOPILOT_ON)).toBe(false);

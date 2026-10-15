@@ -326,6 +326,7 @@ export function blockedLine(entry: AutopilotBlocked): string | null {
   const slot = findCmoSlot(entry.slot)?.name ?? "A run";
   if (entry.outcome === "human_check") return `${slot} stopped at a human check on the computer.`;
   if (entry.outcome === "needs_owner") return `${slot} stopped: it needs you on the computer.`;
+  if (entry.outcome === "waiting_app") return `${slot} is waiting for your app request.`;
   return null;
 }
 

@@ -12,7 +12,7 @@ import {
 } from "@hush/contracts";
 import type { RunActivity } from "./chat-state";
 import { isRunActive } from "./chat-state";
-import { visibleMessageBlocks } from "./message-content";
+import { lastSpoken, visibleMessageBlocks } from "./message-content";
 
 /**
  * Where a question stands: waiting on its owner, answered (with options or in
@@ -34,13 +34,13 @@ export function unansweredQuestion(message: Message | null | undefined): Questio
 }
 
 /**
- * The question a chat waits on: its latest message asks it and no run is
- * under way, so the owner's next message answers it.
+ * The question a chat waits on: its latest message that said something asks
+ * it and no run is under way, so the owner's next message answers it.
  */
 export function openQuestion(
   chat: RunActivity & { messages: readonly Message[] },
 ): QuestionBlock | undefined {
-  return isRunActive(chat) ? undefined : unansweredQuestion(chat.messages.at(-1));
+  return isRunActive(chat) ? undefined : unansweredQuestion(lastSpoken(chat.messages));
 }
 
 /**
