@@ -1,4 +1,5 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
+import { runOutcomeLabel } from "@hush/contracts";
 import { createMemo, For, Match, Show, Switch } from "solid-js";
 import { botArt } from "./lib/bot-identity";
 import { formatUnread, unreadCount } from "./lib/chat-seen";
@@ -30,8 +31,8 @@ function previewText(preview: ChatPreview | undefined): string {
   if (preview.run?.status === "queued") return "Queued";
   if (preview.run?.status === "running") return "Working…";
   if (preview.control?.request || awaitsAnswer(preview)) return "Needs you";
-  if (preview.run?.status === "failed") return "Response failed";
-  if (preview.run?.status === "cancelled") return "Response stopped";
+  const settled = preview.run ? runOutcomeLabel(preview.run) : "";
+  if (settled) return settled;
   if (!preview.message) return "Continue the conversation";
   const summary = messageSummary(preview.message).replace(/\s+/g, " ").trim();
   if (!summary) return "Computer activity";

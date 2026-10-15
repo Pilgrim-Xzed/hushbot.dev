@@ -428,6 +428,33 @@ test("a bot that stops to ask notifies once in the background and opens its chat
   expect(instances[0]?.close).toHaveBeenCalledOnce();
 });
 
+test("a scheduled human check notifies like a question", async () => {
+  localStorage.setItem("hush.feed.notify", "1");
+  await mount(false);
+  // The reply has words and no card: its own run says it waits on the owner.
+  await emit(SCOUT.id, {
+    type: "message.created",
+    seq: 1,
+    message: {
+      ...askedForHelp(1),
+      blocks: [{ kind: "text", id: "t1", text: "A check is on screen.", status: "done" }],
+    },
+  });
+  await emit(SCOUT.id, {
+    type: "run.completed",
+    seq: 2,
+    runId: "run-1",
+    outcome: "awaiting_input",
+    reason: "human_check",
+  });
+  await flush(10);
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toMatchObject({
+    title: "Hush",
+    options: { body: `${SCOUT.name} needs you`, tag: `hush-needs-you:${SCOUT.id}` },
+  });
+});
+
 test("a bot that stops to ask says nothing while Hush is focused, with the switch off, or at night", async () => {
   await mount(true);
   localStorage.setItem("hush.feed.notify", "1");

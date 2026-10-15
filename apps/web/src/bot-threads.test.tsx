@@ -116,7 +116,36 @@ test("the list shows ongoing work without revealing empty reply shells", () => {
       },
     },
   });
-  expect(screen.getByText("Response failed")).toBeTruthy();
+  expect(screen.getByText("Something went wrong")).toBeTruthy();
+});
+
+test("a thread row says how its run ended when it fell short, from the run's outcome", () => {
+  const settled = (fields: Partial<NonNullable<ChatPreview["run"]>>): ChatPreview => ({
+    ...preview(THREAD.id),
+    run: {
+      id: "test-run",
+      status: "done",
+      createdAt: "2026-01-04T00:00:00.000Z",
+      ...fields,
+    },
+  });
+  const { setProps } = mount({
+    threads: [THREAD],
+    previews: { [THREAD.id]: settled({ outcome: "incomplete", reason: "empty_answer" }) },
+  });
+  expect(screen.getByText("Ended without a reply")).toBeTruthy();
+  setProps({
+    previews: {
+      [THREAD.id]: settled({ status: "cancelled", outcome: "stopped", reason: "owner_stop" }),
+    },
+  });
+  expect(screen.getByText("Stopped")).toBeTruthy();
+  expect(screen.queryByText("Response stopped")).toBeNull();
+  // A run that achieved its task, or one from before outcomes, lets its message speak.
+  setProps({ previews: { [THREAD.id]: settled({ outcome: "achieved", reason: "reply" }) } });
+  expect(screen.getByText(`Follow-up for ${THREAD.id}`)).toBeTruthy();
+  setProps({ previews: { [THREAD.id]: settled({}) } });
+  expect(screen.getByText(`Follow-up for ${THREAD.id}`)).toBeTruthy();
 });
 
 test("loading, retry and empty guidance stay distinct while cached rows remain usable", () => {

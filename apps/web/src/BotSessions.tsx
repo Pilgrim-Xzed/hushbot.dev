@@ -1,4 +1,5 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
+import { runOutcomeLabel } from "@hush/contracts";
 import { For, Show } from "solid-js";
 import { awaitsAnswer } from "./lib/question";
 
@@ -6,14 +7,36 @@ export function taskIsRunning(preview: ChatPreview | undefined): boolean {
   return preview?.run?.status === "queued" || preview?.run?.status === "running";
 }
 
+/** The row's one word: the owner's turn, the run under way, Done only for a run that achieved its task. */
 function taskStatus(preview: ChatPreview | undefined): string {
+  const run = preview?.run;
   if (preview?.control?.request || awaitsAnswer(preview)) return "Needs you";
-  if (preview?.run?.status === "queued") return "Queued";
-  if (preview?.run?.status === "running") return "Working";
-  if (preview?.run?.status === "failed") return "Failed";
-  if (preview?.run?.status === "cancelled") return "Stopped";
-  if (preview?.run?.status === "done") return "Done";
-  return "Ready";
+  if (run?.status === "queued") return "Queued";
+  if (run?.status === "running") return "Working";
+  if (!run) return "Ready";
+  switch (run.outcome) {
+    case "achieved":
+      return "Done";
+    case "incomplete":
+      return "Incomplete";
+    case "stopped":
+      return "Stopped";
+    case "failed":
+      return "Failed";
+    default:
+      return run.status === "failed"
+        ? "Failed"
+        : run.status === "cancelled"
+          ? "Stopped"
+          : "Finished";
+  }
+}
+
+/** The row's word for assistive tech, with why an incomplete task fell short: the title is mouse-only. */
+function taskDescription(preview: ChatPreview | undefined): string {
+  const word = taskStatus(preview);
+  const why = word === "Incomplete" && preview?.run ? runOutcomeLabel(preview.run) : "";
+  return why ? `${word}. ${why}` : word;
 }
 
 export function BotSessionList(props: {
@@ -35,7 +58,7 @@ export function BotSessionList(props: {
               aria-current={props.selectedId === session.id ? "page" : undefined}
               onClick={() => props.onSelect(session.id)}
               title={session.task}
-              aria-description={taskStatus(props.previews[session.id])}
+              aria-description={taskDescription(props.previews[session.id])}
             >
               <span
                 class="task-state-dot"
@@ -47,6 +70,10 @@ export function BotSessionList(props: {
               <span
                 class="bot-session-state"
                 data-idle={taskStatus(props.previews[session.id]) === "Ready" || undefined}
+                title={
+                  runOutcomeLabel(props.previews[session.id]?.run ?? { status: "done" }) ||
+                  undefined
+                }
               >
                 {taskStatus(props.previews[session.id])}
               </span>

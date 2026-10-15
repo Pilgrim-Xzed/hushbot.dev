@@ -189,20 +189,20 @@ export function createWorkspaceStore(): WorkspaceStore {
     runId: string,
     status: RunStatus,
     error?: string,
-    metering: { steps?: number; tokens?: number } = {},
+    settled: Pick<Run, "steps" | "tokens" | "outcome" | "reason"> = {},
   ) => {
     const run = state.chats[botId]?.run;
     if (run && run.id === runId) {
-      setState("chats", botId, "run", { status, error, ...metering });
+      setState("chats", botId, "run", { status, error, ...settled });
       return;
     }
-    setState("chats", botId, "run", {
-      id: runId,
-      status,
-      error,
-      ...metering,
-      createdAt: new Date().toISOString(),
-    });
+    // A new run starts clean: a path write would merge the previous run's outcome into it.
+    setState(
+      "chats",
+      botId,
+      "run",
+      reconcile({ id: runId, status, error, ...settled, createdAt: new Date().toISOString() }),
+    );
   };
 
   const upsertMessage = (botId: string, message: Message) => {
@@ -288,6 +288,8 @@ export function createWorkspaceStore(): WorkspaceStore {
           {
             ...(event.steps === undefined ? {} : { steps: event.steps }),
             ...(event.tokens === undefined ? {} : { tokens: event.tokens }),
+            ...(event.outcome === undefined ? {} : { outcome: event.outcome }),
+            ...(event.reason === undefined ? {} : { reason: event.reason }),
           },
         );
         setState("chats", botId, "live", null);

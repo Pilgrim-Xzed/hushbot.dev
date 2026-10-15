@@ -328,11 +328,85 @@ test("tasks retain concurrent working states and a task's end arrives on the str
   expect(screen.getByText("2 tasks working")).toBeTruthy();
 
   // The previews answer seeded the rows once; the stream carries everything after.
-  await emit(INSTAGRAM.id, { type: "run.completed", seq: 1, runId: `run-${INSTAGRAM.id}` });
+  await emit(INSTAGRAM.id, {
+    type: "run.completed",
+    seq: 1,
+    runId: `run-${INSTAGRAM.id}`,
+    outcome: "achieved",
+    reason: "reply",
+  });
   expect(group.getAllByText("Working")).toHaveLength(1);
   expect(group.getByText("Done")).toBeTruthy();
   expect(screen.getByText("1 task working")).toBeTruthy();
   expect(rpc.chat.previews).toHaveBeenCalledOnce();
+});
+
+test("a task row says Done only for a run that achieved its task, and why one fell short", async () => {
+  rpc.chat.previews.mockResolvedValue({
+    previews: [makePreview(ROOT), makePreview(INSTAGRAM, "running"), makePreview(FACEBOOK, "done")],
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const group = within(await screen.findByRole("group", { name: "Scout tasks" }));
+  const state = (bot: Bot) =>
+    group
+      .getByRole("button", { name: `${bot.name} task` })
+      .querySelector(".bot-session-state") as HTMLElement;
+  const row = (bot: Bot) => group.getByRole("button", { name: `${bot.name} task` });
+  await waitFor(() => expect(state(INSTAGRAM).textContent).toBe("Working"));
+  // A run from before outcomes finished; nobody said it achieved anything.
+  expect(state(FACEBOOK).textContent).toBe("Finished");
+  expect(state(FACEBOOK).hasAttribute("title")).toBe(false);
+
+  const runId = `run-${INSTAGRAM.id}`;
+  await emit(INSTAGRAM.id, {
+    type: "run.completed",
+    seq: 1,
+    runId,
+    outcome: "incomplete",
+    reason: "budget_exhausted",
+  });
+  expect(state(INSTAGRAM).textContent).toBe("Incomplete");
+  expect(state(INSTAGRAM).title).toBe("Step limit reached");
+  // The title is mouse-only; keyboard and screen-reader users hear the reason with the word.
+  expect(row(INSTAGRAM).getAttribute("aria-description")).toBe("Incomplete. Step limit reached");
+
+  await emit(INSTAGRAM.id, { type: "run.started", seq: 2, runId: "run-older-server" });
+  await emit(INSTAGRAM.id, { type: "run.completed", seq: 3, runId: "run-older-server" });
+  expect(state(INSTAGRAM).textContent).toBe("Finished");
+  expect(state(INSTAGRAM).hasAttribute("title")).toBe(false);
+
+  await emit(INSTAGRAM.id, { type: "run.started", seq: 4, runId: "run-restarted" });
+  await emit(INSTAGRAM.id, {
+    type: "run.cancelled",
+    seq: 5,
+    runId: "run-restarted",
+    outcome: "incomplete",
+    reason: "process_restart",
+  });
+  expect(state(INSTAGRAM).textContent).toBe("Incomplete");
+  expect(state(INSTAGRAM).title).toBe("Interrupted by a restart");
+
+  // A scheduled human check: the reply has no card, its own run says it waits on the owner.
+  await emit(INSTAGRAM.id, { type: "run.started", seq: 6, runId: "run-check" });
+  await emit(INSTAGRAM.id, {
+    type: "message.created",
+    seq: 7,
+    message: {
+      ...message(INSTAGRAM.id),
+      id: "message-check",
+      seq: 7,
+      runId: "run-check",
+    },
+  });
+  await emit(INSTAGRAM.id, {
+    type: "run.completed",
+    seq: 8,
+    runId: "run-check",
+    outcome: "awaiting_input",
+    reason: "human_check",
+  });
+  expect(state(INSTAGRAM).textContent).toBe("Needs you");
+  expect(state(INSTAGRAM).title).toBe("Waiting for you");
 });
 
 test("a sub task spawned by a running bot appears under its parent from a bot frame", async () => {

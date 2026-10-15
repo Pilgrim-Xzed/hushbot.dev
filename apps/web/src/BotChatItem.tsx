@@ -1,4 +1,5 @@
 import type { Bot, ChatPreview, ComputerState, LiveRun } from "@hush/contracts";
+import { runOutcomeLabel } from "@hush/contracts";
 import {
   createEffect,
   createMemo,
@@ -103,6 +104,16 @@ export function BotChatItem(rawProps: BotChatItemProps) {
     const current = message();
     return current && messageSummary(current).replace(/\s+/g, " ");
   });
+  // How the run that answered the latest message ended when it fell short: never part of the
+  // receipt. After the owner's own message or a schedule's instruction it follows as words of
+  // its own; on a reply with no words to show it is the row's snippet. A wait is the chip's.
+  const runLine = createMemo(() => {
+    const current = message();
+    const settled = run();
+    if (!current || !settled || working() || needsYou() || settled.id !== current.runId) return "";
+    if (current.role === "bot" && text()) return "";
+    return runOutcomeLabel(settled);
+  });
   const summary = createMemo(() =>
     hasDraft()
       ? props.draft?.trim()
@@ -113,7 +124,7 @@ export function BotChatItem(rawProps: BotChatItemProps) {
         : props.activeTasks > 0
           ? `${props.activeTasks} ${props.activeTasks === 1 ? "task" : "tasks"} working`
           : message()
-            ? text() || "Computer activity"
+            ? text() || runLine() || "Computer activity"
             : props.preview
               ? "Say hello"
               : "Loading…",
@@ -130,6 +141,7 @@ export function BotChatItem(rawProps: BotChatItemProps) {
     [
       hasDraft() ? "Draft:" : "Latest:",
       !hasDraft() && receipt() ? receiptLabel(receipt() as MessageReceipt) : "",
+      !hasDraft() && (receipt() || scheduled()) ? runLine() : "",
       `${author()}${summary()}`,
       showUnread() ? `${props.unread} unread` : "",
     ]
@@ -209,7 +221,17 @@ export function BotChatItem(rawProps: BotChatItemProps) {
               <Match when={needsYou()}>
                 <span class="bot-chat-needs-you">Needs you</span>
               </Match>
-              <Match when={receipt()}>{(current) => <PreviewReceipt receipt={current()} />}</Match>
+              <Match when={receipt()}>
+                {(current) => (
+                  <>
+                    <PreviewReceipt receipt={current()} />
+                    <Show when={runLine()}>{(line) => <span class="sr-only">{line()}</span>}</Show>
+                  </>
+                )}
+              </Match>
+              <Match when={scheduled() && runLine()}>
+                {(line) => <span class="sr-only">{line()}</span>}
+              </Match>
             </Switch>
             <span class="bot-chat-snippet">
               {author()}
@@ -438,14 +460,9 @@ function BotChatMenu(props: BotChatMenuProps) {
   );
 }
 
+/** A receipt says delivery only; how the run ended is the row's own words. */
 function receiptLabel(receipt: MessageReceipt) {
-  return receipt.runStatus === "failed"
-    ? "Sent · reply failed"
-    : receipt.runStatus === "cancelled"
-      ? "Sent · response stopped"
-      : receipt.delivery === "read"
-        ? "Read"
-        : "Sent";
+  return receipt.delivery === "read" ? "Read" : "Sent";
 }
 
 function PreviewReceipt(props: { receipt: MessageReceipt }) {

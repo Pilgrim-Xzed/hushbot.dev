@@ -153,13 +153,95 @@ test("a terminal event's metering lands on the chat's run", () => {
   const store = createWorkspaceStore();
   store.apply(streamedReply("bot-a", "run-1", "m1", 1));
   store.apply([
-    event("bot-a", { type: "run.completed", seq: 4, runId: "run-1", steps: 3, tokens: 12400 }),
+    event("bot-a", {
+      type: "run.completed",
+      seq: 4,
+      runId: "run-1",
+      steps: 3,
+      tokens: 12400,
+      outcome: "achieved",
+      reason: "reply",
+    }),
   ]);
   expect(store.state.chats["bot-a"]?.run).toMatchObject({
     id: "run-1",
     status: "done",
     steps: 3,
     tokens: 12400,
+    outcome: "achieved",
+    reason: "reply",
+  });
+});
+
+test("terminal events carry the run's outcome into chat.run and the snapshot keeps it", () => {
+  const store = createWorkspaceStore();
+  const run = () => store.state.chats["bot-a"]?.run;
+  store.apply(streamedReply("bot-a", "run-1", "m1", 1));
+  store.apply([
+    event("bot-a", {
+      type: "run.completed",
+      seq: 4,
+      runId: "run-1",
+      steps: 2,
+      outcome: "incomplete",
+      reason: "empty_answer",
+    }),
+  ]);
+  expect(run()).toMatchObject({
+    id: "run-1",
+    status: "done",
+    steps: 2,
+    outcome: "incomplete",
+    reason: "empty_answer",
+  });
+
+  store.apply([
+    event("bot-a", { type: "run.started", seq: 5, runId: "run-2" }),
+    event("bot-a", {
+      type: "run.failed",
+      seq: 6,
+      runId: "run-2",
+      error: "Sample",
+      outcome: "failed",
+      reason: "provider",
+    }),
+  ]);
+  expect(run()).toMatchObject({
+    id: "run-2",
+    status: "failed",
+    outcome: "failed",
+    reason: "provider",
+  });
+
+  // An older server's terminal event says nothing: the outcome is unknown, never
+  // the previous run's.
+  store.apply([
+    event("bot-a", { type: "run.started", seq: 7, runId: "run-3" }),
+    event("bot-a", { type: "run.completed", seq: 8, runId: "run-3" }),
+  ]);
+  expect(run()).toMatchObject({ id: "run-3", status: "done" });
+  expect(run()?.outcome).toBeUndefined();
+  expect(run()?.reason).toBeUndefined();
+  expect(run()?.steps).toBeUndefined();
+
+  // A snapshot keeps the outcome its run recorded.
+  store.loadChat("bot-a", {
+    messages: [],
+    cursor: 9,
+    run: {
+      id: "run-4",
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+    live: null,
+  });
+  expect(run()).toMatchObject({
+    id: "run-4",
+    status: "cancelled",
+    outcome: "stopped",
+    reason: "owner_stop",
   });
 });
 

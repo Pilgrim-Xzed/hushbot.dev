@@ -2491,7 +2491,13 @@ test("the sidebar previews each bot's last message with its time and receipt", a
       {
         botId: SAVED_BOT.id,
         message: failedMessage,
-        run: { id: "run-failed", status: "failed", createdAt: failedMessage.createdAt },
+        run: {
+          id: "run-failed",
+          status: "failed",
+          outcome: "failed",
+          reason: "provider",
+          createdAt: failedMessage.createdAt,
+        },
       },
     ],
   });
@@ -2499,13 +2505,124 @@ test("the sidebar previews each bot's last message with its time and receipt", a
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  expect(await navigation.findByText("You: Collect the notes.")).toBeTruthy();
-  expect(navigation.getByRole("img", { name: "Sent" })).toBeTruthy();
-  expect(navigation.getByText("You: Sort the archive.")).toBeTruthy();
-  expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  const sentRow = within(navigation.getByRole("button", { name: EXISTING_BOT.name }));
+  const failedRow = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
+  expect(await sentRow.findByText("You: Collect the notes.")).toBeTruthy();
+  expect(sentRow.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(sentRow.queryByText("Something went wrong")).toBeNull();
+  expect(failedRow.getByText("You: Sort the archive.")).toBeTruthy();
+  // The receipt says delivery only; how the run ended follows as words of its own.
+  expect(failedRow.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(failedRow.getByText("Something went wrong")).toBeTruthy();
+  expect(navigation.getByRole("button", { name: SAVED_BOT.name }).getAttribute("title")).toContain(
+    "Latest: Sent Something went wrong You: Sort the archive.",
+  );
+  for (const receipt of navigation.getAllByRole("img", { name: /^(Sent|Read)/ })) {
+    expect(receipt.getAttribute("aria-label")).not.toContain("·");
+  }
   const nav = screen.getByRole("navigation", { name: "Bots" });
   expect(nav.querySelector(`time[datetime="${sentMessage.createdAt}"]`)).toBeTruthy();
   expect(nav.querySelector(`time[datetime="${failedMessage.createdAt}"]`)).toBeTruthy();
+});
+
+test("a reply that said nothing shows how its run ended in the row", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  chat.previews.mockResolvedValue({
+    previews: [
+      { botId: EXISTING_BOT.id, message: null, run: null, control: BOT_CONTROL },
+      { botId: SAVED_BOT.id, message: null, run: null, control: BOT_CONTROL },
+    ],
+  });
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  const row = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
+  expect(await row.findByText("Say hello")).toBeTruthy();
+
+  await emit({ type: "run.started", seq: 1, runId: "run-empty" }, SAVED_BOT.id);
+  await emit(
+    {
+      type: "message.created",
+      seq: 2,
+      message: {
+        id: "empty-reply",
+        seq: 2,
+        role: "bot",
+        blocks: [],
+        runId: "run-empty",
+        createdAt: "2026-10-05T10:01:00.000Z",
+      },
+    },
+    SAVED_BOT.id,
+  );
+  await emit(
+    {
+      type: "run.completed",
+      seq: 3,
+      runId: "run-empty",
+      outcome: "incomplete",
+      reason: "empty_answer",
+    },
+    SAVED_BOT.id,
+  );
+  expect(row.getByText("Ended without a reply")).toBeTruthy();
+  expect(row.queryByText("Computer activity")).toBeNull();
+  // A reply carries no receipt, and the run's words appear once.
+  expect(row.queryByRole("img", { name: /^(Sent|Read)$/ })).toBeNull();
+  expect(row.getAllByText("Ended without a reply")).toHaveLength(1);
+});
+
+test("a reply with only tool calls shows how its run ended, and a wait only once", async () => {
+  const toolOnly = (id: string, runId: string): Message => ({
+    id,
+    seq: 2,
+    role: "bot",
+    blocks: [
+      { kind: "tool", id: `${id}-tool`, name: "page_read", callId: "c1", status: "stopped" },
+    ],
+    runId,
+    createdAt: "2026-10-05T10:01:00.000Z",
+  });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  chat.previews.mockResolvedValue({
+    previews: [
+      {
+        botId: EXISTING_BOT.id,
+        message: toolOnly("tool-failed", "run-tool-failed"),
+        run: {
+          id: "run-tool-failed",
+          status: "failed",
+          outcome: "failed",
+          reason: "provider",
+          createdAt: "2026-10-05T10:00:00.000Z",
+        },
+        control: BOT_CONTROL,
+      },
+      {
+        botId: SAVED_BOT.id,
+        message: toolOnly("tool-check", "run-tool-check"),
+        run: {
+          id: "run-tool-check",
+          status: "done",
+          outcome: "awaiting_input",
+          reason: "human_check",
+          createdAt: "2026-10-05T10:00:00.000Z",
+        },
+        control: BOT_CONTROL,
+      },
+    ],
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  const failed = within(navigation.getByRole("button", { name: EXISTING_BOT.name }));
+  expect(await failed.findByText("Something went wrong")).toBeTruthy();
+  expect(failed.queryByText("Computer activity")).toBeNull();
+
+  // A run that waits on its owner says so in the chip alone.
+  const waiting = navigation.getByRole("button", { name: SAVED_BOT.name });
+  expect(within(waiting).getAllByText("Needs you")).toHaveLength(1);
+  expect(within(waiting).queryByText("Waiting for you")).toBeNull();
+  expect(waiting.getAttribute("title")).not.toContain("Waiting for you");
 });
 
 test("the open chat keeps its sidebar preview fresh as events stream", async () => {
@@ -2574,7 +2691,8 @@ test("a stale previews snapshot never overwrites the open chat's fresher state",
   });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  expect(await navigation.findByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(await navigation.findByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Something went wrong")).toBeTruthy();
 
   finishPreviews?.({
     previews: [
@@ -2589,7 +2707,8 @@ test("a stale previews snapshot never overwrites the open chat's fresher state",
   await settle();
 
   expect(navigation.queryByText("Working…")).toBeNull();
-  expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(navigation.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Something went wrong")).toBeTruthy();
 });
 
 test("switching to a still-loading bot never borrows the previous bot's preview", async () => {
@@ -3112,7 +3231,8 @@ test("a live frame for a run the snapshot already settled never resurrects it", 
   });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  expect(await navigation.findByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(await navigation.findByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Something went wrong")).toBeTruthy();
 
   // A reply still streaming when the run failed lands late, as a live frame.
   await delivered(
@@ -3135,7 +3255,8 @@ test("a live frame for a run the snapshot already settled never resurrects it", 
   );
   expect(navigation.queryByText("Working…")).toBeNull();
   expect(screen.queryByText("Still going.")).toBeNull();
-  expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(navigation.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Something went wrong")).toBeTruthy();
 });
 
 test("previews are read once, even on a hidden tab, and the stream keeps the rows fresh", async () => {
@@ -3965,6 +4086,46 @@ test("a schedule's instruction previews as Scheduled, without the owner's receip
   expect(saved.queryByRole("img")).toBeNull();
 });
 
+test("a schedule's instruction whose run ended short says how, beside the instruction", async () => {
+  const instruction: Message = {
+    id: "preview-scheduled",
+    seq: 2,
+    role: "user",
+    blocks: [{ kind: "text", text: "Summarize the sample inbox." }],
+    runId: "run-scheduled",
+    scheduleId: SAMPLE_SCHEDULE.id,
+    createdAt: "2026-01-03T09:00:00.000Z",
+  };
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  chat.previews.mockResolvedValue({
+    previews: [
+      { botId: EXISTING_BOT.id, message: null, run: null },
+      {
+        botId: SAVED_BOT.id,
+        message: instruction,
+        run: {
+          id: "run-scheduled",
+          status: "cancelled",
+          outcome: "incomplete",
+          reason: "process_restart",
+          createdAt: instruction.createdAt,
+        },
+      },
+    ],
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  const button = navigation.getByRole("button", { name: SAVED_BOT.name });
+  const saved = within(button);
+  expect(await saved.findByText("Scheduled: Summarize the sample inbox.")).toBeTruthy();
+  expect(saved.getByText("Interrupted by a restart")).toBeTruthy();
+  expect(button.getAttribute("title")).toContain(
+    "Latest: Interrupted by a restart Scheduled: Summarize the sample inbox.",
+  );
+  expect(saved.queryByRole("img")).toBeNull();
+});
+
 test("without a plan, every bot's Schedule requires a subscription", async () => {
   const onPlans = vi.fn();
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
@@ -4490,11 +4651,20 @@ test("a background bot's run changes arrive on the stream and refresh the overvi
   expect(screen.getByRole("button", { name: "Working bots (1)" })).toBeTruthy();
 
   await emit(
-    { type: "run.failed", seq: 5, runId: "background-run", error: "Model unavailable" },
+    {
+      type: "run.failed",
+      seq: 5,
+      runId: "background-run",
+      error: "Model unavailable",
+      outcome: "failed",
+      reason: "provider",
+    },
     SAVED_BOT.id,
   );
   expect(row.queryByText("Working…")).toBeNull();
-  expect(row.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(row.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(row.getByText("Something went wrong")).toBeTruthy();
+  expect(row.queryByText("Model unavailable")).toBeNull();
   expect(screen.getByRole("button", { name: "Working bots (0)" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Needs attention (1)" })).toBeTruthy();
   expect(row.queryByLabelText(/unread/)).toBeNull();
@@ -4520,17 +4690,21 @@ test("a replayed frame below the cursor never rewinds a chat's run, while newer 
   });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  expect(await navigation.findByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(await navigation.findByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Something went wrong")).toBeTruthy();
 
   // Leaving the chat changes nothing about what its row trusts.
   fireEvent.click(screen.getByRole("button", { name: "Home" }));
   await emit({ type: "run.started", seq: 2, runId: "departing-run" });
   expect(navigation.queryByText("Working…")).toBeNull();
-  expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(navigation.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Something went wrong")).toBeTruthy();
 
   // A newer frame for the background bot still moves its row.
   await emit({ type: "run.cancelled", seq: 4, runId: "departing-run" });
-  expect(navigation.getByRole("img", { name: "Sent · response stopped" })).toBeTruthy();
+  expect(navigation.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Stopped")).toBeTruthy();
+  expect(navigation.queryByText("Something went wrong")).toBeNull();
 });
 
 test("a bot frame adds a bot to the sidebar and renames it without another list call", async () => {
