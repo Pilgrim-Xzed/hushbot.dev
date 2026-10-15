@@ -22,8 +22,9 @@
   margin: 12px 0 21px;
   padding: 0;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.8;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
   list-style: none;
 }
 .legal-list li {
@@ -40,7 +41,7 @@
   gap: 10px;
   inline-size: 100%;
   margin-block: 14px 23px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.6;
 }
 .legal-never > div {
@@ -53,7 +54,7 @@
 }
 .legal-never dt {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .legal-never dd {
   margin: 0;
@@ -99,14 +100,14 @@
 }
 .legal-toc li::before {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   content: counter(legal-toc, decimal-leading-zero);
 }
 /* 24px tall at least, so a finger finds one link in the two-column list. */
 .legal-toc a {
   padding-block: 4px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   text-decoration: none;
 }
@@ -125,18 +126,21 @@
   display: block;
   margin-block-end: 6px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 450;
   letter-spacing: 0;
   content: counter(legal-section, decimal-leading-zero);
 }
 
-/* A fact only the owner can supply, left visible until it is. */
+/* A fact only the owner can supply, left visible until it is: mono, like a code span,
+   inside the sans text. */
 .legal-blank {
   padding: 1px 5px;
   border-radius: 4px;
   background: var(--site-subtle);
   color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 14px;
   white-space: nowrap;
 }
 

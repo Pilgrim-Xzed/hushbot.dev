@@ -22,7 +22,7 @@
   gap: 28px;
 }
 .launch-page .site-nav {
-  font-size: 12px;
+  font-size: 13px;
   gap: 26px;
 }
 .launch-page :where(.site-nav) a,
@@ -33,7 +33,8 @@
   min-block-size: 42px;
   padding: 11px 24px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 13px;
+  letter-spacing: 0;
   gap: 12px;
 }
 .launch-page .btn-secondary {
@@ -49,7 +50,7 @@
 .launch-page .header-cta {
   min-block-size: 38px;
   padding: 10px 24px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .hero-content {
   text-align: center;
@@ -63,7 +64,7 @@
   align-items: center;
   gap: 7px;
   color: var(--ink);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   text-decoration: none;
 }
@@ -75,21 +76,24 @@
   text-decoration: underline;
   text-underline-offset: 4px;
 }
+/* Mono headline at its natural pitch, over a lead in the sans face: the pairing every
+   section repeats (mono heading, sans paragraph). */
 .launch-page h1 {
   text-wrap: balance;
   margin-block-start: 18px;
-  font-size: 42px;
-  font-weight: 450;
-  line-height: 1.18;
-  letter-spacing: -0.055em;
+  font-size: 40px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0;
 }
 .hero-description {
   text-wrap: balance;
   max-inline-size: 600px;
   margin-block-start: 18px;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.8;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.55;
 }
 .hero-actions {
   display: flex;
@@ -187,7 +191,7 @@
   min-block-size: 44px;
   font-size: 15px;
   line-height: 1.5;
-  letter-spacing: -0.02em;
+  letter-spacing: 0;
 }
 .prompt-toolbar {
   display: flex;
@@ -210,7 +214,8 @@
   background: transparent;
   padding: 8px 10px;
   color: var(--site-muted);
-  font-size: 10px;
+  font-size: 12px;
+  font-weight: 500;
   transition:
     background 140ms,
     color 140ms;
@@ -241,7 +246,7 @@
 .showcase-caption {
   text-align: center;
   margin-block-start: 19px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--site-paper);
 }
 .foundation-strip {
@@ -257,8 +262,8 @@
   justify-content: center;
   gap: 9px;
   font-size: 12px;
-  font-weight: 550;
-  letter-spacing: -0.015em;
+  font-weight: 500;
+  letter-spacing: 0;
   text-decoration: none;
   white-space: nowrap;
 }
@@ -274,16 +279,18 @@
   text-align: center;
 }
 .launch-page h2 {
-  font-size: 29px;
+  font-size: 28px;
   font-weight: 500;
-  letter-spacing: -0.025em;
-  line-height: 1.2;
+  letter-spacing: 0;
+  line-height: 1.25;
 }
+/* Four lines are read, not glanced, so the statement alone is set in the sans face. */
 .manifesto-section h2 {
-  font-size: 27px;
-  font-weight: 400;
-  line-height: 1.42;
-  letter-spacing: -0.025em;
+  font-family: var(--font-sans);
+  font-size: 26px;
+  font-weight: 450;
+  line-height: 1.4;
+  letter-spacing: -0.015em;
 }
 .manifesto-section :where(h2) > span {
   color: var(--site-muted);
@@ -291,11 +298,10 @@
 .manifesto-section p {
   margin-block: 23px 14px;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.8;
-}
-.manifesto-section .text-link {
-  font-size: 11px;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.7;
+  text-wrap: pretty;
 }
 .bot-invitation {
   padding-inline: 24px;
@@ -319,13 +325,15 @@
   object-fit: contain;
 }
 .invitation-inner h2 {
-  font-size: 14px;
-  letter-spacing: -0.02em;
+  font-size: 15px;
+  letter-spacing: 0;
   line-height: 1.3;
 }
 .invitation-inner p {
   color: var(--site-banner-muted);
-  font-size: 11px;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
   margin-block-start: 4px;
 }
 .invitation-inner .btn {
@@ -335,7 +343,7 @@
   margin-inline-start: auto;
   min-block-size: 36px;
   padding: 8px 20px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .invitation-inner .btn:hover {
   background: var(--site-subtle);
@@ -350,13 +358,15 @@
   text-align: center;
 }
 .launch-page .section-label {
-  font-size: 10px;
   margin-block-end: 12px;
 }
 .section-heading > p {
   color: var(--muted);
   margin-block-start: 12px;
-  font-size: 13px;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
+  text-wrap: balance;
 }
 .feature-grid {
   display: grid;
@@ -385,16 +395,18 @@
 .feature-card h3 {
   font-size: 17px;
   font-weight: 500;
+  line-height: 1.35;
 }
 .feature-card > p {
   margin-block: 12px 21px;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.8;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
+  text-wrap: pretty;
 }
 .feature-card .text-link {
   margin-block-start: auto;
-  font-size: 11px;
 }
 .launch-faq {
   padding-block: 35px 50px;
@@ -408,23 +420,11 @@
   text-align: center;
   margin-block-end: 28px;
 }
-.launch-faq .faq-grid h2 {
-  font-size: 29px;
-}
 .launch-faq :where(.faq-grid > div) > p {
-  font-size: 12px;
   margin-block-start: 12px;
 }
 .launch-faq .faq-list details {
   padding-block: 17px;
-}
-.launch-faq .faq-list summary {
-  font-size: 13px;
-  font-weight: 450;
-}
-.launch-faq :where(.faq-list details) p {
-  font-size: 12px;
-  line-height: 1.8;
 }
 .launch-page .site-foot {
   padding-block: 0 22px;
@@ -434,15 +434,8 @@
   padding-block: 26px;
   border-block-start: 1px solid var(--line);
 }
-.launch-page .footer-top nav {
-  font-size: 11px;
-}
 .launch-page .footer-top p {
-  font-size: 10px;
   margin-block-start: 8px;
-}
-.launch-page .foot-row {
-  font-size: 10px;
 }
 /* Parts shared by the inner pages: changelog, pricing, blog, skills, templates and legal. */
 .invitation-inner :focus-visible {
@@ -458,7 +451,7 @@
   border-radius: 999px;
   background: var(--site-subtle);
   color: var(--site-muted);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 450;
   letter-spacing: 0;
   line-height: 1.4;
@@ -501,15 +494,15 @@
   padding-inline-end: 28px;
 }
 .launch-page :is(.release-version, .entry-day) {
-  font-size: 29px;
-  font-weight: 450;
+  font-size: 28px;
+  font-weight: 500;
   line-height: 1.1;
-  letter-spacing: -0.045em;
+  letter-spacing: 0;
 }
 :is(.release-platform, .entry-year) {
   margin-block-start: 8px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 :is(.release-body, .entry-body) {
   position: relative;
@@ -538,10 +531,10 @@
 }
 :is(.release-count, .entry-length) {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 29px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
 }
 /* Hush signing off: where the rail begins, an empty blog, the end of a post. */
@@ -560,20 +553,23 @@
 }
 .launch-page :is(.release-start, .posts-start, .posts-empty, .post-end) p {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 @media (max-width: 850px) {
   .launch-page .site-nav {
     gap: 16px;
   }
+  /* Four facts as two pairs: a row of three and one reads as a mistake. */
   .foundation-strip {
-    gap: 17px;
-    padding-inline: 0;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(2, auto);
     justify-content: center;
+    gap: 14px 24px;
+    padding-inline: 0;
   }
-  .foundation-strip a {
-    font-size: 11px;
+  /* The statement's authored lines no longer fit; let it wrap on its own. */
+  .manifesto-section p br {
+    display: none;
   }
   .feature-card {
     padding-inline: 18px;
@@ -605,16 +601,13 @@
   .hero-content {
     padding-block: 29px 33px;
   }
-  .hero-kicker {
-    font-size: 10px;
-  }
   .launch-page h1 {
-    font-size: 30px;
+    font-size: 28px;
+    line-height: 1.25;
     margin-block-start: 17px;
   }
   .hero-description {
-    max-inline-size: 34ch;
-    font-size: 12px;
+    max-inline-size: 38ch;
     margin-block-start: 18px;
   }
   .hero-actions {
@@ -623,7 +616,7 @@
   .launch-page .btn {
     min-block-size: 39px;
     padding: 10px 19px;
-    font-size: 11px;
+    font-size: 12px;
   }
   .showcase {
     min-block-size: 300px;
@@ -632,7 +625,7 @@
   .showcase-label {
     inset: 17px auto auto 17px;
     gap: 9px;
-    font-size: 12px;
+    font-size: 13px;
   }
   .showcase-label > span {
     inline-size: 29px;
@@ -648,10 +641,10 @@
     padding: 28px 14px 13px;
   }
   .prompt-text {
-    font-size: 13px;
+    font-size: 14px;
   }
   .prompt-options button {
-    font-size: 9px;
+    font-size: 11px;
     padding: 8px;
   }
   .prompt-go {
@@ -659,34 +652,39 @@
     block-size: 29px;
   }
   .showcase-caption {
-    font-size: 9px;
+    font-size: 11px;
     margin-block-start: 16px;
   }
+  /* A wrapping row again: the pairs hold to 345px, and at 320px each fact takes a line. */
   .foundation-strip {
+    display: flex;
+    flex-wrap: wrap;
     gap: 14px 20px;
     padding-block-start: 21px;
   }
   .foundation-strip a {
-    font-size: 10px;
+    font-size: 11px;
     gap: 6px;
   }
   .foundation-strip .icon {
     inline-size: 16px;
     block-size: 16px;
   }
+  /* Before the manifesto and invitation headings, which are as specific and must win. */
+  .launch-page h2 {
+    font-size: 24px;
+  }
   .manifesto-section {
     padding-block: 43px 27px;
   }
   .manifesto-section h2 {
-    font-size: 22px;
+    font-size: 21px;
     line-height: 1.45;
   }
-  .manifesto-section h2 br,
-  .manifesto-section p br {
+  .manifesto-section h2 br {
     display: none;
   }
   .manifesto-section p {
-    font-size: 11px;
     margin-block: 18px 12px;
   }
   .bot-invitation {
@@ -705,10 +703,7 @@
     block-size: 46px;
   }
   .invitation-inner h2 {
-    font-size: 13px;
-  }
-  .invitation-inner p {
-    font-size: 10px;
+    font-size: 14px;
   }
   .invitation-inner .btn {
     inline-size: 100%;
@@ -719,16 +714,6 @@
   }
   .capabilities-section {
     padding-block: 28px;
-  }
-  .launch-page h2,
-  .launch-faq .faq-grid h2 {
-    font-size: 25px;
-  }
-  .launch-page .invitation-inner h2 {
-    font-size: 13px;
-  }
-  .section-heading > p {
-    font-size: 12px;
   }
   .feature-grid {
     grid-template-columns: 1fr;
@@ -765,7 +750,6 @@
   .launch-page .foot-row {
     justify-content: center;
     text-align: center;
-    font-size: 9px;
   }
   :is(.releases, .posts, .prose-section, .skills-section, .template-section) {
     padding-block: 36px 44px;
@@ -808,7 +792,7 @@
     padding: 0;
   }
   .launch-page :is(.release-version, .entry-day) {
-    font-size: 25px;
+    font-size: 24px;
   }
   :is(.release-platform, .entry-year) {
     margin: 0;

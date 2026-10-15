@@ -17,7 +17,8 @@
   border-radius: 999px;
   background: transparent;
   color: var(--site-muted);
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 500;
   transition:
     background 140ms,
     color 140ms;
@@ -30,7 +31,7 @@
 .launch-page .term-free {
   margin-inline-start: 6px;
   color: var(--site-muted);
-  font-size: 9px;
+  font-size: 11px;
 }
 html:not(.js) .term-toggle {
   display: none;
@@ -60,23 +61,24 @@ html:not(.js) .term-toggle {
   min-block-size: 22px;
 }
 .launch-page .plan-name {
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 500;
-  line-height: 1.3;
-  letter-spacing: -0.02em;
+  line-height: 1.4;
+  letter-spacing: 0;
 }
 .plan-tag {
   padding: 4px 9px;
   border-radius: 999px;
   background: var(--site-paper);
   color: var(--site-ink);
-  font-size: 9px;
+  font-size: 11px;
 }
 .plan-tagline {
   margin-block-start: 6px;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.7;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.6;
 }
 .plan-price {
   display: grid;
@@ -84,15 +86,15 @@ html:not(.js) .term-toggle {
   margin-block-start: 22px;
 }
 .plan-amount {
-  font-size: 42px;
-  font-weight: 450;
+  font-size: 40px;
+  font-weight: 500;
   line-height: 1.1;
-  letter-spacing: -0.055em;
+  letter-spacing: 0;
 }
 .plan-unit,
 .plan-term {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.6;
 }
 .plan-features {
@@ -101,7 +103,7 @@ html:not(.js) .term-toggle {
   margin-block-start: 20px;
   padding-block: 18px;
   border-block: 1px solid var(--line);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
 }
 .plan-features li {
@@ -134,10 +136,13 @@ html:not(.js) .term-toggle {
   display: grid;
   place-items: center;
   color: var(--site-ink);
-  font-size: 9px;
+  font-size: 11px;
 }
+/* A sentence under the features, so it reads in the sans face like the tagline. */
 .plan-term {
   margin-block: 14px 18px;
+  font-family: var(--font-sans);
+  font-size: 14px;
 }
 .plan-cta {
   inline-size: 100%;
@@ -183,7 +188,7 @@ html:not(.js) .term-toggle {
 .plans-note {
   margin-block-start: 22px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   text-align: center;
 }
 
@@ -197,10 +202,10 @@ html:not(.js) .term-toggle {
 }
 .launch-page .every-label {
   margin: 0;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 1.4;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.12em;
   text-align: center;
 }
 .every-plan .foundation-strip {
@@ -218,11 +223,15 @@ html:not(.js) .term-toggle {
   gap: 64px;
   align-items: center;
 }
+.bill-copy h2 {
+  text-wrap: balance;
+}
 .bill-copy > p {
   margin-block-start: 12px;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.8;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
 }
 .bill-controls {
   display: grid;
@@ -238,7 +247,7 @@ html:not(.js) .term-toggle {
 }
 .launch-page .bill-controls .prompt-options button {
   padding: 8px 14px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .receipt-wrap {
   filter: drop-shadow(0 12px 22px var(--site-shadow)) drop-shadow(0 1px 2px var(--site-shadow));
@@ -260,11 +269,12 @@ html:not(.js) .term-toggle {
   justify-content: space-between;
   gap: 10px;
 }
+/* The receipt is all mono: a printed slip is glanced, not read. */
 .launch-page .receipt-title {
   font-size: 15px;
   font-weight: 500;
   line-height: 1.5;
-  letter-spacing: -0.02em;
+  letter-spacing: 0;
 }
 .receipt-lines {
   display: grid;
@@ -272,7 +282,7 @@ html:not(.js) .term-toggle {
   margin-block-start: 14px;
   padding-block: 14px;
   border-block: 1px dashed var(--site-line-strong);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.6;
 }
 .receipt-lines li,
@@ -299,15 +309,15 @@ html:not(.js) .term-toggle {
 .receipt-visit-label {
   margin-block-end: 10px;
   color: var(--site-muted);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.12em;
 }
 .receipt-visit .receipt-lines {
   margin: 0;
   padding: 0;
   border: 0;
-  font-size: 11px;
+  font-size: 12px;
 }
 .receipt-visit .receipt-lines li > span:first-child {
   color: var(--site-muted);
@@ -315,7 +325,7 @@ html:not(.js) .term-toggle {
 .receipt-thanks {
   padding-block-start: 16px;
   color: var(--site-muted);
-  font-size: 10px;
+  font-size: 11px;
   text-align: center;
 }
 html:not(.js) .bill-controls {
@@ -341,16 +351,15 @@ html:not(.js) .bill-controls {
   padding-inline-start: 62px;
 }
 .chat-head strong {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
 }
 .chat-head [data-chat-state] {
   color: var(--site-muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .chat-head .soft-pill {
   margin-inline-start: auto;
-  font-size: 9px;
 }
 .chat-log {
   display: flex;
@@ -380,8 +389,9 @@ html:not(.js) .bill-controls {
   border: 1px solid var(--site-line);
   border-radius: 14px 14px 14px 4px;
   background: var(--site-paper);
-  font-size: 12px;
-  line-height: 1.6;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
   white-space: pre-wrap;
 }
 .owner .bubble {
@@ -392,7 +402,7 @@ html:not(.js) .bill-controls {
 .bubble-meta {
   padding-inline: 4px;
   color: var(--site-muted);
-  font-size: 9px;
+  font-size: 11px;
 }
 .typing {
   display: flex;
@@ -455,7 +465,7 @@ html:not(.js) .bill-controls {
     border-radius: 18px;
   }
   .plan-amount {
-    font-size: 36px;
+    font-size: 34px;
   }
   .every-plan {
     padding-block-start: 28px;
@@ -467,10 +477,10 @@ html:not(.js) .bill-controls {
     padding-inline: 18px;
   }
   .receipt-lines {
-    font-size: 11px;
+    font-size: 12px;
   }
   .receipt-total {
-    font-size: 13px;
+    font-size: 14px;
   }
   .launch-page .ask-section {
     padding-block: 43px 35px;

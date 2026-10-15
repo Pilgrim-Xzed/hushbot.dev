@@ -31,12 +31,11 @@
 .skill-key dd {
   margin: 0;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .skills-section .text-link {
   margin-block-start: 14px;
-  font-size: 11px;
 }
 /* Two columns of cards, one ruled row each: an open playbook only lengthens its row. */
 .skill-grid {
@@ -60,9 +59,9 @@
   border-block-start-color: var(--ink);
 }
 .launch-page .skill-card h3 {
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 500;
-  letter-spacing: -0.02em;
+  letter-spacing: 0;
 }
 /* The name links to its own card, with the changelog version's hover mark (landing.css). */
 .skill-card h3 a {
@@ -71,8 +70,9 @@
 .skill-card > p:first-of-type {
   margin-block: 8px 16px;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.8;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
 }
 .skill-uses {
   display: flex;
@@ -84,7 +84,7 @@
 }
 .skill-kit {
   margin-block-start: 14px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .skill-kit > span {
   margin-inline-end: 6px;
@@ -98,7 +98,7 @@
   display: inline-flex;
   align-items: baseline;
   gap: 8px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   list-style: none;
@@ -127,8 +127,8 @@
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--site-surface);
-  font-size: 12px;
-  line-height: 1.8;
+  font-size: 14px;
+  line-height: 1.6;
   /* Playbooks hold long slash-joined runs ("audience/problem/value/…"); a narrow card
      may break them anywhere rather than overflow. */
   overflow-wrap: anywhere;
@@ -139,23 +139,26 @@
 .skills-page .skill-playbook .prose > :first-child {
   margin-block-start: 0;
 }
+/* Its headings keep the mono voice over the sans text, as prose.css's h2 and h3 do. */
 .skills-page .skill-playbook .prose h4 {
   margin-block-start: 26px;
-  font-size: 13px;
+  font-family: var(--font-mono);
+  font-size: 14px;
   font-weight: 500;
   line-height: 1.4;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
 }
 .skills-page .skill-playbook .prose h5 {
   margin-block: 20px 0;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 13px;
   font-weight: 500;
 }
 .skills-page .skill-playbook .prose > :is(h4, h5) + * {
   margin-block-start: 8px;
 }
 .skills-page .skill-playbook .prose code {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* Templates: the app's type question under the hero, its rows a jump to each answer. */
@@ -201,7 +204,7 @@
   border-radius: 6px;
   background: var(--site-subtle);
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
 }
 .type-row:hover .type-key {
@@ -213,13 +216,13 @@
   min-inline-size: 0;
 }
 .type-label {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
 }
 .type-description {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 /* The answer is further down this page. */
@@ -270,14 +273,16 @@
 }
 .template-pitch {
   margin-block-start: 14px;
-  font-size: 13px;
-  line-height: 1.7;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
 }
 .template-description {
   margin-block-start: 10px;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.8;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
 }
 .template-body > .section-label {
   margin-block-end: 14px;
@@ -313,15 +318,16 @@
 }
 .space-title {
   display: inline;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
 }
 .space-section > p {
   display: inline;
   margin-inline-start: 10px;
   color: var(--muted);
-  font-size: 11px;
+  font-family: var(--font-sans);
+  font-size: 14px;
 }
 .space-pages {
   display: grid;
@@ -338,24 +344,25 @@
 }
 .page-index {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .page-title {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
 }
 .page-purpose {
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.7;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.6;
 }
 .template-note {
-  font-size: 13px;
-  line-height: 1.7;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
 }
 .template-body .text-link {
   margin-block-start: 16px;
-  font-size: 11px;
 }
 
 @media (max-width: 850px) {
@@ -387,9 +394,6 @@
   .skill-key > div {
     flex-direction: column;
     gap: 4px;
-  }
-  .skill-key dd {
-    font-size: 10px;
   }
   .skill-grid {
     grid-template-columns: minmax(0, 1fr);

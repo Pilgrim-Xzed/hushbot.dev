@@ -15,10 +15,10 @@
 }
 .launch-page .entry-title {
   margin-block-start: 8px;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 500;
-  line-height: 1.35;
-  letter-spacing: -0.02em;
+  line-height: 1.4;
+  letter-spacing: 0;
   text-wrap: balance;
 }
 .entry-title a {
@@ -32,8 +32,9 @@
   max-inline-size: 60ch;
   margin-block-start: 8px;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.8;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
 }
 /* The whole page when nothing is out yet. */
 .posts-empty {
@@ -61,7 +62,6 @@
 }
 .post-end .text-link {
   margin-inline-start: auto;
-  font-size: 11px;
 }
 
 @media (max-width: 600px) {
