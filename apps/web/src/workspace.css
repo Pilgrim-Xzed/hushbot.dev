@@ -266,6 +266,51 @@
   fill: currentColor;
   stroke: none;
 }
+.chat-computer-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.chat-computer-button svg {
+  inline-size: 16px;
+  block-size: 16px;
+}
+.chat-computer-button:hover,
+.chat-computer-button[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--line));
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.chat-computer-button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+@container (max-width: 480px) {
+  .chat-computer-button {
+    inline-size: 32px;
+    padding: 0;
+  }
+  .chat-computer-button span {
+    display: none;
+  }
+}
+@media (pointer: coarse) {
+  .chat-computer-button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+}
 .hush-workspace .workspace {
   overflow: hidden;
   padding: 0;

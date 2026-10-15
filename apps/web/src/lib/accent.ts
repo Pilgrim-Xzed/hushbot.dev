@@ -3,7 +3,7 @@ const STORAGE_KEY = "hush-accent";
 export const ACCENTS = ["violet", "blue", "bronze", "rose", "neutral", "mono"] as const;
 export type Accent = (typeof ACCENTS)[number];
 
-const DEFAULT_ACCENT: Accent = "mono";
+const DEFAULT_ACCENT: Accent = "bronze";
 const listeners = new Set<() => void>();
 let preference: Accent = DEFAULT_ACCENT;
 let sessionPreference: Accent | undefined;

@@ -7,11 +7,18 @@
   min-inline-size: 0;
   min-block-size: 34px;
   padding: 6px 12px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--sidebar-line);
   border-radius: var(--radius-pill);
-  background: var(--surface);
-  color: var(--ink);
+  background: var(--sidebar-hover);
+  color: var(--sidebar-ink);
   font-size: 11px;
+}
+.side-private .side-connect-apps:hover:not(:disabled) {
+  background: var(--sidebar-selected);
+  color: var(--sidebar-selected-ink);
+}
+.side-private .side-connect-apps:focus-visible {
+  outline-color: var(--sidebar-focus);
 }
 .connect-app-stack {
   display: inline-flex;

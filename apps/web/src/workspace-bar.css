@@ -1,4 +1,4 @@
-/* Native chrome follows OnSell's 44px title row and 32px controls. */
+/* Compact workspace chrome keeps its own readable palette in either theme. */
 .workspace-bar {
   position: fixed;
   inset-block-start: 0;
@@ -10,7 +10,7 @@
   block-size: var(--workspace-bar-height);
   padding-inline: 8px;
   border-block-end: 0;
-  color: var(--muted);
+  color: var(--chrome-muted);
   background: var(--chrome);
   user-select: none;
 }
@@ -31,7 +31,7 @@
   border: 0;
   border-radius: 10px;
   background: transparent;
-  color: var(--muted);
+  color: var(--chrome-muted);
   transition:
     color var(--duration),
     background var(--duration),
@@ -39,11 +39,14 @@
 }
 .workspace-bar-icon:hover:not(:disabled),
 .workspace-bar-icon[aria-pressed="true"] {
-  color: var(--ink);
-  background: var(--emphasis);
+  color: var(--chrome-ink);
+  background: var(--chrome-hover);
+}
+.workspace-bar-icon[aria-pressed="true"] {
+  background: var(--chrome-selected);
 }
 .workspace-bar-icon[aria-expanded="true"] {
-  color: var(--ink);
+  color: var(--chrome-ink);
 }
 .workspace-bar-icon:disabled {
   opacity: 0.3;
@@ -59,7 +62,7 @@
   inline-size: 1px;
   block-size: 16px;
   flex-shrink: 0;
-  background: color-mix(in srgb, var(--line-strong) 65%, var(--chrome));
+  background: var(--chrome-line);
 }
 .workspace-bar-center {
   display: flex;
@@ -74,7 +77,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ink);
+  color: var(--chrome-ink);
   font-size: 12px;
   font-weight: 400;
   line-height: 18px;
@@ -86,6 +89,7 @@
   gap: 4px;
 }
 .workspace-bar button:focus-visible {
+  outline-color: var(--chrome-focus);
   outline-offset: 2px;
 }
 .is-desktop .workspace-bar {
@@ -147,8 +151,8 @@
   padding: 0 10px;
   border: 0;
   border-radius: var(--radius-pill);
-  background: var(--emphasis);
-  color: var(--ink);
+  background: var(--chrome-hover);
+  color: var(--chrome-ink);
   font-size: var(--type-caption-size);
   line-height: 24px;
   white-space: nowrap;
@@ -159,9 +163,9 @@
     scale var(--duration) var(--ease-out);
 }
 .workspace-bar-update:hover:not(:disabled) {
-  background: var(--primary-soft);
-  color: var(--ink-strong);
+  background: var(--chrome-selected);
+  color: var(--chrome-ink);
 }
 .workspace-bar-update:disabled {
-  color: var(--ink-muted);
+  color: var(--chrome-muted);
 }

@@ -1587,6 +1587,100 @@ test("a status answer that lands after an event moved the boot on is dropped", a
   expect(computer.status).toHaveBeenCalledTimes(2);
 });
 
+test("the chat header toggles the selected task's computer without losing its draft or taking control", async () => {
+  const task: Bot = {
+    ...EXISTING_BOT,
+    id: "test-task",
+    name: "Task",
+    parentBotId: EXISTING_BOT.id,
+  };
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, task] });
+  computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
+  render(() => <Home {...HOME_PROPS} initialBotId={task.id} onSignOut={() => {}} />);
+  const draft = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Message Task" });
+  fireEvent.input(draft, { target: { value: "Keep this thought" } });
+  await settle();
+  const toggle = botActions().getByRole("button", { name: "Computer" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
+  expect(computer.start).not.toHaveBeenCalled();
+
+  toggle.focus();
+  fireEvent.click(toggle);
+  await screen.findByRole("img", { name: "Computer screen" });
+  const panel = screen.getByRole("complementary", { name: "Computer" });
+  expect(panel.id).toBe(toggle.getAttribute("aria-controls"));
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(computer.start).toHaveBeenCalledExactlyOnceWith({ botId: task.id });
+  expect(screen.getByRole("heading", { name: `${EXISTING_BOT.name} / Task` })).toBeTruthy();
+
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("complementary", { name: "Computer" })).toBeNull();
+  expect(document.activeElement).toBe(toggle);
+  expect(screen.getByRole("textbox", { name: "Message Task" })).toBe(draft);
+  expect(draft.value).toBe("Keep this thought");
+
+  fireEvent.click(toggle);
+  await screen.findByRole("img", { name: "Computer screen" });
+  expect(computer.start).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Close computer" }));
+  expect(document.activeElement).toBe(toggle);
+  expect(computer.takeOver).not.toHaveBeenCalled();
+  expect(computer.returnControl).not.toHaveBeenCalled();
+  expect(computer.input).not.toHaveBeenCalled();
+});
+
+test("the header opens an overlay with the sidebar collapsed and restores focus to its visible trigger", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(max-width: 1100px)",
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const toggle = await screen.findByRole("button", { name: "Computer" });
+  fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+  toggle.focus();
+  fireEvent.click(toggle);
+  const close = await screen.findByRole("button", { name: "Close computer" });
+  expect(document.activeElement).toBe(close);
+  expect(screen.queryByRole("button", { name: "Computer" })).toBeNull();
+  fireEvent.click(close);
+  expect(screen.getByRole("button", { name: "Computer" })).toBe(toggle);
+  expect(document.activeElement).toBe(toggle);
+  expect(screen.getByRole("button", { name: "Show sidebar" })).toBeTruthy();
+});
+
+test("closing a computer opened from a now-collapsed sidebar focuses the chat control", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await openComputer();
+  fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close computer" }));
+  expect(document.activeElement).toBe(botActions().getByRole("button", { name: "Computer" }));
+});
+
+test("closing the computer after switching bots focuses the current chat control", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await openComputer();
+  fireEvent.click(
+    within(screen.getByRole("navigation", { name: "Bots" })).getByRole("button", {
+      name: SAVED_BOT.name,
+    }),
+  );
+  await screen.findByRole("textbox", { name: `Message ${SAVED_BOT.name}` });
+  const close = screen.getByRole("button", { name: "Close computer" });
+  close.focus();
+  fireEvent.click(close);
+  expect(document.activeElement).toBe(botActions().getByRole("button", { name: "Computer" }));
+});
+
 test("the overlay layout never auto-opens the computer over the chat", async () => {
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query === "(max-width: 1100px)",
@@ -3586,7 +3680,7 @@ test("Schedule, Spaces and Mailbox live in the rail, Search sits above the bot l
     botActions()
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label")),
-  ).toEqual(["Chat options"]);
+  ).toEqual(["Computer", "Chat options"]);
   expect(views.getAllByRole("button").map((view) => view.getAttribute("aria-label"))).toEqual([
     "Hush workspace assistant",
     "Home",

@@ -36,7 +36,7 @@ button.computer-chip:hover {
 }
 
 .computer-side[data-open] {
-  inline-size: var(--computer-share, 32%);
+  inline-size: var(--computer-share, 44%);
   max-inline-size: calc(100% - 420px);
   border: 0;
   border-inline-start: 1px solid var(--line);
@@ -103,10 +103,38 @@ button.computer-chip:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-block-size: 44px;
+  block-size: 56px;
+  min-block-size: 56px;
   flex-shrink: 0;
-  padding: 8px 12px;
+  padding: 6px 12px;
+  border-block-end: 1px solid var(--line);
   background: var(--surface);
+}
+
+.computer-side-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.computer-side-heading > svg {
+  inline-size: 18px;
+  block-size: 18px;
+  color: var(--ink-muted);
+}
+
+.computer-side-heading-copy {
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.computer-side-heading h2 {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 20px;
 }
 
 .computer-side-actions {
@@ -117,7 +145,17 @@ button.computer-chip:hover {
 }
 
 .computer-side-actions .text-btn {
-  font-size: var(--text-xs);
+  min-block-size: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.computer-side-actions .text-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
 }
 
 .computer-side-close {
@@ -133,9 +171,9 @@ button.computer-chip:hover {
     color var(--duration),
     background var(--duration),
     scale var(--duration) var(--ease-out);
-  inline-size: 30px;
-  block-size: 30px;
-  border-radius: var(--radius-pill);
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 6px;
 }
 
 .computer-side-close svg {
@@ -157,17 +195,18 @@ button.computer-chip:hover {
   aspect-ratio: 16 / 10;
   padding: 18px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 6px;
   text-align: center;
-  font-size: 10px;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--muted);
   background: var(--paper);
 }
 
 .computer-side-empty strong {
   font-family: var(--font-display);
-  font-size: 15px;
-  font-weight: 550;
+  font-size: 14px;
+  font-weight: 700;
   color: var(--ink);
 }
 
@@ -235,7 +274,7 @@ button.computer-chip:hover {
   display: flex;
   justify-content: space-between;
   gap: var(--space-3);
-  font-size: var(--text-xs);
+  font-size: 12px;
   color: var(--ink);
 }
 
@@ -250,7 +289,7 @@ button.computer-chip:hover {
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -274,30 +313,27 @@ button.computer-chip:hover {
   color: var(--accent);
 }
 
-/* The preview sits directly below the profile, with control immediately below it. */
+/* The stage takes the available work area; controls stay in a distinct footer. */
 
 .computer-preview {
   flex: 1;
   min-block-size: 0;
   display: flex;
   flex-direction: column;
-  padding: 6px 16px 20px;
+  padding: 0;
   overflow-y: auto;
-  background: var(--surface);
-  container-type: inline-size;
-  justify-content: flex-start;
-  gap: 10px;
+  background: var(--canvas);
 }
 
 /* Size containment lets the frame fit both axes: as wide as the stage allows,
    never taller than it (the desktop is 16:10). */
 .computer-stage {
-  min-block-size: 0;
+  min-block-size: 180px;
   container-type: size;
   display: grid;
   place-items: center;
-  flex: 0 0 auto;
-  block-size: calc(100cqi / 1.6);
+  flex: 1 0 180px;
+  padding: 8px;
 }
 
 .computer-frame {
@@ -320,7 +356,7 @@ button.computer-chip:hover {
   transition:
     border-color var(--duration),
     box-shadow var(--duration);
-  border-radius: 12px;
+  border-radius: 6px;
   background: var(--paper);
 }
 
@@ -354,7 +390,7 @@ button.computer-chip:hover {
   pointer-events: none;
   animation: computer-status-in var(--duration) ease-out;
   padding: 7px 12px;
-  font-size: 11px;
+  font-size: 12px;
   border-radius: 6px;
 }
 
@@ -385,22 +421,22 @@ button.computer-chip:hover {
   display: inline-grid;
   place-items: center;
   padding: 0;
-  border-radius: var(--radius-pill);
+  border-radius: 6px;
   color: var(--muted);
   transition:
     color var(--duration),
     background var(--duration),
     border-color var(--duration),
     scale var(--duration) var(--ease-out);
-  inline-size: 30px;
-  block-size: 30px;
+  inline-size: 32px;
+  block-size: 32px;
   border: 1px solid var(--line);
   background: transparent;
 }
 .computer-expand:hover,
 .computer-expand[aria-pressed="true"] {
   color: var(--ink);
-  background: var(--surface);
+  background: var(--surface-hover);
   border-color: var(--line);
 }
 .computer-expand svg {
@@ -409,6 +445,32 @@ button.computer-chip:hover {
 }
 
 /* Control bar: who holds the desktop, and the one way to change that. */
+
+.computer-controls {
+  display: grid;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 12px;
+  border-block-start: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.computer-controls:empty {
+  display: none;
+}
+
+.computer-side .computer-side-notice {
+  flex-shrink: 0;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.computer-controls > .computer-side-notice {
+  padding: 0;
+  border: 0;
+}
 
 .computer-bar {
   flex-shrink: 0;
@@ -434,15 +496,15 @@ button.computer-chip:hover {
   min-inline-size: 0;
   overflow-wrap: anywhere;
   color: var(--muted);
-  font-size: 10px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 20px;
   position: relative;
   padding-inline-start: 13px;
 }
 
 .computer-bar-text strong {
   color: var(--ink);
-  font-weight: 550;
+  font-weight: 700;
 }
 
 .computer-bar[data-holder="owner"] .computer-bar-text {
@@ -458,20 +520,20 @@ button.computer-chip:hover {
 }
 
 .computer-bar-button {
-  font-weight: 500;
+  font-weight: 700;
   line-height: 1.5;
   transition:
     background var(--duration),
     border-color var(--duration),
     filter var(--duration),
     scale var(--duration) var(--ease-out);
-  font-size: 10px;
+  font-size: 12px;
   white-space: nowrap;
   flex-shrink: 0;
-  min-block-size: 30px;
-  padding: 5px 12px;
+  min-block-size: 34px;
+  padding: 6px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-pill);
+  border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
 }
@@ -482,14 +544,14 @@ button.computer-chip:hover {
 }
 
 .computer-bar[data-holder="owner"] .computer-bar-button {
-  border-color: var(--ink);
-  background: var(--ink);
-  color: var(--inverse);
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
 }
 
 .computer-input-hint {
   color: var(--ink-muted);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 18px;
 }
 
@@ -499,13 +561,14 @@ button.computer-chip:hover {
 }
 
 .computer-bar[data-request] .computer-bar-button {
-  color: var(--inverse);
-  border-color: var(--ink);
-  background: var(--ink);
+  color: var(--on-primary);
+  border-color: var(--primary);
+  background: var(--primary);
 }
 
 .computer-bar[data-request] .computer-bar-button:hover:not(:disabled) {
-  filter: brightness(0.9);
+  border-color: var(--primary-strong);
+  background: var(--primary-strong);
 }
 
 /* Agent cursor: drawn in the image's own pixel space, which never mirrors, so
@@ -572,13 +635,8 @@ button.computer-chip:hover {
   margin-inline-start: 0;
   border-inline-start: 0;
 }
-.computer-side[data-expanded] .computer-preview {
-  padding: 12px clamp(16px, 3vw, 40px) 20px;
-  gap: 14px;
-}
 .computer-side[data-expanded] .computer-stage {
-  flex: 1 1 auto;
-  min-block-size: 120px;
+  padding: 12px;
 }
 .is-desktop .computer-side-head {
   -webkit-app-region: drag;
@@ -674,17 +732,12 @@ button.computer-chip:hover {
 }
 .computer-bar-reason {
   grid-column: 1 / -1;
-  grid-row: 2;
 }
 .computer-bar:has(.computer-bar-reason) .computer-bar-button {
   grid-column: 2;
   grid-row: 1;
 }
 @media (max-width: 480px) {
-  .computer-preview,
-  .computer-side[data-expanded] .computer-preview {
-    padding: 12px 10px 16px;
-  }
   .computer-bar {
     gap: 8px;
   }
@@ -693,13 +746,17 @@ button.computer-chip:hover {
   }
 }
 
-.computer-side[data-expanded] .computer-bar {
-  inline-size: fit-content;
-  justify-content: center;
-  gap: 12px;
-}
-.computer-side[data-expanded] .computer-bar:has(.computer-bar-reason) {
-  inline-size: min(100%, 420px);
+@media (pointer: coarse) {
+  .computer-side-close,
+  .computer-expand {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+
+  .computer-side-actions .text-btn,
+  .computer-bar-button {
+    min-block-size: 44px;
+  }
 }
 
 /* Ownership is explicit in text; the small indicator helps distinguish handoffs at a glance. */
@@ -720,7 +777,8 @@ button.computer-chip:hover {
   background: var(--warning);
 }
 .computer-bar[data-holder="owner"] .computer-bar-button:hover:not(:disabled) {
-  background: var(--ink-strong);
+  border-color: var(--primary-strong);
+  background: var(--primary-strong);
 }
 
 .computer-bar-text:has(.computer-sign-in-app) {

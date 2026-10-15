@@ -77,11 +77,20 @@ describe("hush-appearance.js", () => {
   it("follows the system scheme and the defaults when nothing is saved", () => {
     expect(preload({ dark: true })).toMatchObject({
       theme: "dark",
-      accent: "mono",
+      accent: "bronze",
       typography: "hush",
     });
     expect(lang()).toBe("en");
     expect(preload({ dark: false }).theme).toBe("light");
+  });
+
+  it.each(["light", "dark"])("preserves saved monochrome in the %s theme", (theme) => {
+    const storage = { "hush-theme": theme, "hush-accent": "mono" };
+    expect(preload({ storage, dark: theme !== "dark" })).toMatchObject({
+      theme,
+      accent: "mono",
+    });
+    expect(storage["hush-accent"]).toBe("mono");
   });
 
   it("falls back to Hush for a saved Claude Code preference without replacing the saved theme or accent", () => {
@@ -117,7 +126,7 @@ describe("hush-appearance.js", () => {
         "hush-language": "fr",
       },
     });
-    expect(data).toMatchObject({ theme: "light", accent: "mono", typography: "hush" });
+    expect(data).toMatchObject({ theme: "light", accent: "bronze", typography: "hush" });
     expect(lang()).toBe("en");
   });
 
@@ -133,7 +142,7 @@ describe("hush-appearance.js", () => {
     expect(() => preload({ storage: "throws" })).not.toThrow();
     expect(preload({ storage: "throws", dark: true, language: "zh-CN" })).toMatchObject({
       theme: "dark",
-      accent: "mono",
+      accent: "bronze",
       typography: "hush",
     });
     expect(lang()).toBe("zh-CN");

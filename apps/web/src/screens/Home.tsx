@@ -351,6 +351,10 @@ export function Home(rawProps: HomeProps) {
   const [computerResizing, setComputerResizing] = createSignal(false);
   const [agentPanelOpen, setAgentPanelOpen] = createSignal(false);
   const chatOptionsId = createUniqueId();
+  const computerPanelId = createUniqueId();
+  let computerButton: HTMLButtonElement | undefined;
+  let computerOpener: HTMLButtonElement | undefined;
+  let computerOpenerBotId: string | undefined;
   // Which computer the pane shows: the bot's own, or the owner's own machine.
   const [computerSurface, setComputerSurface] = createSignal<ComputerSurface>("own");
   // The selected bot's schedule and skill counts, beside its views. Asked once
@@ -388,14 +392,24 @@ export function Home(rawProps: HomeProps) {
   const [connectionDialog, setConnectionDialog] = createSignal<"call" | "slack" | null>(null);
   // A hidden or minimized window reads nothing: replies that land there stay unread.
   const visible = createDocumentVisibility();
-  // Closing the panel lands keyboard focus back on the bot's dp, which opens it.
-  let focusComputerDp = false;
+  // Restore the opener once the chat is visible again, unless closing navigated away.
+  let computerReturnFocus:
+    | { botId: string | undefined; trigger: HTMLButtonElement | undefined }
+    | undefined;
   createEffect(
-    on([panelOpen, area], ([open, current]) => {
-      if (current !== "bots" || open || !focusComputerDp) return;
-      focusComputerDp = false;
-      const botId = selectedParent()?.id;
-      (botId ? statusDp[botId] : null)?.focus();
+    on([panelOpen, area, selectedId], ([open, current, botId]) => {
+      if (open) return;
+      const restore = computerReturnFocus;
+      computerReturnFocus = undefined;
+      if (!restore || current !== "bots" || botId !== restore.botId) return;
+      const trigger = restore.trigger;
+      const sidebarHidden =
+        trigger?.closest(".side-panel") && (compact() ? !navigationOpen() : sidebarCollapsed());
+      const target =
+        trigger?.isConnected && !sidebarHidden && !trigger.closest("[hidden], [inert]")
+          ? trigger
+          : computerButton;
+      target?.focus({ preventScroll: true });
     }),
   );
 
@@ -937,19 +951,27 @@ export function Home(rawProps: HomeProps) {
       if (botId) setViews({ botId, stageView: view });
     });
   };
-  const closeComputer = () => {
+  const closeComputer = (trigger?: HTMLButtonElement) => {
     setComputerExpanded(false);
     // Restore focus after the chat becomes visible again from expanded mode.
-    focusComputerDp = panelOpen();
+    computerReturnFocus = panelOpen()
+      ? { botId: trigger ? selectedId() : computerOpenerBotId, trigger: trigger ?? computerOpener }
+      : undefined;
     setPanelOpen(false);
   };
-  const showComputer = () => {
+  const showComputer = (trigger?: HTMLButtonElement) => {
+    computerOpener = trigger ?? computerButton;
+    computerOpenerBotId = selectedId();
     batch(() => {
       setCreating(false);
       setArea("bots");
       setPanelOpen(true);
       setAgentPanelOpen(false);
     });
+  };
+  const toggleComputer = (trigger: HTMLButtonElement) => {
+    if (panelOpen()) closeComputer(trigger);
+    else showComputer(trigger);
   };
   // Reselecting the failed bot asks for its chat again.
   const retryIfFailed = (botId: string) => {
@@ -1709,6 +1731,16 @@ export function Home(rawProps: HomeProps) {
     return parent && error?.parentId === parent.id ? error : null;
   };
   const panelShown = () => props.active && panelOpen() && area() === "bots";
+  // An overlay hides the chat header too; never leave focus in that hidden column.
+  createEffect(() => {
+    if (!panelShown() || !chatHidden()) return;
+    if (document.activeElement?.closest(".workspace-chat")) {
+      document
+        .getElementById(computerPanelId)
+        ?.querySelector<HTMLButtonElement>(".computer-side-close")
+        ?.focus({ preventScroll: true });
+    }
+  });
   const handoffTarget = (botId: string, surface: ComputerSurface) =>
     surface === "local" ? { botId, surface } : { botId };
   let handoffSequence = 0;
@@ -1891,7 +1923,7 @@ export function Home(rawProps: HomeProps) {
             setViews({ botId: chatId, stageView: "chat" });
             setComputerSurface("own");
             setNavigationOpen(false);
-            showComputer();
+            showComputer(statusDp[botId] ?? undefined);
           });
         }}
         onTogglePin={togglePinnedBot}
@@ -2085,6 +2117,12 @@ export function Home(rawProps: HomeProps) {
                           system={system()}
                           optionsOpen={agentPanelOpen()}
                           optionsId={chatOptionsId}
+                          computerOpen={panelShown()}
+                          computerId={computerPanelId}
+                          computerButtonRef={(element) => {
+                            computerButton = element;
+                          }}
+                          onToggleComputer={toggleComputer}
                           hostAvailable={hostAvailable()}
                           localLabel={localDeviceLabel()}
                           locked={locked()}
@@ -2316,6 +2354,7 @@ export function Home(rawProps: HomeProps) {
               <Keyed by={() => bot().id}>
                 {(botId) => (
                   <ComputerSidePanel
+                    id={computerPanelId}
                     botId={botId}
                     botName={bot().name}
                     surface={localActive() ? "local" : "own"}
@@ -2340,7 +2379,13 @@ export function Home(rawProps: HomeProps) {
                       const current = chat();
                       return current ? isRunActive(current) : false;
                     })()}
-                    onClose={closeComputer}
+                    onClose={() =>
+                      closeComputer(
+                        computerOpenerBotId === selectedId()
+                          ? (computerOpener ?? computerButton)
+                          : computerButton,
+                      )
+                    }
                     onStop={stop}
                     locked={locked()}
                     onPlans={() => props.onPlans()}

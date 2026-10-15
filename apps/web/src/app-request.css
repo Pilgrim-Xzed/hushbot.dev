@@ -70,9 +70,13 @@
   font-weight: 700;
 }
 .app-request-actions .btn:not(.quiet) {
-  border-color: var(--ink);
-  background: var(--ink);
-  color: var(--paper);
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.app-request-actions .btn:not(.quiet):hover {
+  border-color: var(--primary-strong);
+  background: var(--primary-strong);
 }
 .app-request-actions .btn.quiet:hover {
   background: var(--canvas);

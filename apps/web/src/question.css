@@ -254,9 +254,9 @@
 }
 
 .question-key[data-picked] {
-  border-color: var(--ink);
-  background: var(--ink);
-  color: var(--paper);
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
 }
 
 .question-key[data-picked] .question-key-glyph {
@@ -418,10 +418,10 @@
   block-size: 30px;
   margin-block: -3px;
   padding: 0;
-  border: 1px solid var(--ink);
+  border: 1px solid var(--primary);
   border-radius: 6px;
-  background: var(--ink);
-  color: var(--paper);
+  background: var(--primary);
+  color: var(--on-primary);
   animation: question-pop var(--duration) var(--ease-spring);
 }
 

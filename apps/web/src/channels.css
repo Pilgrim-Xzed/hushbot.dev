@@ -7,12 +7,17 @@
   min-block-size: 30px;
   margin-block-end: 5px;
   padding: 4px 8px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--sidebar-line);
   border-radius: 5px;
-  background: var(--surface);
-  color: var(--ink);
+  background: var(--sidebar-surface);
+  color: var(--sidebar-strong);
+  color-scheme: dark;
   font-size: 13px;
   font-weight: 700;
+}
+.channel-workspace-select option {
+  background: var(--sidebar-surface);
+  color: var(--sidebar-ink);
 }
 .channel-section-head {
   display: flex;
@@ -29,7 +34,7 @@
   padding: 4px;
   border: 0;
   background: transparent;
-  color: var(--ink-muted);
+  color: var(--sidebar-muted);
   text-align: start;
   font-size: 13px;
   font-weight: 700;
@@ -54,11 +59,18 @@
   background: transparent;
   color: var(--ink-muted);
 }
-.channel-icon-button:hover,
-.channel-section-toggle:hover,
+.channel-icon-button:hover:not(:disabled),
 .channel-members-toggle:hover {
-  background: var(--sidebar-hover);
+  background: var(--canvas);
   color: var(--ink);
+}
+.channel-section-head > .channel-icon-button {
+  color: var(--sidebar-muted);
+}
+.channel-section-head > .channel-icon-button:hover:not(:disabled),
+.channel-section-toggle:hover {
+  background: var(--sidebar-hover);
+  color: var(--sidebar-ink);
 }
 .channel-list {
   display: grid;
@@ -75,18 +87,18 @@
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: var(--ink-muted);
+  color: var(--sidebar-muted);
   text-align: start;
   font-size: 14px;
   line-height: 20px;
 }
 .channel-row:hover {
   background: var(--sidebar-hover);
-  color: var(--ink);
+  color: var(--sidebar-ink);
 }
 .channel-row[aria-current="page"] {
   background: var(--sidebar-selected);
-  color: var(--ink);
+  color: var(--sidebar-selected-ink);
   font-weight: 700;
 }
 .channel-row > span:last-child {
@@ -109,7 +121,7 @@
 }
 .channel-sidebar-state {
   padding: 4px 10px;
-  color: var(--muted);
+  color: var(--sidebar-muted);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -123,12 +135,23 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.channel-sidebar-state button {
+  color: var(--sidebar-ink);
+}
 .channel-setup {
   padding: 5px 10px;
   border: 0;
   background: transparent;
-  color: var(--ink-muted);
+  color: var(--sidebar-muted);
   font-size: 13px;
+}
+.channel-workspace-select:focus-visible,
+.channel-section-toggle:focus-visible,
+.channel-section-head > .channel-icon-button:focus-visible,
+.channel-row:focus-visible,
+.channel-sidebar-state button:focus-visible,
+.channel-setup:focus-visible {
+  outline-color: var(--sidebar-focus);
 }
 .channel-view {
   display: flex;
@@ -232,7 +255,7 @@
   padding: 6px 20px;
 }
 .channel-message:hover {
-  background: var(--sidebar-hover);
+  background: var(--canvas);
 }
 .channel-member-avatar {
   display: flex;

@@ -9,7 +9,7 @@
   padding-inline-end: 0;
   min-inline-size: 0;
   border: 0;
-  border-inline-start: 1px solid var(--line);
+  border-inline-start: 1px solid var(--sidebar-line);
 }
 /* Under a bot, the thread hangs from the center of its portrait. */
 .nav-group .bot-session-list {
@@ -26,7 +26,7 @@
   padding: 3px 6px;
   border: 0;
   border-radius: 6px;
-  color: var(--ink-muted);
+  color: var(--sidebar-muted);
   background: transparent;
   font: inherit;
   font-size: 13px;
@@ -37,10 +37,10 @@
 }
 .bot-session-list .bot-session-row:hover {
   background: var(--sidebar-hover);
-  color: var(--ink);
+  color: var(--sidebar-ink);
 }
 .bot-session-list .bot-session-row[aria-current] {
-  color: var(--ink);
+  color: var(--sidebar-selected-ink);
   background: var(--sidebar-selected);
   font-weight: 700;
 }
@@ -52,7 +52,7 @@
   white-space: nowrap;
 }
 .bot-session-state {
-  color: var(--muted);
+  color: var(--sidebar-muted);
   font-size: 10px;
   flex-shrink: 0;
 }
@@ -75,6 +75,22 @@
 .task-state-dot[data-failed] {
   background: var(--danger);
   opacity: 1;
+}
+.bot-session-list .task-state-dot {
+  background: var(--sidebar-muted);
+}
+.bot-session-list .task-state-dot[data-running] {
+  background: var(--sidebar-accent);
+}
+.bot-session-list .task-state-dot[data-failed] {
+  background: var(--sidebar-danger);
+}
+.bot-session-row[aria-current] .bot-session-state {
+  color: var(--sidebar-selected-ink);
+}
+.bot-session-row:focus-visible {
+  outline: 2px solid var(--sidebar-focus);
+  outline-offset: 2px;
 }
 .bot-session-header-actions {
   display: flex;
@@ -116,7 +132,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bot-session-row:focus-visible,
 .bot-session-breadcrumb button:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
