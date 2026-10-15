@@ -41,8 +41,9 @@ for observed competitor capabilities and remaining feature gaps.
   are compatibility aliases for the active `--primary` and `--primary-soft`. `--success` and
   `--success-soft` use blue. Legacy mint/sage token names resolve to the new palette,
   rather than introducing green. Research illustration accents use blue and glow uses lilac.
-- Theme: `data-theme` on `<html>` — default follows `prefers-color-scheme`; appearance
-  controls persist an explicit override in localStorage (wrapped in try/catch).
+- Theme: `data-theme` on `<html>` — Light is the default, including on a dark device.
+  Appearance controls persist Light, Dark, or an explicit System choice in localStorage
+  (wrapped in try/catch). System follows `prefers-color-scheme`; saved choices are retained.
 - Accent: **Settings → Appearance → Accent color** offers Violet, Blue, Bronze,
   Rose, Neutral and Monochrome as a labeled radio group. Bronze is the default. Monochrome uses the stored value
   `mono`.

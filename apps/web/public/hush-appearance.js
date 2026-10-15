@@ -46,7 +46,8 @@
       storage = null;
     }
     theme = read("hush-theme");
-    if (theme !== "light" && theme !== "dark") theme = systemTheme();
+    if (theme === "system") theme = systemTheme();
+    else if (theme !== "light" && theme !== "dark") theme = "light";
     // The pet is a near-black pill over any desktop, whatever the app's theme.
     if (pet) theme = "dark";
     accent = read("hush-accent");

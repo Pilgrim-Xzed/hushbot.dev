@@ -74,14 +74,20 @@ describe("hush-appearance.js", () => {
     expect(lang()).toBe("en");
   });
 
-  it("follows the system scheme and the defaults when nothing is saved", () => {
+  it("starts light even on a dark device when nothing is saved", () => {
     expect(preload({ dark: true })).toMatchObject({
-      theme: "dark",
+      theme: "light",
       accent: "bronze",
       typography: "hush",
     });
     expect(lang()).toBe("en");
     expect(preload({ dark: false }).theme).toBe("light");
+  });
+
+  it.each([true, false])("follows the device only for a saved System choice (dark: %s)", (dark) => {
+    expect(preload({ storage: { "hush-theme": "system" }, dark }).theme).toBe(
+      dark ? "dark" : "light",
+    );
   });
 
   it.each(["light", "dark"])("preserves saved monochrome in the %s theme", (theme) => {
@@ -125,6 +131,7 @@ describe("hush-appearance.js", () => {
         "hush-typography": "comic",
         "hush-language": "fr",
       },
+      dark: true,
     });
     expect(data).toMatchObject({ theme: "light", accent: "bronze", typography: "hush" });
     expect(lang()).toBe("en");
@@ -141,7 +148,7 @@ describe("hush-appearance.js", () => {
   it("never throws when storage is blocked", () => {
     expect(() => preload({ storage: "throws" })).not.toThrow();
     expect(preload({ storage: "throws", dark: true, language: "zh-CN" })).toMatchObject({
-      theme: "dark",
+      theme: "light",
       accent: "bronze",
       typography: "hush",
     });

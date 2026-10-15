@@ -27,7 +27,8 @@ beforeEach(() => {
     removeEventListener: (_event: string, listener: (event: MediaQueryListEvent) => void) =>
       systemListeners.delete(listener),
   }));
-  setThemePreference("system");
+  setThemePreference("light");
+  localStorage.removeItem("hush-theme");
   initTheme();
 });
 
@@ -39,21 +40,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("initialization reads the saved override and otherwise follows the device", () => {
-  expect(themePreference()).toBe("system");
+test("initialization defaults to light on a dark device without saving a preference", () => {
+  changeSystem(true);
+  const save = vi.spyOn(Storage.prototype, "setItem");
+  initTheme();
+  expect(themePreference()).toBe("light");
+  expect(currentTheme()).toBe("light");
+  expect(localStorage.getItem("hush-theme")).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+});
+
+test("initialization keeps a saved dark choice and uses light for invalid values", () => {
+  expect(themePreference()).toBe("light");
   expect(currentTheme()).toBe("light");
   localStorage.setItem("hush-theme", "dark");
   initTheme();
   expect(themePreference()).toBe("dark");
   expect(currentTheme()).toBe("dark");
   localStorage.setItem("hush-theme", "invalid");
+  changeSystem(true);
   initTheme();
-  expect(themePreference()).toBe("system");
+  expect(themePreference()).toBe("light");
   expect(currentTheme()).toBe("light");
   expect(systemListeners.size).toBe(1);
 });
 
-test("choosing System clears only the theme override and resumes device changes", () => {
+test("choosing System persists the opt-in and follows device changes after initialization", () => {
   localStorage.setItem("unrelated-preference", "kept");
   expect(setThemePreference("dark")).toBe(true);
   expect(localStorage.getItem("hush-theme")).toBe("dark");
@@ -61,9 +73,11 @@ test("choosing System clears only the theme override and resumes device changes"
   expect(currentTheme()).toBe("dark");
   expect(setThemePreference("system")).toBe(true);
   expect(currentTheme()).toBe("light");
-  expect(localStorage.getItem("hush-theme")).toBeNull();
+  expect(localStorage.getItem("hush-theme")).toBe("system");
   expect(localStorage.getItem("unrelated-preference")).toBe("kept");
   changeSystem(true);
+  expect(currentTheme()).toBe("dark");
+  initTheme();
   expect(currentTheme()).toBe("dark");
   expect(themePreference()).toBe("system");
 });
@@ -100,9 +114,9 @@ test("a failed save still applies for the session without letting system changes
   expect(currentTheme()).toBe("dark");
 });
 
-test("a failed removal can still follow the device for this session", () => {
+test("a failed System save can still follow the device for this session", () => {
   setThemePreference("dark");
-  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw new Error("Storage unavailable");
   });
   expect(setThemePreference("system")).toBe(false);
@@ -112,15 +126,26 @@ test("a failed removal can still follow the device for this session", () => {
   expect(currentTheme()).toBe("dark");
 });
 
+test("unavailable storage defaults to light even on a dark device", () => {
+  changeSystem(true);
+  vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+    throw new Error("Storage unavailable");
+  });
+  initTheme();
+  expect(themePreference()).toBe("light");
+  expect(currentTheme()).toBe("light");
+});
+
 test("changes in another window update the theme, while unrelated storage changes do not", () => {
   localStorage.setItem("hush-theme", "dark");
   window.dispatchEvent(new StorageEvent("storage", { key: "another-key" }));
   expect(currentTheme()).toBe("light");
   window.dispatchEvent(new StorageEvent("storage", { key: "hush-theme" }));
   expect(currentTheme()).toBe("dark");
+  changeSystem(true);
   localStorage.removeItem("hush-theme");
   window.dispatchEvent(new StorageEvent("storage", { key: "hush-theme" }));
-  expect(themePreference()).toBe("system");
+  expect(themePreference()).toBe("light");
   expect(currentTheme()).toBe("light");
 });
 
