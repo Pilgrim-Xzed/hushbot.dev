@@ -160,6 +160,35 @@ describe("createMemoryRepos", () => {
     ]);
   });
 
+  it("keeps a silent outcome once written and finds the latest message that spoke", async () => {
+    const repos = createMemoryRepos();
+    const append = (id: string, role: "user" | "bot") =>
+      repos.messages.append("b1", (seq) => ({
+        id,
+        botId: "b1",
+        seq,
+        role,
+        blocks: [],
+        runId: role === "bot" ? id : undefined,
+        createdAt,
+      }));
+    const spoke = await append("m1", "bot");
+    const instruction = await append("m2", "user");
+    const reply = await append("m3", "bot");
+    await repos.messages.update({ ...instruction, outcome: "nothing_due" });
+    await repos.messages.update({ ...reply, outcome: "nothing_due" });
+    // A later write without one keeps it.
+    await repos.messages.update({ ...reply, blocks: [{ kind: "text", text: "." }] });
+    expect((await repos.messages.listByBot("b1")).map((m) => m.outcome)).toEqual([
+      undefined,
+      "nothing_due",
+      "nothing_due",
+    ]);
+    expect((await repos.messages.findLatestByBot("b1"))?.id).toBe("m3");
+    expect((await repos.messages.findLatestByBot("b1", { spoken: true }))?.id).toBe(spoke.id);
+    expect(await repos.messages.findLatestByBot("b2", { spoken: true })).toBeNull();
+  });
+
   it("keeps stores independent of the caller's objects", async () => {
     const repos = createMemoryRepos();
     const mutable: Bot = { ...bot, id: "b2" };

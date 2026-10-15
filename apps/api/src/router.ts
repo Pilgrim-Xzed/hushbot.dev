@@ -997,6 +997,7 @@ export function createRouter({
           (await listChatPreviews(chat, context.user.id)).map(async (preview) => ({
             botId: preview.botId,
             message: preview.message ? wireMessage(preview.message) : null,
+            ...(preview.seq !== undefined ? { seq: preview.seq } : {}),
             run: preview.run ? wireRun(preview.run) : null,
             control: await effectiveComputerControl(
               { repos, control },

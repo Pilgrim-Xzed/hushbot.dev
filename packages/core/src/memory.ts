@@ -488,14 +488,18 @@ export function createMemoryRepos(): Repos {
           blocks: structuredClone(message.blocks),
           ...(message.inference ? { inference: message.inference } : {}),
           ...(message.contextTokens !== undefined ? { contextTokens: message.contextTokens } : {}),
+          ...(message.outcome ? { outcome: message.outcome } : {}),
         };
       },
       async findByClientNonce(botId, clientNonce) {
         const found = (messages.get(botId) ?? []).find((m) => m.clientNonce === clientNonce);
         return found ? { ...found, blocks: structuredClone(found.blocks) } : null;
       },
-      async findLatestByBot(botId) {
-        const latest = messages.get(botId)?.at(-1);
+      async findLatestByBot(botId, options) {
+        const list = messages.get(botId) ?? [];
+        const latest = options?.spoken
+          ? list.findLast((m) => m.outcome === undefined)
+          : list.at(-1);
         return latest ? { ...latest, blocks: structuredClone(latest.blocks) } : null;
       },
       async listByBot(botId) {

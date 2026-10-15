@@ -72,6 +72,15 @@
         "cd .claude/worktrees/perf-probe && HUSH_WEB_DIST=apps/web/dist API_PORT=3802 HUSH_WEB_ORIGINS=http://localhost:3802,http://127.0.0.1:3802 HUSH_AGENT_RUNTIME=scripted HUSH_COMPUTER_HOST=fake pnpm --filter @hush/api start"
       ],
       "port": 3802
+    },
+    {
+      "name": "hush-dev-muse",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "API_PORT=3902 API_URL=http://127.0.0.1:3902 WEB_PORT=5985 HUSH_AGENT_RUNTIME=scripted HUSH_COMPUTER_HOST=fake pnpm dev"
+      ],
+      "port": 5985
     }
   ]
 }

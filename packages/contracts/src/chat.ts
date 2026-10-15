@@ -333,6 +333,16 @@ export type MessageRole = z.infer<typeof MessageRoleSchema>;
 export const InferenceSchema = z.enum(["confidential", "standard"]);
 export type Inference = z.infer<typeof InferenceSchema>;
 
+/**
+ * Why a scheduled occurrence stayed silent: nothing was due, recurring work
+ * was paused, the task changed since it fired, or an app request of its own
+ * still waits on the owner. Recorded on both of its messages, the instruction
+ * and the reply, in place of a bubble: such a reply has nothing to show.
+ */
+export const SILENT_OUTCOMES = ["nothing_due", "paused", "changed", "waiting_app"] as const;
+export type SilentOutcome = (typeof SILENT_OUTCOMES)[number];
+export const SilentOutcomeSchema = z.enum(SILENT_OUTCOMES);
+
 /** Wire message — never carries userId. */
 export const MessageSchema = z.object({
   id: Id,
@@ -342,6 +352,8 @@ export const MessageSchema = z.object({
   runId: Id.optional(),
   /** Set only on the user message a schedule fired; the owner did not send it. */
   scheduleId: Id.optional(),
+  /** Set on a silent scheduled occurrence's instruction and reply: why nothing was said. */
+  outcome: SilentOutcomeSchema.optional(),
   /** Set on bot messages: whether the model that wrote it ran confidentially. */
   inference: InferenceSchema.optional(),
   /**
@@ -417,7 +429,13 @@ export const BOT_CONTROL: ComputerControl = { holder: "bot", request: null };
  */
 export const ChatPreviewSchema = z.object({
   botId: Id,
+  /** The latest message that said something; a silent occurrence's pair is passed over. */
   message: MessageSchema.nullable(),
+  /**
+   * The chat's latest seq, silent messages included, so a client can tell
+   * them read. Absent from an empty chat, and from an older server.
+   */
+  seq: z.number().int().min(1).optional(),
   run: RunSchema.nullable(),
   control: ComputerControlSchema,
 });

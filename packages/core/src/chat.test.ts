@@ -21,6 +21,7 @@ import {
   getChat,
   historyText,
   introduceBot,
+  listChatPreviews,
   MarketingAnswerError,
   messageText,
   RunActiveError,
@@ -309,6 +310,37 @@ describe("answering a question", () => {
   const types = async (repos: Repos): Promise<BotEvent["type"][]> =>
     (await repos.events.listSince("bot-1", 0)).map((event) => event.type);
 
+  /** A scheduled occurrence after the question that had nothing to say: its instruction and its reply. */
+  async function silence(repos: Repos): Promise<void> {
+    for (const role of ["user", "bot"] as const) {
+      await repos.messages.append("bot-1", (seq) => ({
+        id: `quiet-${seq}`,
+        botId: "bot-1",
+        seq,
+        role,
+        blocks: [],
+        runId: "run-quiet",
+        ...(role === "user" ? { scheduleId: "daily" } : {}),
+        outcome: "nothing_due",
+        createdAt: now(),
+      }));
+    }
+  }
+
+  it("stays open across a silent scheduled occurrence, which says nothing", async () => {
+    const { repos, deps } = await setup();
+    await ask(repos);
+    await silence(repos);
+    await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Deep dive",
+      clientNonce: "n1",
+      answering: { blockId: "q-1", selected: [1] },
+    });
+    expect(await questionIn(repos, "reply-1")).toEqual({ ...question, answer: { selected: [1] } });
+  });
+
   it("records the options picked on the open question, announced before the answer", async () => {
     const { repos, deps } = await setup();
     await ask(repos);
@@ -440,6 +472,36 @@ describe("answering a question", () => {
     expect(replay).toMatchObject({ runId: first.runId, replayed: true });
     expect((await questionIn(repos, "reply-1"))?.answer).toBeUndefined();
     expect(await types(repos)).toEqual(["message.created"]);
+  });
+});
+
+describe("listChatPreviews", () => {
+  it("shows the latest message that spoke and tells the chat's latest seq", async () => {
+    const { repos, deps } = await setup();
+    expect(await listChatPreviews(deps, "user-1")).toEqual([
+      { botId: "bot-1", message: null, run: null },
+    ]);
+    const append = (id: string, role: "user" | "bot", outcome?: "nothing_due") =>
+      repos.messages.append("bot-1", (seq) => ({
+        id,
+        botId: "bot-1",
+        seq,
+        role,
+        blocks: outcome ? [] : [{ kind: "text", text: id }],
+        runId: `run-${id}`,
+        ...(outcome ? { outcome } : {}),
+        createdAt: now(),
+      }));
+    await append("spoke", "bot");
+    let [preview] = await listChatPreviews(deps, "user-1");
+    expect(preview).toMatchObject({ message: { id: "spoke" }, seq: 1 });
+    await append("quiet-instruction", "user", "nothing_due");
+    await append("quiet-reply", "bot", "nothing_due");
+    [preview] = await listChatPreviews(deps, "user-1");
+    expect(preview).toMatchObject({ message: { id: "spoke" }, seq: 3 });
+    await append("again", "bot");
+    [preview] = await listChatPreviews(deps, "user-1");
+    expect(preview).toMatchObject({ message: { id: "again" }, seq: 4 });
   });
 });
 

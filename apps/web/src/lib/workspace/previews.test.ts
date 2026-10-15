@@ -21,6 +21,12 @@ const message = (id: string, seq: number): Message => ({
   createdAt: "2026-01-01T00:00:00.000Z",
 });
 
+/** A scheduled occurrence that had nothing to say: its instruction and its reply. */
+const silence = (seq: number): Message[] => [
+  { ...message(`quiet-${seq}`, seq), scheduleId: "daily", outcome: "nothing_due" },
+  { ...message(`quiet-${seq + 1}`, seq + 1), role: "bot", blocks: [], outcome: "nothing_due" },
+];
+
 const preview = (botId: string, seq?: number): ChatPreview => ({
   botId,
   message: seq === undefined ? null : message(`m-${seq}`, seq),
@@ -56,8 +62,37 @@ test("a loaded chat previews even when empty, with its last message, run and con
     chat({ loaded: true, messages: [message("m1", 1), message("m2", 2)], run, control }),
   );
   expect(derived?.message?.id).toBe("m2");
+  expect(derived?.seq).toBe(2);
   expect(derived?.run).toBe(run);
   expect(derived?.control).toBe(control);
+});
+
+test("a silent occurrence is passed over for the message, yet counts in the latest seq", () => {
+  const loaded = previewOf(
+    "a",
+    chat({ loaded: true, messages: [message("m1", 1), message("m2", 2), ...silence(3)] }),
+  );
+  expect(loaded?.message?.id).toBe("m2");
+  expect(loaded?.seq).toBe(4);
+  // Nothing ever spoke: no message, still a seq.
+  expect(previewOf("a", chat({ loaded: true, messages: silence(1) }))).toMatchObject({
+    message: null,
+    seq: 2,
+  });
+});
+
+test("a background chat that only heard silence keeps the seeded message, which nothing replaced", () => {
+  const seeded = preview("a", 2);
+  const quiet = previewOf("a", chat({ messages: silence(3) }), seeded);
+  expect(quiet?.message).toBe(seeded.message);
+  expect(quiet?.seq).toBe(4);
+  // Without a seed there is nothing to show; a loaded chat trusts itself.
+  expect(previewOf("a", chat({ messages: silence(3) }))?.message).toBeNull();
+  expect(previewOf("a", chat({ loaded: true, messages: silence(3) }), seeded)?.message).toBeNull();
+  // The seed's own latest seq counts until the store knows more.
+  expect(previewOf("a", chat({ messages: [message("m1", 1)] }), { ...seeded, seq: 5 })?.seq).toBe(
+    5,
+  );
 });
 
 test("a background chat the stream started previews as soon as it has a run or a message", () => {

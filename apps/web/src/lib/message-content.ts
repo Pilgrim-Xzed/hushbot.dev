@@ -20,6 +20,16 @@ export function narrationBoundary(blocks: readonly MessageBlock[]): number {
   );
 }
 
+/** A message of a scheduled occurrence that had nothing to say: its instruction, or its wordless reply. */
+export function isSilent(message: Pick<Message, "outcome">): boolean {
+  return message.outcome !== undefined;
+}
+
+/** The latest message that said something: a silent occurrence since does not move the conversation on. */
+export function lastSpoken(messages: readonly Message[]): Message | undefined {
+  return messages.findLast((message) => !isSilent(message));
+}
+
 /**
  * User-facing content is the bot's final response after its last tool call.
  * Keep non-prose blocks and their identities for review and activity renderers.

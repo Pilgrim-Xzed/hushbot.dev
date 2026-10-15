@@ -1,6 +1,7 @@
 import type { ComputerControl, ComputerStatus, EgressState, StreamFrame } from "@hush/contracts";
 import type { Accessor } from "solid-js";
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
+import { lastSpoken } from "../message-content";
 import { rpc } from "../rpc";
 import { delay } from "../stream";
 import { subscriptionRefusal } from "../subscription";
@@ -196,7 +197,7 @@ export function createChatSession(options: ChatSessionOptions): ChatSession {
     // Returning to an app request is not the owner's decision to resume checking access.
     // Its validated Continue response performs the handoff on the server.
     const awaitingApp = untrack(() => {
-      const last = store.state.chats[botId]?.messages.at(-1);
+      const last = lastSpoken(store.state.chats[botId]?.messages ?? []);
       return (
         last?.role === "bot" && last.blocks.some((block) => block.kind === "app" && !block.response)
       );

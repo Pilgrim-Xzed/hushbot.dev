@@ -4869,9 +4869,41 @@ describe("run executor — proposals into the Feed", () => {
       steps: 0,
       tokens: 0,
     });
-    const reply = await fixture.repos.messages.findLatestByBot(bot.id);
+    // Recorded, not spoken: the outcome sits on the reply, its instruction and
+    // the schedule, and the sentence stays only for clients from before it.
+    const messages = await fixture.repos.messages.listByBot(bot.id);
+    const reply = messages.at(-1);
+    const instruction = messages.at(-2);
+    expect(reply).toMatchObject({ role: "bot", runId, outcome: "nothing_due" });
     expect(reply?.blocks).toEqual([
       expect.objectContaining({ kind: "text", text: "Nothing due. No model or computer used." }),
+    ]);
+    expect(instruction).toMatchObject({
+      role: "user",
+      runId,
+      scheduleId: "social",
+      outcome: "nothing_due",
+    });
+    expect((await fixture.repos.schedules.findById(bot.id, "social"))?.lastOutcome).toBe(
+      "nothing_due",
+    );
+    // Both messages reach the stream marked, before the run ends.
+    const events = (await fixture.repos.events.listSince(bot.id, 0)).filter(
+      (event) => !("runId" in event) || event.runId === runId,
+    );
+    expect(
+      events.map((event) =>
+        event.type === "message.updated"
+          ? `${event.type}:${event.message.role}:${event.message.outcome}`
+          : event.type,
+      ),
+    ).toEqual([
+      "message.created",
+      "message.created",
+      "message.updated:user:nothing_due",
+      "run.started",
+      "message.updated:bot:nothing_due",
+      "run.completed",
     ]);
   });
 
@@ -4891,9 +4923,11 @@ describe("run executor — proposals into the Feed", () => {
       steps: 0,
       tokens: 0,
     });
-    expect((await fixture.repos.messages.findLatestByBot(bot.id))?.blocks).toEqual([
-      expect.objectContaining({ text: "Recurring work is paused. Nothing ran." }),
-    ]);
+    expect(await fixture.repos.messages.findLatestByBot(bot.id)).toMatchObject({
+      outcome: "paused",
+      blocks: [expect.objectContaining({ text: "Recurring work is paused. Nothing ran." })],
+    });
+    expect((await fixture.repos.schedules.findById(bot.id, "measure"))?.lastOutcome).toBe("paused");
   });
 
   it("fails a due-state read honestly instead of guessing work or consuming the model", async () => {

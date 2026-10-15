@@ -84,6 +84,13 @@ describe("outcome", () => {
     expect(outcomeLabel("needs_owner")).toBe("Stopped: needs you on the computer");
     expect(outcomeLabel("some_new_code" as ScheduleOutcome)).toBeNull();
   });
+
+  it("says here what a silent occurrence never says in the chat", () => {
+    expect(outcomeLabel("nothing_due")).toBe("Nothing due. No model or computer used.");
+    expect(outcomeLabel("paused")).toBe("Recurring work is paused. Nothing ran.");
+    expect(outcomeLabel("changed")).toBe("This task changed. No model or computer used.");
+    expect(outcomeLabel("waiting_app")).toBe("Waiting for your app request.");
+  });
 });
 
 describe("next run", () => {

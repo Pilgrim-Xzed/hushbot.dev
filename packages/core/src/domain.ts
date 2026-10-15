@@ -25,6 +25,7 @@ import type {
   ScheduleDay,
   ScheduleEffort,
   ScheduleOutcome,
+  SilentOutcome,
   SkillId,
   StandingGrantScope,
   MarketingItemCheck as WireMarketingItemCheck,
@@ -83,6 +84,8 @@ export interface Message {
   clientNonce?: string;
   /** Scheduled occurrences and owner continuations that retain scheduled permissions. */
   scheduleId?: string;
+  /** Set on a silent scheduled occurrence's instruction and reply: why nothing was said. */
+  outcome?: SilentOutcome;
   /** Recorded on bot messages when written: whether the model ran confidentially. */
   inference?: Inference;
   /** Set on bot messages: tokens in the model's context after its latest call (input plus output). */
