@@ -1545,7 +1545,7 @@ function typographyLabel(t: Translate, value: Typography): { label: string; hint
     case "macos":
       return { label: "macOS", hint: t("settings.font.system") };
     case "hush":
-      return { label: "Hush", hint: "Geist & Inter" };
+      return { label: "Hush", hint: "Lato & Geist Mono" };
     case "opencode":
       return { label: t("settings.font.default"), hint: "Inter & IBM Plex" };
   }

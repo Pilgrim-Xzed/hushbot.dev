@@ -245,21 +245,21 @@ test.each(["companion", "settings", "inactive"] as const)(
   },
 );
 
-test("wallpaper belongs to chats and is absent from Schedule, Skills and the overview", async () => {
+test("the message composer belongs to chats and is absent from Schedule, Skills and the overview", async () => {
   await openHome();
-  const wallpaper = () => screen.getByRole("main").querySelector(".chat-wallpaper");
-  expect(wallpaper()).not.toBeNull();
+  const composer = () => screen.queryByRole("textbox", { name: `Message ${BOT.name}` });
+  expect(composer()).not.toBeNull();
   const views = within(screen.getByRole("navigation", { name: "Workspace tools" }));
   fireEvent.click(await views.findByRole("button", { name: "Schedule 0" }));
-  expect(wallpaper()).toBeNull();
+  expect(composer()).toBeNull();
   chooseBot(BOT);
   fireEvent.click(await screen.findByRole("button", { name: "Composer actions" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Use a skill" }));
-  expect(wallpaper()).toBeNull();
+  expect(composer()).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
-  expect(wallpaper()).not.toBeNull();
+  expect(composer()).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Home" }));
-  expect(wallpaper()).toBeNull();
+  expect(composer()).toBeNull();
 });
 
 test("setup opens its saved bot rather than the first list item and is ready for a first message", async () => {

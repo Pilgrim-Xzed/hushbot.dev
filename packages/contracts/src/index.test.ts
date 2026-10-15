@@ -1208,6 +1208,7 @@ describe("appContract", () => {
       "agentCards",
       "health",
       "auth",
+      "channels",
       "teams",
       "billing",
       "bots",
@@ -1266,6 +1267,13 @@ describe("appContract", () => {
       "logout",
       "me",
       "confirmBackup",
+    ]);
+    expect(Object.keys(appContract.channels)).toEqual([
+      "list",
+      "create",
+      "get",
+      "messages",
+      "send",
     ]);
     expect(Object.keys(appContract.teams)).toEqual([
       "create",

@@ -12,6 +12,8 @@ import {
 } from "@hush/contracts";
 import type { AgentCardAccount, AgentCardRecord } from "./agent-cards.js";
 import type { AgentMailBinding } from "./agent-mail-bindings.js";
+import type { ChannelMessageRecord, ChannelRecord } from "./channel-repo.js";
+import { ChannelMessageConflictError, ChannelNameConflictError } from "./channel-repo.js";
 import { createMemoryCodingRepo } from "./coding-repo.js";
 import type {
   Bot,
@@ -60,6 +62,8 @@ export function createMemoryRepos(): Repos {
   const teams = new Map<string, Team>();
   const teamMembers = new Map<string, TeamMember>();
   const teamInvites = new Map<string, TeamInvite>();
+  const channels = new Map<string, ChannelRecord>();
+  const channelMessages = new Map<string, ChannelMessageRecord[]>();
   const subscriptions = new Map<string, Subscription>();
   const bots = new Map<string, Bot>();
   const messages = new Map<string, Message[]>();
@@ -81,6 +85,25 @@ export function createMemoryRepos(): Repos {
   const signIns = new Map<string, ComputerSignIn>();
   const messageSeqs = new Map<string, number>();
   const eventSeqs = new Map<string, number>();
+
+  const channelMemberId = (teamId: string, userId: string): string | null => {
+    const team = teams.get(teamId);
+    if (!team) return null;
+    if (team.ownerId === userId) return team.id;
+    return (
+      [...teamMembers.values()].find(
+        (member) => member.teamId === teamId && member.userId === userId,
+      )?.id ?? null
+    );
+  };
+  const accessibleChannel = (channelId: string, userId: string): ChannelRecord | null => {
+    const channel = channels.get(channelId);
+    if (!channel) return null;
+    const memberId = channelMemberId(channel.teamId, userId);
+    return memberId && (channel.visibility === "public" || channel.memberIds.includes(memberId))
+      ? channel
+      : null;
+  };
 
   const copySchedule = (schedule: Schedule): Schedule => ({
     ...schedule,
@@ -115,6 +138,83 @@ export function createMemoryRepos(): Repos {
   };
 
   return {
+    channels: {
+      async list(teamId, userId) {
+        return [...channels.values()]
+          .filter((channel) => channel.teamId === teamId && accessibleChannel(channel.id, userId))
+          .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+          .map((channel) => structuredClone(channel));
+      },
+      async find(channelId, userId) {
+        return structuredClone(accessibleChannel(channelId, userId));
+      },
+      async create(channel, userId) {
+        const memberId = channelMemberId(channel.teamId, userId);
+        if (!memberId || channel.createdByMemberId !== memberId) return null;
+        if (
+          [...channels.values()].some(
+            (existing) =>
+              existing.teamId === channel.teamId &&
+              existing.name === channel.name &&
+              existing.visibility === channel.visibility &&
+              (channel.visibility === "public" ||
+                existing.createdByMemberId === channel.createdByMemberId),
+          )
+        ) {
+          throw new ChannelNameConflictError();
+        }
+        channels.set(channel.id, structuredClone(channel));
+        return structuredClone(channel);
+      },
+      async ensureDefault(channel, userId) {
+        if (channel.visibility !== "public" || !channelMemberId(channel.teamId, userId))
+          return null;
+        const existing = [...channels.values()].find(
+          (row) =>
+            row.teamId === channel.teamId &&
+            row.visibility === "public" &&
+            row.name === channel.name,
+        );
+        if (existing) return structuredClone(existing);
+        channels.set(channel.id, structuredClone(channel));
+        return structuredClone(channel);
+      },
+      async messages(channelId, userId, after, limit) {
+        if (!accessibleChannel(channelId, userId)) return null;
+        return structuredClone(
+          (channelMessages.get(channelId) ?? [])
+            .filter((message) => message.seq > after)
+            .slice(0, limit),
+        );
+      },
+      async append(input) {
+        // One synchronous critical section: revocation, nonce and sequence checks cannot interleave.
+        const channel = accessibleChannel(input.channelId, input.userId);
+        if (!channel) return null;
+        const memberId = channelMemberId(channel.teamId, input.userId);
+        if (!memberId) return null;
+        const messages = channelMessages.get(channel.id) ?? [];
+        const existing = messages.find(
+          (message) =>
+            message.authorMemberId === memberId && message.clientNonce === input.clientNonce,
+        );
+        if (existing) {
+          if (existing.text !== input.text) throw new ChannelMessageConflictError();
+          return structuredClone(existing);
+        }
+        const message: ChannelMessageRecord = {
+          id: input.id,
+          channelId: channel.id,
+          seq: (messages.at(-1)?.seq ?? 0) + 1,
+          authorMemberId: memberId,
+          clientNonce: input.clientNonce,
+          text: input.text,
+          createdAt: input.createdAt,
+        };
+        channelMessages.set(channel.id, [...messages, structuredClone(message)]);
+        return structuredClone(message);
+      },
+    },
     coding: createMemoryCodingRepo(),
     agentMailBindings: {
       async findByWorkspace(workspaceId) {

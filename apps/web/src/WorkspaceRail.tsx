@@ -3,7 +3,7 @@ import { botArt } from "./lib/bot-identity";
 import { createTranslator } from "./lib/i18n";
 import type { StageView } from "./lib/types";
 
-export type WorkspaceArea = "bots" | "spaces" | "mailbox" | "team" | "settings";
+export type WorkspaceArea = "bots" | "channels" | "spaces" | "mailbox" | "team" | "settings";
 
 type WorkspaceRailProps = {
   area: WorkspaceArea;
@@ -50,7 +50,8 @@ export function WorkspaceRail(props: WorkspaceRailProps) {
         aria-label={t("rail.home")}
         title={t("rail.home")}
         aria-current={
-          props.area === "bots" && props.view !== "schedule" && props.view !== "feed"
+          props.area === "channels" ||
+          (props.area === "bots" && props.view !== "schedule" && props.view !== "feed")
             ? "page"
             : undefined
         }

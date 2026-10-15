@@ -400,7 +400,11 @@ export function ChatThread(props: ChatThreadProps) {
                   class="msg msg-bot msg-live-row"
                   aria-label={`${props.bot.name}'s response`}
                 >
+                  <img class="msg-avatar" src={botArt(props.bot)} alt="" />
                   <div class="msg-body">
+                    <div class="msg-author">
+                      <strong>{props.bot.name}</strong>
+                    </div>
                     <ThinkingLine label={activityLabel()} resetKey={bubbleKey()} />
                   </div>
                 </article>
@@ -640,10 +644,40 @@ function MessageRow(props: {
         <Show when={props.message.role === "bot"}>
           <img class="msg-avatar" src={botArt(props.bot)} alt="" />
         </Show>
+        <Show when={props.message.role === "user"}>
+          <span class="msg-owner-avatar" aria-hidden="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="8.5" r="3" />
+              <path d="M5.5 20v-1.5a6.5 6.5 0 0 1 13 0V20" />
+            </svg>
+          </span>
+        </Show>
         <div class="msg-body">
-          <Show when={props.message.role === "bot"}>
-            <span class="msg-author">{props.bot.name}</span>
-          </Show>
+          <div class="msg-author">
+            <strong>
+              {scheduled() ? "Schedule" : props.message.role === "user" ? "You" : props.bot.name}
+            </strong>
+            <Show when={!props.typing}>
+              <div class="msg-meta">
+                {/* Only what was recorded when the reply was written, never today's model. */}
+                <Show
+                  when={props.message.role === "bot" && props.message.inference === "confidential"}
+                >
+                  <Shield label="Private inference" />
+                </Show>
+                <Show when={scheduled()}>
+                  <span class="msg-scheduled">Scheduled · </span>
+                </Show>
+                <time
+                  class="msg-time"
+                  datetime={props.message.createdAt}
+                  title={`${dateFormatter.format(date())}, ${timeFormatter.format(date())}`}
+                >
+                  {timeFormatter.format(date())}
+                </time>
+              </div>
+            </Show>
+          </div>
           <Show when={!props.typing} fallback={<ThinkingLine label={TYPING} />}>
             <Switch>
               <Match when={props.message.role === "user" && text().trim()}>
@@ -790,41 +824,19 @@ function MessageRow(props: {
               <ThinkingLine label={props.activityLabel} resetKey={bubbleKeyOf(props.chat)} />
             </Show>
             <div class="msg-footer">
-              <div class="msg-meta">
-                {/* Only what was recorded when the reply was written, never today's model. */}
-                <Show
-                  when={props.message.role === "bot" && props.message.inference === "confidential"}
-                >
-                  <Shield label="Private inference" />
-                </Show>
-                <Show when={scheduled()}>
-                  <span class="msg-scheduled">Scheduled · </span>
-                </Show>
-                <time
-                  class="msg-time"
-                  datetime={props.message.createdAt}
-                  title={`${dateFormatter.format(date())}, ${timeFormatter.format(date())}`}
-                >
-                  {timeFormatter.format(date())}
-                </time>
-                <Show when={props.receipt}>
-                  {(receipt) => <DeliveryReceipt receipt={receipt()} />}
-                </Show>
-              </div>
+              <Show when={props.receipt}>
+                {(receipt) => (
+                  <div class="msg-delivery">
+                    <DeliveryReceipt receipt={receipt()} />
+                  </div>
+                )}
+              </Show>
               <Show when={text().trim()}>
                 <CopyMessage text={text()} response={props.message.role === "bot"} />
               </Show>
             </div>
           </Show>
         </div>
-        <Show when={props.message.role === "user"}>
-          <span class="msg-owner-avatar" aria-hidden="true">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="12" cy="8.5" r="3" />
-              <path d="M5.5 20v-1.5a6.5 6.5 0 0 1 13 0V20" />
-            </svg>
-          </span>
-        </Show>
       </article>
     </>
   );

@@ -1,6 +1,7 @@
 import type {
   AppAnswer,
   Bot,
+  Channel,
   ChatPreview,
   ComputerAppId,
   ComputerSignInState,
@@ -31,6 +32,8 @@ import { createStore, unwrap } from "solid-js/store";
 import { LocalComputerDialog, WorkspaceConnectionDialog } from "../AgentPanel";
 import { AgentResources } from "../AgentResources";
 import { BotStatusViewer } from "../BotStatusViewer";
+import { ChannelSidebar } from "../ChannelSidebar";
+import { ChannelView } from "../ChannelView";
 import { ChatTopbar } from "../ChatTopbar";
 import { cmoReady } from "../CmoSpaceEntry";
 import { CommandPalette } from "../CommandPalette";
@@ -39,12 +42,7 @@ import { ConnectApps } from "../ConnectApps";
 import { BOT_PINS_STORAGE_KEY, loadPinnedBots, storePinnedBots } from "../lib/bot-pins";
 import { createBotStatuses } from "../lib/bot-status";
 import type { StoryItem } from "../lib/bot-status-story";
-import {
-  buildStory,
-  loadStatusSeen,
-  saveStatusSeen,
-  storySignature,
-} from "../lib/bot-status-story";
+import { buildStory } from "../lib/bot-status-story";
 import { isRunActive, OWNER_CONTROL } from "../lib/chat-state";
 import type { CmoView } from "../lib/cmo-space-view";
 import { createComposerSettings, replyOptions } from "../lib/composer-settings";
@@ -184,6 +182,8 @@ export function Home(rawProps: HomeProps) {
 
   // The bot whose status story is open full screen, if any.
   const [statusViewer, setStatusViewer] = createSignal<string | null>(null);
+  const [selectedChannel, setSelectedChannel] = createSignal<Channel | null>(null);
+  const [channelRefresh, setChannelRefresh] = createSignal(0);
   // Chat options open Settings on a section; leaving Settings forgets the request.
   const [settingsRequest, setSettingsRequest] = createSignal<{ section: SettingsSection }>();
   const [connectionsBotId, setConnectionsBotId] = createSignal<string>();
@@ -527,25 +527,8 @@ export function Home(rawProps: HomeProps) {
     }
     return map;
   });
-  // The story signature each bot's ring was last viewed at, per device.
-  const [statusSeen, setStatusSeen] = createSignal<Record<string, string>>(loadStatusSeen());
   // Closing the viewer lands keyboard focus back on the dp that opened it.
   const statusDp: Record<string, HTMLButtonElement | null> = {};
-  // Viewing marks the story seen at once and follows it while it is open, so
-  // a quip swapped inside the viewer never re-arms its own ring.
-  createEffect(() => {
-    const viewer = statusViewer();
-    if (!viewer) return;
-    const story = stories()[viewer];
-    if (!story) return;
-    const signature = storySignature(story);
-    setStatusSeen((current) => {
-      if (current[viewer] === signature) return current;
-      const next = { ...current, [viewer]: signature };
-      saveStatusSeen(next);
-      return next;
-    });
-  });
   const statusBot = createMemo(() => {
     const id = statusViewer();
     return id ? bots().find((bot) => bot.id === id) : undefined;
@@ -1015,6 +998,17 @@ export function Home(rawProps: HomeProps) {
       setCreating(false);
       setArea(next);
       setAgentPanelOpen(false);
+      setNavigationOpen(false);
+    });
+  };
+  const openChannel = (channel: Channel) => {
+    batch(() => {
+      setSelectedChannel(channel);
+      setCreating(false);
+      setArea("channels");
+      setAgentPanelOpen(false);
+      setStatusViewer(null);
+      setPanelOpen(false);
       setNavigationOpen(false);
     });
   };
@@ -1781,15 +1775,17 @@ export function Home(rawProps: HomeProps) {
               : selected()?.name
         }
         contextLabel={
-          area() === "settings"
-            ? t("area.settings")
-            : area() === "team"
-              ? t("area.teams")
-              : area() === "spaces"
-                ? t("area.spaces")
-                : area() === "mailbox"
-                  ? t("area.mailbox")
-                  : undefined
+          area() === "channels"
+            ? `${selectedChannel()?.visibility === "public" ? "# " : ""}${selectedChannel()?.name ?? "Channels"}`
+            : area() === "settings"
+              ? t("area.settings")
+              : area() === "team"
+                ? t("area.teams")
+                : area() === "spaces"
+                  ? t("area.spaces")
+                  : area() === "mailbox"
+                    ? t("area.mailbox")
+                    : undefined
         }
         computerOpen={area() === "bots" && panelOpen()}
         computerExpanded={computerExpanded()}
@@ -1827,6 +1823,20 @@ export function Home(rawProps: HomeProps) {
       />
       <UpdateToast update={updater.state()} onInstall={() => void updater.install()} />
       <WorkspaceSidebar
+        channels={
+          <ChannelSidebar
+            me={props.me}
+            selectedChannelId={area() === "channels" ? selectedChannel()?.id : undefined}
+            refreshKey={channelRefresh()}
+            onSelect={openChannel}
+            onTeams={() => openArea("team")}
+            onWorkspaceChange={(teamId) => {
+              if (selectedChannel()?.teamId === teamId) return;
+              setSelectedChannel(null);
+              if (area() === "channels") openOverview();
+            }}
+          />
+        }
         area={area()}
         selectedId={creating() ? undefined : selectedId()}
         selected={creating() ? undefined : selected()}
@@ -1841,8 +1851,6 @@ export function Home(rawProps: HomeProps) {
         previews={previews()}
         liveOf={(botId) => store.state.chats[botId]?.live ?? null}
         draftOf={(botId) => drafts[botId]}
-        stories={stories()}
-        statusSeen={statusSeen()}
         seen={seen()}
         stageView={stageView()}
         counts={counts()}
@@ -2215,6 +2223,19 @@ export function Home(rawProps: HomeProps) {
               />
             </Show>
           </section>
+          <Show when={area() === "channels" ? selectedChannel() : null}>
+            {(channel) => (
+              <ChannelView
+                channel={channel()}
+                onBack={() => setNavigationOpen(true)}
+                onUnavailable={() => {
+                  setSelectedChannel(null);
+                  setChannelRefresh((value) => value + 1);
+                  openOverview();
+                }}
+              />
+            )}
+          </Show>
           <Show when={spacesVisited()}>
             <section
               class="workspace-spaces"
@@ -2274,7 +2295,13 @@ export function Home(rawProps: HomeProps) {
             />
           </Show>
           <Show when={area() === "team"}>
-            <TeamView me={props.me} onChanged={() => props.onRefreshMe()} />
+            <TeamView
+              me={props.me}
+              onChanged={() => {
+                setChannelRefresh((value) => value + 1);
+                props.onRefreshMe();
+              }}
+            />
           </Show>
           <Show when={area() === "bots" && selected() && panelOpen() && !computerExpanded()}>
             <ComputerResizeHandle

@@ -1,0 +1,5 @@
+Lato by Lukasz Dziedzic. SIL Open Font License 1.1; see OFL.txt.
+Source: https://github.com/google/fonts/tree/main/ofl/lato
+Retrieved: 2026-10-15
+Unmodified upstream TrueType files, bundled locally. No runtime font service.
+CSS family alias: Hush Lato.

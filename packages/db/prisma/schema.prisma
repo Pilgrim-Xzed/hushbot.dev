@@ -48,6 +48,40 @@ model Team {
   invites      TeamInvite[]
   spaces       Space[]
   pages        Page[]
+  channels     Channel[]
+}
+
+// Workspace conversations. Member ids are team-scoped opaque ids, never account numbers.
+model Channel {
+  id                String           @id
+  teamId            String
+  name              String
+  nameKey           String
+  visibility        String
+  createdByMemberId String
+  memberIds         String[]
+  botIds            String[]
+  nextMessageSeq    Int              @default(0)
+  createdAt         DateTime
+  team              Team             @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  messages          ChannelMessage[]
+
+  @@unique([teamId, nameKey])
+  @@index([teamId, createdAt])
+}
+
+model ChannelMessage {
+  id             String   @id
+  channelId      String
+  seq            Int
+  authorMemberId String
+  clientNonce    String
+  text           String
+  createdAt      DateTime
+  channel        Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@unique([channelId, seq])
+  @@unique([channelId, authorMemberId, clientNonce])
 }
 
 // Anonymous membership; owning a team remains separate from joining another.

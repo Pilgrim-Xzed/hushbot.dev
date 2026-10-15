@@ -1,10 +1,9 @@
 import type { Bot, ChatPreview, ComputerState, LiveRun } from "@hush/contracts";
-import { For, Show } from "solid-js";
+import type { JSX } from "solid-js";
+import { children, For, Show } from "solid-js";
 import { BotChatItem } from "./BotChatItem";
 import { BotSessionList, taskIsRunning } from "./BotSessions";
 import { ConnectAppsButton } from "./ConnectApps";
-import type { StoryItem } from "./lib/bot-status-story";
-import { storySignature } from "./lib/bot-status-story";
 import { unreadCount } from "./lib/chat-seen";
 import type { StageView } from "./lib/types";
 import { SidebarResizeHandle } from "./SidebarResizeHandle";
@@ -30,8 +29,6 @@ type WorkspaceSidebarProps = {
   /** The reply streaming for a bot right now, if any. */
   liveOf: (botId: string) => LiveRun | null;
   draftOf: (botId: string) => string | undefined;
-  stories: Readonly<Record<string, readonly StoryItem[]>>;
-  statusSeen: Readonly<Record<string, string>>;
   seen: Readonly<Record<string, number>>;
   stageView: StageView;
   counts: SelectionCounts | null;
@@ -43,6 +40,7 @@ type WorkspaceSidebarProps = {
   /** The seam shows when the panel is on screen at full width. */
   resizable: boolean;
   sidebarWidth: number;
+  channels?: JSX.Element;
   onAssistant: () => void;
   onHome: () => void;
   onArea: (area: WorkspaceArea) => void;
@@ -64,6 +62,7 @@ type WorkspaceSidebarProps = {
 
 /** The rail, the assistant, the bot list with its task sessions, and the seam. */
 export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
+  const channelContent = children(() => props.channels);
   const activeTasks = (botId: string) =>
     (props.sessionsByParent[botId] ?? []).filter((session) =>
       taskIsRunning(props.previews[session.id]),
@@ -74,7 +73,6 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
     botId === props.selectedId
       ? 0
       : unreadCount(props.seen[botId], props.previews[botId]?.message?.seq);
-  const story = (botId: string) => props.stories[botId] ?? [];
   const sessionsSelectedId = () => (props.area === "bots" ? props.selectedId : undefined);
   // Pinning regroups the list, which moves the row under the focused control
   // and blurs it; keyboard focus stays where the owner left it.
@@ -141,65 +139,70 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
           <kbd>{navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl"}</kbd>
           <kbd>K</kbd>
         </button>
-        <nav class="nav" aria-label="Bots">
-          <Show when={props.orderedBots.length > 0}>
-            <div class="nav-group">
-              <For each={props.orderedBots}>
-                {(bot, index) => (
-                  <>
-                    <Show when={props.pins.has(bot.id) && index() === 0}>
-                      <h2 class="side-bot-group-title">Pinned</h2>
-                    </Show>
-                    <BotChatItem
-                      bot={bot}
-                      pinned={props.pins.has(bot.id)}
-                      onTogglePin={() => togglePin(bot.id)}
-                      onOpenComputer={() => props.onOpenComputer(bot.id)}
-                      computer={
-                        props.computer?.botId === bot.id
-                          ? { state: props.computer.state, open: props.computer.open }
-                          : undefined
-                      }
-                      selected={props.area === "bots" && bot.id === props.selectedId}
-                      preview={props.previews[bot.id]}
-                      live={props.liveOf(bot.id)}
-                      activeTasks={activeTasks(bot.id)}
-                      draft={props.draftOf(bot.id)}
-                      story={story(bot.id)}
-                      statusUnseen={storySignature(story(bot.id)) !== props.statusSeen[bot.id]}
-                      unread={unread(bot.id)}
-                      onSelect={() => props.onSelectBot(bot.id)}
-                      onOpenStatus={() => props.onOpenStatus(bot.id)}
-                      dpRef={(element) => props.dpRef(bot.id, element)}
-                    />
-                    <BotSessionList
-                      parent={bot}
-                      sessions={props.sessionsByParent[bot.id] ?? []}
-                      selectedId={sessionsSelectedId()}
-                      previews={props.previews}
-                      onSelect={(botId) => props.onOpenConversation(botId)}
-                    />
-                  </>
-                )}
-              </For>
-            </div>
-          </Show>
-          <Show when={props.listFailed}>
-            <p class="mt-2 text-sm text-danger">Something went wrong.</p>
-          </Show>
-          <button
-            type="button"
-            class="side-fab"
-            aria-label="New bot"
-            title="New bot"
-            data-motion="turn"
-            onClick={() => props.onNewBot()}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-          </button>
-        </nav>
+        <div class="side-conversations">
+          {channelContent()}
+          <nav class="nav" aria-label="Bots">
+            <Show when={channelContent() && props.orderedBots.length > 0}>
+              <h2 class="side-bot-group-title">Bots</h2>
+            </Show>
+            <Show when={props.orderedBots.length > 0}>
+              <div class="nav-group">
+                <For each={props.orderedBots}>
+                  {(bot, index) => (
+                    <>
+                      <Show when={props.pins.has(bot.id) && index() === 0}>
+                        <h2 class="side-bot-group-title">Pinned</h2>
+                      </Show>
+                      <BotChatItem
+                        bot={bot}
+                        pinned={props.pins.has(bot.id)}
+                        onTogglePin={() => togglePin(bot.id)}
+                        onOpenComputer={() => props.onOpenComputer(bot.id)}
+                        computer={
+                          props.computer?.botId === bot.id
+                            ? { state: props.computer.state, open: props.computer.open }
+                            : undefined
+                        }
+                        selected={props.area === "bots" && bot.id === props.selectedId}
+                        preview={props.previews[bot.id]}
+                        live={props.liveOf(bot.id)}
+                        activeTasks={activeTasks(bot.id)}
+                        draft={props.draftOf(bot.id)}
+                        unread={unread(bot.id)}
+                        onSelect={() => props.onSelectBot(bot.id)}
+                        onOpenStatus={() => props.onOpenStatus(bot.id)}
+                        dpRef={(element) => props.dpRef(bot.id, element)}
+                      />
+                      <BotSessionList
+                        parent={bot}
+                        sessions={props.sessionsByParent[bot.id] ?? []}
+                        selectedId={sessionsSelectedId()}
+                        previews={props.previews}
+                        onSelect={(botId) => props.onOpenConversation(botId)}
+                      />
+                    </>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <Show when={props.listFailed}>
+              <p class="mt-2 text-sm text-danger">Something went wrong.</p>
+            </Show>
+            <button
+              type="button"
+              class="side-fab"
+              aria-label="New bot"
+              title="New bot"
+              data-motion="turn"
+              onClick={() => props.onNewBot()}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              <span>New bot</span>
+            </button>
+          </nav>
+        </div>
         <div class="side-private">
           <ConnectAppsButton busy={props.appBusy} onClick={() => props.onConnectApps()} />
         </div>

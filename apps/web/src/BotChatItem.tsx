@@ -4,7 +4,6 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
-  For,
   Match,
   mergeProps,
   on,
@@ -14,7 +13,6 @@ import {
 } from "solid-js";
 import { Portal } from "solid-js/web";
 import { botArt } from "./lib/bot-identity";
-import type { StoryItem } from "./lib/bot-status-story";
 import { formatUnread } from "./lib/chat-seen";
 import { computerStateLabel } from "./lib/computer-labels";
 import type { MessageReceipt } from "./lib/message-receipt";
@@ -33,10 +31,6 @@ type BotChatItemProps = {
   /** The reply running for an open chat: busy before `preview.run` reports it. */
   live?: LiveRun | null;
   draft?: string;
-  /** The bot's status story; its length shapes the dp ring's segments. */
-  story: readonly StoryItem[];
-  /** The story changed since this device last viewed it: the ring turns accent. */
-  statusUnseen: boolean;
   /** Messages that arrived since this device last saw the chat. */
   unread: number;
   onSelect: () => void;
@@ -167,19 +161,18 @@ export function BotChatItem(rawProps: BotChatItemProps) {
             : "Show computer"
         }
         data-state={props.computer?.state ?? undefined}
-        data-unseen={props.statusUnseen || undefined}
         onClick={() => props.onOpenComputer()}
       >
         <span class="bot-chat-avatar">
           <img src={botArt(props.bot)} alt="" />
         </span>
-        <StatusRing story={props.story} />
       </button>
       <button
         class="bot-chat-select"
         type="button"
         aria-label={props.bot.name}
         aria-describedby={previewId}
+        title={description()}
         aria-current={props.selected ? "true" : undefined}
         onClick={() => props.onSelect()}
       >
@@ -442,35 +435,6 @@ function BotChatMenu(props: BotChatMenuProps) {
             : ""}
       </span>
     </div>
-  );
-}
-
-const RING_RADIUS = 20;
-const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
-/** Breathing room between ring segments, like WhatsApp's status ring. */
-const RING_GAP_DEG = 14;
-
-/** One arc per story item; a single item draws the full circle. */
-function StatusRing(props: { story: readonly StoryItem[] }) {
-  const count = () => Math.max(1, props.story.length);
-  const gapDeg = () => (count() > 1 ? RING_GAP_DEG : 0);
-  const segment = () => ((360 / count() - gapDeg()) / 360) * RING_CIRCUMFERENCE;
-  const gap = () => (gapDeg() / 360) * RING_CIRCUMFERENCE;
-  return (
-    <svg class="bot-chat-ring" viewBox="0 0 44 44" aria-hidden="true">
-      <For each={props.story}>
-        {(_item, index) => (
-          <circle
-            cx="22"
-            cy="22"
-            r={RING_RADIUS}
-            stroke-dasharray={`${segment()} ${RING_CIRCUMFERENCE - segment()}`}
-            stroke-dashoffset={-(index() * (segment() + gap()))}
-            transform="rotate(-90 22 22)"
-          />
-        )}
-      </For>
-    </svg>
   );
 }
 

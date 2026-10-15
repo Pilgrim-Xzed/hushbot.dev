@@ -12,20 +12,21 @@
   isolation: isolate;
   display: flex;
   flex-direction: column;
-  inline-size: min(100%, var(--workspace-column));
+  inline-size: 100%;
   min-inline-size: 0;
 }
 
 .message-composer-field {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 32px 32px;
+  align-items: center;
+  gap: 4px 6px;
   min-inline-size: 0;
-  min-block-size: 48px;
-  padding: 3px 6px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-panel);
-  background: var(--canvas);
+  min-block-size: 92px;
+  padding: 6px 8px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--canvas) 40%, var(--surface));
   transition:
     border-color var(--duration),
     box-shadow var(--duration);
@@ -37,18 +38,19 @@
 }
 
 .message-composer-input {
-  flex: 1;
+  grid-column: 1 / -1;
+  grid-row: 1;
   display: block;
   inline-size: 100%;
   min-inline-size: 0;
   min-block-size: 40px;
   max-block-size: 140px;
-  padding: 10px 0;
+  padding: 6px 4px;
   border: 0;
   background: transparent;
   resize: none;
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-leading);
+  font-size: var(--type-chat-size);
+  line-height: var(--type-chat-leading);
 }
 
 .message-composer-input:focus-visible {
@@ -68,7 +70,7 @@
   flex-wrap: wrap;
   gap: 2px 4px;
   min-inline-size: 0;
-  padding: 4px 4px 0;
+  padding: 4px 0 0;
 }
 
 .message-composer .message-composer-note:not([data-controls]):has(.message-composer-status:empty) {
@@ -91,14 +93,16 @@
 }
 
 .message-composer .message-composer-send {
+  grid-column: 4;
+  grid-row: 2;
   flex-shrink: 0;
-  inline-size: 36px;
-  min-block-size: 36px;
-  block-size: 36px;
-  margin-block-end: 2px;
+  inline-size: 32px;
+  min-block-size: 32px;
+  block-size: 32px;
+  margin: 0;
   padding: 0;
   border: 1px solid var(--primary);
-  border-radius: 50%;
+  border-radius: 5px;
   background: var(--primary);
   color: var(--on-primary);
 }
@@ -117,9 +121,11 @@
 }
 
 .composer-actions {
+  grid-column: 1;
+  grid-row: 2;
   position: relative;
   flex-shrink: 0;
-  margin-block-end: 4px;
+  margin: 0;
 }
 
 .composer-tool {
@@ -131,7 +137,7 @@
   block-size: 32px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: 5px;
   background: var(--emphasis);
   color: var(--ink-muted);
   cursor: pointer;
@@ -165,7 +171,9 @@
 }
 
 .composer-record {
-  margin-block-end: 4px;
+  grid-column: 3;
+  grid-row: 2;
+  margin: 0;
   background: transparent;
 }
 
