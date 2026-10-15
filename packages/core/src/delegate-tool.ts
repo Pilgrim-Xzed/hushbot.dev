@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { RunOutcome } from "@hush/contracts";
 import {
   BOT_NAME_MAX_LENGTH,
   BOT_TASK_MAX_LENGTH,
@@ -83,6 +84,8 @@ export interface DelegateRun {
   onChild(childBotId: string): void;
   /** Called once the child has settled, however it did. */
   onChildDone(childBotId: string): void;
+  /** Called with the child's conclusion once it settled on its own; a stop of the parent's never calls it. */
+  onChildOutcome(outcome: RunOutcome): void;
 }
 
 function failure(text: string): AgentToolResult {
@@ -99,9 +102,11 @@ function creationFailure(error: unknown): string {
 /**
  * Creates a sub task of the run's bot, posts the brief as its first message,
  * runs it through the same executor as any send and waits for it, racing the
- * parent's abort. The result is the child's final prose only; a child that
- * failed or was stopped is a tool error carrying its run error. Everything
- * the child says lives in its own chat; nothing of it is logged here.
+ * parent's abort. The result carries the child's outcome and reason; a child
+ * that failed or was stopped is a tool error carrying its run error; one that
+ * fell short or waits on its owner is returned as such with whatever it said,
+ * and the parent's own conclusion counts it as short. Everything the child
+ * says lives in its own chat; nothing of it is logged here.
  */
 export async function executeDelegateTool(
   deps: DelegateDeps,
@@ -152,26 +157,39 @@ export async function executeDelegateTool(
     );
     await Promise.race([deps.executor.wait(childRunId), aborted(run.signal)]);
     if (run.signal.aborted) {
-      await deps.executor.stop(child.id);
+      await deps.executor.stop(child.id, "parent_stop");
       return failure("Run stopped.");
     }
   } finally {
     run.onChildDone(child.id);
   }
+  // The child's own conclusion, as its run recorded it; a run with no outcome
+  // reads by its status, and never as achieved.
   const childRun = await deps.repos.runs.findById(childRunId);
-  if (childRun?.status !== "done") {
+  const outcome =
+    childRun?.outcome ??
+    (childRun?.status === "cancelled"
+      ? "stopped"
+      : childRun?.status === "done"
+        ? "incomplete"
+        : "failed");
+  const reason =
+    childRun?.reason ??
+    (outcome === "stopped" ? "owner_stop" : outcome === "incomplete" ? "unverified" : "internal");
+  // The parent's conclusion hears it too: a sub task short of achieved never lets the parent claim it.
+  run.onChildOutcome(outcome);
+  const open = `<task id="${child.id}" state="${outcome}" reason="${reason}">`;
+  if (outcome === "failed" || outcome === "stopped") {
     const error =
       childRun?.error ??
-      (childRun?.status === "cancelled" ? "The sub task was stopped." : "The sub task failed.");
-    return failure(`<task id="${child.id}" state="error">\n${error}\n</task>`);
+      (outcome === "stopped" ? "The sub task was stopped." : "The sub task failed.");
+    return failure(`${open}\n${error}\n</task>`);
   }
   const reply = (await deps.repos.messages.listByBot(child.id)).findLast(
     (message) => message.role === "bot" && message.runId === childRunId,
   );
   const text = reply ? messageText(reply) : "";
-  return {
-    parts: [{ type: "text", text: `<task id="${child.id}" state="completed">\n${text}\n</task>` }],
-  };
+  return { parts: [{ type: "text", text: `${open}\n${text}\n</task>` }] };
 }
 
 function aborted(signal: AbortSignal): Promise<void> {

@@ -10,7 +10,7 @@ import {
   SCHEDULED_DELEGATES_MAX,
   scheduledChildBudget,
 } from "./delegate-tool.js";
-import type { Bot } from "./domain.js";
+import type { Bot, Run } from "./domain.js";
 import { createBotEvents } from "./events.js";
 import { createRunExecutor } from "./executor.js";
 import { createLiveRuns } from "./live-runs.js";
@@ -138,7 +138,7 @@ describe("delegate tool", () => {
         parts: [
           {
             type: "text",
-            text: `<task id="${child?.id}" state="completed">\nHotel A, Hotel B, Hotel C.\n</task>`,
+            text: `<task id="${child?.id}" state="achieved" reason="reply">\nHotel A, Hotel B, Hotel C.\n</task>`,
           },
         ],
       },
@@ -215,8 +215,17 @@ describe("delegate tool", () => {
 
     expect(await fixture.executor.stop("bot-1")).toBe(true);
     await fixture.executor.wait(runId);
-    expect((await fixture.repos.runs.findLatestByBot("bot-1"))?.status).toBe("cancelled");
-    expect((await fixture.repos.runs.findLatestByBot(child!.id))?.status).toBe("cancelled");
+    expect(await fixture.repos.runs.findLatestByBot("bot-1")).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+    // The child records who stopped it: its parent, not its owner.
+    expect(await fixture.repos.runs.findLatestByBot(child!.id)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "parent_stop",
+    });
     expect(results[0]).toEqual({ parts: [{ type: "text", text: "Run stopped." }], isError: true });
     // The child kept what it said.
     expect(await fixture.replyText(child!.id)).toBe("Waiting");
@@ -257,10 +266,10 @@ describe("delegate tool", () => {
     expect(results.map((result) => result.isError)).toEqual([true, true]);
     // The child's run error, clamped and redacted like any run error.
     expect(textOf(results[0])).toBe(
-      `<task id="${failed?.id}" state="error">\nmodel went away [redacted]\n</task>`,
+      `<task id="${failed?.id}" state="failed" reason="provider">\nmodel went away [redacted]\n</task>`,
     );
     expect(textOf(results[1])).toBe(
-      `<task id="${stopped?.id}" state="error">\nThe sub task was stopped.\n</task>`,
+      `<task id="${stopped?.id}" state="stopped" reason="owner_stop">\nThe sub task was stopped.\n</task>`,
     );
     // The parent carried on and finished; both children settled with their own terminals.
     expect((await fixture.repos.runs.findLatestByBot("bot-1"))?.status).toBe("done");
@@ -294,13 +303,260 @@ describe("delegate tool", () => {
       parts: [
         {
           type: "text",
-          text: `<task id="${(await fixture.children())[0]?.id}" state="completed">\nchild done\n</task>`,
+          text: `<task id="${(await fixture.children())[0]?.id}" state="achieved" reason="reply">\nchild done\n</task>`,
         },
       ],
     });
     expect(await fixture.children()).toHaveLength(1);
     expect(delegateToolDefs({ parentBotId: "bot-1" })).toEqual([]);
     expect(delegateToolDefs({}).map((tool) => tool.name)).toEqual(["delegate"]);
+  });
+
+  it("an empty sub task hands back incomplete, never Done", async () => {
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(async function* (request, execute) {
+      if (request.prompt === "Go.") {
+        results.push(await execute("delegate", { task: "Say nothing." }));
+        results.push(await execute("delegate", { task: "Run out of steps." }));
+        yield { type: "done", text: "ok" };
+        return;
+      }
+      if (request.prompt === "Say nothing.") {
+        yield { type: "done", text: "" };
+        return;
+      }
+      yield { type: "text", delta: "Two hotels so far." };
+      yield { type: "step.finished" };
+      yield { type: "done", text: "Two hotels so far.", reason: "budget" };
+    });
+    const runId = await fixture.send("bot-1", "Go.");
+    await fixture.executor.wait(runId);
+
+    const children = await fixture.children();
+    const empty = children.find((bot) => bot.task === "Say nothing.");
+    const cut = children.find((bot) => bot.task === "Run out of steps.");
+    // Short of achieved, but not an error: the parent reads what came back as it is.
+    expect(results.map((result) => result.isError)).toEqual([undefined, undefined]);
+    expect(textOf(results[0])).toBe(
+      `<task id="${empty?.id}" state="incomplete" reason="empty_answer">\n\n</task>`,
+    );
+    expect(textOf(results[1])).toBe(
+      `<task id="${cut?.id}" state="incomplete" reason="budget_exhausted">\nTwo hotels so far.\n</task>`,
+    );
+    // The empty child's reply says nothing: no word is put in its mouth.
+    const emptyReply = (await fixture.repos.messages.listByBot(empty!.id)).at(-1);
+    expect(emptyReply).toMatchObject({ role: "bot", blocks: [] });
+    expect(await fixture.repos.runs.findLatestByBot(empty!.id)).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "empty_answer",
+    });
+    expect(await fixture.repos.runs.findLatestByBot(cut!.id)).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "budget_exhausted",
+    });
+  });
+
+  it("a parent whose sub task fell short is not achieved; one whose sub task achieved is", async () => {
+    const parentAfter = async (childSays: string) => {
+      const fixture = await setup(async function* (request, execute) {
+        if (request.prompt === "Plan the trip.") {
+          yield { type: "text", delta: "Delegating." };
+          yield { type: "step.finished" };
+          yield { type: "tool.called", name: "delegate", callId: "d1" };
+          const result = await execute("delegate", { task: "Find hotels." });
+          yield {
+            type: "tool.completed",
+            name: "delegate",
+            callId: "d1",
+            outcome: result.isError ? "error" : "ok",
+            durationMs: 1,
+          };
+          yield { type: "text", delta: "All booked." };
+          yield { type: "step.finished" };
+          yield { type: "done", text: "Delegating. All booked.", reason: "end_turn" };
+          return;
+        }
+        yield { type: "done", text: childSays };
+      });
+      const runId = await fixture.send("bot-1", "Plan the trip.");
+      await fixture.executor.wait(runId);
+      return fixture.repos.runs.findById(runId);
+    };
+
+    // Its own words and a clean end of turn cannot vouch for a sub task that came back empty.
+    expect(await parentAfter("")).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "unverified",
+    });
+    expect(await parentAfter("Hotel A.")).toMatchObject({
+      status: "done",
+      outcome: "achieved",
+      reason: "reply",
+    });
+  });
+
+  it("a parent stopped before its child was claimed leaves the child stopped, not restarted", async () => {
+    const claimHeld = deferred();
+    const claimRelease = deferred();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(async function* (request, execute) {
+      if (request.prompt === "Go.") {
+        results.push(await execute("delegate", { task: "Never claimed." }));
+        yield { type: "done", text: "ok" };
+        return;
+      }
+      yield { type: "done", text: "The child ran." };
+    });
+    // Hold the child's claim at its first read, so the parent's stop finds it still queued.
+    const findById = fixture.repos.runs.findById.bind(fixture.repos.runs);
+    let held = false;
+    fixture.repos.runs.findById = async (id) => {
+      const found = await findById(id);
+      if (!held && found && found.botId !== "bot-1") {
+        held = true;
+        claimHeld.resolve();
+        await claimRelease.promise;
+        return findById(id);
+      }
+      return found;
+    };
+    const runId = await fixture.send("bot-1", "Go.");
+    await claimHeld.promise;
+    const [child] = await fixture.children();
+    const childRunId = (await fixture.repos.runs.findLatestByBot(child!.id))?.id;
+    expect((await fixture.repos.runs.findLatestByBot(child!.id))?.status).toBe("queued");
+
+    expect(await fixture.executor.stop("bot-1")).toBe(true);
+    await fixture.executor.wait(runId);
+    claimRelease.resolve();
+    await fixture.executor.wait(childRunId!);
+
+    expect(results[0]).toEqual({ parts: [{ type: "text", text: "Run stopped." }], isError: true });
+    expect(await fixture.repos.runs.findLatestByBot(child!.id)).toMatchObject({
+      id: childRunId,
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "parent_stop",
+    });
+    // The released claim found the run settled: the child never ran.
+    expect(fixture.requests.some((request) => request.prompt === "Never claimed.")).toBe(false);
+    const events = await fixture.repos.events.listSince(child!.id, 0);
+    expect(events.filter((event) => event.type === "run.cancelled")).toEqual([
+      expect.objectContaining({ runId: childRunId, outcome: "stopped", reason: "parent_stop" }),
+    ]);
+  });
+
+  it("a parent that fails while its sub task works stops the sub task as its parent", async () => {
+    const childStarted = deferred();
+    const calls: Promise<AgentToolResult>[] = [];
+    const fixture = await setup(async function* (request, execute) {
+      if (request.prompt === "Go.") {
+        // The delegate call is still waiting on its sub task when the runtime gives out.
+        calls.push(execute("delegate", { task: "Linger please." }));
+        await childStarted.promise;
+        yield { type: "text", delta: "Waiting on help." };
+        throw new Error("gateway went away");
+      }
+      childStarted.resolve();
+      yield { type: "text", delta: "Lingering" };
+      await new Promise<void>((resolve) => {
+        if (request.signal.aborted) return resolve();
+        request.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      yield { type: "done", text: "never" };
+    });
+    const runId = await fixture.send("bot-1", "Go.");
+    await fixture.executor.wait(runId);
+    const [child] = await fixture.children();
+
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "failed",
+      outcome: "failed",
+      reason: "provider",
+    });
+    // The owner never pressed Stop: the sub task's own record says its parent ended it.
+    expect(await fixture.repos.runs.findLatestByBot(child!.id)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "parent_stop",
+    });
+    const events = await fixture.repos.events.listSince(child!.id, 0);
+    expect(events.filter((event) => event.type === "run.cancelled")).toEqual([
+      expect.objectContaining({ outcome: "stopped", reason: "parent_stop" }),
+    ]);
+    expect(textOf(await calls[0])).toBe(
+      `<task id="${child!.id}" state="stopped" reason="parent_stop">\nThe sub task was stopped.\n</task>`,
+    );
+  });
+
+  it("reads a sub task run that recorded no outcome by its status, never as achieved", async () => {
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(async function* (request, execute) {
+      if (request.prompt === "Go.") {
+        for (const task of ["First.", "Second.", "Third."]) {
+          results.push(await execute("delegate", { task }));
+        }
+        yield { type: "text", delta: "All handled." };
+        yield { type: "done", text: "All handled." };
+        return;
+      }
+      yield { type: "text", delta: "Child words." };
+      yield { type: "done", text: "Child words." };
+    });
+    // Each child's settled row as an older server wrote it: a status, and no outcome or reason.
+    const legacy: Run["status"][] = ["done", "cancelled", "running"];
+    const seen = new Map<string, Run["status"]>();
+    const findById = fixture.repos.runs.findById.bind(fixture.repos.runs);
+    fixture.repos.runs.findById = async (id) => {
+      const found = await findById(id);
+      if (!found || found.botId === "bot-1" || found.status !== "done") return found;
+      const status = seen.get(id) ?? legacy[seen.size] ?? "done";
+      seen.set(id, status);
+      const { outcome: _outcome, reason: _reason, ...row } = found;
+      return { ...row, status };
+    };
+    const runId = await fixture.send("bot-1", "Go.");
+    await fixture.executor.wait(runId);
+
+    const children = await fixture.children();
+    const id = (task: string) => children.find((bot) => bot.task === task)?.id;
+    expect(results).toEqual([
+      {
+        parts: [
+          {
+            type: "text",
+            text: `<task id="${id("First.")}" state="incomplete" reason="unverified">\nChild words.\n</task>`,
+          },
+        ],
+      },
+      {
+        parts: [
+          {
+            type: "text",
+            text: `<task id="${id("Second.")}" state="stopped" reason="owner_stop">\nThe sub task was stopped.\n</task>`,
+          },
+        ],
+        isError: true,
+      },
+      {
+        parts: [
+          {
+            type: "text",
+            text: `<task id="${id("Third.")}" state="failed" reason="internal">\nThe sub task failed.\n</task>`,
+          },
+        ],
+        isError: true,
+      },
+    ]);
+    // None of them vouched for its work, so the parent's own words cannot either.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "unverified",
+    });
   });
 
   it("runs a sub task on the private model", async () => {

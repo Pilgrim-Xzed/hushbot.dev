@@ -223,7 +223,12 @@ describe("sendMessage", () => {
 
     await reconcileStaleRuns(deps);
 
-    expect((await repos.runs.findById(runId))?.status).toBe("cancelled");
+    // A restart cut it short; nobody stopped it.
+    expect(await repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "incomplete",
+      reason: "process_restart",
+    });
     const events = await repos.events.listSince("bot-1", 0);
     expect(events.some((event) => event.type === "computer.action")).toBe(false);
     expect(events.slice(-2)).toMatchObject([
@@ -237,8 +242,14 @@ describe("sendMessage", () => {
           ],
         },
       },
-      { type: "run.cancelled", runId },
+      { type: "run.cancelled", runId, outcome: "incomplete", reason: "process_restart" },
     ]);
+    expect((await getChat(deps, { userId: "user-1", botId: "bot-1" })).run).toMatchObject({
+      id: runId,
+      status: "cancelled",
+      outcome: "incomplete",
+      reason: "process_restart",
+    });
     expect((await repos.messages.listByBot("bot-1")).at(-1)?.blocks[1]).toMatchObject({
       status: "stopped",
     });

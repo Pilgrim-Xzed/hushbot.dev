@@ -177,7 +177,7 @@ describe("scripted runtime", () => {
     ]);
     assertToolPairing(events);
     assertStepsFinished(events);
-    expect(events.at(-1)).toEqual({ type: "done", text: "Happy to help." });
+    expect(events.at(-1)).toEqual({ type: "done", text: "Happy to help.", reason: "end_turn" });
     expect(calls.map((call) => call.name)).toEqual(["ask"]);
     // The demo's question is one the executor would put on screen.
     expect(normalizeQuestion(calls[0]?.input)).toMatchObject({
@@ -215,7 +215,7 @@ describe("scripted runtime", () => {
     ]);
     assertToolPairing(events);
     assertStepsFinished(events);
-    expect(events.at(-1)).toEqual({ type: "done", text: "Checked the notes." });
+    expect(events.at(-1)).toEqual({ type: "done", text: "Checked the notes.", reason: "end_turn" });
     expect(asked.calls.map((call) => call.name)).toEqual(["ask"]);
 
     const refused = makeRequest({
@@ -237,12 +237,17 @@ describe("scripted runtime", () => {
     expect(carriedOn.at(-1)).toEqual({
       type: "done",
       text: "Checked the notes. Picked the first.",
+      reason: "end_turn",
     });
 
     // A tool that doesn't end the turn never stops a replay.
     const notEnding = makeRequest({ tools: spaceToolDefs() });
     const ran = await collect(createScriptedRuntime({ script }), notEnding.request);
-    expect(ran.at(-1)).toEqual({ type: "done", text: "Checked the notes. Picked the first." });
+    expect(ran.at(-1)).toEqual({
+      type: "done",
+      text: "Checked the notes. Picked the first.",
+      reason: "end_turn",
+    });
   });
 
   it("replays a provided script", async () => {
@@ -266,6 +271,31 @@ describe("scripted runtime", () => {
       "step.finished",
       "done",
     ]);
+  });
+
+  it("scripted done turns carry a reason, end_turn unless the script sets one", async () => {
+    const run = async (script?: ScriptedTurn[]) =>
+      (await collect(createScriptedRuntime(script ? { script } : {}), makeRequest().request)).at(
+        -1,
+      );
+
+    expect(
+      await run([
+        { kind: "text", delta: "Partial" },
+        { kind: "done", text: "Partial", reason: "budget" },
+      ]),
+    ).toEqual({
+      type: "done",
+      text: "Partial",
+      reason: "budget",
+    });
+    expect(await run([{ kind: "done", text: "All set." }])).toEqual({
+      type: "done",
+      text: "All set.",
+      reason: "end_turn",
+    });
+    // The default run ends its own turn too.
+    expect(await run()).toMatchObject({ type: "done", reason: "end_turn" });
   });
 
   it("ends promptly when aborted mid-run", async () => {
@@ -385,7 +415,7 @@ describe("gateway runtime", () => {
         { type: "text", delta: "Ready." },
         { type: "usage", contextTokens: 2 },
         { type: "step.finished" },
-        { type: "done", text: "Ready." },
+        { type: "done", text: "Ready.", reason: "end_turn" },
       ]);
       expect(model.doStreamCalls).toHaveLength(1);
       expect(loggedWarning).not.toHaveBeenCalled();
@@ -479,6 +509,7 @@ describe("gateway runtime", () => {
     expect(events.at(-1)).toEqual({
       type: "done",
       text: "Opening the computer.\n\nHere is the screenshot.",
+      reason: "end_turn",
     });
     expect(events.filter((event) => event.type === "tool.completed")).toEqual([
       { type: "tool.completed", name: "shell", callId: "second", outcome: "error", durationMs: 0 },
@@ -552,7 +583,7 @@ describe("gateway runtime", () => {
         outcome: "error",
         durationMs: expect.any(Number),
       },
-      { type: "done", text: "Hello" },
+      { type: "done", text: "Hello", reason: "end_turn" },
     ]);
     expect(calls).toEqual([
       { name: "shell", input: { command: "echo hi" } },
@@ -725,6 +756,74 @@ describe("gateway runtime", () => {
 
     await collect(gatewayRuntime(impl), makeRequest({ maxSteps: 12 }).request);
     expect([stopsAfter(11), stopsAfter(12), stopsAfter(40)]).toEqual([false, true, false]);
+
+    // The done reason counts against the same budget: twelve tool steps exhaust a request's
+    // twelve, never the runtime's forty.
+    const { impl: budgetImpl } = fakeStreamText(async function* () {
+      for (let step = 0; step < 12; step += 1) yield { type: "finish-step" };
+      yield { type: "finish", finishReason: "tool-calls" };
+    });
+    const doneReasonOf = async (request: AgentRunRequest) => {
+      const done = (await collect(gatewayRuntime(budgetImpl), request)).at(-1);
+      return done?.type === "done" ? done.reason : undefined;
+    };
+    expect(await doneReasonOf(makeRequest({ maxSteps: 12 }).request)).toBe("budget");
+    expect(await doneReasonOf(makeRequest().request)).toBe("other");
+  });
+
+  it("reports why the loop ended: end_turn, budget, length, other", async () => {
+    /** The done event of a run whose stream finishes `steps` steps, then the loop with `finishReason`. */
+    const doneAfter = async (steps: number, finishReason: string, maxSteps?: number) => {
+      const { impl } = fakeStreamText(async function* () {
+        yield { type: "text-delta", id: "t1", text: "Partial work." };
+        for (let step = 0; step < steps; step += 1) yield { type: "finish-step" };
+        yield { type: "finish", finishReason };
+      });
+      const request = makeRequest(maxSteps === undefined ? {} : { maxSteps }).request;
+      return (await collect(gatewayRuntime(impl), request)).at(-1);
+    };
+
+    // The budget cut the loop off mid tool use: the last step asked for more tools.
+    expect(await doneAfter(3, "tool-calls", 3)).toEqual({
+      type: "done",
+      text: "Partial work.",
+      reason: "budget",
+    });
+    expect(await doneAfter(1, "stop", 3)).toMatchObject({ reason: "end_turn" });
+    expect(await doneAfter(1, "length", 3)).toMatchObject({ reason: "length" });
+    expect(await doneAfter(1, "content-filter", 3)).toMatchObject({ reason: "other" });
+    expect(await doneAfter(1, "error", 3)).toMatchObject({ reason: "other" });
+    // Tool calls under the budget are not a budget stop.
+    expect(await doneAfter(1, "tool-calls", 3)).toMatchObject({ reason: "other" });
+  });
+
+  it("a turn-ending tool's success ends the turn even at the budget", async () => {
+    const tools = [...spaceToolDefs(), ...questionToolDefs({ enabled: true })];
+    const doneAfterAsk = async (isError: boolean) => {
+      const { impl } = fakeStreamText(async function* () {
+        yield { type: "text-delta", id: "t1", text: "Checked the notes." };
+        yield { type: "tool-call", toolCallId: "q1", toolName: "ask", input: {} };
+        yield {
+          type: "tool-result",
+          toolCallId: "q1",
+          toolName: "ask",
+          output: { parts: [{ type: "text", text: "noted" }], ...(isError ? { isError } : {}) },
+        };
+        yield { type: "finish-step" };
+        yield { type: "finish", finishReason: "tool-calls" };
+      });
+      return (await collect(gatewayRuntime(impl), makeRequest({ tools, maxSteps: 1 }).request)).at(
+        -1,
+      );
+    };
+
+    expect(await doneAfterAsk(false)).toEqual({
+      type: "done",
+      text: "Checked the notes.",
+      reason: "end_turn",
+    });
+    // A refused ask ends nothing: the budget did.
+    expect(await doneAfterAsk(true)).toMatchObject({ reason: "budget" });
   });
 
   it("asks for the request's reasoning only when it sets one", async () => {
@@ -767,7 +866,7 @@ describe("gateway runtime", () => {
       { type: "usage", contextTokens: 1500 },
       { type: "step.finished" },
       { type: "step.finished" },
-      { type: "done", text: "Looking." },
+      { type: "done", text: "Looking.", reason: "end_turn" },
     ]);
     expect(JSON.stringify(events)).not.toContain("private-");
   });
@@ -795,7 +894,7 @@ describe("gateway runtime", () => {
       { type: "text", delta: "Done." },
       { type: "usage", contextTokens: 1000 },
       { type: "step.finished" },
-      { type: "done", text: "Done." },
+      { type: "done", text: "Done.", reason: "end_turn" },
     ]);
     assertStepsFinished(events);
   });
@@ -909,7 +1008,11 @@ describe("gateway runtime", () => {
       expect(asked.model.doStreamCalls).toHaveLength(1);
       expect(asked.calls.map((call) => call.name)).toEqual([toolName]);
       assertToolPairing(events);
-      expect(events.at(-1)).toEqual({ type: "done", text: "Checked the notes." });
+      expect(events.at(-1)).toEqual({
+        type: "done",
+        text: "Checked the notes.",
+        reason: "end_turn",
+      });
 
       const refused = reply(true);
       const carriedOn = await collect(
@@ -920,6 +1023,7 @@ describe("gateway runtime", () => {
       expect(carriedOn.at(-1)).toEqual({
         type: "done",
         text: "Checked the notes.\n\nWent with this.",
+        reason: "end_turn",
       });
     },
   );

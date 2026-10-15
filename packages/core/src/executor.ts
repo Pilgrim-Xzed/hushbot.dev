@@ -11,6 +11,7 @@ import type {
   ScheduleEffort,
   ScheduleOutcome,
   SeoBlock,
+  SeoCheck,
   SilentOutcome,
   SiteBlock,
   Skill,
@@ -33,7 +34,13 @@ import {
   WORKFLOW_STEPS_MAX,
   WorkflowBlockSchema,
 } from "@hush/contracts";
-import type { AgentHistoryMessage, AgentRuntime, AgentToolResult } from "./agent.js";
+import type {
+  AgentHistoryMessage,
+  AgentRuntime,
+  AgentRuntimeEvent,
+  AgentToolResult,
+  DoneReason,
+} from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
 import { appRequestTask, pendingAppRequestForSchedule, storedAppAnswer } from "./app-answer.js";
 import { appRequestToolDefs, normalizeAppRequest, REQUEST_APP_TOOL } from "./app-request-tool.js";
@@ -106,7 +113,7 @@ import {
 } from "./delegate-tool.js";
 import type { Bot, Message, OwnerRule, Run } from "./domain.js";
 import type { DraftLintBrand } from "./draft-lint.js";
-import { requireEntitlement } from "./entitlements.js";
+import { requireEntitlement, SubscriptionRequiredError } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
 import { GATHER_TASK, isGatherSession } from "./gather-identity.js";
 import type { AutopilotOn } from "./instructions.js";
@@ -139,6 +146,13 @@ import {
   sanitizeWorkflow,
   settleWorkflow,
 } from "./research.js";
+import type {
+  FailureClass,
+  RunConclusionEvidence,
+  RunInteraction,
+  StopCause,
+} from "./run-outcome.js";
+import { deriveOutcome } from "./run-outcome.js";
 import type { SafeFetch } from "./safe-fetch.js";
 import { MISSED_GRACE_MS, previousOccurrence } from "./schedules.js";
 import { seoScheduleId } from "./seo-schedule.js";
@@ -162,6 +176,14 @@ const RETRY_BASE_MS = 1_000;
 const RETRY_JITTER = 0.25;
 /** No model holds two billion tokens: a count past this is nonsense, never stored. */
 const CONTEXT_TOKENS_MAX = 2 ** 31 - 1;
+/** The SEO checks the server runs before a change is presented: scope, size, and syntax or metadata. */
+const SEO_STRUCTURAL_CHECKS: ReadonlySet<SeoCheck["id"]> = new Set([
+  "scope",
+  "size",
+  "json",
+  "html",
+  "xml",
+]);
 
 /**
  * Leads a scheduled run's prompt. Volatile, so it sits in the prompt rather
@@ -283,8 +305,11 @@ export interface RunStartOptions {
 export interface RunExecutor {
   /** Fire-and-forget; failures end up on the run record, never thrown. */
   start(runId: string, options?: RunStartOptions): void;
-  /** Aborts the bot's active run and the sub tasks it delegated. True when there was one. */
-  stop(botId: string): Promise<boolean>;
+  /**
+   * Aborts the bot's active run and the sub tasks it delegated. True when
+   * there was one. `cause` is who stopped it: the owner unless a parent did.
+   */
+  stop(botId: string, cause?: Exclude<StopCause, "paused">): Promise<boolean>;
   /** Resolves when the given run has finished (for tests and shutdown). */
   wait(runId: string): Promise<void>;
 }
@@ -293,6 +318,8 @@ interface ActiveRun {
   runId: string;
   controller: AbortController;
   finished: Promise<void>;
+  /** Why it was aborted, set before the abort; absent means the owner stopped it. */
+  cause?: StopCause;
 }
 
 export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
@@ -379,7 +406,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
   /** Stops every sub task `runId` still waits on; each stop is idempotent. */
   const stopChildren = async (runId: string): Promise<void> => {
     for (const childBotId of [...(children.get(runId) ?? [])]) {
-      await stop(childBotId).catch(() => {});
+      await stop(childBotId, "parent_stop").catch(() => {});
     }
   };
 
@@ -542,13 +569,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     // A slot's schedule as it stands: the owner's zone counts the propose tools' days.
     const slotSchedule = options && "slot" in options && options.slot ? options : null;
     // A question or marketing card is the one terminal interaction for this reply.
-    let interaction:
-      | "ask"
-      | "present_marketing"
-      | "request_app"
-      | "present_seo"
-      | "code_task"
-      | null = null;
+    let interaction: RunInteraction | null = null;
 
     // Concurrent tool calls share one boot of the bot's own machine, and join a
     // boot another bot on it began. A failed boot is retried once per run;
@@ -712,6 +733,34 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     let blocked: "human_check" | "needs_owner" | null = null;
     // Why a scheduled run had nothing to say; recorded, never spoken.
     let silent: SilentOutcome | null = null;
+    // Why the runtime said it was done; null until it does.
+    let doneReason: DoneReason | null = null;
+    // What the card the run ended on vouches for (present_seo: its change's structural checks).
+    let verdict: "check" | null = null;
+    // A scheduled run's computer call was refused for a sign-in (one the site requires, or the
+    // owner's private one in progress) and no call has been let through since: only the owner
+    // can clear it. Unlike `blocked` (the schedule row's word), a plain ask_owner refusal, an app
+    // request or an SEO connect card never sets it.
+    let signInBlocked = false;
+    // A sub task this run delegated settled short of achieved: the run's own words cannot vouch for it.
+    let delegateShort = false;
+    // The error the runtime itself threw, so the failure says so.
+    let runtimeThrow: { error: unknown } | null = null;
+    // An error one of this run's own tool handlers threw: a runtime that passes it on did not cause it.
+    let toolThrow: { error: unknown } | null = null;
+    const failureClass = (error: unknown): FailureClass =>
+      error instanceof SubscriptionRequiredError
+        ? "entitlement"
+        : runtimeThrow?.error === error && toolThrow?.error !== error
+          ? "provider"
+          : "internal";
+    /** Ends the run from inside a tool: recurring work was paused or switched off. */
+    const abortPaused = (): void => {
+      const entry = active.get(botId);
+      if (!entry) return;
+      entry.cause ??= "paused";
+      entry.controller.abort();
+    };
     // What the critic said this run, by copy: each is judged once, and only a PASS vouches.
     const criticMemory = createCriticMemory();
     /** The lint and the critic over publish copy, the same for a card and a proposal. */
@@ -739,6 +788,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         // other bots' tasks run alongside; a private sign-in drains them all.
         return await computerTurns.withLock(botId, () =>
           withComputerAccess(deps, bot.userId, async () => {
+            // No sign-in holds the computer now: an earlier refusal no longer waits on the owner.
+            // A hold begins only once this shared side drains, so a later refusal sets it again.
+            signInBlocked = false;
             // A private hold may have begun and ended in other API processes
             // between tools. Its persisted event invalidates old screenshots even
             // after the live hold row is gone; read only the new event suffix.
@@ -778,7 +830,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           sharedImageCount = Math.max(0, sharedImageCount - 1);
           await deps.images?.delete(botId, image.imageId).catch(() => {});
         }
-        if (error instanceof ComputerSignInRequiredError && scheduled) blocked = "needs_owner";
+        if (error instanceof ComputerSignInRequiredError && scheduled) {
+          blocked = "needs_owner";
+          signInBlocked = true;
+        }
         return failure(errorText(error));
       }
     };
@@ -845,7 +900,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         (!(await deps.repos.seo.binding(bot.parentBotId ?? botId))?.data.autopilot.enabled ||
           !(await deps.repos.schedules.findById(bot.parentBotId ?? botId, scheduleId))?.enabled)
       ) {
-        active.get(botId)?.controller.abort();
+        abortPaused();
         return stopped();
       }
       if (
@@ -853,7 +908,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         scheduled &&
         (await deps.repos.marketingAutopilot.find(bot.parentBotId ?? botId))?.workPausedAt
       ) {
-        active.get(botId)?.controller.abort();
+        abortPaused();
         return stopped();
       }
       if (interaction) return failure("Your owner has a review on screen; end your reply.");
@@ -965,10 +1020,30 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
             "Choose connect, review with a saved changeId, or status. Never supply approval or repository settings.",
           );
         interaction = "present_seo";
-        if (parsed.data.changeId && !(await deps.repos.seo.change(botId, parsed.data.changeId))) {
+        const change = parsed.data.changeId
+          ? await deps.repos.seo.change(botId, parsed.data.changeId)
+          : null;
+        if (parsed.data.changeId && !change) {
           interaction = null;
           return failure("Read seo_get and choose a saved change from this product.");
         }
+        // The card's own verdict: a saved change whose structural checks all passed, none of whose
+        // checks failed, and that is neither stale nor blocked is the server's check. Build and CI
+        // are still pending when a change is presented (validateChanges in seo.ts adds them as
+        // not_run/pending), so they never decide it; a connect card (whatever change it names)
+        // or a status card without a change vouches for nothing.
+        const structural =
+          change?.data.checks.filter((check) => SEO_STRUCTURAL_CHECKS.has(check.id)) ?? [];
+        verdict =
+          parsed.data.purpose !== "connect" &&
+          change !== null &&
+          structural.length > 0 &&
+          structural.every((check) => check.status === "passed") &&
+          !change.data.checks.some((check) => check.status === "failed") &&
+          change.data.status !== "stale" &&
+          change.data.status !== "blocked"
+            ? "check"
+            : null;
         // Scheduled research reuses the existing access card until the owner connects.
         const alreadyRequested =
           scheduled &&
@@ -1095,6 +1170,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
             },
             onChildDone: (childBotId) => {
               children.get(run.id)?.delete(childBotId);
+            },
+            onChildOutcome: (outcome) => {
+              // A sub task that fell short leaves this run unverified, whatever the run then says.
+              if (outcome !== "achieved") delegateShort = true;
             },
           },
           input,
@@ -1248,7 +1327,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         name === "computer_observe" || name === "computer_act" ? computerToolTarget(input) : "own";
 
       if ((await effectiveComputerControl(deps, { userId: bot.userId, botId, surface })).signIn) {
-        if (scheduled) blocked = "needs_owner";
+        if (scheduled) {
+          blocked = "needs_owner";
+          signInBlocked = true;
+        }
         return failure(PRIVATE_SIGN_IN_NOTICE);
       }
       if (surface === "local") {
@@ -1465,7 +1547,12 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     // Single-shot: a repo failure during one finalize path must never let the
     // catch run a second one (duplicate terminals or contradictory messages).
     let finalized = false;
-    const finalize = async (status: Run["status"], doneText = "", error?: string) => {
+    const finalize = async (
+      status: Run["status"],
+      doneText = "",
+      error?: string,
+      failure: FailureClass = "internal",
+    ) => {
       if (finalized) return;
       finalized = true;
       closeText();
@@ -1499,9 +1586,22 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           block.kind === "coding",
       );
       if (review >= 0) blocks.push(...blocks.splice(review, 1));
-      if (status === "done" && blocks.length === 0 && reply.outcome === undefined) {
-        blocks.push({ kind: "text", id: randomUUID(), text: "Done.", status: "done" });
-      }
+      // What the run concluded, from what the server holds; the model's words never decide it.
+      const concluded = deriveOutcome({
+        status: status === "queued" || status === "running" ? "failed" : status,
+        silent: reply.outcome !== undefined,
+        interaction,
+        verdict,
+        // Decided as the run settles: a check a later look found gone, or a sign-in that has
+        // since let a computer call through, no longer waits on the owner.
+        ownerBlocked: signInBlocked || (scheduled && sessions.own.challenge !== null),
+        subTask: bot.parentBotId !== undefined,
+        delegateShort,
+        doneReason,
+        blocks,
+        cancel: active.get(botId)?.cause ?? "owner_stop",
+        failure,
+      } satisfies RunConclusionEvidence);
       // A sub task still working for a run that is over has nobody to report to.
       await stopChildren(run.id);
       children.delete(run.id);
@@ -1516,23 +1616,30 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       }));
       run.status = status;
       run.finishedAt = deps.now();
+      run.outcome = concluded.outcome;
+      run.reason = concluded.reason;
       if (error) run.error = error;
       // A runtime that streams no step events still made one call to reply.
       run.steps = toolCalls + Math.max(modelTurns, reachedModel ? 1 : 0);
       run.tokens = tokens;
       await deps.repos.runs.update(run);
-      const metering = { steps: run.steps, tokens: run.tokens };
+      const settled = {
+        steps: run.steps,
+        tokens: run.tokens,
+        outcome: concluded.outcome,
+        reason: concluded.reason,
+      };
       await appendEvent(botId, (seq) =>
         status === "done"
-          ? { type: "run.completed", seq, runId: run.id, ...metering }
+          ? { type: "run.completed", seq, runId: run.id, ...settled }
           : status === "cancelled"
-            ? { type: "run.cancelled", seq, runId: run.id, ...metering }
+            ? { type: "run.cancelled", seq, runId: run.id, ...settled }
             : {
                 type: "run.failed",
                 seq,
                 runId: run.id,
                 error: error ?? "Something went wrong.",
-                ...metering,
+                ...settled,
               },
       );
     };
@@ -1880,7 +1987,15 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         ],
         ...(budget !== undefined ? { maxSteps: budget } : {}),
         ...(effort ? { reasoning: effort } : {}),
-        executeTool,
+        // A handler's throw is noted on its way out, so a runtime that passes it on is not blamed.
+        async executeTool(name: string, input: unknown): Promise<AgentToolResult> {
+          try {
+            return await executeTool(name, input);
+          } catch (error) {
+            toolThrow = { error };
+            throw error;
+          }
+        },
         signal,
       };
       let doneText = "";
@@ -1889,7 +2004,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       // that failed mid-reply is not, its partial blocks stay.
       while (!signal.aborted) {
         let retry = false;
-        for await (const event of runtime.run(request)) {
+        for await (const event of observed(runtime.run(request), (error) => {
+          runtimeThrow = { error };
+        })) {
           if (signal.aborted) break;
           reachedModel = true;
           // A runtime must stop at a terminal interaction even if it ignores endsTurn.
@@ -1968,8 +2085,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
               break;
             case "done":
               doneText = event.text;
+              doneReason = event.reason ?? "end_turn";
               break;
-            case "error":
+            case "error": {
               // The workflow block is the server's, not output: it never bars a retry.
               if (
                 event.retryable &&
@@ -1979,7 +2097,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
                 retry = true;
                 break;
               }
-              throw new Error(event.message);
+              const exhausted = new Error(event.message);
+              runtimeThrow = { error: exhausted };
+              throw exhausted;
+            }
           }
           if (retry || interaction) break;
         }
@@ -1993,7 +2114,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         await finalize("cancelled");
         return;
       }
-      await finalize("failed", "", errorText(error));
+      await finalize("failed", "", errorText(error), failureClass(error));
     } finally {
       // Whatever finalize managed, nothing live outlives the run.
       deps.liveRuns.delete(botId);
@@ -2012,11 +2133,16 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     }
   };
 
-  const stop = async (botId: string): Promise<boolean> => {
+  const stop = async (
+    botId: string,
+    cause: Exclude<StopCause, "paused"> = "owner_stop",
+  ): Promise<boolean> => {
     // Decide under the lock so a claim in flight cannot resurrect the run.
     const aborted = await deps.locks.withLock(botId, async (): Promise<ActiveRun | boolean> => {
       const entry = active.get(botId);
       if (entry) {
+        // The first cause wins: a later press never rewrites who stopped it.
+        entry.cause ??= cause;
         entry.controller.abort();
         return entry;
       }
@@ -2025,12 +2151,17 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       if (!run) return false;
       await deps.events.pruneTransient(botId, run.id);
       run.status = "cancelled";
+      // Nobody drives it here, but somebody chose to end it: the restart word is reconcile's alone.
+      run.outcome = "stopped";
+      run.reason = cause;
       run.finishedAt = deps.now();
       await deps.repos.runs.update(run);
       await deps.events.append(botId, (seq) => ({
         type: "run.cancelled",
         seq,
         runId: run.id,
+        outcome: "stopped",
+        reason: cause,
       }));
       return true;
     });
@@ -2069,5 +2200,18 @@ function actionEvent(action: ComputerAction): ActionEvent | null {
       return { type: "computer.action", kind: action.type };
     case "wait":
       return null;
+  }
+}
+
+/** The runtime's events, with an error the runtime itself throws noted on its way out. */
+async function* observed(
+  source: AsyncIterable<AgentRuntimeEvent>,
+  note: (error: unknown) => void,
+): AsyncGenerator<AgentRuntimeEvent> {
+  try {
+    yield* source;
+  } catch (error) {
+    note(error);
+    throw error;
   }
 }

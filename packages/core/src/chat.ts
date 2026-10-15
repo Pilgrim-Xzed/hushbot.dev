@@ -758,13 +758,18 @@ export async function reconcileStaleRuns(deps: ChatDeps): Promise<void> {
           message: wireMessage(reply),
         }));
       }
+      // A restart, not a Stop: the work fell short, nobody chose to end it.
       fresh.status = "cancelled";
+      fresh.outcome = "incomplete";
+      fresh.reason = "process_restart";
       fresh.finishedAt = deps.now();
       await deps.repos.runs.update(fresh);
       await deps.events.append(run.botId, (seq) => ({
         type: "run.cancelled",
         seq,
         runId: run.id,
+        outcome: "incomplete",
+        reason: "process_restart",
       }));
     });
   }

@@ -2038,7 +2038,39 @@ describe("rpc", () => {
     // Sends still land; the run fails fast with a clear error instead.
     await client.chat.send({ botId: bot.id, text: "Hello?", clientNonce: "nonce-offline" });
     const events = await consumeRun(client, bot.id);
-    expect(events.at(-1)).toMatchObject({ type: "run.failed", error: "No model connected." });
+    expect(events.at(-1)).toMatchObject({
+      type: "run.failed",
+      error: "No model connected.",
+      outcome: "failed",
+      reason: "provider",
+    });
+  });
+
+  it("terminal frames on the account stream carry the outcome", async () => {
+    const { app, client, jar } = createHarness({ runtime: createScriptedRuntime() });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const { runId } = await client.chat.send({
+      botId: bot.id,
+      text: "Say hello.",
+      clientNonce: "outcome-1",
+    });
+    const frames = await consumeStream(client, { [bot.id]: 0 }, settles(bot.id));
+    expect(frames.at(-1)).toMatchObject({
+      kind: "event",
+      botId: bot.id,
+      event: { type: "run.completed", runId, outcome: "achieved", reason: "reply" },
+    });
+
+    // A reload reads the same conclusion from the run itself.
+    const reloaded = connect(app);
+    reloaded.jar.cookie = jar.cookie;
+    expect((await reloaded.client.chat.get({ botId: bot.id })).run).toMatchObject({
+      id: runId,
+      status: "done",
+      outcome: "achieved",
+      reason: "reply",
+    });
   });
 
   it("keeps a site handed over without a model through reload, and reads it as the instruction once one is configured", async () => {
@@ -2066,6 +2098,8 @@ describe("rpc", () => {
       type: "run.failed",
       runId: accepted.runId,
       error: "No model connected.",
+      outcome: "failed",
+      reason: "provider",
     });
 
     const reloaded = connect(app);
@@ -2075,6 +2109,8 @@ describe("rpc", () => {
       id: accepted.runId,
       status: "failed",
       error: "No model connected.",
+      outcome: "failed",
+      reason: "provider",
     });
     // The introduction's question is answered, the address stands as the
     // owner's message, and the reply holds the failed workflow and nothing else.

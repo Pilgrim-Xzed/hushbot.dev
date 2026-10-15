@@ -221,7 +221,12 @@ describe("bot task sessions", () => {
     expect((await repos.runs.findById(runB!.runId))?.status).toBe("running");
     releases.get(runB!.runId)!();
     await executor.wait(runB!.runId);
-    expect((await repos.runs.findById(runB!.runId))?.status).toBe("done");
+    // The model's own "Facebook complete." with its own end of turn: achieved.
+    expect(await repos.runs.findById(runB!.runId)).toMatchObject({
+      status: "done",
+      outcome: "achieved",
+      reason: "reply",
+    });
     const chat = await getChat(chatDeps, { userId: "owner", botId: second.id });
     expect(chat.messages.map((message) => message.blocks)).toEqual([
       [{ kind: "text", text: "Facebook" }],

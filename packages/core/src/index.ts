@@ -57,6 +57,7 @@ export * from "./redact.js";
 export * from "./repos.js";
 export * from "./research.js";
 export * from "./rules.js";
+export * from "./run-outcome.js";
 export * from "./safe-fetch.js";
 export * from "./schedules.js";
 export * from "./secret-vault.js";

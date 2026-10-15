@@ -4,8 +4,10 @@ import type {
   AgentRuntime,
   AgentToolResult,
   AgentToolResultPart,
+  DoneReason,
 } from "@hush/core";
 import type {
+  FinishReason,
   LanguageModel,
   LanguageModelUsage,
   ModelMessage,
@@ -49,7 +51,8 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
     inference: options.inference,
     async *run(request) {
       const durations = new Map<string, number>();
-      const budget = stepCountIs(request.maxSteps ?? maxSteps);
+      const budgetSteps = request.maxSteps ?? maxSteps;
+      const budget = stepCountIs(budgetSteps);
       const endsTurn = new Set(request.tools.filter((def) => def.endsTurn).map((def) => def.name));
       const result = streamTextImpl({
         model: options.model,
@@ -67,6 +70,10 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
 
       const stepTexts: string[] = [];
       let text = "";
+      // Why the loop ends: steps finished against the budget, and whether a turn-ending tool succeeded.
+      // (Not named `turnEnded`: that module function builds stopWhen above, and a `let` would shadow it.)
+      let steps = 0;
+      let endedTurn = false;
       try {
         for await (const part of result.fullStream) {
           switch (part.type) {
@@ -82,6 +89,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
               // Each step's narration is its own block; the executor closes it here.
               if (text.trim().length > 0) stepTexts.push(text.trim());
               text = "";
+              steps += 1;
               yield { type: "step.finished" as const };
               break;
             }
@@ -90,6 +98,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
               break;
             case "tool-result": {
               const output = part.output as AgentToolResult | undefined;
+              if (endsTurn.has(part.toolName) && !output?.isError) endedTurn = true;
               yield {
                 type: "tool.completed" as const,
                 name: part.toolName,
@@ -123,6 +132,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
               yield {
                 type: "done" as const,
                 text: [...stepTexts, ...(remainder ? [remainder] : [])].join("\n\n"),
+                reason: doneReason(part.finishReason, { steps, budget: budgetSteps, endedTurn }),
               };
               break;
             }
@@ -180,6 +190,28 @@ function turnEnded(names: ReadonlySet<string>): StopCondition<ToolSet> {
         (result) =>
           names.has(result.toolName) && !(result.output as AgentToolResult | undefined)?.isError,
       ) ?? false;
+}
+
+/**
+ * Why the loop ended. The SDK's `finish` carries the last step's reason, so a
+ * budget stop after a tool step reads `tool-calls` like a turn-ending tool's
+ * stop does: the step count and the turn-ending flag tell them apart.
+ */
+function doneReason(
+  finishReason: FinishReason,
+  loop: { steps: number; budget: number; endedTurn: boolean },
+): DoneReason {
+  if (loop.endedTurn) return "end_turn";
+  switch (finishReason) {
+    case "stop":
+      return "end_turn";
+    case "length":
+      return "length";
+    case "tool-calls":
+      return loop.steps >= loop.budget ? "budget" : "other";
+    default:
+      return "other";
+  }
 }
 
 /** Converts a core tool result into what the model sees. */
