@@ -5,6 +5,10 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
+## 0.8.2
+
+- Your bots' model requests now ask for zero data retention: only providers that keep nothing after the reply, and never train on it, answer them.
+
 ## 0.8.0
 
 - Post from the Feed on the bot's computer: Hush opens the composer, you paste and press Post.
