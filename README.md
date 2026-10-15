@@ -19,8 +19,11 @@ it is shown exactly once and cannot be recovered.
 ## Talking to bots
 
 Bots reply through a provider-neutral runtime interface backed by the
-[Vercel AI Gateway](https://vercel.com/docs/ai-gateway). Inference is standard: the
-gateway and the model's provider see what a run sends. Add a key and restart:
+[Vercel AI Gateway](https://vercel.com/docs/ai-gateway). Inference is standard, under
+[zero data retention](https://vercel.com/docs/ai-gateway/zero-data-retention): the gateway
+and the model's provider see what a run sends while they answer it, and every request asks
+the gateway to use only providers that keep nothing afterwards (and so never train on it).
+A model with no such provider fails instead. Add a key and restart:
 
 ```bash
 cp .env.example .env   # paste a key into AI_GATEWAY_API_KEY
