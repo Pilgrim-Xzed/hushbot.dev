@@ -1327,6 +1327,8 @@ describe("appContract", () => {
       "create",
       "retryTemplateSetup",
       "createSession",
+      "archive",
+      "restore",
       "rename",
     ]);
     expect(Object.keys(appContract.chat)).toEqual(["previews", "get", "send", "stop"]);
@@ -1396,6 +1398,16 @@ describe("appContract", () => {
     expect(errorMap(appContract.schedules.runNow)).toEqual({
       ...subscriptionErrors,
       ...archivedErrors,
+    });
+    // Archive is never plan-gated (the owner may always shelve a task); restore is, like a new one.
+    expect(errorMap(appContract.bots.archive)).toEqual({
+      ...runActiveErrors,
+      NOT_FOUND: { status: 404, message: "Bot not found" },
+    });
+    expect(errorMap(appContract.bots.restore)).toEqual({
+      ...subscriptionErrors,
+      ...limitErrors,
+      NOT_FOUND: { status: 404, message: "Bot not found" },
     });
     for (const capped of [
       appContract.spaces.create,

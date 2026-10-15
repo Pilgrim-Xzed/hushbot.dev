@@ -6,6 +6,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime } from "./agent.js";
 import { createChannel } from "./channels.js";
+import { BotArchivedError } from "./chat.js";
 import { createComputerBoots } from "./computer-boot.js";
 import { createComputerControl } from "./computer-control.js";
 import { createBotEvents } from "./events.js";
@@ -14,6 +15,7 @@ import { createGatherRooms } from "./gather.js";
 import { createLiveRuns } from "./live-runs.js";
 import { createBotLocks } from "./locks.js";
 import { createMemoryRepos } from "./memory.js";
+import { archiveBotSession, restoreBotSession } from "./services.js";
 import { seedEntitlement } from "./test-support.js";
 
 const cleanup: (() => void)[] = [];
@@ -348,5 +350,42 @@ describe("ephemeral Gather rooms", () => {
     await expect(f.rooms.ask({ ...ask, text: "Changed retry" })).rejects.toMatchObject({
       code: "busy",
     });
+  });
+
+  it("an archived Gather session refuses asks until restored", async () => {
+    const f = await fixture();
+    let joined = await f.join("owner");
+    const ask = (text: string, request: string) =>
+      f.rooms.ask({
+        ...f.target("owner", joined),
+        botId: "bot-a",
+        text,
+        clientNonce: `sample-${request}`,
+      });
+    await ask("First sample question", "first");
+    const sessions = async () =>
+      (await f.repos.bots.listByUserId("owner")).filter((bot) => bot.parentBotId === "bot-a");
+    const [session] = await sessions();
+    const run = (await f.repos.runs.findLatestByBot(session!.id))!;
+    await f.repos.runs.update({ ...run, status: "done", finishedAt: f.chat.now() });
+    await archiveBotSession(f.chat, { userId: "owner", botId: session!.id });
+    const messages = await f.repos.messages.listByBot(session!.id);
+
+    // Refused in the room that already holds it, and in a new room that opens it again.
+    const inRoom = await ask("Second sample question", "second").catch((error: unknown) => error);
+    expect(inRoom).toBeInstanceOf(BotArchivedError);
+    expect(JSON.stringify(inRoom)).not.toContain("Second sample question");
+    await f.rooms.leave(f.target("owner", joined));
+    joined = await f.join("owner", "sample-rejoin");
+    await expect(ask("Third sample question", "third")).rejects.toBeInstanceOf(BotArchivedError);
+    expect(f.executor.start).toHaveBeenCalledTimes(1);
+    expect(await f.repos.messages.listByBot(session!.id)).toEqual(messages);
+    expect(await sessions()).toEqual([{ ...session, archivedAt: f.chat.now() }]);
+
+    await restoreBotSession(f.chat, { userId: "owner", botId: session!.id });
+    await ask("Third sample question", "third");
+    expect(f.executor.start).toHaveBeenCalledTimes(2);
+    expect(await f.repos.messages.listByBot(session!.id)).toHaveLength(messages.length + 1);
+    expect(await sessions()).toEqual([session]);
   });
 });

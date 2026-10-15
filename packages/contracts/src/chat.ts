@@ -562,8 +562,8 @@ export type ComputerControl = z.infer<typeof ComputerControlSchema>;
 export const BOT_CONTROL: ComputerControl = { holder: "bot", request: null };
 
 /**
- * One persisted message, current run and desktop control per owned bot; no
- * conversation history.
+ * One persisted message, current run and desktop control per owned bot,
+ * archived task sessions excepted; no conversation history.
  */
 export const ChatPreviewSchema = z.object({
   botId: Id,

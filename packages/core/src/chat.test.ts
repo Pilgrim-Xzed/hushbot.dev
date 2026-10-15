@@ -2,6 +2,7 @@ import type {
   AppAnswer,
   BotEvent,
   MarketingAnswer,
+  MarketingBlock,
   QuestionBlock,
   WorkflowBlock,
 } from "@hush/contracts";
@@ -14,10 +15,11 @@ import {
   BotSchema as WireBotSchema,
   RunSchema as WireRunSchema,
 } from "@hush/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { StrandedCause } from "./chat.js";
 import {
   AppAnswerError,
+  BotArchivedError,
   BotNotFoundError,
   CmoSetupError,
   closeStrandedRun,
@@ -1412,5 +1414,171 @@ describe("site messages", () => {
     await reconcileStaleRuns(deps);
     const types = (await repos.events.listSince(cmo.id, 0)).map((event) => event.type);
     expect(types).toEqual(["message.created", "run.cancelled"]);
+  });
+});
+
+describe("archived task sessions", () => {
+  async function withTask() {
+    const fixture = await setup();
+    const task: Bot = {
+      id: "task-1",
+      userId: "user-1",
+      parentBotId: "bot-1",
+      name: "Sample task",
+      description: "",
+      character: "hush",
+      createdAt: now(),
+    };
+    await fixture.repos.bots.create(task);
+    return { ...fixture, task };
+  }
+
+  it("refuses sends, replays and heals to an archived task and leaves previews without it", async () => {
+    const { repos, deps, task } = await withTask();
+    const sent = await sendMessage(deps, {
+      userId: "user-1",
+      botId: task.id,
+      text: "Sample first request",
+      clientNonce: "n1",
+    });
+    const run = (await repos.runs.findById(sent.runId))!;
+    await repos.runs.update({ ...run, status: "done", finishedAt: now() });
+    // A send that crashed between its message and its run: its retry would heal it.
+    await repos.messages.append(task.id, (seq) => ({
+      id: "ghost",
+      botId: task.id,
+      seq,
+      role: "user",
+      blocks: [{ kind: "text", text: "Sample interrupted request" }],
+      runId: "ghost-run",
+      clientNonce: "n2",
+      createdAt: now(),
+    }));
+    // The caller read the bot before the archive landed.
+    const stale = (await repos.bots.findById(task.id))!;
+    await repos.bots.archive(task.id, now());
+    const messages = await repos.messages.listByBot(task.id);
+    const events = await repos.events.listSince(task.id, 0);
+
+    for (const [text, clientNonce] of [
+      ["Sample first request", "n1"],
+      ["Sample interrupted request", "n2"],
+      ["Sample fresh request", "n3"],
+    ] as const) {
+      const error = await sendMessage(deps, {
+        userId: "user-1",
+        botId: task.id,
+        text,
+        clientNonce,
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(BotArchivedError);
+      expect((error as Error).message).toBe("This task is archived");
+      expect((error as Error).message).not.toContain(text);
+    }
+    await expect(
+      enqueueUserMessage(deps, { bot: stale, text: "Sample fresh request", clientNonce: "n4" }),
+    ).rejects.toBeInstanceOf(BotArchivedError);
+    // Nothing written: no healed run, no new message, no event.
+    expect(await repos.runs.findById("ghost-run")).toBeNull();
+    expect(await repos.runs.findLatestByBot(task.id)).toMatchObject({ id: sent.runId });
+    expect(await repos.messages.listByBot(task.id)).toEqual(messages);
+    expect(await repos.events.listSince(task.id, 0)).toEqual(events);
+    // Its history still reads.
+    expect((await getChat(deps, { userId: "user-1", botId: task.id })).messages).toEqual(messages);
+    expect((await listChatPreviews(deps, "user-1")).map((preview) => preview.botId)).toEqual([
+      "bot-1",
+    ]);
+
+    await repos.bots.restore(task.id);
+    expect((await listChatPreviews(deps, "user-1")).map((preview) => preview.botId)).toEqual([
+      "bot-1",
+      task.id,
+    ]);
+    // Restored, the same retry heals as it always did.
+    await expect(
+      sendMessage(deps, {
+        userId: "user-1",
+        botId: task.id,
+        text: "Sample interrupted request",
+        clientNonce: "n2",
+      }),
+    ).resolves.toEqual({ runId: "ghost-run", messageId: "ghost", replayed: false, bot: task });
+  });
+
+  it("reads an archived task as archived before its plan, and writes nothing", async () => {
+    const { repos, deps, task } = await withTask();
+    const subscription = (await repos.subscriptions.findByTeamId("team-user-1"))!;
+    await repos.subscriptions.save({ ...subscription, currentPeriodEnd: now() });
+    const send = () =>
+      sendMessage(deps, {
+        userId: "user-1",
+        botId: task.id,
+        text: "Sample request",
+        clientNonce: "lapsed",
+      });
+    // Open, the lapsed plan refuses it; shelved, the archive does, so Restore is the way back.
+    await expect(send()).rejects.toBeInstanceOf(SubscriptionRequiredError);
+    await repos.bots.archive(task.id, now());
+    await expect(send()).rejects.toBeInstanceOf(BotArchivedError);
+    expect(await repos.messages.listByBot(task.id)).toEqual([]);
+    expect(await repos.runs.findLatestByBot(task.id)).toBeNull();
+    expect(await repos.events.listSince(task.id, 0)).toEqual([]);
+  });
+
+  it("replays no owner decision into a new run while archived, and does once restored", async () => {
+    const { repos, deps, task } = await withTask();
+    const card: MarketingBlock = {
+      kind: "marketing",
+      id: "draft-card",
+      version: 1,
+      card: {
+        type: "drafts",
+        objective: "Explain a fictional launch",
+        drafts: [
+          { id: "sample", channel: "LinkedIn", title: "Launch note", body: "A fictional draft." },
+        ],
+      },
+    };
+    await repos.messages.append(task.id, (seq) => ({
+      id: "proposal",
+      botId: task.id,
+      seq,
+      role: "bot",
+      blocks: [card],
+      createdAt: now(),
+    }));
+    // The owner's decision is stored, but its record and its run never landed.
+    vi.spyOn(repos.messages, "update").mockRejectedValueOnce(new Error("temporary failure"));
+    await expect(
+      sendMessage(deps, {
+        userId: "user-1",
+        botId: task.id,
+        text: "Sample decision",
+        clientNonce: "decision",
+        marketingAnswer: {
+          blockId: card.id,
+          version: 1,
+          action: "approve",
+          selectedIds: ["sample"],
+          edits: [{ id: "sample", body: "A fictional edited draft." }],
+        },
+      }),
+    ).rejects.toThrow("temporary failure");
+    await repos.bots.archive(task.id, now());
+
+    const shelved = await getChat(deps, { userId: "user-1", botId: task.id });
+    expect(shelved.recoveredRunId).toBeUndefined();
+    expect(shelved.run).toBeNull();
+    expect(await repos.runs.findLatestByBot(task.id)).toBeNull();
+    // The decision is not recorded on the card either.
+    const [stored] = await repos.messages.listByBot(task.id);
+    expect(stored?.blocks[0]).toMatchObject({ kind: "marketing", id: card.id });
+    expect(stored?.blocks[0]).not.toHaveProperty("response");
+
+    await repos.bots.restore(task.id);
+    const restored = await getChat(deps, { userId: "user-1", botId: task.id });
+    expect(restored.run?.status).toBe("queued");
+    expect(restored.recoveredRunId).toBe(restored.run?.id);
+    expect((await repos.messages.listByBot(task.id))[0]?.blocks[0]).toHaveProperty("response");
   });
 });

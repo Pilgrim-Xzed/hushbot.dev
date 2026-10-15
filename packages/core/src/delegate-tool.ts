@@ -93,7 +93,8 @@ function failure(text: string): AgentToolResult {
 }
 
 function creationFailure(error: unknown): string {
-  if (error instanceof LimitReachedError) return "Too many sub tasks. Finish or stop some first.";
+  if (error instanceof LimitReachedError)
+    return "Too many open sub tasks. The owner can archive finished ones to make room.";
   if (error instanceof SubscriptionRequiredError) return "Subscription required";
   if (error instanceof RunActiveError) return "That sub task is still busy.";
   return "The sub task could not be started.";

@@ -372,7 +372,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       const run = await deps.repos.runs.findById(runId);
       if (run?.status !== "queued" || active.has(run.botId)) return null;
       const bot = await deps.repos.bots.findById(run.botId);
-      if (!bot) return null;
+      // A shelved task runs nothing; a stray queued run stays visible until stopped or reconciled.
+      if (!bot || bot.archivedAt) return null;
       run.status = "running";
       await deps.repos.runs.update(run);
       // A scheduled run uses its schedule's model (the owner set it there, not

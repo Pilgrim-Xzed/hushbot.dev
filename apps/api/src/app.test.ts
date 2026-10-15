@@ -831,6 +831,216 @@ describe("rpc", () => {
     expect((await client.bots.list()).bots).toHaveLength(BOT_SESSION_LIMIT + 1);
   });
 
+  it("archives and restores a task session over RPC, publishes bot frames, and refuses sends, roots and working tasks", async () => {
+    const started = gate();
+    const finish = gate();
+    let runs = 0;
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run() {
+        runs += 1;
+        if (runs === 1) {
+          started.open();
+          await finish.opened;
+        }
+        yield { type: "text", delta: "Drafted the fictional plan." };
+        yield { type: "done", text: "Drafted the fictional plan." };
+      },
+    };
+    const { app, client, repos } = createHarness({ runtime });
+    await signIn(client);
+    const { bot: parent } = await client.bots.create({ name: "Sample bot" });
+    const { bot: task } = await client.bots.createSession({
+      botId: parent.id,
+      name: "Sample task",
+      task: "Draft a fictional plan.",
+    });
+    const { schedule } = await client.schedules.create({
+      botId: task.id,
+      instruction: "Check the fictional plan.",
+      days: ["mon"],
+      time: "09:00",
+      timeZone: "UTC",
+      enabled: false,
+    });
+    try {
+      // Roots, missing bots, other accounts and signed-out callers: nothing to shelve.
+      for (const botId of [parent.id, "missing"]) {
+        for (const call of [
+          () => client.bots.archive({ botId }),
+          () => client.bots.restore({ botId }),
+        ])
+          await expect(call()).rejects.toMatchObject({
+            code: "NOT_FOUND",
+            status: 404,
+            defined: true,
+          });
+      }
+      const other = connect(app).client;
+      await signIn(other);
+      await expect(other.bots.archive({ botId: task.id })).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      });
+      await expect(connect(app).client.bots.archive({ botId: task.id })).rejects.toMatchObject({
+        code: "UNAUTHORIZED",
+      });
+
+      // A working task is refused, never stopped for the owner.
+      const { runId } = await client.chat.send({
+        botId: task.id,
+        text: "Draft it.",
+        clientNonce: "work",
+      });
+      await started.opened;
+      const busy = await client.bots.archive({ botId: task.id }).catch((error: unknown) => error);
+      expect(busy).toMatchObject({
+        code: "RUN_ACTIVE",
+        status: 409,
+        message: "A run is active",
+        defined: true,
+      });
+      const working = (await client.chat.get({ botId: task.id })).run;
+      expect(working).toMatchObject({ id: runId, status: "running" });
+      expect(working).not.toHaveProperty("stopRequestedAt");
+      finish.open();
+      expect((await consumeRun(client, task.id)).at(-1)).toMatchObject({
+        type: "run.completed",
+        runId,
+      });
+
+      const connected = gate();
+      const frames: (typeof task)[] = [];
+      const reading = consumeStream(client, {}, (frame) => {
+        if (frame.kind === "connected") connected.open();
+        if (frame.kind === "bot" && frame.bot.id === task.id) frames.push(frame.bot);
+        return frames.some((bot) => bot.archivedAt) && frames.at(-1)?.archivedAt === undefined;
+      });
+      await connected.opened;
+
+      const { bot: archived } = await client.bots.archive({ botId: task.id });
+      expect(archived).toEqual({ ...task, archivedAt: expect.any(String) });
+      expect(archived).not.toHaveProperty("userId");
+      expect(await client.bots.archive({ botId: task.id })).toEqual({ bot: archived });
+      // Shelved: listed with its history, out of the previews, and closed to new work.
+      expect((await client.bots.list()).bots).toContainEqual(archived);
+      expect((await client.chat.previews()).previews.map((preview) => preview.botId)).not.toContain(
+        task.id,
+      );
+      const history = (await client.chat.get({ botId: task.id })).messages;
+      expect(history.map((message) => message.role)).toEqual(["user", "bot"]);
+      const refused = await client.chat
+        .send({ botId: task.id, text: "A private follow-up.", clientNonce: "after" })
+        .catch((error: unknown) => error);
+      expect(refused).toMatchObject({
+        code: "ARCHIVED",
+        status: 409,
+        message: "Task archived",
+        defined: true,
+      });
+      expect(JSON.stringify(refused)).not.toContain("A private follow-up");
+      await expect(
+        client.schedules.runNow({ botId: task.id, scheduleId: schedule.id }),
+      ).rejects.toMatchObject({ code: "ARCHIVED", status: 409, defined: true });
+      expect(await repos.messages.findByClientNonce(task.id, "after")).toBeNull();
+      expect((await client.chat.get({ botId: task.id })).messages).toEqual(history);
+
+      const { bot: restored } = await client.bots.restore({ botId: task.id });
+      expect(restored).toEqual(task);
+      expect(await client.bots.restore({ botId: task.id })).toEqual({ bot: task });
+      expect(
+        (await reading).filter((frame) => frame.kind === "bot" && frame.bot.id === task.id),
+      ).toEqual([
+        { kind: "bot", bot: archived },
+        { kind: "bot", bot: archived },
+        { kind: "bot", bot: task },
+      ]);
+      expect((await client.chat.previews()).previews.map((preview) => preview.botId)).toContain(
+        task.id,
+      );
+    } finally {
+      finish.open();
+    }
+  });
+
+  it("a stray queued run on an archived task is ended by Stop, and restore leaves the task sendable", async () => {
+    const { client, repos } = createHarness({ runtime: createTestRuntime() });
+    await signIn(client);
+    const { bot: parent } = await client.bots.create({ name: "Sample bot" });
+    const { bot: task } = await client.bots.createSession({
+      botId: parent.id,
+      name: "Sample task",
+      task: "Draft a fictional plan.",
+    });
+    const { schedule } = await client.schedules.create({
+      botId: task.id,
+      instruction: "Check the fictional plan.",
+      days: ["mon"],
+      time: "09:00",
+      timeZone: "UTC",
+      enabled: false,
+    });
+    await client.bots.archive({ botId: task.id });
+    // A run that slipped in before the archive: queued, and nobody may drive it.
+    const stray = "00000000-0000-4000-8000-0000000000b1";
+    await repos.messages.append(task.id, (seq) => ({
+      id: "00000000-0000-4000-8000-0000000000b2",
+      botId: task.id,
+      seq,
+      role: "user",
+      blocks: [{ kind: "text", text: "Draft it." }],
+      runId: stray,
+      clientNonce: "stray",
+      createdAt: new Date("2026-01-02T03:04:05.000Z"),
+    }));
+    await repos.runs.create({
+      id: stray,
+      botId: task.id,
+      status: "queued",
+      createdAt: new Date("2026-01-02T03:04:05.000Z"),
+    });
+    // Visible, and no send, replay or read gets it claimed while the task is shelved.
+    for (const clientNonce of ["stray", "fresh"])
+      await expect(
+        client.chat.send({ botId: task.id, text: "Draft it.", clientNonce }),
+      ).rejects.toMatchObject({ code: "ARCHIVED", status: 409 });
+    // Run now reads the shelf, not the stray run: archived, never busy.
+    await expect(
+      client.schedules.runNow({ botId: task.id, scheduleId: schedule.id }),
+    ).rejects.toMatchObject({ code: "ARCHIVED", status: 409 });
+    const shelved = await client.chat.get({ botId: task.id });
+    expect(shelved.run).toMatchObject({ id: stray, status: "queued" });
+    expect(shelved.messages.map((message) => message.role)).toEqual(["user"]);
+
+    // Stop ends it as the owner's choice, never as a restart.
+    expect(await client.chat.stop({ botId: task.id })).toEqual({
+      ok: true,
+      state: "stopped",
+      runId: stray,
+    });
+    const { run, cursor } = await client.chat.get({ botId: task.id });
+    expect(run).toMatchObject({
+      id: stray,
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+    expect(await client.chat.stop({ botId: task.id })).toEqual({ ok: true, state: "idle" });
+
+    // Restored, it takes new work as any open task does.
+    expect((await client.bots.restore({ botId: task.id })).bot).toEqual(task);
+    const { runId } = await client.chat.send({
+      botId: task.id,
+      text: "Draft it again.",
+      clientNonce: "fresh",
+    });
+    const events = await consumeStream(client, { [task.id]: cursor }, settles(task.id));
+    expect(events.at(-1)).toMatchObject({
+      kind: "event",
+      botId: task.id,
+      event: { type: "run.completed", runId },
+    });
+  });
+
   it("runs sibling tasks concurrently with separate histories, screens, streams and cancellation", async () => {
     const ready = gate();
     const finish = gate();

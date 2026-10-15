@@ -31,6 +31,7 @@ import {
   getChat,
   historyText,
   introduceBot,
+  reconcileStaleRuns,
   sendMessage,
   wireMessage,
 } from "./chat.js";
@@ -7705,5 +7706,59 @@ describe("run executor — stop phases", () => {
       status: "done",
       stopRequestedAt: now(),
     });
+  });
+});
+
+describe("run executor — archived task sessions", () => {
+  it("never claims a stray queued run on an archived task; a restart closes it incomplete, a Stop as stopped", async () => {
+    const { runtime, touched } = trackedRuntime("standard", [{ type: "done", text: "never" }]);
+    const fixture = await setup(runtime, null);
+    const child = await createBotSession(fixture.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      name: "Sample task",
+      task: "Draft a fictional plan.",
+    });
+    /** A run queued just before its task was archived: nobody starts it on purpose. */
+    const stray = async (clientNonce: string) => {
+      const { runId } = await sendMessage(fixture.deps, {
+        userId: "user-1",
+        botId: child.id,
+        text: "Draft it.",
+        clientNonce,
+      });
+      await fixture.repos.bots.archive(child.id, now());
+      fixture.executor.start(runId);
+      await fixture.executor.wait(runId);
+      return runId;
+    };
+    const types = async () =>
+      (await fixture.events.listSince(child.id, 0)).map((event) => event.type);
+
+    const restarted = await stray("first");
+    // Left as it was, and visible: no claim, no reply shell, no run.started, no model.
+    expect(await fixture.repos.runs.findById(restarted)).toMatchObject({ status: "queued" });
+    expect((await fixture.repos.messages.listByBot(child.id)).map((m) => m.role)).toEqual(["user"]);
+    expect(await types()).toEqual(["message.created"]);
+    expect(fixture.liveRuns.get(child.id)).toBeNull();
+    await reconcileStaleRuns(fixture.deps);
+    expect(await fixture.repos.runs.findById(restarted)).toMatchObject({
+      status: "cancelled",
+      outcome: "incomplete",
+      reason: "process_restart",
+    });
+
+    await fixture.repos.bots.restore(child.id);
+    const stopped = await stray("second");
+    expect(await fixture.repos.runs.findById(stopped)).toMatchObject({ status: "queued" });
+    expect(await fixture.executor.stop(child.id)).toEqual({ state: "stopped", runId: stopped });
+    expect(await fixture.repos.runs.findById(stopped)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+    expect((await types()).filter((type) => type === "run.started")).toEqual([]);
+    expect(touched).toEqual([]);
+    expect(await fixture.executor.stop(child.id)).toEqual({ state: "idle" });
   });
 });

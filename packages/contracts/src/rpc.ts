@@ -269,6 +269,20 @@ export const appContract = {
       })
       .input(CreateBotSessionInput)
       .output(z.object({ bot: BotSchema })),
+    /** Shelves an idle task session; RUN_ACTIVE while a run is queued or running. */
+    archive: oc
+      .errors({ ...runActiveErrors, NOT_FOUND: { status: 404, message: "Bot not found" } })
+      .input(botTarget)
+      .output(z.object({ bot: BotSchema })),
+    /** Reinstates an archived task session, gated like createSession. */
+    restore: oc
+      .errors({
+        ...subscriptionErrors,
+        ...limitErrors,
+        NOT_FOUND: { status: 404, message: "Bot not found" },
+      })
+      .input(botTarget)
+      .output(z.object({ bot: BotSchema })),
     rename: oc
       .errors({ NOT_FOUND: { status: 404, message: "Bot not found" } })
       .input(RenameBotInput)

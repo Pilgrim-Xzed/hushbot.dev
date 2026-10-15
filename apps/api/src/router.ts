@@ -19,6 +19,7 @@ import type {
 } from "@hush/contracts";
 import {
   appContract,
+  archivedErrors,
   autopilotErrors,
   computerMaintenanceErrors,
   isOpenableTarget,
@@ -56,8 +57,10 @@ import {
   addSkill,
   allowAutopilot,
   approveMarketingItem,
+  archiveBotSession,
   authenticate,
   autopilotView,
+  BotArchivedError,
   BotNotFoundError,
   beginComputerSignIn,
   botComputerFor,
@@ -154,6 +157,7 @@ import {
   requireBot,
   requireComputerStart,
   requirePendingAppRequest,
+  restoreBotSession,
   resumeAutopilot,
   retryBotTemplateSetup,
   retryMarketingItem,
@@ -378,6 +382,10 @@ async function serviceCall<T>(work: () => Promise<T>): Promise<T> {
         status: 409,
         message: sendErrors.SEND_MISMATCH.message,
       });
+    }
+    // A shelved task session takes no new work until restored.
+    if (error instanceof BotArchivedError) {
+      throw new ORPCError("ARCHIVED", { status: 409, message: archivedErrors.ARCHIVED.message });
     }
     // A stale card answer, page or item: someone saved since it was read,
     // or the item no longer stands where that receipt applies.
@@ -1041,6 +1049,20 @@ export function createRouter({
         );
         events.publishBot(bot);
         // A task session shares its parent's machine: its first tool call or status read joins any boot in flight.
+        return { bot: wireBot(bot) };
+      }),
+      archive: authed.bots.archive.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() =>
+          archiveBotSession({ ...services, locks }, { ...input, userId: context.user.id }),
+        );
+        events.publishBot(bot);
+        return { bot: wireBot(bot) };
+      }),
+      restore: authed.bots.restore.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() =>
+          restoreBotSession({ ...services, locks }, { ...input, userId: context.user.id }),
+        );
+        events.publishBot(bot);
         return { bot: wireBot(bot) };
       }),
       rename: authed.bots.rename.handler(async ({ context, input }) => {

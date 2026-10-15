@@ -1,8 +1,8 @@
 import type { StreamFrame } from "@hush/contracts";
-import { DEFAULT_TASK_SESSION_NAME } from "@hush/contracts";
+import { BOT_SESSION_LIMIT, DEFAULT_TASK_SESSION_NAME } from "@hush/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "./agent.js";
-import { sendMessage } from "./chat.js";
+import { getChat, RunActiveError, sendMessage } from "./chat.js";
 import { createComputerBoots } from "./computer-boot.js";
 import { createComputerControl } from "./computer-control.js";
 import {
@@ -16,6 +16,7 @@ import { createRunExecutor } from "./executor.js";
 import { createLiveRuns } from "./live-runs.js";
 import { createBotLocks } from "./locks.js";
 import { createMemoryRepos } from "./memory.js";
+import { archiveBotSession, createBotSession } from "./services.js";
 import { seedEntitlement } from "./test-support.js";
 
 const now = () => new Date("2026-01-02T03:04:05.000Z");
@@ -768,6 +769,125 @@ describe("delegate tool", () => {
     expect((await fixture.repos.messages.listByBot(child!.id)).at(-1)?.inference).toBe(
       "confidential",
     );
+  });
+});
+
+describe("delegate tool — archived sub tasks", () => {
+  /** A parent that delegates one brief and a child that answers it. */
+  function delegating(results: AgentToolResult[], child?: () => Promise<void>): Script {
+    return async function* (request, execute) {
+      if (request.prompt === "Go.") {
+        results.push(await execute("delegate", { task: "Find three fictional hotels." }));
+        yield { type: "done", text: "ok" };
+        return;
+      }
+      await child?.();
+      yield { type: "done", text: "Hotel A, Hotel B, Hotel C." };
+    };
+  }
+
+  /** The sub task id a delegate result names. */
+  const taskId = (result: AgentToolResult | undefined) =>
+    /<task id="([^"]+)"/.exec(textOf(result))?.[1];
+
+  it("a delegate child cannot be archived while its parent waits on it", async () => {
+    const entered = deferred();
+    const release = deferred();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      delegating(results, async () => {
+        entered.resolve();
+        await release.promise;
+      }),
+    );
+    const runId = await fixture.send("bot-1", "Go.");
+    await entered.promise;
+    const [child] = await fixture.children();
+    await expect(
+      archiveBotSession(fixture.deps, { userId: "user-1", botId: child!.id }),
+    ).rejects.toBeInstanceOf(RunActiveError);
+    // Refused, nothing stopped: both runs work on.
+    expect(await fixture.repos.runs.findActiveByBot(child!.id)).toMatchObject({
+      status: "running",
+    });
+    expect(await fixture.repos.runs.findActiveByBot("bot-1")).toMatchObject({ status: "running" });
+    expect(await fixture.repos.bots.findById(child!.id)).toEqual(child);
+    release.resolve();
+    await fixture.executor.wait(runId);
+    expect(taskId(results[0])).toBe(child!.id);
+    expect(textOf(results[0])).toContain('state="achieved"');
+    expect(await archiveBotSession(fixture.deps, { userId: "user-1", botId: child!.id })).toEqual({
+      ...child,
+      archivedAt: now(),
+    });
+  });
+
+  it("the <task id> a parent was handed still resolves to the sub task's history after archive", async () => {
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(delegating(results));
+    const runId = await fixture.send("bot-1", "Go.");
+    await fixture.executor.wait(runId);
+    const id = taskId(results[0])!;
+    await archiveBotSession(fixture.deps, { userId: "user-1", botId: id });
+    expect(await fixture.repos.bots.findById(id)).toMatchObject({
+      id,
+      parentBotId: "bot-1",
+      archivedAt: now(),
+    });
+    const chat = await getChat(fixture.deps, { userId: "user-1", botId: id });
+    expect(chat.messages.map((message) => message.role)).toEqual(["user", "bot"]);
+    expect(chat.run).toMatchObject({ status: "done", outcome: "achieved" });
+    expect(await fixture.replyText(id)).toBe("Hotel A, Hotel B, Hotel C.");
+  });
+
+  it("counts only open sub tasks toward the cap: archived ones leave room", async () => {
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(delegating(results));
+    for (let index = 0; index < BOT_SESSION_LIMIT; index += 1) {
+      const session = await createBotSession(fixture.deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        name: `Finished ${index}`,
+        task: "Draft a fictional plan.",
+      });
+      await archiveBotSession(fixture.deps, { userId: "user-1", botId: session.id });
+    }
+    const runId = await fixture.send("bot-1", "Go.");
+    await fixture.executor.wait(runId);
+    expect(results[0]?.isError).toBeUndefined();
+    expect(textOf(results[0])).toContain('state="achieved"');
+    const children = await fixture.children();
+    expect(children).toHaveLength(BOT_SESSION_LIMIT + 1);
+    expect(children.filter((child) => !child.archivedAt).map((child) => child.id)).toEqual([
+      taskId(results[0]),
+    ]);
+  });
+
+  it("a parent at the cap of open sub tasks hears the owner can archive finished ones", async () => {
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(delegating(results));
+    for (let index = 0; index < BOT_SESSION_LIMIT; index += 1) {
+      await createBotSession(fixture.deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        name: `Open ${index}`,
+        task: "Draft a fictional plan.",
+      });
+    }
+    const runId = await fixture.send("bot-1", "Go.");
+    await fixture.executor.wait(runId);
+    expect(results).toEqual([
+      {
+        parts: [
+          {
+            type: "text",
+            text: "Too many open sub tasks. The owner can archive finished ones to make room.",
+          },
+        ],
+        isError: true,
+      },
+    ]);
+    expect(await fixture.children()).toHaveLength(BOT_SESSION_LIMIT);
   });
 });
 

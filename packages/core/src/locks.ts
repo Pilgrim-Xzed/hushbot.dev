@@ -17,9 +17,9 @@ export interface LockOptions {
  *
  * A request for a key made inside that key's own section queues behind it,
  * so a section may start such work and let it run after it ends, but must
- * never await it. Lock order across keys: a bot id, then
- * `computer-owner:<userId>`, then nothing. Never hold a key through a boot,
- * a provider wait or an owner wait.
+ * never await it. Lock order across keys: `user:<userId>`, then a bot id,
+ * then `computer-owner:<userId>`, then nothing. Never hold a key through a
+ * boot, a provider wait or an owner wait.
  */
 export interface BotLocks {
   withLock<T>(key: string, work: () => Promise<T>, options?: LockOptions): Promise<T>;

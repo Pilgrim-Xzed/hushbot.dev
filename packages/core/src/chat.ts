@@ -294,6 +294,8 @@ async function recoverInteractiveSend(
   botId: string,
 ): Promise<string | null> {
   return deps.locks.withLock(botId, async () => {
+    // Under the lock: a shelved task replays no owner decision into a new run.
+    if ((await deps.repos.bots.findById(botId))?.archivedAt) return null;
     const latest = await deps.repos.messages.findLatestByBot(botId);
     if (latest?.role !== "user" || !latest.runId) return null;
     const marketing = await storedMarketingAnswer(deps, botId, latest);
@@ -335,7 +337,8 @@ export async function listChatPreviews(
   deps: ChatDeps,
   userId: string,
 ): Promise<{ botId: string; message: Message | null; seq?: number; run: Run | null }[]> {
-  const bots = await deps.repos.bots.listByUserId(userId);
+  // Archived task sessions are shelved: nothing about them needs the owner's attention.
+  const bots = (await deps.repos.bots.listByUserId(userId)).filter((bot) => !bot.archivedAt);
   return Promise.all(
     bots.map(async (bot) => {
       const [latest, active] = await Promise.all([
@@ -503,11 +506,11 @@ function acceptedSiteUrl(bot: Bot, site: string, scheduled: boolean): string {
  * The one path a user-role message takes into a bot's chat, whether its owner
  * sent it (`sendMessage`) or a schedule fired it (`scheduleId` set). Callers
  * resolve the bot first; ownership is theirs to check. Throws
- * SubscriptionRequiredError, RunActiveError, SendMismatchError or
- * SiteUrlError. The caller starts the executor. `answering` marks the open
- * question the message answers; it never makes the send fail. `site` makes
- * the message a site block (the address, never the text) and the run a
- * research run.
+ * BotArchivedError, SubscriptionRequiredError, RunActiveError,
+ * SendMismatchError or SiteUrlError. The caller starts the executor.
+ * `answering` marks the open question the message answers; it never makes
+ * the send fail. `site` makes the message a site block (the address, never
+ * the text) and the run a research run.
  */
 export async function enqueueUserMessage(
   deps: ChatDeps,
@@ -528,6 +531,9 @@ export async function enqueueUserMessage(
   // The lock makes the nonce/active checks and the creates one atomic step
   // against concurrent sends and the executor's claim.
   return deps.locks.withLock(bot.id, async () => {
+    // Read again under the lock: an archive that landed since the caller's read closes the chat,
+    // replays and heals included.
+    if ((await deps.repos.bots.findById(bot.id))?.archivedAt) throw new BotArchivedError();
     await requireEntitlement(deps, bot.userId, { kind: "send" });
     if (
       input.setupIntent !== undefined &&
