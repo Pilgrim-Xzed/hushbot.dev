@@ -1,5 +1,5 @@
 import type { BotEvent } from "@hush/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createComputerControl } from "./computer-control.js";
 import { createBotEvents } from "./events.js";
 import { createMemoryRepos } from "./memory.js";
@@ -119,20 +119,25 @@ describe("computer control", () => {
   });
 
   it("does not time out a request the owner has answered", async () => {
-    const { control, controls } = setup({ handoffTimeoutMs: 20 });
-    const asked = control.requestOwner("bot-1", "Enter the code.", new AbortController().signal);
-    await sleep(5);
-    // Taken over before the timeout; handed back only after it would fire.
-    await control.takeOver("bot-1");
-    await sleep(30);
-    expect(control.snapshot("bot-1")).toEqual({ holder: "owner", request: null });
-    await control.returnControl("bot-1");
-    expect(await asked).toBe("returned");
-    expect(await controls()).toEqual([
-      { holder: "bot", request: { reason: "Enter the code." } },
-      { holder: "owner", request: null },
-      { holder: "bot", request: null },
-    ]);
+    vi.useFakeTimers();
+    try {
+      const { control, controls } = setup({ handoffTimeoutMs: 20 });
+      const asked = control.requestOwner("bot-1", "Enter the code.", new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(5);
+      // Taken over before the timeout; handed back only after it would fire.
+      await control.takeOver("bot-1");
+      await vi.advanceTimersByTimeAsync(30);
+      expect(control.snapshot("bot-1")).toEqual({ holder: "owner", request: null });
+      await control.returnControl("bot-1");
+      expect(await asked).toBe("returned");
+      expect(await controls()).toEqual([
+        { holder: "bot", request: { reason: "Enter the code." } },
+        { holder: "owner", request: null },
+        { holder: "bot", request: null },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("withdraws the request when the run stops", async () => {
@@ -146,15 +151,21 @@ describe("computer control", () => {
   });
 
   it("hands an idle owner's desktop back to the bot", async () => {
-    const { control, controls } = setup({ idleReturnMs: 15 });
-    await control.takeOver("bot-1");
-    await sleep(8);
-    control.touch("bot-1");
-    await sleep(8);
-    expect(control.snapshot("bot-1").holder).toBe("owner");
-    await sleep(15);
-    expect(control.snapshot("bot-1").holder).toBe("bot");
-    expect((await controls()).at(-1)).toEqual({ holder: "bot", request: null });
+    vi.useFakeTimers();
+    try {
+      const { control, controls } = setup({ idleReturnMs: 15 });
+      await control.takeOver("bot-1");
+      await vi.advanceTimersByTimeAsync(8);
+      control.touch("bot-1");
+      // The touch restarted the idle clock, so the owner still holds past the original deadline.
+      await vi.advanceTimersByTimeAsync(8);
+      expect(control.snapshot("bot-1").holder).toBe("owner");
+      await vi.advanceTimersByTimeAsync(15);
+      expect(control.snapshot("bot-1").holder).toBe("bot");
+      expect((await controls()).at(-1)).toEqual({ holder: "bot", request: null });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reset revokes an owner's hold, announces it and settles waiters", async () => {
