@@ -1,9 +1,10 @@
 import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { fireEvent, screen } from "@solidjs/testing-library";
+import { fireEvent, screen, within } from "@solidjs/testing-library";
 import type { ComponentProps } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import { CMO_WORKFLOWS } from "./cmo-workflows";
+import { SendUnsettledError } from "./lib/pending-sends";
 import { MessageComposer } from "./MessageComposer";
 import { flush, renderWithProps } from "./test-solid";
 
@@ -515,4 +516,118 @@ test("a send refused because a reply was already on its way reads the same wait,
   expect(onSend).toHaveBeenCalledTimes(3);
   expect(status()?.textContent).toBe("Waiting for reply…");
   expect(status()?.classList.contains("text-danger")).toBe(false);
+  // An unsettled send is no failure: its words wait in the pending send, whose line takes over.
+  onSend.mockRejectedValueOnce(new SendUnsettledError());
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(onSend).toHaveBeenCalledTimes(4);
+  expect(status()?.textContent).toBe("");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  // A plain failure after it still says so.
+  onSend.mockRejectedValueOnce(new Error("offline"));
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(status()?.textContent).toBe("Something went wrong.");
+  expect(status()?.classList.contains("text-danger")).toBe(true);
+});
+
+test("a pending send reads Sending…, blocks the field's send, and offers Retry once it is waiting", async () => {
+  const retry = vi.fn();
+  const { input, props, setProps } = renderComposer({
+    pending: { phase: "sending", retry },
+    onPlans: vi.fn(),
+  });
+  const status = () => document.getElementById("composer-status");
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  const retryButton = () => screen.queryByRole("button", { name: "Retry" });
+  expect(status()?.textContent).toBe("Sending…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  expect(send.disabled).toBe(true);
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(props.onSend).not.toHaveBeenCalled();
+  // Drafting goes on meanwhile; an attempt on its way offers no Retry.
+  expect(input.readOnly).toBe(false);
+  expect(retryButton()).toBeNull();
+
+  // Waiting to go again: the same line, and Retry asks for the next try.
+  setProps({ pending: { phase: "unsent", retry } });
+  expect(status()?.textContent).toBe("Sending…");
+  expect(send.disabled).toBe(true);
+  (retryButton() as HTMLElement).focus();
+  fireEvent.click(retryButton() as HTMLElement);
+  expect(retry).toHaveBeenCalledOnce();
+  expect(props.onSend).not.toHaveBeenCalled();
+  // The button goes once the send is on its way again: focus stays in the composer's field.
+  expect(document.activeElement).toBe(input);
+  // The lock outranks it and hides Retry.
+  setProps({ locked: true });
+  expect(status()?.textContent).toBe("Subscribe to send messages.");
+  expect(retryButton()).toBeNull();
+  setProps({ locked: false });
+
+  // Refused for good, its words back in the field: the field sends again, and the line says why.
+  setProps({ pending: { phase: "refused", refusal: "failed", retry } });
+  expect(status()?.textContent).toBe("Something went wrong.");
+  expect(status()?.classList.contains("text-danger")).toBe(true);
+  expect(send.disabled).toBe(false);
+  expect(retryButton()).toBeNull();
+  setProps({ pending: { phase: "refused", refusal: "busy", retry } });
+  expect(status()?.textContent).toBe("Waiting for reply…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  expect(send.disabled).toBe(false);
+
+  // Settled: the line clears.
+  setProps({ pending: undefined });
+  expect(status()?.textContent).toBe("");
+  expect(send.disabled).toBe(false);
+  fireEvent.click(send);
+  await flush(2);
+  expect(props.onSend).toHaveBeenCalledOnce();
+});
+
+test("a pending send's line never takes the danger colour of an earlier failure", async () => {
+  const retry = vi.fn();
+  const { input, setProps } = renderComposer({
+    onSend: vi.fn(async () => {
+      throw new Error("offline");
+    }),
+  });
+  const status = () => document.getElementById("composer-status");
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(status()?.textContent).toBe("Something went wrong.");
+  expect(status()?.classList.contains("text-danger")).toBe(true);
+  // Something else sent meanwhile (a card, the voice dialog): its progress is no failure.
+  setProps({ pending: { phase: "sending", retry } });
+  expect(status()?.textContent).toBe("Sending…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  setProps({ pending: { phase: "unsent", retry } });
+  expect(status()?.textContent).toBe("Sending…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  setProps({ pending: { phase: "refused", refusal: "busy", retry } });
+  expect(status()?.textContent).toBe("Waiting for reply…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  // Settled, the earlier failure is what the line says again.
+  setProps({ pending: undefined });
+  expect(status()?.textContent).toBe("Something went wrong.");
+  expect(status()?.classList.contains("text-danger")).toBe(true);
+});
+
+test("the voice dialog says Sending… and sends nothing while the composer's send is pending", () => {
+  const onVoiceSend = vi.fn(async () => {});
+  renderComposer({ value: "", pending: { phase: "unsent", retry: vi.fn() }, onVoiceSend });
+  fireEvent.click(screen.getByRole("button", { name: "Start voice chat" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Voice with Hush" }));
+  expect(dialog.getByRole("status").textContent).toBe("Sending…");
+  fireEvent.input(dialog.getByRole("textbox", { name: "Voice message" }), {
+    target: { value: "Another thought" },
+  });
+  expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
+    true,
+  );
+  expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Start recording" }).disabled).toBe(
+    true,
+  );
+  expect(onVoiceSend).not.toHaveBeenCalled();
 });

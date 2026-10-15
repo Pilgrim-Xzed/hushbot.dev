@@ -39,6 +39,7 @@ const OTHER: Bot = {
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   rpc.bots.list.mockResolvedValue({ bots: [BOT, OTHER] });
   rpc.chat.get.mockResolvedValue({ messages: [], cursor: 0, run: null, live: null });
   rpc.chat.previews.mockResolvedValue({ previews: [] });

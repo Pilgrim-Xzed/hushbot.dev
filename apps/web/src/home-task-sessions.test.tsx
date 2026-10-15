@@ -1,7 +1,9 @@
 import type { Bot, BotEvent, ChatPreview, Message } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
+import { ORPCError } from "@orpc/client";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { PENDING_SENDS_KEY } from "./lib/pending-sends";
 import { Home } from "./screens/Home";
 import { flush } from "./test-solid";
 import type { TestStream } from "./test-stream";
@@ -69,6 +71,7 @@ let stream: TestStream;
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.stubGlobal(
     "fetch",
@@ -211,16 +214,19 @@ test("Sub task opens a blank conversation directly and only starts on explicit s
   });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() =>
-    expect(rpc.chat.send).toHaveBeenCalledExactlyOnceWith({
-      botId: BLANK.id,
-      text: "Plan Instagram content",
-      clientNonce: expect.any(String),
-      questions: true,
-      marketingCards: true,
-      appRequests: true,
-      effort: "medium",
-      autoApprove: false,
-    }),
+    expect(rpc.chat.send).toHaveBeenCalledExactlyOnceWith(
+      {
+        botId: BLANK.id,
+        text: "Plan Instagram content",
+        clientNonce: expect.any(String),
+        questions: true,
+        marketingCards: true,
+        appRequests: true,
+        effort: "medium",
+        autoApprove: false,
+      },
+      { signal: expect.any(AbortSignal) },
+    ),
   );
   expect(
     await screen.findByRole("heading", { name: "Scout / Plan Instagram content" }),
@@ -286,7 +292,8 @@ test("a slow session creation cannot steal focus or stop a concurrent task", asy
 });
 
 test("failed first send retains the existing blank session and restores its message for retry", async () => {
-  rpc.chat.send.mockRejectedValueOnce(new Error("offline"));
+  // Refused before anything was stored: the words come back to the field.
+  rpc.chat.send.mockRejectedValueOnce(new ORPCError("BAD_REQUEST", { status: 400 }));
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   await openSubTask();
   const composer = await screen.findByRole<HTMLTextAreaElement>("textbox", {
@@ -304,6 +311,37 @@ test("failed first send retains the existing blank session and restores its mess
   await waitFor(() => expect(rpc.chat.send).toHaveBeenCalledTimes(2));
   expect(rpc.bots.createSession).toHaveBeenCalledOnce();
   expect(screen.getByRole("heading", { name: "Scout / Sub task" })).toBeTruthy();
+});
+
+test("a task whose send this tab kept across a reload is not put back in the field", async () => {
+  sessionStorage.setItem(
+    PENDING_SENDS_KEY,
+    JSON.stringify({
+      userId: HOME_PROPS.me.userId,
+      sends: {
+        [INSTAGRAM.id]: {
+          nonce: "test-kept-nonce",
+          text: INSTAGRAM.task,
+          options: {},
+          startedAt: 1,
+          afterSeq: 0,
+        },
+      },
+    }),
+  );
+  render(() => <Home {...HOME_PROPS} initialBotId={INSTAGRAM.id} onSignOut={() => {}} />);
+  const composer = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message Instagram",
+  });
+  await settle();
+  expect(document.getElementById("composer-status")?.textContent).toBe("Sending…");
+  expect(composer.value).toBe("");
+  // A fresh task with nothing on its way still opens on its task.
+  fireEvent.click(screen.getByRole("button", { name: "Facebook task" }));
+  const other = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message Facebook",
+  });
+  await waitFor(() => expect(other.value).toBe(FACEBOOK.task));
 });
 
 test("skills stay attached to the root while schedule and chat remain task-scoped", async () => {

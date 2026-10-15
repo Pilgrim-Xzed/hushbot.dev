@@ -62,6 +62,7 @@ let stream: TestStream;
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.stubGlobal(
     "fetch",

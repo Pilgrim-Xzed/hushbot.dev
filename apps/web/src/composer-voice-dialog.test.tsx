@@ -5,6 +5,7 @@ import { createSignal, Show } from "solid-js";
 import { beforeEach, expect, test, vi } from "vitest";
 import { ComposerVoiceDialog } from "./ComposerVoiceDialog";
 import { speakLocally, startLocalDictation } from "./lib/local-speech";
+import { SendUnsettledError } from "./lib/pending-sends";
 import { flush, renderWithProps } from "./test-solid";
 
 vi.mock("./lib/local-speech", () => ({
@@ -55,6 +56,7 @@ test.each([
   [{ disabled: true }, "Loading chat…"],
   [{ running: true }, "Waiting for reply…"],
   [{ modelConnected: false }, "No model connected"],
+  [{ pending: true }, "Sending…"],
 ])("voice respects the existing send gate %j", (gate, message) => {
   render(() => <ComposerVoiceDialog {...props} {...gate} />);
   fireEvent.input(screen.getByRole("textbox"), { target: { value: "My draft" } });
@@ -86,6 +88,30 @@ test("failed sends retain the complete draft for retry", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Couldn’t send"));
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Save my work");
+  expect(speakLocally).not.toHaveBeenCalled();
+});
+
+test("an unsettled send leaves the dialog without an error and hands the words to the composer's pending send", async () => {
+  props.onSend.mockRejectedValueOnce(new SendUnsettledError());
+  const { setProps } = renderWithProps<VoiceProps>(ComposerVoiceDialog, { ...props });
+  const field = screen.getByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.input(field, { target: { value: "Save my work" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(field.value).toBe(""));
+  expect(props.onSend).toHaveBeenCalledExactlyOnceWith("Save my work");
+  expect(screen.getByRole("status").textContent).not.toContain("Couldn’t send");
+  // The composer's pending send speaks for it here too, and nothing else sends meanwhile.
+  setProps({ pending: true });
+  expect(screen.getByRole("status").textContent).toBe("Sending…");
+  fireEvent.input(field, { target: { value: "Another thought" } });
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  expect(send.disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Start recording" }).disabled).toBe(
+    true,
+  );
+  // Settled, the dialog sends again.
+  setProps({ pending: false });
+  expect(send.disabled).toBe(false);
   expect(speakLocally).not.toHaveBeenCalled();
 });
 

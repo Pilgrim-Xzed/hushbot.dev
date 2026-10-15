@@ -28,7 +28,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { createStore, unwrap } from "solid-js/store";
+import { createStore, produce, unwrap } from "solid-js/store";
 import { LocalComputerDialog, WorkspaceConnectionDialog } from "../AgentPanel";
 import { AgentResources } from "../AgentResources";
 import { BotStatusViewer } from "../BotStatusViewer";
@@ -38,6 +38,7 @@ import { ChannelView } from "../ChannelView";
 import { ChatTopbar } from "../ChatTopbar";
 import { cmoReady } from "../CmoSpaceEntry";
 import { CommandPalette } from "../CommandPalette";
+import { SENDING } from "../ComposerVoiceDialog";
 import { ComputerResizeHandle, ComputerSidePanel } from "../ComputerPanel";
 import { ConnectApps } from "../ConnectApps";
 import { Gather } from "../Gather";
@@ -68,6 +69,15 @@ import {
   showBotNeedsYou,
   showSignInIdle,
 } from "../lib/notify";
+import type { PendingSend } from "../lib/pending-sends";
+import {
+  classifySendError,
+  loadPendingSends,
+  matchesPendingSend,
+  SEND_ATTEMPT_TIMEOUT_MS,
+  SendUnsettledError,
+  storePendingSends,
+} from "../lib/pending-sends";
 import type { QuestionAnswer } from "../lib/question";
 import { answerMessage, awaitsAnswer, messageText, openQuestion } from "../lib/question";
 import { rpc } from "../lib/rpc";
@@ -449,9 +459,16 @@ export function Home(rawProps: HomeProps) {
     selectedId,
     attempt: chatAttempt,
     onSnapshot: (botId, snapshot) => {
-      // A fresh sub task opens on its task, ready to send.
+      // A fresh sub task opens on its task, ready to send, unless a send of this tab's is
+      // already on its way there (kept across a reload): its words are not offered twice.
       const task = store.state.bots[botId]?.task;
-      if (task && snapshot.messages.length === 0 && !snapshot.run && drafts[botId] === undefined) {
+      if (
+        task &&
+        snapshot.messages.length === 0 &&
+        !snapshot.run &&
+        drafts[botId] === undefined &&
+        pendingSends[botId] === undefined
+      ) {
         setDrafts(botId, task);
       }
     },
@@ -484,6 +501,34 @@ export function Home(rawProps: HomeProps) {
     store,
     onFrame: (frame) => {
       seqs.note(frame);
+      if (frame.kind === "event")
+        durableSeqSeen.set(
+          frame.botId,
+          Math.max(durableSeqSeen.get(frame.botId) ?? 0, frame.event.seq),
+        );
+      // The stream is (back) up: an attempt the bound should have ended is cut short and
+      // repeated; every other unsettled send tries once more.
+      if (frame.kind === "connected") {
+        for (const botId of Object.keys(pendingSends)) {
+          const attempt = attempts.get(botId);
+          if (attempt && Date.now() - attempt.at >= SEND_ATTEMPT_TIMEOUT_MS)
+            attempt.controller.abort("reconnected");
+          else if (!attempt) retryPendingSend(botId);
+        }
+      }
+      // The server's own copy of a pending send arrived: it was accepted. A copy of a send this
+      // tab already saw accepted by its answer belongs to that send, never to a later identical one.
+      if (frame.kind === "event" && frame.event.type === "message.created") {
+        const record = pendingSends[frame.botId];
+        if (
+          record &&
+          record.phase !== "refused" &&
+          frame.event.seq > record.afterSeq &&
+          !acceptedMessageIds.has(frame.event.message.id) &&
+          matchesPendingSend(record, frame.event.message)
+        )
+          settlePendingSend(frame.botId, record.nonce);
+      }
       if (frame.kind === "event" && frame.event.type === "space.changed") {
         const { spaceId } = frame.event;
         setSpaceChanges((current) => current + 1);
@@ -1422,6 +1467,185 @@ export function Home(rawProps: HomeProps) {
     }
   };
 
+  type PendingSendState = PendingSend & {
+    /** sending: an attempt is out. unsent: waiting for the next try. refused: refused for good; the words are back in the field. */
+    phase: "sending" | "unsent" | "refused";
+    refusal?: "busy" | "failed";
+  };
+  // Each bot's one send on its way, kept with its nonce until the server accepts or refuses it.
+  const [pendingSends, setPendingSends] = createStore<Record<string, PendingSendState>>(
+    Object.fromEntries(
+      Object.entries(loadPendingSends(props.me.userId)).map(([botId, record]) => [
+        botId,
+        { ...record, phase: "unsent" as const },
+      ]),
+    ),
+  );
+  const attempts = new Map<string, { controller: AbortController; at: number }>();
+  const durableSeqSeen = new Map<string, number>();
+  // Messages this tab saw accepted by an answer: their stream copy, arriving late, never settles a later send.
+  const acceptedMessageIds = new Set<string>();
+  // Home has gone (signed out, or the session ended): nothing settles into storage after this,
+  // and the stored records stay for the same owner's next sign-in.
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    for (const attempt of attempts.values()) attempt.controller.abort("disposed");
+  });
+  const mirrorPendingSends = () => {
+    if (disposed) return;
+    storePendingSends(
+      props.me.userId,
+      Object.fromEntries(
+        Object.entries(unwrap(pendingSends)).filter(([, record]) => record.phase !== "refused"),
+      ),
+    );
+  };
+  // A record is replaced whole, never merged: a newer one keeps nothing of an older one.
+  const putPendingSend = (botId: string, record: PendingSendState | undefined) =>
+    setPendingSends(
+      produce((records) => {
+        if (record) records[botId] = record;
+        else delete records[botId];
+      }),
+    );
+  const commitPendingSend = (
+    botId: string,
+    fields: { text: string; site?: string | undefined; answering?: PendingSend["answering"] },
+  ): PendingSend => {
+    const record: PendingSendState = {
+      nonce: crypto.randomUUID(),
+      text: fields.text,
+      ...(fields.site ? { site: fields.site } : {}),
+      ...(fields.answering ? { answering: fields.answering } : {}),
+      options: replySettings(botId),
+      startedAt: Date.now(),
+      afterSeq: Math.max(store.state.chats[botId]?.cursor ?? 0, durableSeqSeen.get(botId) ?? 0),
+      phase: "sending",
+    };
+    putPendingSend(botId, record);
+    mirrorPendingSends();
+    return record;
+  };
+  const settlePendingSend = (botId: string, nonce: string) => {
+    if (pendingSends[botId]?.nonce !== nonce) return;
+    putPendingSend(botId, undefined);
+    mirrorPendingSends();
+  };
+  const clearRefusedSend = (botId: string) => {
+    if (pendingSends[botId]?.phase !== "refused") return;
+    putPendingSend(botId, undefined);
+  };
+  /**
+   * One attempt at a pending send. Like every action that could start a bot, it first waits for
+   * the first-run connection decision; the request itself is bounded in time. Any answer accepts
+   * it; a refusal settles it and rethrows; anything else keeps it, unsent, and throws
+   * SendUnsettledError. `fresh`: no attempt has carried its nonce yet, so a connection decision
+   * that fails gives the words back, as a refusal does.
+   */
+  const deliverPendingSend = async (
+    botId: string,
+    record: PendingSend,
+    fresh = false,
+  ): Promise<Awaited<ReturnType<typeof rpc.chat.send>>> => {
+    const controller = new AbortController();
+    const attempt = { controller, at: Date.now() };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let requested = false;
+    attempts.set(botId, attempt);
+    if (pendingSends[botId]?.nonce === record.nonce) setPendingSends(botId, "phase", "sending");
+    try {
+      if (egressLink) await initializeEgress();
+      // Home went, or the stream's return cut the wait short: nothing goes out from here.
+      controller.signal.throwIfAborted();
+      // The bound counts from the request; the connection decision bounds its own calls.
+      attempt.at = Date.now();
+      timer = setTimeout(() => controller.abort("timeout"), SEND_ATTEMPT_TIMEOUT_MS);
+      requested = true;
+      const result = await rpc.chat.send(
+        {
+          botId,
+          text: record.text,
+          clientNonce: record.nonce,
+          ...(record.site ? { site: record.site } : {}),
+          ...(record.answering ? { answering: record.answering } : {}),
+          questions: true,
+          marketingCards: true,
+          appRequests: true,
+          ...record.options,
+        },
+        { signal: controller.signal },
+      );
+      if (result.messageId) acceptedMessageIds.add(result.messageId);
+      settlePendingSend(botId, record.nonce);
+      return result;
+    } catch (error) {
+      // The stream came back while this attempt hung past its bound: the same send goes again.
+      if (!disposed && controller.signal.aborted && controller.signal.reason === "reconnected")
+        return deliverPendingSend(botId, record);
+      // Before its request, this attempt sent nothing: a fresh send gives its words back, while
+      // a retry keeps them, since an earlier attempt may have reached the server.
+      const outcome = requested ? classifySendError(error) : fresh ? "refused" : "unknown";
+      if (outcome === "refused") {
+        // The stream's copy settled it meanwhile: the server has it, so nothing comes back.
+        if (pendingSends[botId]?.nonce !== record.nonce) throw new SendUnsettledError();
+        settlePendingSend(botId, record.nonce);
+        throw error;
+      }
+      if (pendingSends[botId]?.nonce === record.nonce) setPendingSends(botId, "phase", "unsent");
+      if (!disposed && outcome === "deferred" && subscriptionRefusal(error)) {
+        setSendRefused(true);
+        props.onRefreshMe();
+      }
+      throw new SendUnsettledError();
+    } finally {
+      clearTimeout(timer);
+      if (attempts.get(botId) === attempt) attempts.delete(botId);
+    }
+  };
+  const retryPendingSend = (botId: string) => {
+    const stored = pendingSends[botId];
+    if (disposed || locked() || !stored || stored.phase !== "unsent" || attempts.has(botId)) return;
+    const record: PendingSendState = { ...unwrap(stored) };
+    void deliverPendingSend(botId, record).catch((error: unknown) => {
+      if (error instanceof SendUnsettledError || disposed || pendingSends[botId] !== undefined)
+        return;
+      // Refused for good: the words return to the field, ahead of anything typed meanwhile.
+      const draft = drafts[botId] ?? "";
+      setDrafts(botId, draft === "" ? record.text : `${record.text}\n\n${draft}`);
+      putPendingSend(botId, {
+        ...record,
+        phase: "refused",
+        refusal:
+          error instanceof ORPCError && (error.code === "CONFLICT" || error.code === "RUN_ACTIVE")
+            ? "busy"
+            : "failed",
+      });
+    });
+  };
+  // The plan is back: every deferred send goes out unchanged.
+  createEffect(
+    on(
+      createMemo(locked),
+      (isLocked) => {
+        if (!isLocked) for (const botId of Object.keys(pendingSends)) retryPendingSend(botId);
+      },
+      { defer: true },
+    ),
+  );
+  /** The open chat's send on its way, waiting to retry, or refused: what its composer says. */
+  const pendingSend = () => {
+    const botId = selectedId();
+    const record = botId ? pendingSends[botId] : undefined;
+    return botId && record
+      ? {
+          phase: record.phase,
+          ...(record.refusal ? { refusal: record.refusal } : {}),
+          retry: () => retryPendingSend(botId),
+        }
+      : undefined;
+  };
+
   /**
    * Sends the composer's draft, or words given directly: a voice reply, or an
    * answer from a question's card. Anything else the owner says answers the
@@ -1451,8 +1675,24 @@ export function Home(rawProps: HomeProps) {
     ) {
       throw new Error("Chat is not ready.");
     }
+    // A send without a nonce of its own waits for the bot's pending send; a card says the composer's word.
+    if (
+      given !== undefined &&
+      given.clientNonce === undefined &&
+      bot &&
+      pendingSends[bot.id] !== undefined &&
+      pendingSends[bot.id]?.phase !== "refused"
+    )
+      throw new QuestionAnswerError(SENDING);
     if (!bot || locked()) return;
     const botId = bot.id;
+    // The composer sends nothing else while its pending send is on its way or waits to retry.
+    if (
+      given === undefined &&
+      pendingSends[botId] !== undefined &&
+      pendingSends[botId]?.phase !== "refused"
+    )
+      return;
     const sent = given?.text ?? drafts[botId] ?? "";
     const typed = sent.trim();
     if (!typed) return;
@@ -1473,20 +1713,32 @@ export function Home(rawProps: HomeProps) {
     // Clear before awaiting so a draft typed while the send is in flight is never wiped.
     if (given === undefined && (drafts[botId] ?? "") === sent) setDrafts(botId, "");
     try {
-      if (egressLink) await initializeEgress();
-      const result = await rpc.chat.send({
-        botId,
-        text,
-        clientNonce: given?.clientNonce ?? crypto.randomUUID(),
-        ...(site ? { site } : {}),
-        answering,
-        questions: true,
-        marketingCards: true,
-        appRequests: true,
-        ...(given?.marketingAnswer ? { marketingAnswer: given.marketingAnswer } : {}),
-        ...(given?.appAnswer ? { appAnswer: given.appAnswer } : {}),
-        ...replySettings(botId),
-      });
+      let result: Awaited<ReturnType<typeof rpc.chat.send>>;
+      if (given?.clientNonce === undefined) {
+        // The composer's, the voice dialog's and the owner's own words go out as the bot's
+        // pending send, committed before anything is awaited so nothing else sends meanwhile.
+        result = await deliverPendingSend(
+          botId,
+          commitPendingSend(botId, { text, site, answering }),
+          true,
+        );
+      } else {
+        // A card, sign-in or setup send keeps the nonce it brought.
+        if (egressLink) await initializeEgress();
+        result = await rpc.chat.send({
+          botId,
+          text,
+          clientNonce: given.clientNonce,
+          ...(site ? { site } : {}),
+          answering,
+          questions: true,
+          marketingCards: true,
+          appRequests: true,
+          ...(given.marketingAnswer ? { marketingAnswer: given.marketingAnswer } : {}),
+          ...(given.appAnswer ? { appAnswer: given.appAnswer } : {}),
+          ...replySettings(botId),
+        });
+      }
       // The accepted first message can name its sub task without another model call.
       if (result.bot) {
         store.apply([{ kind: "bot", bot: result.bot }]);
@@ -1501,6 +1753,8 @@ export function Home(rawProps: HomeProps) {
           .catch(() => {});
       }
     } catch (error) {
+      // The words wait in the pending send, which retries them; the field stays as it is.
+      if (error instanceof SendUnsettledError) throw error;
       // Restore the sent text unless a newer draft was typed meanwhile.
       if (given === undefined && (drafts[botId] ?? "") === "") setDrafts(botId, sent);
       if (subscriptionRefusal(error)) {
@@ -1575,9 +1829,13 @@ export function Home(rawProps: HomeProps) {
       }).catch((error: unknown) => {
         // The server refuses an address the bot may not read without naming
         // it: the card asks for another rather than the same one again.
-        throw error instanceof ORPCError && error.code === "BAD_REQUEST"
-          ? new QuestionAnswerError()
-          : error;
+        if (error instanceof ORPCError && error.code === "BAD_REQUEST")
+          throw new QuestionAnswerError();
+        // The server already holds an earlier address for this card: the chat is read again,
+        // so the card shows what was stored; its usual failure words stand until then.
+        if (error instanceof ORPCError && error.code === "SEND_MISMATCH" && selectedId() === botId)
+          session.resnapshot();
+        throw error;
       });
       // The card is answered; the conversation goes on from the composer,
       // unless the owner went elsewhere while it was on its way.
@@ -1607,7 +1865,11 @@ export function Home(rawProps: HomeProps) {
       props.onPlans();
       return;
     }
-    await send({ text: url, site: url, answering: null });
+    // Kept as the bot's pending send, the site goes again on its own and the composer says so:
+    // the card has no failure to tell.
+    await send({ text: url, site: url, answering: null }).catch((error: unknown) => {
+      if (!(error instanceof SendUnsettledError)) throw error;
+    });
   };
 
   /**
@@ -2333,7 +2595,11 @@ export function Home(rawProps: HomeProps) {
                 locked={locked()}
                 counts={counts()}
                 draftOf={(botId) => drafts[botId]}
-                onDraft={setDrafts}
+                onDraft={(botId, value) => {
+                  // Editing the field ends a refusal's line; the words are the owner's again.
+                  clearRefusedSend(botId);
+                  setDrafts(botId, value);
+                }}
                 composerPlaceholder={composerPlaceholder()}
                 composerSettingsOf={composerSettings.of}
                 onComposerSettings={composerSettings.update}
@@ -2372,6 +2638,7 @@ export function Home(rawProps: HomeProps) {
                 connectionRequest={connectionTask()}
                 onConnectionReturn={returnFromConnections}
                 setupRequest={cmoSetupRequest()}
+                pendingSend={pendingSend()}
                 onRetryTemplateSetup={retryTemplateSetup}
                 onOpenReview={closeComputer}
                 reviewActive={props.active && area() === "bots" && !panelOpen()}

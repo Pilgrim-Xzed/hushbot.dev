@@ -10,10 +10,13 @@ import {
   Switch,
 } from "solid-js";
 import { speakLocally, startLocalDictation } from "./lib/local-speech";
+import { SendUnsettledError } from "./lib/pending-sends";
 import { createModalDialog } from "./lib/solid";
 
 /** What the field says while a reply is on its way, in the composer and here. */
 export const WAITING_FOR_REPLY = "Waiting for reply…";
+/** The composer's send is on its way, or waits to go again: here and in the composer. */
+export const SENDING = "Sending…";
 
 type ComposerVoiceDialogProps = {
   botName: string;
@@ -21,6 +24,8 @@ type ComposerVoiceDialogProps = {
   disabled?: boolean;
   running: boolean;
   modelConnected: boolean;
+  /** The bot's send is on its way or waits to retry: nothing else sends meanwhile. */
+  pending?: boolean;
   onSend: (text: string) => Promise<void>;
   reply?: { id: string; text: string };
   onClose: () => void;
@@ -29,7 +34,7 @@ type ComposerVoiceDialogProps = {
 type Recording = "idle" | "starting" | "listening" | "stopping";
 
 export function ComposerVoiceDialog(rawProps: ComposerVoiceDialogProps) {
-  const props = mergeProps({ locked: false, disabled: false }, rawProps);
+  const props = mergeProps({ locked: false, disabled: false, pending: false }, rawProps);
   const id = createUniqueId();
   let dialog!: HTMLDialogElement;
   let closeButton!: HTMLButtonElement;
@@ -46,7 +51,7 @@ export function ComposerVoiceDialog(rawProps: ComposerVoiceDialogProps) {
   const [speaking, setSpeaking] = createSignal(false);
   const [awaitingReply, setAwaitingReply] = createSignal<{ previousId?: string } | null>(null);
   const available = () =>
-    !props.locked && !props.disabled && !props.running && props.modelConnected;
+    !props.locked && !props.disabled && !props.running && props.modelConnected && !props.pending;
   const canRecord = () => available() && !busy() && recording() === "idle";
   const canSend = () =>
     available() &&
@@ -205,10 +210,12 @@ export function ComposerVoiceDialog(rawProps: ComposerVoiceDialogProps) {
     try {
       await props.onSend(text);
       if (!closed) setDraft("");
-    } catch {
+    } catch (error) {
       if (closed) return;
       setAwaitingReply(null);
-      setError("Couldn’t send. Your message is still here.");
+      // The words wait in the composer's pending send, which says so and retries.
+      if (error instanceof SendUnsettledError) setDraft("");
+      else setError("Couldn’t send. Your message is still here.");
     } finally {
       submitting = false;
       if (!closed) setBusy(false);
@@ -229,8 +236,8 @@ export function ComposerVoiceDialog(rawProps: ComposerVoiceDialogProps) {
                 ? "Listening on this device"
                 : recording() === "stopping"
                   ? "Finishing recording…"
-                  : busy()
-                    ? "Sending…"
+                  : busy() || props.pending
+                    ? SENDING
                     : props.running || awaitingReply()
                       ? WAITING_FOR_REPLY
                       : speaking()

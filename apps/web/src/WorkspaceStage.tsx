@@ -97,6 +97,14 @@ type WorkspaceStageProps = {
   /** Opens a Feed item's composer on the bot's screen, where the workspace has a computer. */
   onOpenPost?: ((item: MarketingItem) => Promise<void>) | undefined;
   setupRequest?: { phase: "sending" | "failed"; retry: () => void } | undefined;
+  /** The open chat's send on its way, waiting to retry, or refused; the composer says so. */
+  pendingSend?:
+    | {
+        phase: "sending" | "unsent" | "refused";
+        refusal?: "busy" | "failed";
+        retry: () => void;
+      }
+    | undefined;
   onRetryTemplateSetup: (botId: string) => Promise<Bot>;
   onRetryChat: () => void;
   onSend: () => Promise<void>;
@@ -442,6 +450,7 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                         onSend={() => props.onSend()}
                         onStop={() => props.onStop()}
                         stopPhase={props.stopPhase}
+                        pending={props.pendingSend}
                         onVoiceSend={(text) => props.onVoiceSend(text)}
                         reply={props.voiceReply}
                         onSkills={() => props.onSkills()}

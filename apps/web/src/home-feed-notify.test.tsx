@@ -82,6 +82,7 @@ const instances: FakeNotification[] = [];
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   shown.length = 0;
   instances.length = 0;
   window.history.replaceState(null, "", "/");

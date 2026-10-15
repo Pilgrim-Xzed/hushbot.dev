@@ -189,6 +189,7 @@ function streamLive() {
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   // Nothing leaves the test: a fetch stays pending until it is aborted.
   vi.stubGlobal(
     "fetch",

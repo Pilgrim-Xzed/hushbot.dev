@@ -38,6 +38,7 @@ const ASSISTANT: Bot = {
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   rpc.bots.list.mockResolvedValue({ bots: [BOT, OTHER] });
   rpc.bots.workspaceAssistant.mockResolvedValue({ bot: ASSISTANT });
   rpc.chat.get.mockResolvedValue({ messages: [], cursor: 0, run: null, live: null });
@@ -103,16 +104,19 @@ test("the permanent assistant provisions on demand and sends through its real sa
   );
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() =>
-    expect(rpc.chat.send).toHaveBeenCalledExactlyOnceWith({
-      botId: ASSISTANT.id,
-      text: "Help organize the sample workspace.",
-      clientNonce: expect.any(String),
-      questions: true,
-      marketingCards: true,
-      appRequests: true,
-      effort: "medium",
-      autoApprove: false,
-    }),
+    expect(rpc.chat.send).toHaveBeenCalledExactlyOnceWith(
+      {
+        botId: ASSISTANT.id,
+        text: "Help organize the sample workspace.",
+        clientNonce: expect.any(String),
+        questions: true,
+        marketingCards: true,
+        appRequests: true,
+        effort: "medium",
+        autoApprove: false,
+      },
+      { signal: expect.any(AbortSignal) },
+    ),
   );
   expect(assistantEntry().getAttribute("aria-current")).toBe("page");
   expect(
@@ -273,16 +277,19 @@ test("setup opens its saved bot rather than the first list item and is ready for
   await waitFor(() => expect(send.disabled).toBe(false));
   fireEvent.click(send);
   await waitFor(() =>
-    expect(rpc.chat.send).toHaveBeenCalledExactlyOnceWith({
-      botId: OTHER.id,
-      text: "Help me plan my first task.",
-      clientNonce: expect.any(String),
-      questions: true,
-      marketingCards: true,
-      appRequests: true,
-      effort: "medium",
-      autoApprove: false,
-    }),
+    expect(rpc.chat.send).toHaveBeenCalledExactlyOnceWith(
+      {
+        botId: OTHER.id,
+        text: "Help me plan my first task.",
+        clientNonce: expect.any(String),
+        questions: true,
+        marketingCards: true,
+        appRequests: true,
+        effort: "medium",
+        autoApprove: false,
+      },
+      { signal: expect.any(AbortSignal) },
+    ),
   );
   expect(rpc.bots.workspaceAssistant).not.toHaveBeenCalled();
 });

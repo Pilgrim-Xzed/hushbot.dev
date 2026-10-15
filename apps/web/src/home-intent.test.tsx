@@ -133,6 +133,7 @@ const reply = (seq: number): Message => ({
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.stubGlobal(
     "fetch",
