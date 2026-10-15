@@ -329,6 +329,41 @@ async function startTestRun(fixture: Awaited<ReturnType<typeof setup>>) {
 }
 
 describe("streaming blocks and explicit screenshots", () => {
+  it("passes only final prose and recorded tool status to the next model turn", async () => {
+    const requests: AgentRunRequest[] = [];
+    const results: AgentToolResult[] = [];
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      requests.push(request);
+      if (requests.length === 1) {
+        yield { type: "text", delta: "Let me inspect the files." };
+        yield* callTool(executeTool, results, "shell", { command: "printf raw-tool-output" });
+        yield { type: "text", delta: "The check is finished." };
+      }
+      yield { type: "done", text: "" };
+    });
+    const fixture = await setup(runtime, fakeProvider(fakeComputer({ execs: [], actions: [] })));
+    for (const [text, clientNonce] of [
+      ["Check the files.", "history-first"],
+      ["What happened?", "history-second"],
+    ] as const) {
+      const { runId } = await sendMessage(fixture.deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        text,
+        clientNonce,
+      });
+      fixture.executor.start(runId);
+      await fixture.executor.wait(runId);
+    }
+    const history = requests[1]?.history;
+    expect(history?.[0]).toEqual({ role: "user", text: "Check the files." });
+    expect(history?.[1]?.text).toContain("The check is finished.");
+    expect(history?.[1]?.text).toContain('{"name":"shell","status":"complete","count":1}');
+    expect(history?.[1]?.text).not.toContain("Let me inspect");
+    expect(history?.[1]?.text).not.toContain("raw-tool-output");
+    expect(history).toHaveLength(2);
+  });
+
   it("writes blocks in the order they happen: text, tool, text, image", async () => {
     const images = imageStore();
     const results: AgentToolResult[] = [];
@@ -3656,9 +3691,13 @@ describe("run executor — questions", () => {
       { role: "user", text: "Plan my week." },
       {
         role: "assistant",
-        text: "Checked your notes.\n\nWhere should we start?\n1. Quick summary (recommended) — A short overview\n2. Deep dive",
+        text: expect.stringContaining(
+          "Checked your notes.\n\nWhere should we start?\n1. Quick summary (recommended) — A short overview\n2. Deep dive",
+        ),
       },
     ]);
+    expect(requests[1]?.history[1]?.text).toContain('{"name":"ask","status":"error","count":1}');
+    expect(requests[1]?.history[1]?.text).toContain('{"name":"ask","status":"complete","count":1}');
   });
 
   it("keeps a reply that is only a question in the model's history", async () => {
