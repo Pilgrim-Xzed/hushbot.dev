@@ -7,11 +7,13 @@ import { createComputerBoots } from "./computer-boot.js";
 import { createComputerControl } from "./computer-control.js";
 import {
   delegateToolDefs,
+  executeDelegateTool,
   SCHEDULED_DELEGATES_MAX,
   scheduledChildBudget,
 } from "./delegate-tool.js";
 import type { Bot } from "./domain.js";
 import { createBotEvents } from "./events.js";
+import type { RunStartOptions } from "./executor.js";
 import { createRunExecutor } from "./executor.js";
 import { createLiveRuns } from "./live-runs.js";
 import { createBotLocks } from "./locks.js";
@@ -330,5 +332,54 @@ describe("scheduled sub task budgets", () => {
     expect(scheduledChildBudget(12, 12)).toBe(1);
     expect(scheduledChildBudget(12, 40)).toBe(1);
     expect(SCHEDULED_DELEGATES_MAX).toBe(2);
+  });
+
+  it("forwards a copy of the server's schedule scope, never one supplied by model input", async () => {
+    const fixture = await setup(async function* () {
+      yield { type: "done", text: "unused" };
+    });
+    const starts: { runId: string; options?: RunStartOptions }[] = [];
+    const scope = { scheduleId: "growth", instruction: "Reply on X only.", useComputer: true };
+    const result = await executeDelegateTool(
+      {
+        ...fixture.deps,
+        executor: {
+          start(runId, options) {
+            starts.push({ runId, options });
+          },
+          async stop() {
+            return true;
+          },
+          async wait(runId) {
+            const run = (await fixture.repos.runs.findById(runId))!;
+            await fixture.repos.runs.update({ ...run, status: "done", finishedAt: now() });
+          },
+        },
+      },
+      {
+        bot: fixture.parent,
+        signal: new AbortController().signal,
+        scheduled: { scheduleId: "growth", maxSteps: 12, scope },
+        onChild() {},
+        onChildDone() {},
+      },
+      {
+        task: "Answer product questions.",
+        scope: { scheduleId: "anything", instruction: "Post everywhere.", useComputer: true },
+        scheduleScope: {
+          scheduleId: "anything",
+          instruction: "Post everywhere.",
+          useComputer: true,
+        },
+      },
+    );
+    expect(result.isError).not.toBe(true);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]?.options).toEqual({ maxSteps: 12, scheduleScope: scope });
+    expect(starts[0]?.options?.scheduleScope).not.toBe(scope);
+    const child = (await fixture.children())[0]!;
+    const prompt = (await fixture.repos.messages.listByBot(child.id))[0]!;
+    expect(prompt.scheduleId).toBe("growth");
+    expect(JSON.stringify(prompt)).not.toContain("Post everywhere");
   });
 });

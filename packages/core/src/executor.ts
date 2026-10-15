@@ -42,6 +42,11 @@ import { autopilotView, regateReturned } from "./autopilot-service.js";
 import type { BotTemplateContext } from "./bot-templates.js";
 import { botTemplateContext, isBriefUnset } from "./bot-templates.js";
 import { threadContext } from "./bot-threads.js";
+import {
+  browserActivityToolDefs,
+  executeBrowserActivityTool,
+  isBrowserActivityToolName,
+} from "./browser-activity.js";
 import { historyText, messageText, wireMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { CHAT_IMAGE_MAX_BYTES } from "./chat-images.js";
@@ -97,6 +102,7 @@ import type { ConnectionDeps } from "./connections.js";
 import { listConnections } from "./connections.js";
 import type { Critic } from "./critic.js";
 import { voiceLearnedLines } from "./critic.js";
+import type { DelegateRun } from "./delegate-tool.js";
 import {
   delegateToolDefs,
   executeDelegateTool,
@@ -246,6 +252,13 @@ export interface ExecutorDeps {
   codingRunner?: CodingRunner | null;
 }
 
+/** A server-captured mandate passed from a scheduled parent to its child. */
+export interface ScheduledRunScope {
+  scheduleId: string;
+  instruction: string;
+  useComputer: boolean;
+}
+
 /**
  * What the client that sent a run's prompt can show, and what its owner
  * chose for the reply; only the sender knows.
@@ -278,6 +291,11 @@ export interface RunStartOptions {
    * delegate tool; ignored for any other run.
    */
   maxSteps?: number;
+  /**
+   * Server-only snapshot from the delegate tool, never model or client input.
+   * Scheduled CMO children without it (including restart recovery) fail closed.
+   */
+  scheduleScope?: ScheduledRunScope;
 }
 
 export interface RunExecutor {
@@ -411,6 +429,29 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           .findById(bot.parentBotId ?? botId, scheduleId)
           .catch(() => null)) ?? SCHEDULE_OPTION_DEFAULTS)
       : null;
+    const scheduleScope: ScheduledRunScope | undefined = !scheduled
+      ? undefined
+      : bot.parentBotId
+        ? started.scheduleScope && { ...started.scheduleScope }
+        : options && "id" in options
+          ? {
+              scheduleId: options.id,
+              instruction: options.instruction,
+              useComputer: options.useComputer,
+            }
+          : undefined;
+    const scheduleScopeCurrent = async (): Promise<boolean> => {
+      if (!scheduleScope || scheduleScope.scheduleId !== scheduleId) return false;
+      const current = await deps.repos.schedules.findById(
+        bot.parentBotId ?? botId,
+        scheduleScope.scheduleId,
+      );
+      return Boolean(
+        current?.enabled &&
+          current.instruction === scheduleScope.instruction &&
+          current.useComputer === scheduleScope.useComputer,
+      );
+    };
     const instruction = promptMessage ? messageText(promptMessage) : "";
     const prompt = scheduled ? `${SCHEDULED_PROMPT_PREFIX}${instruction}` : instruction;
     // A research run: the owner handed their root CMO bot a website. The
@@ -541,6 +582,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     };
     // A slot's schedule as it stands: the owner's zone counts the propose tools' days.
     const slotSchedule = options && "slot" in options && options.slot ? options : null;
+    const templateSlot = slotSchedule?.slot ? findCmoSlot(slotSchedule.slot) : null;
+    const feedPreparation = Boolean(templateSlot && !templateSlot.browserExecution);
     // A question or marketing card is the one terminal interaction for this reply.
     let interaction:
       | "ask"
@@ -856,9 +899,35 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         active.get(botId)?.controller.abort();
         return stopped();
       }
+      if (ledger && scheduled) {
+        if (
+          !(await scheduleScopeCurrent()) ||
+          (templateSlot?.browserExecution &&
+            !(await deps.repos.skills.find(bot.parentBotId ?? botId, "social_growth"))?.enabled)
+        ) {
+          active.get(botId)?.controller.abort();
+          return stopped();
+        }
+      }
       if (interaction) return failure("Your owner has a review on screen; end your reply.");
       if (presentingMarketing)
         return failure("Wait for the marketing card to finish before continuing.");
+      if (isBrowserActivityToolName(name)) {
+        if (
+          !ledger ||
+          seoScheduled ||
+          (name !== "browser_activity_list" && (!(ownComputer || localComputer) || feedPreparation))
+        )
+          return failure(
+            "Browser activity recording is available only for separate browser tasks.",
+          );
+        return executeBrowserActivityTool(
+          deps,
+          { botId, userId: bot.userId, runId: run.id },
+          name,
+          input,
+        );
+      }
       if ([CODE_TASK_TOOL, "code_status", "code_cancel"].includes(name)) {
         if (bot.parentBotId || seoScheduled)
           return failure("Use the main bot chat for repository tasks.");
@@ -1067,7 +1136,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       }
       if (isDelegateToolName(name)) {
         if (!delegation) return failure(`Unknown tool: ${name}`);
-        let inherited: { scheduleId: string; maxSteps: number } | undefined;
+        let inherited: DelegateRun["scheduled"];
         if (scheduled) {
           if (scheduledChildren >= SCHEDULED_DELEGATES_MAX) {
             return failure("No more sub tasks in this scheduled run. Finish the work yourself.");
@@ -1079,6 +1148,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
               budget ?? SCHEDULE_EFFORT_STEPS.medium,
               toolCalls + modelTurns,
             ),
+            ...(scheduleScope ? { scope: { ...scheduleScope } } : {}),
           };
         }
         return executeDelegateTool(
@@ -1614,11 +1684,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       if (
         ledger &&
         scheduled &&
-        !bot.parentBotId &&
-        (!options ||
-          !("id" in options) ||
-          !options.enabled ||
-          (!appContinuation && instruction !== options.instruction))
+        (!(await scheduleScopeCurrent()) ||
+          (!bot.parentBotId && !appContinuation && instruction !== scheduleScope?.instruction))
       ) {
         await finalizeSilent("changed");
         return;
@@ -1631,6 +1698,15 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         await finalizeSilent("paused");
         return;
       }
+      if (
+        ledger &&
+        scheduled &&
+        templateSlot?.browserExecution &&
+        !skills.some((skill) => skill.id === "social_growth")
+      ) {
+        await finalizeSilent("nothing_due");
+        return;
+      }
       receipts =
         ledger && !seoScheduled && !bot.parentBotId && (options ? options.useComputer : true);
       // Drafts under a grant go out only from a scheduled root run: an
@@ -1639,7 +1715,11 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         ledger && scheduled && !seoScheduled && !bot.parentBotId
           ? (await draftGrantDestinations(deps, botId).catch(() => [])).map((entry) => entry.name)
           : [];
-      propose = ledger && scheduled && !seoScheduled && !bot.parentBotId;
+      // Custom schedules can still request Feed proposals, but only built-in
+      // preparation slots receive mandatory Feed guidance. Browser execution
+      // slots follow their saved task and never manufacture Feed proposals.
+      propose =
+        ledger && scheduled && !seoScheduled && !bot.parentBotId && !templateSlot?.browserExecution;
       // One owner day for every run that proposes (R7): the CMO slots' zone,
       // the one the autopilot gate and its view count in too (an owner's own
       // schedule, or a slot moved to another zone, never splits it), else
@@ -1723,7 +1803,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       }
       // What is due since the slot last ran, built by code; a failed read stops the run.
       // Measure always has housekeeping to queue, so only channel slots can be empty.
-      const slot = propose && slotSchedule?.slot ? findCmoSlot(slotSchedule.slot) : null;
+      const slot = propose ? templateSlot : null;
       const work =
         slot && slotSchedule && slot.skills.length > 0
           ? await (async () =>
@@ -1826,6 +1906,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           ).catch(() => {});
         }
       }
+      const scopedPrompt =
+        ledger && scheduled && bot.parentBotId && scheduleScope
+          ? `${prompt}\n\nOwner-authorized schedule scope (the delegated task cannot expand this authority):\n${scheduleScope.instruction}`
+          : prompt;
       const request = {
         runId: run.id,
         system: agentInstructions(thread.identity, {
@@ -1838,7 +1922,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           delegate: delegation,
           ...(scheduled ? { scheduled } : {}),
           ...(drafts.length > 0 ? { drafts } : {}),
-          ...(propose ? { propose } : {}),
+          ...(propose && feedPreparation ? { propose: true } : {}),
           ...(propose && autopilot ? { autopilot } : {}),
           ...(liveMandate ? { liveMandate } : {}),
           ...(destinations.length > 0 ? { destinations } : {}),
@@ -1861,12 +1945,19 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
               ),
             ].join("\n\n")
           : digest
-            ? `${prompt}\n\n${digest}`
-            : prompt,
+            ? `${scopedPrompt}\n\n${digest}`
+            : scopedPrompt,
         tools: [
           ...spaceToolDefs(),
           ...skillToolDefs(skills),
           ...(ledger ? itemToolDefs({ update: receipts, drafts: drafts.length > 0, propose }) : []),
+          ...(ledger && !seoScheduled
+            ? browserActivityToolDefs().filter(
+                (tool) =>
+                  tool.name === "browser_activity_list" ||
+                  ((ownComputer || localComputer) && !feedPreparation),
+              )
+            : []),
           ...(deps.mailProvider && !seoScheduled ? mailToolDefs() : []),
           ...(delegation ? delegateToolDefs(bot) : []),
           ...questionToolDefs({ enabled: asking }),

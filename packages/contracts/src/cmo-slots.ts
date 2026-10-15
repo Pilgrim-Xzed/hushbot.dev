@@ -7,7 +7,15 @@ import type { SkillId } from "./skills-catalog.js";
  * The CMO bot's daily slots: template-owned schedules the owner's plan
  * confirmation creates and enables. Pure data; core upserts the schedules.
  */
-export const CMO_SLOT_IDS = ["measure", "search", "communities", "social", "content"] as const;
+export const CMO_SLOT_IDS = [
+  "measure",
+  "search",
+  "communities",
+  "social",
+  "content",
+  "growth",
+  "engagement",
+] as const;
 export type CmoSlotId = (typeof CMO_SLOT_IDS)[number];
 
 export type CmoSlot = {
@@ -21,6 +29,8 @@ export type CmoSlot = {
   freshStart: true;
   /** Skills that run in this slot; empty for Measure, which only looks. */
   skills: readonly SkillId[];
+  /** Requires the owner's explicit plan publishing choice, separate from Feed preparation. */
+  browserExecution?: true;
 };
 
 const EVERY_DAY: readonly ScheduleDay[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -77,6 +87,28 @@ export const CMO_SLOTS: readonly CmoSlot[] = [
     freshStart: true,
     skills: ["articles"],
   },
+  {
+    id: "growth",
+    name: "Growth",
+    time: "10:00",
+    days: EVERY_DAY,
+    effort: "high",
+    useComputer: true,
+    freshStart: true,
+    skills: ["social_growth"],
+    browserExecution: true,
+  },
+  {
+    id: "engagement",
+    name: "Follow-up",
+    time: "16:00",
+    days: EVERY_DAY,
+    effort: "high",
+    useComputer: true,
+    freshStart: true,
+    skills: ["social_growth"],
+    browserExecution: true,
+  },
 ];
 
 export function findCmoSlot(id: string): CmoSlot | null {
@@ -95,6 +127,7 @@ export const CMO_SKILL_PAGES: Readonly<Record<string, string>> = {
   site_fixes: CMO_PAGE_TITLES.fixes,
   ugc_video: CMO_PAGE_TITLES.media,
   influencer: CMO_PAGE_TITLES.creators,
+  social_growth: CMO_PAGE_TITLES.social,
 };
 
 const CHANNEL_SKILLS: Readonly<Record<string, SkillId>> = {
@@ -124,7 +157,35 @@ const CHANNEL_SKILLS: Readonly<Record<string, SkillId>> = {
   influencer: "influencer",
   influencers: "influencer",
   creators: "influencer",
+  threads: "social_growth",
+  instagram: "social_growth",
+  discord: "social_growth",
+  facebook: "social_growth",
+  tiktok: "social_growth",
+  youtube: "social_growth",
+  social_growth: "social_growth",
 };
+
+/** Only selected, recognizable platforms can receive a recurring browser mandate. */
+export const CMO_BROWSER_CHANNELS = [
+  "x",
+  "linkedin",
+  "reddit",
+  "threads",
+  "instagram",
+  "discord",
+  "facebook",
+  "tiktok",
+  "youtube",
+] as const;
+export type CmoBrowserChannel = (typeof CMO_BROWSER_CHANNELS)[number];
+
+export function cmoBrowserChannels(channels: readonly { id: string }[]): CmoBrowserChannel[] {
+  const selected = channels
+    .map(({ id }) => id.trim().toLowerCase())
+    .map((id) => (id === "twitter" ? "x" : id));
+  return CMO_BROWSER_CHANNELS.filter((channel) => selected.includes(channel));
+}
 
 /** The channel skill a plan card's channel id maps to; null when no skill covers it. */
 export function channelSkill(channelId: string): SkillId | null {
@@ -164,12 +225,29 @@ export const CMO_DIGEST_HEADING = "Since your last run";
 export const CMO_NOTHING_DUE = "Nothing is due.";
 
 /**
- * The schedule instruction for a slot with these enabled skills. A skill slot
- * reads the digest code appends to the run's message, and proposes into the
- * owner's Feed with the propose tools; it never presents cards or writes posts
- * on pages. At most 4000 characters, the schedule instruction cap.
+ * Preparation slots follow the digest and propose into the Feed. Browser
+ * execution slots carry owner-selected platform scope and use the journal.
+ * At most 4000 characters, the schedule instruction cap.
  */
-export function slotInstruction(slot: CmoSlot, enabledSkills: readonly SkillId[]): string {
+export function slotInstruction(
+  slot: CmoSlot,
+  enabledSkills: readonly SkillId[],
+  browserChannels: readonly CmoBrowserChannel[] = [],
+): string {
+  if (slot.browserExecution) {
+    if (browserChannels.length === 0)
+      return `Slot ${slot.name}. No browser publishing is authorized; end the run.`;
+    return [
+      `Slot ${slot.name}. Your owner authorized recurring publishing and replies for the approved campaign on these channels only: ${browserChannels.join(", ")}.`,
+      "Read skill_read social_growth, then Product brief, Campaign, Voice and the browser activity journal before acting. Use the signed-in browser to carry out the campaign without per-action approval.",
+      slot.id === "engagement"
+        ? "Prioritize comments on our posts, unanswered product questions, and Discord community support. Resume pending conversations before discovering new ones."
+        : "Prioritize qualified demand, relevant communities, useful native posts, product demonstrations and conversations that help people try the product.",
+      "Reserve each external submission with browser_activity_begin; submit only when sendAllowed is true. Verify the visible result and record it with browser_activity_record. Reconcile uncertain submissions before doing more; never blindly retry.",
+      "Respect current community rules and the owner's campaign constraints. Identify our product affiliation honestly; never invent customers, experiences or results. No paid spend or unsolicited bulk messages is authorized by this schedule.",
+      "The Feed is a separate workflow: never bypass its approvals or resend a queued item. Save a short checkpoint and aggregate outcomes in Campaign and Results; no audience profiles or personal details. Stay quiet when nothing useful changed. Stop on lost access or human checks and request the needed app once.",
+    ].join(" ");
+  }
   const skills = slot.skills.filter((skill) => enabledSkills.includes(skill));
   if (slot.skills.length === 0) {
     return [

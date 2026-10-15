@@ -49,20 +49,24 @@ bots. Concurrent desktop capacity still depends on the configured computer backe
 
 ### CMO bot
 
-Choose the **CMO** template and the bot arrives with eleven marketing skills and a Space of
-thirteen pages: product brief, campaign, results, voice, a site snapshot and one page per
-channel. It researches your public product URL and proposes a plan; confirming the plan
-sets five **schedules** (Measure, Search, Communities, Social, Content). Each channel run
-reads what is due, from a digest code builds, and ends when nothing is; otherwise it
-proposes posts and articles into the bot's **Feed** within daily limits code enforces, each
-shown as the post it will be. With a connected account one tap sends it (**Post**, or
-**Publish** for an article); otherwise you copy the text, post it yourself and paste the
-link back (**I posted it**). Every Reddit item is yours to post, and copy that names your
-product says you work on it; Hacker News gets a checklist, never text. Nothing is posted or
-goes live without your tap. In chat the bot presents **publish** and **fixes** cards, and
-what you authorize joins the same Feed. No item reaches a social site through the bot's
-browser. Liveness checks return to the Feed on their own, and nothing counts as published
-until a receipt confirms it. Details in [docs/bot-templates.md](docs/bot-templates.md).
+Choose **CMO** for product research, campaigns, content and community work. Its twelve
+skills share a product Space with the brief, voice, campaign, channel notes and results.
+Confirm **Keep working** on a campaign to schedule recurring preparation. Select
+**Publish and reply** to also authorize daily **Growth** and **Follow-up** browser runs
+on the selected social channels: X, Threads, Instagram, Reddit, LinkedIn, Discord,
+Facebook, TikTok or YouTube. Sign in privately when the bot requests an app; it then
+uses that session for useful posts, comments, product questions and community support
+without asking about every action. The goal is qualified interest and product adoption,
+with honest product affiliation and evidence for claims.
+
+Browser submissions use a persistent action journal and saved checkpoints. Uncertain
+submissions are inspected before retrying, and browser-observed outcomes remain separate
+from API-confirmed Feed receipts. Feed preparation and connected X/CMS autopilot retain
+their existing approvals and limits; browser work cannot bypass a queued Feed item.
+Pause work or disable its schedule to stop subsequent actions. These are scheduled
+browser checks, not a real-time Discord gateway or native API integration for every
+platform. Computers and model access must be configured; access challenges and media
+requirements can still need the owner. Details in [docs/bot-templates.md](docs/bot-templates.md).
 
 ### Connections
 
@@ -72,7 +76,8 @@ App, WordPress (self-hosted or WordPress.com), Webflow and Ghost. A publish card
 each item a connected destination, and a Feed proposal goes to the connected account; the
 Feed shows it going out, published with the provider's receipt, or failed with a fixed
 reason and a Retry. The owner can let a bot file CMS drafts on a schedule for up to 30
-days, capped per day; social posts always need the owner's tap, on a card or in the Feed.
+days, capped per day; social Feed delivery follows per-item approval or its saved API
+autopilot mandate. Browser campaigns use the separate Publish and reply choice above.
 Results fill from the owner's own search and traffic aggregates. Tokens are stored
 only as AES-256-GCM ciphertext under a server key, never logged, and deleted (with a
 best-effort revoke at the provider) when the owner revokes the connection; the row keeps no

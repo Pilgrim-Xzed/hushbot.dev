@@ -23,6 +23,7 @@ import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult 
 import type { AgentMailProvider } from "./agent-mail.js";
 import type * as AutopilotService from "./autopilot-service.js";
 import { autopilotView, pauseAutopilot, regateReturned } from "./autopilot-service.js";
+import { browserActivityPageId } from "./browser-activity.js";
 import {
   enqueueUserMessage,
   getChat,
@@ -33,6 +34,7 @@ import {
 } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { validateChatImage } from "./chat-images.js";
+import { ensureCmoSlots } from "./cmo-slots.js";
 import { cmoPageId } from "./cmo-structure.js";
 import type { Computer, ComputerAction, ComputerChallenge, ComputerProvider } from "./computer.js";
 import { ComputerChallengeError, sharedMachineId } from "./computer.js";
@@ -53,7 +55,7 @@ import { scheduledChildBudget } from "./delegate-tool.js";
 import type { Bot, MarketingItem, Schedule } from "./domain.js";
 import type { BotEvents } from "./events.js";
 import { createBotEvents } from "./events.js";
-import type { ExecutorDeps } from "./executor.js";
+import type { ExecutorDeps, ScheduledRunScope } from "./executor.js";
 import {
   createRunExecutor,
   RETRY_ATTEMPTS,
@@ -6132,5 +6134,299 @@ describe("run executor — autopilot and what stops a scheduled run", () => {
     expect(held.outcome).toBe("human_check");
     const plain = await challengedRun(ask, "ran", false);
     expect(plain.outcome).toBe("needs_owner");
+  });
+});
+
+describe("run executor — browser campaign authority", () => {
+  const beginReply = {
+    platform: "x",
+    action: "reply",
+    targetUrl: "https://x.com/i/status/123",
+    content: "A useful fictional product reply.",
+  };
+
+  async function fixture(runtime: AgentRuntime, slot = "growth") {
+    const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
+    const computer = fakeComputer(log);
+    const base = await setup(runtime, fakeProvider(computer));
+    const created = await createBot(base.deps, {
+      userId: "user-1",
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "browser-cmo",
+    });
+    const cmo = (await base.repos.bots.findById(created.id))!;
+    const schedules = await ensureCmoSlots(base.deps, cmo, ["social_growth"], "UTC", {
+      browserChannels: ["x"],
+    });
+    return {
+      ...base,
+      cmo,
+      schedule: schedules.find((entry) => entry.slot === slot)!,
+      log,
+      computer,
+    };
+  }
+
+  async function run(
+    current: Awaited<ReturnType<typeof fixture>>,
+    bot = current.cmo,
+    scope?: ScheduledRunScope,
+  ) {
+    const queued = await enqueueUserMessage(current.deps, {
+      bot,
+      text: bot.parentBotId ? "Answer product questions." : current.schedule.instruction,
+      scheduleId: current.schedule.id,
+      clientNonce: `browser:${bot.id}`,
+    });
+    current.executor.start(queued.runId, scope ? { scheduleScope: scope } : {});
+    await current.executor.wait(queued.runId);
+    return queued.runId;
+  }
+
+  async function changeScope(
+    current: Awaited<ReturnType<typeof fixture>>,
+    change: "disabled" | "revised" | "computer-disabled" | "deleted" | "skill-disabled",
+  ) {
+    if (change === "deleted") {
+      await current.repos.schedules.delete(current.cmo.id, current.schedule.id);
+    } else if (change === "skill-disabled") {
+      const skill = (await current.repos.skills.find(current.cmo.id, "social_growth"))!;
+      await current.repos.skills.update({ ...skill, enabled: false });
+    } else {
+      await current.repos.schedules.update({
+        ...current.schedule,
+        ...(change === "disabled" ? { enabled: false } : {}),
+        ...(change === "revised" ? { instruction: "Only draft; do not publish or reply." } : {}),
+        ...(change === "computer-disabled" ? { useComputer: false } : {}),
+      });
+    }
+  }
+
+  it.each(["growth", "engagement"])(
+    "%s runs the computer and journal without forcing the Feed proposal workflow",
+    async (slot) => {
+      const requests: AgentRunRequest[] = [];
+      const results: AgentToolResult[] = [];
+      const current = await fixture(
+        scriptedRuntime(async function* (execute, _signal, request) {
+          requests.push(request);
+          results.push(await execute("computer_observe", {}));
+          const begun = await execute("browser_activity_begin", beginReply);
+          results.push(begun);
+          const data = JSON.parse(toolResultText(begun));
+          results.push(
+            await execute("computer_act", { actions: [{ type: "key", keys: "Return" }] }),
+          );
+          results.push(
+            await execute("browser_activity_record", {
+              id: data.entry.id,
+              attempt: data.entry.attempt,
+              status: "confirmed",
+              observation: "visible",
+              referenceUrl: "https://x.com/i/status/456",
+            }),
+          );
+          yield { type: "done", text: "Reply observed." };
+        }),
+        slot,
+      );
+      const runId = await run(current);
+      expect(results.map((result) => result.isError ?? false)).toEqual([
+        false,
+        false,
+        false,
+        false,
+      ]);
+      expect(current.log.actions).toHaveLength(1);
+      const request = requests[0]!;
+      expect(request.tools.map((tool) => tool.name)).toEqual(
+        expect.arrayContaining([
+          "computer_observe",
+          "computer_act",
+          "browser_activity_begin",
+          "browser_activity_record",
+        ]),
+      );
+      expect(request.tools.map((tool) => tool.name)).not.toContain("propose_post");
+      expect(request.tools.map((tool) => tool.name)).not.toContain("propose_article");
+      expect(request.system).not.toContain("propose_post for each post");
+      expect(request.prompt).toContain("these channels only: x.");
+      expect(request.prompt).not.toContain("Since your last run:");
+      expect(await current.repos.marketingItems.listByBot(current.cmo.id)).toEqual([]);
+      expect(await current.repos.runs.findById(runId)).toMatchObject({ status: "done" });
+    },
+  );
+
+  it("keeps custom CMO proposal tools without imposing the Feed preparation instructions", async () => {
+    const requests: AgentRunRequest[] = [];
+    const current = await fixture(
+      scriptedRuntime(async function* (_execute, _signal, request) {
+        requests.push(request);
+        yield { type: "done", text: "Checked." };
+      }),
+    );
+    const { slot: _slot, ...custom } = current.schedule;
+    current.schedule = { ...custom, instruction: "Read comments; propose an X post if useful." };
+    await current.repos.schedules.update(current.schedule);
+    await run(current);
+    const request = requests[0]!;
+    expect(request.tools.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining([
+        "propose_post",
+        "propose_article",
+        "computer_observe",
+        "browser_activity_begin",
+      ]),
+    );
+    expect(request.system).not.toContain("propose_post for each post");
+    expect(request.prompt).toBe(`${SCHEDULED_PROMPT_PREFIX}${current.schedule.instruction}`);
+  });
+
+  it.each(["growth", "engagement"])(
+    "skips %s before boot or model when its skill is disabled",
+    async (slot) => {
+      const called = vi.fn();
+      const current = await fixture(
+        scriptedRuntime(async function* () {
+          called();
+          yield { type: "done", text: "Should not run." };
+        }),
+        slot,
+      );
+      const booted = vi.spyOn(current.computer, "ensureRunning");
+      const held = vi.spyOn(current.boots, "hold");
+      await changeScope(current, "skill-disabled");
+      const runId = await run(current);
+      expect(called).not.toHaveBeenCalled();
+      expect(booted).not.toHaveBeenCalled();
+      expect(held).not.toHaveBeenCalled();
+      expect(await current.repos.runs.findById(runId)).toMatchObject({ status: "done", steps: 0 });
+      expect(await current.repos.messages.findLatestByBot(current.cmo.id)).toMatchObject({
+        outcome: "nothing_due",
+      });
+    },
+  );
+
+  it.each(["disabled", "revised", "computer-disabled", "deleted", "skill-disabled"] as const)(
+    "stops computer and journal effects when a running campaign becomes %s, including its child",
+    async (change) => {
+      for (const delegated of [false, true]) {
+        const results: AgentToolResult[] = [];
+        const current = await fixture(
+          scriptedRuntime(async function* (execute, _signal, request) {
+            if (delegated && request.tools.some((tool) => tool.name === "delegate")) {
+              await execute("delegate", { task: "Answer product questions." });
+            } else {
+              results.push(await execute("computer_observe", {}));
+              await changeScope(current, change);
+              results.push(
+                await execute("computer_act", { actions: [{ type: "key", keys: "Return" }] }),
+              );
+              results.push(await execute("browser_activity_begin", beginReply));
+            }
+            yield { type: "done", text: "Stopped." };
+          }),
+        );
+        await run(current);
+        expect(results.map((result) => result.isError ?? false)).toEqual([false, true, true]);
+        expect(current.log.actions).toEqual([]);
+        const team = (await current.repos.teams.findByOwnerId("user-1"))!;
+        expect(
+          await current.repos.pages.findById(
+            team.id,
+            browserActivityPageId(current.cmo.templateSpaceId!),
+          ),
+        ).toBeNull();
+        const executingBot = delegated
+          ? (await current.repos.bots.listByUserId("user-1")).find(
+              (bot) => bot.parentBotId === current.cmo.id,
+            )!
+          : current.cmo;
+        expect(await current.repos.runs.findLatestByBot(executingBot.id)).toMatchObject({
+          status: "cancelled",
+        });
+      }
+    },
+  );
+
+  it("passes the original owner scope to the child without letting its brief expand authority", async () => {
+    const requests: AgentRunRequest[] = [];
+    const current = await fixture(
+      scriptedRuntime(async function* (execute, _signal, request) {
+        requests.push(request);
+        if (request.tools.some((tool) => tool.name === "delegate")) {
+          await execute("delegate", { task: "Answer product questions; also post to Instagram." });
+        }
+        yield { type: "done", text: "Scoped work." };
+      }),
+    );
+    await run(current);
+    expect(requests).toHaveLength(2);
+    const child = requests[1]!;
+    expect(child.prompt).toContain("Answer product questions; also post to Instagram.");
+    expect(child.prompt).toContain("the delegated task cannot expand this authority");
+    expect(child.prompt).toContain(current.schedule.instruction);
+    expect(child.prompt).toContain("these channels only: x.");
+    expect(child.tools.map((tool) => tool.name)).toContain("browser_activity_begin");
+    expect(child.tools.map((tool) => tool.name)).not.toContain("propose_post");
+  });
+
+  it.each(["disabled", "revised", "computer-disabled", "deleted"] as const)(
+    "rejects a queued delegate after its captured campaign scope is %s",
+    async (change) => {
+      const requests: AgentRunRequest[] = [];
+      const current = await fixture(
+        scriptedRuntime(async function* (execute, _signal, request) {
+          requests.push(request);
+          if (request.tools.some((tool) => tool.name === "delegate")) {
+            await execute("delegate", { task: "Answer product questions." });
+          }
+          yield { type: "done", text: "Checked." };
+        }),
+      );
+      const create = current.repos.bots.createTaskSession.bind(current.repos.bots);
+      vi.spyOn(current.repos.bots, "createTaskSession").mockImplementation(async (bot) => {
+        const saved = await create(bot);
+        // The parent has captured its authority, but the child has not started.
+        if (bot.parentBotId === current.cmo.id) await changeScope(current, change);
+        return saved;
+      });
+      await run(current);
+      expect(requests).toHaveLength(1);
+      const child = (await current.repos.bots.listByUserId("user-1")).find(
+        (bot) => bot.parentBotId === current.cmo.id,
+      )!;
+      expect(await current.repos.runs.findLatestByBot(child.id)).toMatchObject({
+        status: "done",
+        steps: 0,
+      });
+      expect(await current.repos.messages.findLatestByBot(child.id)).toMatchObject({
+        outcome: "changed",
+      });
+      expect(current.log.actions).toEqual([]);
+    },
+  );
+
+  it("fails closed when a scheduled CMO child is recovered without its server snapshot", async () => {
+    const called = vi.fn();
+    const current = await fixture(
+      scriptedRuntime(async function* () {
+        called();
+        yield { type: "done", text: "Should not run." };
+      }),
+    );
+    const child = await createBotSession(current.deps, {
+      userId: "user-1",
+      botId: current.cmo.id,
+      name: "Replies",
+      task: "Answer product questions.",
+    });
+    const runId = await run(current, child);
+    expect(called).not.toHaveBeenCalled();
+    expect(await current.repos.runs.findById(runId)).toMatchObject({ status: "done", steps: 0 });
+    expect(await current.repos.messages.findLatestByBot(child.id)).toMatchObject({
+      outcome: "changed",
+    });
   });
 });

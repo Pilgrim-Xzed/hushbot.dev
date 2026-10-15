@@ -1,0 +1,679 @@
+import { PAGE_BODY_MAX_LENGTH } from "@hush/contracts";
+import { describe, expect, it, vi } from "vitest";
+import type { AgentToolResult } from "./agent.js";
+import type { BrowserActivityRun, BrowserActivityToolName } from "./browser-activity.js";
+import {
+  BROWSER_ACTIVITY_MAX,
+  BROWSER_ACTIVITY_RETENTION_MS,
+  browserActivityPageId,
+  browserActivityToolDefs,
+  executeBrowserActivityTool,
+  isBrowserActivityToolName,
+} from "./browser-activity.js";
+import { cmoPageId, cmoStructurePages } from "./cmo-structure.js";
+import type { Bot } from "./domain.js";
+import { createBotLocks } from "./locks.js";
+import { createMemoryRepos } from "./memory.js";
+
+// All identities and copy are fictional test data.
+const NOW = new Date("2026-10-15T12:00:00.000Z");
+const BOT: Bot = {
+  id: "bot-a",
+  userId: "owner-a",
+  name: "CMO",
+  description: "",
+  character: "hush",
+  templateId: "cmo",
+  templateSetup: "ready",
+  templateSpaceId: "space-a",
+  createdAt: NOW,
+};
+const RUN: BrowserActivityRun = { botId: BOT.id, userId: BOT.userId, runId: "run-a" };
+const BEGIN = {
+  platform: "x",
+  action: "reply",
+  targetUrl: "https://x.com/example/status/123",
+  content: "A useful fictional reply.",
+};
+
+function output(result: AgentToolResult): string {
+  return result.parts.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+}
+function data(result: AgentToolResult) {
+  expect(result.isError).not.toBe(true);
+  return JSON.parse(output(result)) as {
+    sendAllowed?: boolean;
+    evidence?: string;
+    entry: {
+      id: string;
+      attempt: number;
+      status: string;
+      targetHash: string;
+      contentHash: string;
+      target?: { url: string };
+      checkpoint?: { pageId: string; revision: number };
+    };
+    entries: { id: string; status: string }[];
+    total: number;
+    nextOffset?: number;
+  };
+}
+async function setup() {
+  const repos = createMemoryRepos();
+  let now = NOW;
+  const deps = { repos, now: () => now, locks: createBotLocks() };
+  await repos.bots.create(BOT);
+  await repos.teams.create({
+    id: "team-a",
+    ownerId: BOT.userId,
+    name: "Workspace",
+    createdAt: NOW,
+  });
+  await repos.spaces.create({
+    id: "space-a",
+    teamId: "team-a",
+    name: "Product",
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
+  for (const page of cmoStructurePages({ teamId: "team-a", spaceId: "space-a", at: NOW }))
+    await repos.pages.create(page);
+  const call = (name: BrowserActivityToolName, input: unknown, run: BrowserActivityRun = RUN) =>
+    executeBrowserActivityTool(deps, run, name, input);
+  const page = () => repos.pages.findById("team-a", browserActivityPageId("space-a"));
+  return {
+    repos,
+    deps,
+    call,
+    page,
+    setNow: (value: Date) => {
+      now = value;
+    },
+  };
+}
+
+async function confirm(
+  context: Awaited<ReturnType<typeof setup>>,
+  entry: { id: string; attempt: number },
+) {
+  return context.call("browser_activity_record", {
+    id: entry.id,
+    attempt: entry.attempt,
+    status: "confirmed",
+    observation: "visible",
+    referenceUrl: "https://x.com/example/status/456",
+  });
+}
+
+describe("browser activity journal", () => {
+  it("exposes a separate observed-action workflow without inventing API receipts or authority", () => {
+    expect(browserActivityToolDefs().map((tool) => tool.name)).toEqual([
+      "browser_activity_list",
+      "browser_activity_begin",
+      "browser_activity_record",
+    ]);
+    expect(browserActivityToolDefs()[1]?.description).toContain("does not authorize");
+    expect(browserActivityToolDefs()[2]?.description).toContain("not independently API verified");
+    expect(isBrowserActivityToolName("browser_activity_record")).toBe(true);
+    expect(isBrowserActivityToolName("toString")).toBe(false);
+    expect(isBrowserActivityToolName("item_update")).toBe(false);
+  });
+
+  it("lists without creating a page and stores a reservation before allowing submission", async () => {
+    const ctx = await setup();
+    expect(data(await ctx.call("browser_activity_list", {})).entries).toEqual([]);
+    expect(await ctx.page()).toBeNull();
+    const begun = data(await ctx.call("browser_activity_begin", BEGIN));
+    expect(begun.sendAllowed).toBe(true);
+    expect(begun.entry).toMatchObject({ status: "reserved", attempt: 1 });
+    const page = (await ctx.page())!;
+    expect(page.parentId).toBe(cmoPageId("space-a", "social"));
+    expect(page.revision).toBe(1);
+    expect(page.body).not.toContain(BEGIN.content);
+    expect(page.body).not.toContain("example");
+    expect(page.body).not.toContain(BEGIN.targetUrl);
+    expect(begun.entry.target?.url).toBe("https://x.com/i/status/123");
+    expect(data(await ctx.call("browser_activity_list", {})).entries).toHaveLength(1);
+  });
+
+  it("only one concurrent duplicate reservation permits submission, including child sessions", async () => {
+    const ctx = await setup();
+    await ctx.repos.bots.create({ ...BOT, id: "child-a", parentBotId: BOT.id });
+    const results = await Promise.all([
+      ctx.call("browser_activity_begin", BEGIN),
+      ctx.call("browser_activity_begin", BEGIN, { ...RUN, botId: "child-a", runId: "run-child" }),
+      ctx.call("browser_activity_begin", BEGIN),
+    ]);
+    expect(results.map((result) => data(result).sendAllowed).filter(Boolean)).toHaveLength(1);
+    expect(new Set(results.map((result) => data(result).entry.id)).size).toBe(1);
+    expect(data(await ctx.call("browser_activity_list", {})).entries).toHaveLength(1);
+  });
+
+  it("canonicalizes equivalent X targets and whitespace/case before duplicate checks", async () => {
+    const ctx = await setup();
+    const first = data(await ctx.call("browser_activity_begin", BEGIN));
+    const second = data(
+      await ctx.call("browser_activity_begin", {
+        ...BEGIN,
+        targetUrl: "https://twitter.com/i/status/123/",
+        content: "  A USEFUL\n fictional reply.  ",
+      }),
+    );
+    expect(second.sendAllowed).toBe(false);
+    expect(second.entry.id).toBe(first.entry.id);
+    expect(
+      data(
+        await ctx.call("browser_activity_list", {
+          platform: "x",
+          targetUrl: "https://x.com/another/status/123",
+        }),
+      ).entries,
+    ).toHaveLength(1);
+    expect(
+      data(
+        await ctx.call("browser_activity_begin", {
+          ...BEGIN,
+          content: "A rewritten reply is still a duplicate response.",
+        }),
+      ).sendAllowed,
+    ).toBe(false);
+  });
+
+  it("requires a scoped durable copy checkpoint before an original post", async () => {
+    const ctx = await setup();
+    const post = { ...BEGIN, action: "post", targetUrl: "https://x.com/home" };
+    expect((await ctx.call("browser_activity_begin", post)).isError).toBe(true);
+    await ctx.repos.pages.create({
+      id: "draft-a",
+      teamId: "team-a",
+      spaceId: "space-a",
+      parentId: cmoPageId("space-a", "social"),
+      title: "Launch draft",
+      body: `Owner-authorized X post.\n\n${BEGIN.content}`,
+      position: 0,
+      revision: 2,
+      updatedBy: "bot",
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    expect(
+      (await ctx.call("browser_activity_begin", { ...post, checkpointPageId: "missing" })).isError,
+    ).toBe(true);
+    const begun = data(
+      await ctx.call("browser_activity_begin", { ...post, checkpointPageId: "draft-a" }),
+    );
+    expect(begun.sendAllowed).toBe(true);
+    expect(begun.entry.checkpoint).toEqual({ pageId: "draft-a", revision: 2 });
+    const restarted = data(
+      await ctx.call("browser_activity_list", {}, { ...RUN, runId: "later-run" }),
+    );
+    expect(restarted.entries).toMatchObject([{ checkpoint: { pageId: "draft-a", revision: 2 } }]);
+    expect((await ctx.page())!.body).not.toContain(BEGIN.content);
+    expect(
+      (
+        await ctx.call("browser_activity_begin", {
+          ...post,
+          content: "Copy absent from checkpoint",
+          checkpointPageId: "draft-a",
+        })
+      ).isError,
+    ).toBe(true);
+  });
+
+  it("keeps different platforms and destinations independent", async () => {
+    const ctx = await setup();
+    const results = await Promise.all([
+      ctx.call("browser_activity_begin", BEGIN),
+      ctx.call("browser_activity_begin", {
+        ...BEGIN,
+        targetUrl: "https://x.com/example/status/987",
+      }),
+      ctx.call("browser_activity_begin", {
+        ...BEGIN,
+        platform: "threads",
+        targetUrl: "https://www.threads.com/@example/post/ABC",
+      }),
+    ]);
+    expect(results.every((result) => data(result).sendAllowed)).toBe(true);
+    expect(
+      data(await ctx.call("browser_activity_list", { platform: "threads" })).entries,
+    ).toHaveLength(1);
+    expect((await ctx.call("browser_activity_list", { targetUrl: BEGIN.targetUrl })).isError).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ["linkedin", "https://www.linkedin.com/feed/update/urn:li:share:123"],
+    ["reddit", "https://www.reddit.com/r/example/comments/abc123/example/def456"],
+    ["threads", "https://www.threads.com/@example/post/ABC123"],
+    ["instagram", "https://www.instagram.com/p/ABC123/"],
+    ["discord", "https://discord.com/channels/123/456/789"],
+    ["facebook", "https://www.facebook.com/example/posts/123"],
+    ["tiktok", "https://www.tiktok.com/@example/video/123"],
+    ["youtube", "https://youtu.be/abc123"],
+  ])("supports %s browser references without storing profiles", async (platform, targetUrl) => {
+    const ctx = await setup();
+    const begun = data(await ctx.call("browser_activity_begin", { ...BEGIN, platform, targetUrl }));
+    expect(begun.sendAllowed).toBe(true);
+    const confirmed = data(
+      await ctx.call("browser_activity_record", {
+        id: begun.entry.id,
+        attempt: 1,
+        status: "confirmed",
+        observation: "visible",
+        referenceUrl: targetUrl,
+      }),
+    );
+    expect(confirmed.entry.status).toBe("confirmed");
+    expect((await ctx.page())?.body).not.toContain(BEGIN.content);
+    expect((await ctx.page())?.body).not.toContain("@example");
+  });
+
+  it.each([
+    "http://x.com/i/status/123",
+    "https://x.com.evil.test/i/status/123",
+    "https://notx.com/",
+    "https://127.0.0.1/",
+    "https://localhost/",
+    "https://[::1]/",
+    "https://fake:secret@x.com/",
+    "https://x.com:8443/",
+    "https://x.com/i/status/123?token=fake",
+    "https://x.com/i/status/123#fragment",
+    "https://x.com/messages/123",
+    "https://x.com/settings",
+    "https://x.com/login",
+    "https://x.com/%0a123",
+    "https://x.com\\@example.test/",
+    "https://www.instagram.com/p/123/",
+  ])("refuses unsafe or mismatched references: %s", async (targetUrl) => {
+    const ctx = await setup();
+    const result = await ctx.call("browser_activity_begin", { ...BEGIN, targetUrl });
+    expect(result.isError).toBe(true);
+    expect(output(result)).not.toContain(targetUrl);
+    expect(await ctx.page()).toBeNull();
+  });
+
+  it("refuses Discord private messages and unsupported platforms", async () => {
+    const ctx = await setup();
+    expect(
+      (
+        await ctx.call("browser_activity_begin", {
+          ...BEGIN,
+          platform: "discord",
+          targetUrl: "https://discord.com/channels/@me/123",
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (await ctx.call("browser_activity_begin", { ...BEGIN, platform: "email" })).isError,
+    ).toBe(true);
+  });
+
+  it("requires evidence, records observed confirmation and permanently blocks that retained attempt", async () => {
+    const ctx = await setup();
+    const { entry } = data(await ctx.call("browser_activity_begin", BEGIN));
+    expect(
+      (
+        await ctx.call("browser_activity_record", {
+          id: entry.id,
+          attempt: 1,
+          status: "confirmed",
+          observation: "unknown",
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (
+        await ctx.call("browser_activity_record", {
+          id: entry.id,
+          attempt: 1,
+          status: "confirmed",
+          observation: "visible",
+          referenceUrl: "https://x.com/home",
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (
+        await ctx.call("browser_activity_record", {
+          id: entry.id,
+          attempt: 1,
+          status: "confirmed",
+          observation: "visible",
+          referenceUrl: "https://www.reddit.com/comments/abc",
+        })
+      ).isError,
+    ).toBe(true);
+    const result = data(await confirm(ctx, entry));
+    expect(result.evidence).toBe("browser_observed_not_api_verified");
+    expect(result.entry.status).toBe("confirmed");
+    const revision = (await ctx.page())!.revision;
+    await confirm(ctx, entry);
+    expect((await ctx.page())!.revision).toBe(revision);
+    expect(
+      data(await ctx.call("browser_activity_begin", { ...BEGIN, retryFailed: true })).sendAllowed,
+    ).toBe(false);
+    expect(
+      (
+        await ctx.call("browser_activity_record", {
+          id: entry.id,
+          attempt: 1,
+          status: "failed",
+          observation: "not_submitted",
+        })
+      ).isError,
+    ).toBe(true);
+  });
+
+  it("holds uncertain submissions across runs and permits reconciliation without resubmission", async () => {
+    const ctx = await setup();
+    const { entry } = data(await ctx.call("browser_activity_begin", BEGIN));
+    const uncertain = await ctx.call("browser_activity_record", {
+      id: entry.id,
+      attempt: 1,
+      status: "uncertain",
+      observation: "unknown",
+    });
+    expect(data(uncertain).entry.status).toBe("uncertain");
+    const replay = data(
+      await ctx.call(
+        "browser_activity_begin",
+        { ...BEGIN, retryFailed: true },
+        { ...RUN, runId: "later-run" },
+      ),
+    );
+    expect(replay.sendAllowed).toBe(false);
+    expect(
+      (
+        await ctx.call("browser_activity_record", {
+          id: entry.id,
+          attempt: 1,
+          status: "failed",
+          observation: "not_submitted",
+        })
+      ).isError,
+    ).toBe(true);
+    expect(data(await confirm(ctx, entry)).entry.status).toBe("confirmed");
+  });
+
+  it("requires destination inspection when a reservation survives the original run", async () => {
+    const ctx = await setup();
+    const { entry } = data(await ctx.call("browser_activity_begin", BEGIN));
+    const later = { ...RUN, runId: "after-crash" };
+    const unsafe = await ctx.call(
+      "browser_activity_record",
+      { id: entry.id, attempt: 1, status: "failed", observation: "not_submitted" },
+      later,
+    );
+    expect(unsafe.isError).toBe(true);
+    expect(
+      data(await ctx.call("browser_activity_begin", { ...BEGIN, retryFailed: true }, later))
+        .sendAllowed,
+    ).toBe(false);
+    expect(
+      data(
+        await ctx.call(
+          "browser_activity_record",
+          {
+            id: entry.id,
+            attempt: 1,
+            status: "failed",
+            observation: "not_found",
+            referenceUrl: BEGIN.targetUrl,
+          },
+          later,
+        ),
+      ).entry.status,
+    ).toBe("failed");
+    expect(
+      data(await ctx.call("browser_activity_begin", { ...BEGIN, retryFailed: true }, later))
+        .sendAllowed,
+    ).toBe(true);
+    expect(
+      (
+        await ctx.call(
+          "browser_activity_record",
+          { id: entry.id, attempt: 2, status: "failed", observation: "not_submitted" },
+          RUN,
+        )
+      ).isError,
+    ).toBe(true);
+  });
+
+  it("lists unresolved work first and paginates without hiding old reservations", async () => {
+    const ctx = await setup();
+    const pending = data(await ctx.call("browser_activity_begin", BEGIN));
+    for (let index = 0; index < 20; index += 1) {
+      ctx.setNow(new Date(NOW.getTime() + (index + 1) * 1000));
+      const { entry } = data(
+        await ctx.call("browser_activity_begin", {
+          ...BEGIN,
+          targetUrl: `https://x.com/i/status/${index + 1000}`,
+        }),
+      );
+      await confirm(ctx, entry);
+    }
+    const first = data(await ctx.call("browser_activity_list", {}));
+    expect(first.entries[0]?.id).toBe(pending.entry.id);
+    expect(first.nextOffset).toBe(15);
+    const second = data(await ctx.call("browser_activity_list", { offset: first.nextOffset }));
+    expect(new Set([...first.entries, ...second.entries].map((entry) => entry.id)).size).toBe(21);
+    expect(data(await ctx.call("browser_activity_list", { status: "reserved" })).entries).toEqual([
+      expect.objectContaining({ id: pending.entry.id }),
+    ]);
+  });
+
+  it("retries only an explicit known failure and rejects stale attempt completion", async () => {
+    const ctx = await setup();
+    const { entry } = data(await ctx.call("browser_activity_begin", BEGIN));
+    expect(
+      (
+        await ctx.call("browser_activity_record", {
+          id: entry.id,
+          attempt: 1,
+          status: "failed",
+          observation: "unknown",
+        })
+      ).isError,
+    ).toBe(true);
+    await ctx.call("browser_activity_record", {
+      id: entry.id,
+      attempt: 1,
+      status: "failed",
+      observation: "not_submitted",
+    });
+    expect(data(await ctx.call("browser_activity_begin", BEGIN)).sendAllowed).toBe(false);
+    const results = await Promise.all([
+      ctx.call("browser_activity_begin", { ...BEGIN, retryFailed: true }),
+      ctx.call("browser_activity_begin", { ...BEGIN, retryFailed: true }),
+    ]);
+    expect(results.map((result) => data(result).sendAllowed).filter(Boolean)).toHaveLength(1);
+    const retried = data(results[0]!);
+    expect(retried.entry.attempt).toBe(2);
+    expect((await confirm(ctx, entry)).isError).toBe(true);
+    expect(data(await confirm(ctx, retried.entry)).entry.status).toBe("confirmed");
+  });
+
+  it("reconciles an uncertain action as absent only with an inspected platform reference", async () => {
+    const ctx = await setup();
+    const { entry } = data(await ctx.call("browser_activity_begin", BEGIN));
+    await ctx.call("browser_activity_record", {
+      id: entry.id,
+      attempt: 1,
+      status: "uncertain",
+      observation: "unknown",
+    });
+    expect(
+      (
+        await ctx.call("browser_activity_record", {
+          id: entry.id,
+          attempt: 1,
+          status: "failed",
+          observation: "not_found",
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      data(
+        await ctx.call("browser_activity_record", {
+          id: entry.id,
+          attempt: 1,
+          status: "failed",
+          observation: "not_found",
+          referenceUrl: BEGIN.targetUrl,
+        }),
+      ).entry.status,
+    ).toBe("failed");
+    expect(
+      data(await ctx.call("browser_activity_begin", { ...BEGIN, retryFailed: true })).sendAllowed,
+    ).toBe(true);
+  });
+
+  it("never touches another owner's bot, parent or space", async () => {
+    const ctx = await setup();
+    expect(
+      (await ctx.call("browser_activity_begin", BEGIN, { ...RUN, userId: "other-owner" })).isError,
+    ).toBe(true);
+    await ctx.repos.bots.create({
+      ...BOT,
+      id: "child-a",
+      userId: "other-owner",
+      parentBotId: BOT.id,
+    });
+    expect(
+      (
+        await ctx.call("browser_activity_begin", BEGIN, {
+          ...RUN,
+          botId: "child-a",
+          userId: "other-owner",
+        })
+      ).isError,
+    ).toBe(true);
+    await ctx.repos.bots.create({ ...BOT, templateSpaceId: "unowned-space" });
+    expect((await ctx.call("browser_activity_begin", BEGIN)).isError).toBe(true);
+    expect(await ctx.page()).toBeNull();
+  });
+
+  it("refuses moved or corrupt journal pages without overwriting owner edits", async () => {
+    const ctx = await setup();
+    await ctx.call("browser_activity_begin", BEGIN);
+    const page = (await ctx.page())!;
+    const edited = { ...page, body: "Owner notes must remain.", revision: page.revision + 1 };
+    await ctx.repos.pages.update(edited, page.revision);
+    expect(
+      (await ctx.call("browser_activity_begin", { ...BEGIN, content: "Other copy" })).isError,
+    ).toBe(true);
+    expect((await ctx.page())!.body).toBe(edited.body);
+    await ctx.repos.pages.update(
+      { ...page, parentId: cmoPageId("space-a", "campaign"), revision: edited.revision + 1 },
+      edited.revision,
+    );
+    expect((await ctx.call("browser_activity_list", {})).isError).toBe(true);
+  });
+
+  it("does not permit sending after CAS conflicts or ambiguous persistence failure", async () => {
+    const ctx = await setup();
+    await ctx.call("browser_activity_begin", BEGIN);
+    const update = vi.spyOn(ctx.repos.pages, "update").mockResolvedValueOnce(false);
+    expect(
+      (
+        await ctx.call("browser_activity_begin", {
+          ...BEGIN,
+          targetUrl: "https://x.com/i/status/987",
+        })
+      ).isError,
+    ).toBe(true);
+    update.mockRestore();
+    const createCtx = await setup();
+    const realCreate = createCtx.repos.pages.create;
+    vi.spyOn(createCtx.repos.pages, "create").mockImplementationOnce(async (page) => {
+      await realCreate(page);
+      throw new Error("private provider content");
+    });
+    const result = await createCtx.call("browser_activity_begin", BEGIN);
+    expect(result.isError).toBe(true);
+    expect(output(result)).not.toContain("private provider content");
+    expect(data(await createCtx.call("browser_activity_begin", BEGIN)).sendAllowed).toBe(false);
+  });
+
+  it("rolls completed history when full while preserving every unresolved action", async () => {
+    const ctx = await setup();
+    const first = data(await ctx.call("browser_activity_begin", BEGIN));
+    await confirm(ctx, first.entry);
+    for (let index = 1; index < BROWSER_ACTIVITY_MAX; index += 1) {
+      expect(
+        data(
+          await ctx.call("browser_activity_begin", {
+            ...BEGIN,
+            targetUrl: `https://x.com/i/status/${1000 + index}`,
+            content: `Fictional action ${index}`,
+          }),
+        ).sendAllowed,
+      ).toBe(true);
+    }
+    expect((await ctx.page())!.body.length).toBeLessThan(PAGE_BODY_MAX_LENGTH);
+    expect(
+      data(
+        await ctx.call("browser_activity_begin", {
+          ...BEGIN,
+          targetUrl: "https://x.com/i/status/999",
+          content: "Roll completed history",
+        }),
+      ).sendAllowed,
+    ).toBe(true);
+    expect(
+      data(await ctx.call("browser_activity_list", { status: "confirmed" })).entries,
+    ).toHaveLength(0);
+    expect(
+      (
+        await ctx.call("browser_activity_begin", {
+          ...BEGIN,
+          targetUrl: "https://x.com/i/status/888",
+          content: "All unresolved now",
+        })
+      ).isError,
+    ).toBe(true);
+    ctx.setNow(new Date(NOW.getTime() + BROWSER_ACTIVITY_RETENTION_MS + 1));
+    expect(
+      (
+        await ctx.call("browser_activity_begin", {
+          ...BEGIN,
+          targetUrl: "https://x.com/i/status/888",
+          content: "After retention",
+        })
+      ).isError,
+    ).toBe(true);
+    expect(data(await ctx.call("browser_activity_list", {})).total).toBe(BROWSER_ACTIVITY_MAX);
+    expect(
+      data(
+        await ctx.call("browser_activity_begin", {
+          ...BEGIN,
+          targetUrl: "https://x.com/i/status/1001",
+          content: "Fictional action 1",
+        }),
+      ).sendAllowed,
+    ).toBe(false);
+    expect(
+      (
+        await ctx.call("browser_activity_begin", {
+          ...BEGIN,
+          targetUrl: "https://x.com/i/status/888",
+          content: "Still full of unresolved actions",
+        })
+      ).isError,
+    ).toBe(true);
+  });
+
+  it("ages out completed history after its advertised maximum horizon", async () => {
+    const ctx = await setup();
+    const first = data(await ctx.call("browser_activity_begin", BEGIN));
+    await confirm(ctx, first.entry);
+    ctx.setNow(new Date(NOW.getTime() + BROWSER_ACTIVITY_RETENTION_MS + 1));
+    await ctx.call("browser_activity_begin", { ...BEGIN, targetUrl: "https://x.com/i/status/987" });
+    expect(
+      data(await ctx.call("browser_activity_list", { status: "confirmed" })).entries,
+    ).toHaveLength(0);
+  });
+});

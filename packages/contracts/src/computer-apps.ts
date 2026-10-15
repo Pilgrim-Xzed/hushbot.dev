@@ -32,6 +32,13 @@ export const COMPUTER_APPS = [
     url: "https://app.slack.com/",
   },
   {
+    id: "discord",
+    name: "Discord",
+    description: "Communities and channels",
+    category: "Communication",
+    url: "https://discord.com/app",
+  },
+  {
     id: "notion",
     name: "Notion",
     description: "Notes and projects",

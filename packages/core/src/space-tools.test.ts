@@ -1,6 +1,7 @@
 import { PAGE_DEPTH_MAX, SPACES_PER_WORKSPACE_MAX } from "@hush/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentToolResult } from "./agent.js";
+import { browserActivityPageId } from "./browser-activity.js";
 import { cmoPageId, cmoSectionId } from "./cmo-structure.js";
 import { createBotEvents } from "./events.js";
 import { createBotLocks } from "./locks.js";
@@ -67,6 +68,36 @@ function createdId(result: AgentToolResult): string {
 }
 
 describe("space tools", () => {
+  it("keeps browser action history out of generic page writes, including other workspace bots", async () => {
+    const { deps, repos, call } = await setup();
+    const space = await addSpace(deps, "team-1", "Product");
+    const page = {
+      id: browserActivityPageId(space.id),
+      teamId: "team-1",
+      spaceId: space.id,
+      parentId: null,
+      title: "Browser activity",
+      body: "Existing journal history.",
+      position: 0,
+      revision: 1,
+      updatedBy: "bot" as const,
+      createdAt: deps.now(),
+      updatedAt: deps.now(),
+    };
+    await repos.pages.create(page);
+    for (const botId of ["bot-1", "bot-sibling"]) {
+      const result = await call(
+        "page_write",
+        { pageId: page.id, title: "Reset", body: "", revision: 1 },
+        { botId, runId: "run-edit", writes: 0 },
+      );
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain("browser_activity_record");
+    }
+    expect(await repos.pages.findById("team-1", page.id)).toEqual(page);
+    expect((await call("page_read", { pageId: page.id })).isError).not.toBe(true);
+  });
+
   it("are offered by name, apart from the computer tools", () => {
     expect(spaceToolDefs().map((def) => def.name)).toEqual([
       "spaces_list",

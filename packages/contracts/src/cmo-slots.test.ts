@@ -9,6 +9,7 @@ import {
   CMO_SLOT_OFFSET_MINUTES,
   CMO_SLOTS,
   channelSkill,
+  cmoBrowserChannels,
   findCmoSlot,
   slotInstruction,
   slotMinuteOffset,
@@ -25,7 +26,7 @@ import { findSkill } from "./skills-catalog.js";
 const slot = (id: string): CmoSlot => findCmoSlot(id)!;
 
 describe("CMO slots", () => {
-  it("defines five staggered daily slots a schedule accepts", () => {
+  it("defines preparation slots and separately authorized browser slots", () => {
     expect(CMO_SLOTS.map((entry) => entry.id)).toEqual([...CMO_SLOT_IDS]);
     expect(
       CMO_SLOTS.map((entry) => [entry.name, entry.time, entry.effort, entry.useComputer]),
@@ -35,6 +36,8 @@ describe("CMO slots", () => {
       ["Communities", "08:00", "medium", true],
       ["Social", "08:30", "medium", false],
       ["Content", "09:00", "high", true],
+      ["Growth", "10:00", "high", true],
+      ["Follow-up", "16:00", "high", true],
     ]);
     expect(CMO_SLOTS.map((entry) => entry.skills)).toEqual([
       [],
@@ -42,6 +45,8 @@ describe("CMO slots", () => {
       ["reddit", "hacker_news"],
       ["x", "linkedin"],
       ["articles"],
+      ["social_growth"],
+      ["social_growth"],
     ]);
     expect(slot("content").days).toEqual(["tue", "thu", "sat"]);
     for (const entry of CMO_SLOTS) {
@@ -137,7 +142,9 @@ describe("CMO slots", () => {
       ].join(" "),
     );
     expect(social).not.toContain("seo");
-    for (const entry of CMO_SLOTS.filter((candidate) => candidate.skills.length > 0)) {
+    for (const entry of CMO_SLOTS.filter(
+      (candidate) => candidate.skills.length > 0 && !candidate.browserExecution,
+    )) {
       const text = slotInstruction(entry, entry.skills);
       expect(text).toContain("propose_post");
       expect(text).toContain("propose_article");
@@ -180,6 +187,31 @@ describe("CMO slots", () => {
       site_fixes: CMO_PAGE_TITLES.fixes,
       ugc_video: CMO_PAGE_TITLES.media,
       influencer: CMO_PAGE_TITLES.creators,
+      social_growth: CMO_PAGE_TITLES.social,
     });
+  });
+
+  it("scopes browser execution to explicit supported platforms and reserves before submission", () => {
+    expect(
+      cmoBrowserChannels([
+        { id: "Twitter" },
+        { id: "threads" },
+        { id: "discord" },
+        { id: "mail" },
+        { id: "__proto__" },
+      ]),
+    ).toEqual(["x", "threads", "discord"]);
+    for (const id of ["growth", "engagement"]) {
+      expect(slotInstruction(slot(id), ["social_growth"])).toContain(
+        "No browser publishing is authorized",
+      );
+      const instruction = slotInstruction(slot(id), ["social_growth"], ["threads", "discord"]);
+      expect(instruction).toContain("channels only: threads, discord");
+      expect(instruction).toContain("sendAllowed is true");
+      expect(instruction).toContain("browser_activity_record");
+      expect(instruction).toContain("never blindly retry");
+      expect(instruction).not.toContain("propose_post");
+      expect(instruction.length).toBeLessThanOrEqual(SCHEDULE_INSTRUCTION_MAX_LENGTH);
+    }
   });
 });

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { MarketingAnswer, MarketingBlock, MarketingResponse } from "@hush/contracts";
 import {
+  cmoBrowserChannels,
   destinationAcceptsChannel,
   MarketingAnswerSchema,
   MarketingReceiptSchema,
@@ -268,6 +269,12 @@ async function applyMarketingDecision(
       bot,
       planChannelSkills(response.snapshot.channels),
       answered.timeZone,
+      {
+        browserChannels:
+          response.executionMode === "publish_and_reply"
+            ? cmoBrowserChannels(response.snapshot.channels)
+            : [],
+      },
     );
   }
 }

@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { cmoBrowserChannels } from "./cmo-slots.js";
 import type { StandingGrantRequest } from "./connections.js";
 import { STANDING_GRANT_CHANNELS, StandingGrantRequestSchema } from "./connections.js";
 import { Id, IsoDate } from "./domain.js";
@@ -194,6 +195,8 @@ const DecisionShape = {
   action: MarketingActionSchema,
   /** A confirmed plan's cadence. Absent only on decisions made by older clients. */
   workMode: z.enum(["once", "recurring"]).optional(),
+  /** Owner-selected authority; never a model-authored plan field. */
+  executionMode: z.enum(["review", "publish_and_reply"]).optional(),
   selectedIds: z
     .array(ItemId)
     .min(1)
@@ -232,8 +235,9 @@ export type MarketingAnswer = z.infer<typeof MarketingAnswerSchema>;
 
 /**
  * Server-created review record. The snapshot holds the selected items and exact
- * submitted bodies; a later card never inherits this decision. Only
- * "authorize" and "apply" let work leave, and only by the paths the card shows.
+ * submitted bodies; a later card never inherits this decision. "authorize"
+ * and "apply" allow the paths shown; a recurring plan's explicit owner
+ * executionMode separately authorizes browser publishing on selected channels.
  */
 export const MarketingResponseSchema = z.object({
   ...DecisionShape,
@@ -352,6 +356,18 @@ export function validateMarketingAnswer(
   if (!parsedCard.success) return null;
   const card = parsedCard.data;
   if (answer.workMode && (card.type !== "plan" || answer.action !== "confirm")) return null;
+  if (
+    answer.executionMode &&
+    (card.type !== "plan" || answer.action !== "confirm" || answer.workMode !== "recurring")
+  )
+    return null;
+  if (
+    answer.executionMode === "publish_and_reply" &&
+    card.type === "plan" &&
+    cmoBrowserChannels(card.channels.filter((channel) => answer.selectedIds?.includes(channel.id)))
+      .length === 0
+  )
+    return null;
   const selected = answer.selectedIds;
   const edits = answer.edits;
   if (answer.action === "revise" && !answer.note && !edits?.length) return null;
@@ -415,6 +431,7 @@ export function validateMarketingAnswer(
     version: block.version,
     action: answer.action,
     ...(answer.workMode ? { workMode: answer.workMode } : {}),
+    ...(answer.executionMode ? { executionMode: answer.executionMode } : {}),
     ...(selectedIds ? { selectedIds } : {}),
     ...(edits ? { edits } : {}),
     ...(picks ? { destinations: picks } : {}),
@@ -528,7 +545,9 @@ function responseFooter(response: MarketingResponse): string {
       return response.snapshot.type === "plan"
         ? response.workMode === "once"
           ? "Use this plan once. Existing recurring work stays unchanged. This does not authorize sending, publishing or spending."
-          : "Confirming a plan sets the bot's daily slots. It does not authorize sending, publishing or spending."
+          : response.executionMode === "publish_and_reply"
+            ? "Run this campaign on the selected social channels: publish and reply through the signed-in browser without per-action approval. Growth and Follow-up run daily. No paid spend or unsolicited bulk messages. Existing Feed approvals and limits still apply."
+            : "Confirming a plan sets the bot's daily slots. It does not authorize sending, publishing or spending."
         : "This decision does not authorize sending, publishing, scheduling or spending.";
     default:
       return "This decision does not authorize sending, publishing, scheduling or spending.";
