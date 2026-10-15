@@ -194,6 +194,9 @@ export function agentInstructions(
       );
     }
     if (options.template.id === "cmo") {
+      parts.push(
+        "Run marketing toward qualified product adoption: research demand, adapt useful posts to each platform, answer comments, support the community and learn from aggregate results. For signed-in social work read social_growth. A saved owner instruction to publish and reply is sufficient authority within its selected channels; do not ask again for each routine action. Before submitting use browser_activity_list and browser_activity_begin; act only on sendAllowed true, verify the visible outcome, then browser_activity_record. Reserved or uncertain actions need reconciliation, never a blind retry. This journal records browser observations separately from API delivery receipts. Keep a concise next-action checkpoint so later runs continue the campaign. Natural writing must remain honest about product affiliation; no fabricated customers, testimonials or claims of being a human.",
+      );
       if (options.computer) {
         parts.push(
           "For Feed social and mail items, publish cards support an authorized connected API destination or an owner handoff. That card workflow does not limit separate browser tasks your owner requests: carry those out in the signed-in browser and verify the result. Do not create a Feed receipt for an action that was not delivered through its supported workflow, or claim a post the owner made as your own.",

@@ -29,7 +29,7 @@ new account or credential field.
 | --- | --- | --- |
 | Product context | Site-derived product profile, strategy, competitors, voice, design guide, context files, website refresh | Dedicated versioned Product brief, Campaign, Results pages; URL research; native brief review. Refresh can be requested in chat. No autonomous site-change monitor. |
 | Campaigns | Channel agents read shared context; action feed groups work by agent | Shared campaign plan and one cross-channel draft review. Persistent Start work menu. The Feed and the CMO Space's Library show what needs the owner, what is going out and what shipped, each as the real post, beside drafts kept on pages, unpublished articles, the archive and the runs ahead. No campaign calendar yet. |
-| Demand and communities | Reddit opportunities, reply drafts, source threads, search region and keyword preferences; Hacker News is documented | The Communities slot proposes Reddit replies into the Feed with the subreddit and its quoted rule, at most two a day and one per subreddit; copy that names the product must say the owner works on it, and the owner posts every one. Hacker News is coach-only: readiness, timing and likely questions, never generated text. The playbooks forbid posting, voting or commenting from the bot's browser, and no item can go there by its browser; on a run nobody reviews, its computer refuses clicks, typing and keys on those sites (the hands-off gate). No native crawler. |
+| Demand and communities | Reddit opportunities, reply drafts, source threads, search region and keyword preferences; Hacker News is documented | Communities prepares Reddit Feed proposals. Separately authorized Growth and Follow-up browser runs discover relevant discussions, read local rules, answer questions and support Discord communities on the selected channels. Honest product affiliation, saved checkpoints and an action journal support continuity. No native crawler or real-time Discord gateway. Hacker News keeps its separate preparation workflow. |
 | Social | X and LinkedIn drafts, brand voice, per-item publication and scheduling | The Social slot proposes X posts and threads (three a day) and LinkedIn posts (one a day) into the Feed, each shown as the real post; one tap posts through the owner's connected account with a provider receipt, and edits teach the Voice page. Without a connection the owner posts it. Under the owner's autopilot (one Allow per channel for 30 days; by default 2 a day, at least 3 h apart, never 9 PM to 8 AM, up to $5 in X fees a month), X posts go out on their own after the first, each waiting 2 h in Going out where the owner can stop, edit or post it now, and Take down deletes one. LinkedIn stays one tap per post. |
 | Articles | Topic suggestions, long-form writing, hero image options, CMS publishing | Full articles live as versioned Space pages; the Content slot proposes one a day bound to its page, which the proposal follows until the owner taps Publish. It reaches the connected CMS as HTML, live, or as a draft under a standing grant. Under autopilot, one a day goes live on a CMS that can unpublish (WordPress, WordPress.com, Ghost, Webflow), each waiting 4 h in Going out, optionally ending with "Drafted with AI."; Take down puts it back to draft. No hero images yet. |
 | SEO and GEO | PageSpeed/lab metrics, metadata issues, keyword/citation opportunities, market selection | Source-based audit and article workflow through available tools; no invented scores. Native measurements, repeatable site audits and AI citation tracking remain unimplemented. |
@@ -40,7 +40,7 @@ new account or credential field.
 | Reporting | GA, Search Console, X metrics, traffic/revenue bar, date ranges, SEO/GEO panels | Native aggregate results review with source, period, baselines and next experiment. Search Console and GA4 aggregates through the owner's Google connection; impressions and engagements of autopilot X posts through the X connection. No revenue view or date ranges yet. |
 | App access | CMS, social, code repository, analytics and messaging connections | Allowlisted browser catalog and durable exact-app request/continue/skip. This is browser access, not OAuth or verified connection inventory. |
 | Extension | Installed SKILL.md sets and HTTPS MCP servers | First-party skill catalog and optional provider interfaces. No equivalent arbitrary third-party MCP installation UI. |
-| Ongoing work | Daily agent generation, activity log, credit use and paid feature gates | Existing bot runs, schedules, event history and plan limits. The CMO's daily slots start when the owner confirms a plan, and autopilot is the owner's opt-in per channel. No manufactured daily output quotas. |
+| Ongoing work | Daily agent generation, activity log, credit use and paid feature gates | Five preparation slots plus opt-in daily Growth and Follow-up browser runs. Publish and reply is an explicit owner choice on a recurring plan, scoped to selected platforms. Browser observations are separate from API receipts; uncertain submissions require reconciliation. Owner sign-in, model/computer access and human checks remain dependencies. No manufactured output quotas or conversion tracking. |
 | Organization | Multiple products, team settings, open chats/history, rearranged/archived agents | Per-CMO Space and existing bot/task navigation. Browser sign-ins are shared across the owner's bots; product Spaces do not isolate external accounts. |
 
 ## Connections
@@ -73,7 +73,9 @@ label, handle or email is stored ([docs/connections.md](connections.md)). No out
 occur merely because a catalog entry or workflow menu is rendered. Browser sign-in does not
 authorize posting, scheduling, spending or granting additional permissions; the owner's tap
 does, on a publish card or in the Feed, one item at a time, or a standing grant for drafts,
-or the owner's autopilot mandate for X posts and live articles.
+or the owner's autopilot mandate for X posts and live articles. A recurring plan's
+**Publish and reply** choice separately authorizes browser work on selected platforms,
+including Threads, Instagram and Discord. Account access alone is not that instruction.
 
 ## What still needs the owner
 
@@ -89,9 +91,9 @@ still needs the owner, because a platform rule, money or safety requires it:
 | Three Stops in a week under one mandate | The mandate ends and the channel is back to asking; the owner allows it again |
 | Reconnecting an account, new accounts, sign-ins, passwords, codes, human checks | Connections; a line on the card with Open computer; the run's outcome on the Schedule tab |
 | Money beyond the X fee limit; ads, boosts and purchases | Never done; the fee limit pauses X |
-| LinkedIn posts | Every one is a tap (LinkedIn's API terms) |
-| Reddit and Hacker News | The owner posts |
-| Replies, comments, messages, likes, follows, reposts, email | Never done; refused on the bot's computer on runs nobody reviews |
+| LinkedIn Feed posts | Each needs the owner's Feed approval; separately authorized browser tasks follow their saved scope |
+| Reddit Feed items and Hacker News preparation | The owner handoff remains; separate Reddit browser work follows owner authorization and current community rules |
+| Browser posts, replies and community support | No per-action tap within the selected campaign's Publish and reply authority; other actions need their own task scope |
 | Site fixes and pull requests | They stay handoffs: nothing delivers them yet |
 | A new channel or a higher limit | The bot suggests it; only the owner turns it on |
 

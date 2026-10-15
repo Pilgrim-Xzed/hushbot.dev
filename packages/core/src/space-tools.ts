@@ -13,6 +13,7 @@ import {
 } from "@hush/contracts";
 import * as z from "zod";
 import type { AgentToolDef, AgentToolResult } from "./agent.js";
+import { browserActivityPageId } from "./browser-activity.js";
 import type { ChatDeps } from "./chat.js";
 import { ensureCmoStructures, findRolePage } from "./cmo-space.js";
 import { cmoCanonicalTitle, cmoKeyOf, holdingRoleOf, isCmoSpace } from "./cmo-structure.js";
@@ -321,6 +322,10 @@ export async function executeSpaceTool(
           const before = await deps.repos.pages.findById(teamId, pageId);
           if (!before || (run.templateSpaceId && before.spaceId !== run.templateSpaceId))
             return failure("Page not found.");
+          if (before.id === browserActivityPageId(before.spaceId))
+            return failure(
+              "Use browser_activity_list, browser_activity_begin and browser_activity_record to maintain this journal. page_write cannot rewrite action history.",
+            );
           const key = cmoKeyOf(before);
           if (key && isCmoSectionKey(key)) return failure(SECTION_WRITE);
           if (key && title !== undefined && title !== before.title) return failure(FIXED_TITLE);

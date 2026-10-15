@@ -785,7 +785,9 @@ describe("a plan confirmed in the owner's zone", () => {
     expect((await f.settle(bot.id)).status).toBe("done");
     const { schedules } = await f.client.schedules.list({ botId: bot.id });
     expect(schedules.map((schedule) => schedule.slot).sort()).toEqual(
-      CMO_SLOTS.map((slot) => slot.id).sort(),
+      CMO_SLOTS.filter((slot) => !slot.browserExecution)
+        .map((slot) => slot.id)
+        .sort(),
     );
     for (const schedule of schedules) expect(schedule.timeZone).toBe("Europe/London");
     const bySlot = Object.fromEntries(schedules.map((schedule) => [schedule.slot, schedule]));

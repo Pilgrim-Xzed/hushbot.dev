@@ -7,8 +7,8 @@ hash determines the bot ID, so a lost response or process restart does not creat
 bot. Ordinary bot creation remains unchanged.
 
 A template names its skills (`skillIds`) and its Space pages (`pages`). A CMO starts with
-`product_marketing`, the orchestrator, plus ten channel skills: `seo`, `geo`, `reddit`,
-`hacker_news`, `x`, `linkedin`, `articles`, `site_fixes`, `ugc_video` and `influencer`.
+`product_marketing`, the orchestrator, plus eleven channel skills: `seo`, `geo`, `reddit`,
+`hacker_news`, `x`, `linkedin`, `articles`, `site_fixes`, `ugc_video`, `influencer` and `social_growth`.
 They are enabled without starter kits because the template owns the Space. The Space has
 a fixed structure: four sections, each a top-level page whose body is its one-line purpose,
 holding fourteen fixed pages in this order:
@@ -126,18 +126,51 @@ stops at brief, script, shot list and captions and never presents a script as re
 video; influencer work shortlists creators from public pages on the Creators page, and
 outreach drafts need the owner's sender address and an opt-out line.
 
-Social and mail items never use the bot's browser: a publish item for one of them on
+Feed social and mail items use their supported API or owner-handoff paths: a publish item on
 `path: "browser"` is refused at tool input, a stored card that still says so becomes the
 owner's handoff, and `item_get`/`item_update` refuse those channels. The owner posts them by
 hand from the Feed, on their own device or on the bot's computer, where Hush opens the
-composer and the owner presses Post; "I posted it" with the link is the receipt. The
-computer refuses a bot's clicks and typing on X, LinkedIn and Reddit in every run.
+composer and the owner presses Post; "I posted it" with the link is the receipt.
+Separate owner-authorized browser tasks can post and reply using the signed-in account.
+The computer has no site-based input prohibition. Browser activity does not create an
+API receipt or bypass an existing Feed item's approval, stop decision or limits.
 
-Scheduled runs and Auto approve retain the computer's hands-off gate for social sites and
-mail; on X, LinkedIn and Reddit the gate holds in every run. `propose_post` remains API or
-handoff; X and CMS can publish under their saved integration mandates. LinkedIn has no
-unattended publishing mandate. Reddit remains a manual handoff; Hacker News remains
-coach-only. Private sign-in never removes these limits.
+## Browser growth and community work
+
+On a recurring plan, the owner can select **Publish and reply**. This sets
+`executionMode: "publish_and_reply"` on the structured owner answer, not on the model's
+plan. The immutable selected channel snapshot supplies the scope. Recognized platforms
+are X (or Twitter), LinkedIn, Reddit, Threads, Instagram, Discord, Facebook, TikTok and
+YouTube; unknown or non-social selections cannot grant browser publishing. Legacy
+answers, one-off plans and delegated initial setup do not grant it.
+
+Confirmation enables `social_growth` and adds **Growth** at 10:00 and **Follow-up** at
+16:00, daily in the plan's time zone with the existing owner offset. Both use a computer,
+fresh context and high effort. Their saved instructions contain the selected platforms.
+They read the campaign, voice, checkpoints and action journal, then research demand,
+publish useful native content, answer product questions and maintain the approved
+community. They are independent of Feed fullness and site-change digests. They do not
+authorize paid spend, unsolicited bulk messaging, or fabricated endorsements. The skill
+prioritizes aggregate adoption evidence over follower counts and reads current community
+rules before participating. Discord uses the browser, not a real-time gateway.
+
+`browser_activity_list`, `browser_activity_begin` and `browser_activity_record` keep a
+bounded journal in the existing product Space. A successful new reservation returns
+`sendAllowed: true`; duplicate or uncertain work must be inspected rather than blindly
+submitted again. Original posts need a saved copy checkpoint. Browser observations are
+explicitly not independent API verification. The journal uses hashes, opaque references
+and recoverable content links rather than audience profiles. It makes no third-party
+calls, adds no credential storage and uses the same memory/Prisma page persistence.
+Memory mode still loses all data on restart.
+
+Reconfirming with narrower channels replaces scope; choosing review-only recurring work
+disables existing browser slots. Work pause and changed or disabled schedules stop
+subsequent tool actions. Existing browser instructions are not silently rewritten during
+template refresh. The owner can adjust the schedules, and custom scheduled tasks keep
+their own task instructions instead of mandatory Feed-only guidance. Runtime screenshot
+history keeps the latest two images per computer surface while retaining text results.
+
+## Preparation schedules
 
 Plan review explicitly chooses `workMode: "once" | "recurring"`; new clients default to
 once. Once records the plan without creating or changing schedules. Recurring maps each selected channel id to a
@@ -190,17 +223,11 @@ keeping the skills its instruction named; an owner's own instruction is never re
 Each run records its steps (tool calls and model turns) and tokens on the Run; the Feed
 shows the bot's runs today against a cap of 40, which Phase 1 reports and does not enforce.
 
-Under the owner's autopilot a run's instructions change in three places. The template
-paragraph's last sentence becomes `Posts and articles go out only through your proposals
-and cards: under your owner's autopilot after a wait they can stop, otherwise after their
-tap. Messaging, spending and schedules require their explicit instruction.` whenever a
-mandate is live (`publishingSentence`); a scheduled propose run names the channels it is on
-for (`Autopilot is on for X (up to 2 a day) and articles on Blog (1 a day): …`), and the
-drafts paragraph no longer says nothing else goes out without a card. Every run nobody
-reviews that has a computer (a scheduled run, or Auto approve) is told
-`Nobody reviews this run, so never post, comment, vote, like, follow or message from the
-browser on any social site or mail.` A scheduled run of the root CMO with a live mandate
-first re-gates held proposals, then builds its digest. When a slot run stops for the owner
+Under the owner's Feed autopilot, preparation instructions name the channels and limits
+covered by the live API mandate. Separate browser work follows its owner-authorized
+task or schedule; private sign-in alone creates no publishing authority. A scheduled
+preparation run with a live mandate first re-gates held proposals, then builds its digest.
+When a slot run stops for the owner
 it records why on the schedule: `human_check` (a human check on its own computer) or
 `needs_owner` (a refused `ask_owner`), shown as `Stopped: a human check` and
 `Stopped: needs you on the computer`; a `needs_owner` never overwrites a `human_check` from
@@ -267,9 +294,10 @@ A saved response is the effects' completion marker: replaying an older completed
 does not restore its schedules over newer choices. A missing response still heals effects
 before recording the decision.
 
-Confirm, revise, approve and experiment record only the exact snapshot selected; they do
-not authorize publishing, messaging or spending. Confirming a plan is the one decision with
-an effect beyond the snapshot when recurring is selected: it sets the bot's slots above. Authorize and apply let
+Revise, draft approval and experiment selection do not authorize publishing or spending.
+Recurring plan confirmation sets preparation schedules; only an explicit owner
+`executionMode: "publish_and_reply"` also authorizes the selected browser channels above.
+Authorize and apply let
 work leave by the path each card shows, and nothing more: they create ledger items (below),
 not published posts, and nothing counts as published or changed until a receipt or check
 confirms it. A changed draft needs a new card and review. Page revisions protect concurrent

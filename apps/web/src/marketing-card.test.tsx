@@ -81,6 +81,48 @@ function show(block: MarketingBlock, overrides: Partial<Parameters<typeof Market
   return { ...renderWithProps(ReviewCard, props), onRespond };
 }
 
+test("recurring browser publishing is an explicit owner choice scoped to selected channels", async () => {
+  const block: MarketingBlock = {
+    ...MARKETING_PLAN,
+    card: {
+      type: "plan",
+      objective: "Find product users",
+      metric: "Aggregate activations",
+      budget: "No spend",
+      channels: [
+        {
+          id: "threads",
+          label: "Threads",
+          rationale: "Conversations",
+          deliverable: "Posts and replies",
+        },
+        { id: "discord", label: "Discord", rationale: "Community", deliverable: "Support" },
+      ],
+    },
+  };
+  const { onRespond } = show(block);
+  openReview("plan");
+  const pane = within(screen.getByRole("dialog"));
+  expect(pane.queryByRole("checkbox", { name: "Publish and reply" })).toBeNull();
+  fireEvent.click(pane.getByRole("radio", { name: "Keep working" }));
+  const execution = pane.getByRole("checkbox", { name: "Publish and reply" }) as HTMLInputElement;
+  expect(execution.checked).toBe(false);
+  fireEvent.click(execution);
+  expect(pane.getByText(/No approval for each post or reply/)).toBeTruthy();
+  expect(pane.getByText(/Growth: daily.*Follow-up: daily/)).toBeTruthy();
+  fireEvent.click(pane.getByRole("button", { name: "Use plan" }));
+  await flush(3);
+  expect(onRespond).toHaveBeenCalledWith(
+    expect.objectContaining({
+      workMode: "recurring",
+      executionMode: "publish_and_reply",
+      selectedIds: ["threads", "discord"],
+    }),
+    expect.any(String),
+  );
+  expect(validateMarketingAnswer(block, onRespond.mock.calls[0]?.[0])).not.toBeNull();
+});
+
 test.each([
   MARKETING_BRIEF,
   MARKETING_DRAFTS,

@@ -11,7 +11,7 @@ import { enqueueUserMessage, messageText, RunActiveError } from "./chat.js";
 import type { Bot } from "./domain.js";
 import { SubscriptionRequiredError } from "./entitlements.js";
 import { LimitReachedError } from "./errors.js";
-import type { RunExecutor } from "./executor.js";
+import type { RunExecutor, ScheduledRunScope } from "./executor.js";
 import { createBotSession } from "./services.js";
 
 export const DELEGATE_TOOL = "delegate";
@@ -76,7 +76,7 @@ export interface DelegateRun {
    * (so it runs unattended, with the schedule's options and no owner-facing
    * tools) and this many steps of the parent's budget.
    */
-  scheduled?: { scheduleId: string; maxSteps: number };
+  scheduled?: { scheduleId: string; maxSteps: number; scope?: ScheduledRunScope };
   /** Set when the owner chose Auto approve for the parent: nobody reviews the child either. */
   autoApprove?: boolean;
   /** Called with the child's id before its run starts, so the parent can stop it. */
@@ -145,7 +145,10 @@ export async function executeDelegateTool(
     deps.executor.start(
       childRunId,
       run.scheduled
-        ? { maxSteps: run.scheduled.maxSteps }
+        ? {
+            maxSteps: run.scheduled.maxSteps,
+            ...(run.scheduled.scope ? { scheduleScope: { ...run.scheduled.scope } } : {}),
+          }
         : run.autoApprove
           ? { autoApprove: true }
           : {},

@@ -258,6 +258,28 @@ export const SKILL_ART: Record<SkillId, SkillArt> = {
       "................",
     ],
   },
+  // A rising conversation: useful replies that help a community grow.
+  social_growth: {
+    tone: "success",
+    pixels: [
+      "................",
+      "..........###...",
+      ".........#ooo#..",
+      "........#ooooo#.",
+      ".........##o##..",
+      "...........#....",
+      "..########......",
+      ".#oooooooo#.....",
+      ".#o##oo##o#.....",
+      ".#oooooooo#.....",
+      ".#oooooooo#.....",
+      "..###oo###......",
+      "....#o#.........",
+      "....##..........",
+      "................",
+      "................",
+    ],
+  },
   // A target: the query the page should rank for.
   seo: {
     tone: "success",
