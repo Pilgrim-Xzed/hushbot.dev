@@ -23,6 +23,16 @@ history, `prisma/upgrades/bot-reply-threads.sql` using the backup and stopped-wr
 below. Existing bots, task sessions and messages are unchanged. The source ids never grant
 access: core checks the source conversation and its root against the owner before using them.
 
+Stage 1 adds four nullable columns: `Run.outcome` and `Run.reason` (how a run concluded, as
+closed codes), `Run.stopRequestedAt` (when its owner asked it to stop) and `Bot.archivedAt`
+(when a task session was archived). Apply the reviewed `20261016000000_run_outcome_archive`
+migration, or for a legacy database without migration history,
+`prisma/upgrades/run-outcome-archive.sql`
+(`pnpm --filter @hush/db exec prisma db execute --file prisma/upgrades/run-outcome-archive.sql`,
+then `pnpm --filter @hush/db generate`) using the backup and stopped-writer procedure below; it
+fails on a second run. Existing runs read as outcome unknown, never achieved, and existing bots
+and task sessions as open. The columns hold codes and timestamps only, never message text.
+
 The current schema adds `TeamMember` and `TeamInvite`, and moves `Space` and `Page` ownership
 from `botId` to `teamId`. The memory repository needs no database setup. Existing Postgres
 documents require the backfill below; **do not use an unreviewed migration or `db push` to

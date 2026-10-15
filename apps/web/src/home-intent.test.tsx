@@ -677,6 +677,8 @@ test.each([
   { surface: "bar", newerHold: true, refusal: "CONFLICT", expiredPlan: false },
   { surface: "card", newerHold: false, refusal: "CONFLICT", expiredPlan: false },
   { surface: "card", newerHold: true, refusal: "CONFLICT", expiredPlan: false },
+  { surface: "bar", newerHold: false, refusal: "RUN_ACTIVE", expiredPlan: false },
+  { surface: "card", newerHold: false, refusal: "RUN_ACTIVE", expiredPlan: false },
   { surface: "bar", newerHold: false, refusal: "SUBSCRIPTION_REQUIRED", expiredPlan: false },
   { surface: "card", newerHold: false, refusal: "SUBSCRIPTION_REQUIRED", expiredPlan: false },
   { surface: "bar", newerHold: false, refusal: "LIMIT_REACHED", expiredPlan: false },

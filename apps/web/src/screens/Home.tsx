@@ -1651,7 +1651,7 @@ export function Home(rawProps: HomeProps) {
 
   const signInContinuationRefused = (error: unknown) =>
     error instanceof ORPCError &&
-    ["CONFLICT", "SUBSCRIPTION_REQUIRED", "LIMIT_REACHED"].includes(error.code);
+    ["CONFLICT", "RUN_ACTIVE", "SUBSCRIPTION_REQUIRED", "LIMIT_REACHED"].includes(error.code);
   const appAnswerHolds = new Map<string, ComputerSignInState | undefined>();
   const respondToAppRequest = async (messageId: string, answer: AppAnswer, clientNonce: string) => {
     const message = chat()?.messages.find((item) => item.id === messageId);

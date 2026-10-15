@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type * as z from "zod";
 import type {
+  MessageBlock,
   Plan,
   PlanId,
   WorkflowBlock,
@@ -12,6 +13,7 @@ import {
   AccountNumberInput,
   AccountNumberSchema,
   appContract,
+  archivedErrors,
   BOOT_STEP_IDS,
   BOT_CONTROL,
   BOT_DESCRIPTION_MAX_LENGTH,
@@ -58,6 +60,11 @@ import {
   PLANS,
   PRODUCT_URL_MAX_LENGTH,
   productSiteHost,
+  RUN_OUTCOMES,
+  RUN_REASONS,
+  RunSchema,
+  runActiveErrors,
+  runOutcomeLabel,
   SCHEDULE_DAYS,
   SCHEDULE_EFFORTS,
   SCHEDULE_INSTRUCTION_MAX_LENGTH,
@@ -72,6 +79,7 @@ import {
   SPACES_PER_BOT_MAX,
   SpaceNameInput,
   SpaceSchema,
+  STOP_STATES,
   STREAM_CURSORS_MAX,
   StreamCursorsInput,
   StreamFrameSchema,
@@ -79,6 +87,7 @@ import {
   SubscriptionRequiredReasonSchema,
   SubscriptionSchema,
   SystemStatusSchema,
+  sendErrors,
   subscriptionErrors,
   TEAM_NAME_MAX_LENGTH,
   TERM_DAYS,
@@ -88,6 +97,7 @@ import {
   TimeZoneSchema,
   TRANSIENT_EVENT_TYPES,
   termPrice,
+  toolCallTally,
   toolLabel,
   UpdateScheduleInput,
   WORKFLOW_BRIEF_PHASE,
@@ -275,6 +285,14 @@ describe("BotSchema", () => {
     expect(BotSchema.safeParse({ ...wireBot, id: "" }).success).toBe(false);
     expect(BotSchema.safeParse({ ...wireBot, name: "" }).success).toBe(false);
     expect(BotSchema.safeParse({ ...wireBot, character: "unknown" }).success).toBe(false);
+  });
+
+  it("carries when a task session was archived, as an ISO moment", () => {
+    expect(BotSchema.parse({ ...wireBot, archivedAt: "2026-01-03T00:00:00.000Z" }).archivedAt).toBe(
+      "2026-01-03T00:00:00.000Z",
+    );
+    expect("archivedAt" in BotSchema.parse(wireBot)).toBe(false);
+    expect(BotSchema.safeParse({ ...wireBot, archivedAt: "yesterday" }).success).toBe(false);
   });
 });
 
@@ -1361,7 +1379,6 @@ describe("appContract", () => {
     for (const gated of [
       appContract.bots.create,
       appContract.bots.workspaceAssistant,
-      appContract.chat.send,
       appContract.computer.start,
       appContract.schedules.update,
     ]) {
@@ -1370,6 +1387,15 @@ describe("appContract", () => {
     expect(errorMap(appContract.schedules.create)).toEqual({
       ...subscriptionErrors,
       ...limitErrors,
+    });
+    expect(errorMap(appContract.chat.send)).toEqual({
+      ...subscriptionErrors,
+      ...sendErrors,
+      ...archivedErrors,
+    });
+    expect(errorMap(appContract.schedules.runNow)).toEqual({
+      ...subscriptionErrors,
+      ...archivedErrors,
     });
     for (const capped of [
       appContract.spaces.create,
@@ -1419,6 +1445,32 @@ describe("appContract", () => {
     expect(data.safeParse({ limit: "bots" }).success).toBe(false);
     expect(data.safeParse({}).success).toBe(false);
   });
+
+  it("declares typed 409s a client can tell apart", () => {
+    expect(Object.keys(sendErrors)).toEqual(["RUN_ACTIVE", "SEND_MISMATCH"]);
+    expect(sendErrors.RUN_ACTIVE).toBe(runActiveErrors.RUN_ACTIVE);
+    for (const error of [
+      sendErrors.RUN_ACTIVE,
+      sendErrors.SEND_MISMATCH,
+      archivedErrors.ARCHIVED,
+    ]) {
+      expect(error.status).toBe(409);
+      expect("data" in error).toBe(false);
+      expect(error.message).not.toMatch(/[{%]/);
+    }
+  });
+
+  it("chat.send's answer reads from an older server too", () => {
+    const output = appContract.chat.send["~orpc"].outputSchema;
+    const older = output?.safeParse({ runId: "r1" });
+    expect(older?.success).toBe(true);
+    expect(older?.data).toEqual({ runId: "r1" });
+    expect(older?.data && "messageId" in older.data).toBe(false);
+    expect(older?.data && "replayed" in older.data).toBe(false);
+    const replay = { runId: "r1", messageId: "m1", replayed: true };
+    expect(output?.parse(replay)).toEqual(replay);
+    expect(output?.safeParse({ ...replay, replayed: "yes" }).success).toBe(false);
+  });
 });
 
 describe("reply blocks and live events", () => {
@@ -1448,6 +1500,7 @@ describe("reply blocks and live events", () => {
       "run.completed",
       "run.failed",
       "run.cancelled",
+      "run.stopping",
       "computer.status",
       "computer.control",
       "computer.action",
@@ -1492,6 +1545,141 @@ describe("reply blocks and live events", () => {
       Array.from({ length: STREAM_CURSORS_MAX + 1 }, (_, i) => [`bot-${i}`, 0]),
     );
     expect(StreamCursorsInput.safeParse(many).success).toBe(false);
+  });
+});
+
+describe("run outcomes", () => {
+  const ISO = "2026-01-02T03:04:05.000Z";
+  const run = { id: "r1", status: "done", createdAt: ISO } as const;
+
+  it("a run carries its outcome and stop request; terminal events carry the outcome", () => {
+    const concluded = {
+      ...run,
+      outcome: "incomplete",
+      reason: "budget_exhausted",
+      stopRequestedAt: ISO,
+    };
+    expect(RunSchema.parse(concluded)).toEqual(concluded);
+    const plain = RunSchema.parse(run);
+    expect("outcome" in plain).toBe(false);
+    expect("reason" in plain).toBe(false);
+    expect("stopRequestedAt" in plain).toBe(false);
+    expect(RunSchema.safeParse({ ...run, outcome: "done" }).success).toBe(false);
+    expect(RunSchema.safeParse({ ...run, reason: "finished" }).success).toBe(false);
+    expect(RunSchema.safeParse({ ...run, stopRequestedAt: "yesterday" }).success).toBe(false);
+
+    for (const event of [
+      { type: "run.completed", seq: 1, runId: "r1", outcome: "achieved", reason: "reply" },
+      { type: "run.cancelled", seq: 2, runId: "r1", outcome: "stopped", reason: "owner_stop" },
+      {
+        type: "run.cancelled",
+        seq: 3,
+        runId: "r1",
+        outcome: "incomplete",
+        reason: "process_restart",
+      },
+      {
+        type: "run.failed",
+        seq: 4,
+        runId: "r1",
+        error: "Model request failed",
+        outcome: "failed",
+        reason: "provider",
+      },
+      { type: "run.completed", seq: 5, runId: "r1" },
+    ]) {
+      expect(BotEventSchema.parse(event)).toEqual(event);
+    }
+    expect(
+      BotEventSchema.safeParse({ type: "run.completed", seq: 1, runId: "r1", outcome: "done" })
+        .success,
+    ).toBe(false);
+
+    const stopping = { type: "run.stopping", seq: 1, runId: "r1" };
+    expect(BotEventSchema.parse(stopping)).toEqual(stopping);
+    expect(BotEventSchema.safeParse({ type: "run.stopping", seq: 1 }).success).toBe(false);
+
+    expect(RUN_OUTCOMES).toEqual(["achieved", "awaiting_input", "incomplete", "stopped", "failed"]);
+    expect(RUN_REASONS).toEqual([
+      "reply",
+      "check",
+      "silent",
+      "question",
+      "review",
+      "app_request",
+      "human_check",
+      "budget_exhausted",
+      "empty_answer",
+      "unverified",
+      "process_restart",
+      "owner_stop",
+      "parent_stop",
+      "paused",
+      "provider",
+      "tool",
+      "entitlement",
+      "internal",
+    ]);
+    expect(RUN_REASONS).toHaveLength(18);
+    expect(STOP_STATES).toEqual(["idle", "stopping", "stopped"]);
+  });
+
+  it("runOutcomeLabel says how a run ended, and nothing for a result that speaks for itself", () => {
+    const label = (
+      outcome: (typeof RUN_OUTCOMES)[number] | undefined,
+      reason?: (typeof RUN_REASONS)[number],
+      status: "queued" | "running" | "done" | "failed" | "cancelled" = "done",
+    ) => runOutcomeLabel({ status, outcome, reason });
+
+    for (const reason of ["reply", "check", "silent"] as const) {
+      expect(label("achieved", reason)).toBe("");
+    }
+    for (const reason of ["question", "review", "app_request", "human_check"] as const) {
+      expect(label("awaiting_input", reason)).toBe("Waiting for you");
+    }
+    expect(label("incomplete", "budget_exhausted")).toBe("Step limit reached");
+    expect(label("incomplete", "empty_answer")).toBe("Ended without a reply");
+    expect(label("incomplete", "unverified")).toBe("Not verified");
+    expect(label("incomplete", "process_restart", "cancelled")).toBe("Interrupted by a restart");
+    for (const reason of ["owner_stop", "parent_stop", "paused"] as const) {
+      expect(label("stopped", reason, "cancelled")).toBe("Stopped");
+    }
+    for (const reason of ["provider", "entitlement", "internal", "tool"] as const) {
+      expect(label("failed", reason, "failed")).toBe("Something went wrong");
+    }
+
+    const stopped = { status: "cancelled", outcome: "stopped", reason: "owner_stop" } as const;
+    expect(runOutcomeLabel(stopped, { finished: 2, interrupted: 1 })).toBe(
+      "Stopped · 2 finished, 1 interrupted",
+    );
+    expect(runOutcomeLabel(stopped, { finished: 2, interrupted: 0 })).toBe("Stopped · 2 finished");
+    expect(runOutcomeLabel(stopped, { finished: 0, interrupted: 1 })).toBe(
+      "Stopped · 1 interrupted",
+    );
+    expect(runOutcomeLabel(stopped, { finished: 0, interrupted: 0 })).toBe("Stopped");
+
+    // A run from before outcomes: unknown, never achieved.
+    expect(label(undefined, undefined, "done")).toBe("");
+    expect(runOutcomeLabel({ status: "cancelled" }, { finished: 2, interrupted: 1 })).toBe(
+      "Stopped",
+    );
+    expect(label(undefined, undefined, "failed")).toBe("Something went wrong");
+    expect(label(undefined, undefined, "running")).toBe("");
+    expect(label(undefined, undefined, "queued")).toBe("");
+  });
+
+  it("toolCallTally counts tool blocks only", () => {
+    const tool = (id: string, status: "running" | "complete" | "error" | "stopped") =>
+      ({ kind: "tool", id, name: "shell", callId: id, status }) as const;
+    const blocks: MessageBlock[] = [
+      tool("b1", "complete"),
+      tool("b2", "error"),
+      tool("b3", "stopped"),
+      tool("b4", "running"),
+      { kind: "text", id: "b5", text: "Hi", status: "done" },
+    ];
+    expect(toolCallTally(blocks)).toEqual({ finished: 2, interrupted: 1 });
+    expect(toolCallTally([])).toEqual({ finished: 0, interrupted: 0 });
   });
 });
 

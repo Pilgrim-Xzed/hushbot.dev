@@ -77,6 +77,25 @@ export class RunActiveError extends Error {
 }
 
 /**
+ * Thrown when a retried send reuses a nonce with other words, another site or
+ * another card: the stored message stands, and nothing of either is repeated.
+ */
+export class SendMismatchError extends Error {
+  constructor() {
+    super("That retry doesn't match the message it repeats");
+    this.name = "SendMismatchError";
+  }
+}
+
+/** Thrown when a send, a run or a schedule targets an archived task session. */
+export class BotArchivedError extends Error {
+  constructor() {
+    super("This task is archived");
+    this.name = "BotArchivedError";
+  }
+}
+
+/**
  * Thrown when a site message carries no public website address a root CMO
  * bot may read. The message never names the address.
  */
@@ -122,8 +141,11 @@ export function wireRun(run: Run): WireRun {
     id: run.id,
     status: run.status,
     ...(run.error ? { error: run.error } : {}),
+    ...(run.outcome ? { outcome: run.outcome } : {}),
+    ...(run.reason ? { reason: run.reason } : {}),
     ...(run.steps !== undefined ? { steps: run.steps } : {}),
     ...(run.tokens !== undefined ? { tokens: run.tokens } : {}),
+    ...(run.stopRequestedAt ? { stopRequestedAt: run.stopRequestedAt.toISOString() } : {}),
     createdAt: run.createdAt.toISOString(),
   };
 }
@@ -143,6 +165,7 @@ export function wireBot(bot: Bot): WireBot {
     ...(bot.threadSourceBotId ? { threadSourceBotId: bot.threadSourceBotId } : {}),
     ...(bot.threadSourceMessageId ? { threadSourceMessageId: bot.threadSourceMessageId } : {}),
     ...(bot.task !== undefined ? { task: bot.task } : {}),
+    ...(bot.archivedAt ? { archivedAt: bot.archivedAt.toISOString() } : {}),
     createdAt: bot.createdAt.toISOString(),
     ...(isWorkspaceAssistant(bot) ? { isWorkspaceAssistant: true } : {}),
   };

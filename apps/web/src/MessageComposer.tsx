@@ -205,7 +205,8 @@ export function MessageComposer(rawProps: MessageComposerProps) {
       await props.onSend();
     } catch (error) {
       // The draft stays; only the line under the field changes.
-      if (error instanceof ORPCError && error.code === "CONFLICT") setConflict(true);
+      if (error instanceof ORPCError && (error.code === "CONFLICT" || error.code === "RUN_ACTIVE"))
+        setConflict(true);
       else setFailed(true);
     } finally {
       sending = false;

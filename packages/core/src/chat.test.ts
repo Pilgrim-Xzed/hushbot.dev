@@ -11,6 +11,8 @@ import {
   introductionBlocks,
   MessageSchema,
   questionText,
+  BotSchema as WireBotSchema,
+  RunSchema as WireRunSchema,
 } from "@hush/contracts";
 import { describe, expect, it } from "vitest";
 import {
@@ -30,9 +32,11 @@ import {
   SITE_BLOCK_ID,
   SiteUrlError,
   sendMessage,
+  wireBot,
   wireMessage,
+  wireRun,
 } from "./chat.js";
-import type { Bot } from "./domain.js";
+import type { Bot, Run } from "./domain.js";
 import { SubscriptionRequiredError } from "./entitlements.js";
 import { createBotEvents } from "./events.js";
 import { createLiveRuns } from "./live-runs.js";
@@ -804,6 +808,50 @@ describe("wireMessage", () => {
       expect(MessageSchema.parse(wire)).toEqual(wire);
     }
     expect(wireMessage(reply)).not.toHaveProperty("contextTokens");
+  });
+});
+
+describe("wireRun and wireBot", () => {
+  it("wireRun and wireBot carry the Stage 1 fields only when set", () => {
+    const run: Run = {
+      id: "run-1",
+      botId: "bot-1",
+      status: "cancelled",
+      createdAt: now(),
+      finishedAt: now(),
+    };
+    const plainRun = wireRun(run);
+    for (const key of ["outcome", "reason", "stopRequestedAt"]) {
+      expect(plainRun).not.toHaveProperty(key);
+    }
+    const stoppedAt = new Date("2026-01-02T03:04:06.000Z");
+    const concluded = wireRun({
+      ...run,
+      outcome: "stopped",
+      reason: "owner_stop",
+      stopRequestedAt: stoppedAt,
+    });
+    expect(concluded).toMatchObject({
+      outcome: "stopped",
+      reason: "owner_stop",
+      stopRequestedAt: "2026-01-02T03:04:06.000Z",
+    });
+    expect(WireRunSchema.parse(concluded)).toEqual(concluded);
+
+    const bot: Bot = {
+      id: "task-1",
+      userId: "user-1",
+      name: "Task",
+      description: "",
+      character: "hush",
+      parentBotId: "bot-1",
+      createdAt: now(),
+    };
+    expect(wireBot(bot)).not.toHaveProperty("archivedAt");
+    const archived = wireBot({ ...bot, archivedAt: stoppedAt });
+    expect(archived.archivedAt).toBe("2026-01-02T03:04:06.000Z");
+    expect(WireBotSchema.parse(archived)).toEqual(archived);
+    expect(archived).not.toHaveProperty("userId");
   });
 });
 

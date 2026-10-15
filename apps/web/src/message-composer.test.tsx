@@ -457,4 +457,13 @@ test("a send refused because a reply was already on its way reads the same wait,
   await flush(2);
   expect(status()?.textContent).toBe("Something went wrong.");
   expect(status()?.getAttribute("aria-live")).toBe("polite");
+  // The typed busy refusal reads exactly like CONFLICT.
+  onSend.mockRejectedValueOnce(
+    new ORPCError("RUN_ACTIVE", { status: 409, message: "A run is active" }),
+  );
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(onSend).toHaveBeenCalledTimes(3);
+  expect(status()?.textContent).toBe("Waiting for reply…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
 });

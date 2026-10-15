@@ -340,6 +340,24 @@ export function workflowSummary(
   }
 }
 
+/**
+ * A stopped reply's tool calls: those that returned before the run ended
+ * (complete or error) and those still running when it did (stopped).
+ */
+export function toolCallTally(blocks: readonly MessageBlock[]): {
+  finished: number;
+  interrupted: number;
+} {
+  let finished = 0;
+  let interrupted = 0;
+  for (const block of blocks) {
+    if (block.kind !== "tool") continue;
+    if (block.status === "stopped") interrupted += 1;
+    else if (block.status !== "running") finished += 1;
+  }
+  return { finished, interrupted };
+}
+
 export const MessageRoleSchema = z.enum(["user", "bot"]);
 export type MessageRole = z.infer<typeof MessageRoleSchema>;
 
@@ -387,6 +405,60 @@ export const RUN_ACTIVE_STATUSES = ["queued", "running"] as const;
 export const RunStatusSchema = z.enum(["queued", "running", "done", "failed", "cancelled"]);
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
+/** What `chat.stop` found: nothing active, a run (or a sub task) still settling, or a run that settled within the wait. */
+export const STOP_STATES = ["idle", "stopping", "stopped"] as const;
+export const StopStateSchema = z.enum(STOP_STATES);
+export type StopState = z.infer<typeof StopStateSchema>;
+
+/**
+ * How a run concluded, beside how it ended: written by the server from what it
+ * holds (blocks, checks, the runtime's done reason, the stop cause, the error
+ * class), never from the model's words. Absent on runs from before outcomes:
+ * unknown, never achieved.
+ */
+export const RUN_OUTCOMES = [
+  "achieved",
+  "awaiting_input",
+  "incomplete",
+  "stopped",
+  "failed",
+] as const;
+export const RunOutcomeSchema = z.enum(RUN_OUTCOMES);
+export type RunOutcome = z.infer<typeof RunOutcomeSchema>;
+/**
+ * One closed list across outcomes: reply|check|silent (achieved);
+ * question|review|app_request|human_check (awaiting_input);
+ * budget_exhausted|empty_answer|unverified|process_restart (incomplete);
+ * owner_stop|parent_stop|paused (stopped); provider|tool|entitlement|internal (failed).
+ */
+export const RUN_REASONS = [
+  "reply",
+  "check",
+  "silent",
+  "question",
+  "review",
+  "app_request",
+  "human_check",
+  "budget_exhausted",
+  "empty_answer",
+  "unverified",
+  "process_restart",
+  "owner_stop",
+  "parent_stop",
+  "paused",
+  "provider",
+  "tool",
+  "entitlement",
+  "internal",
+] as const;
+export const RunReasonSchema = z.enum(RUN_REASONS);
+export type RunReason = z.infer<typeof RunReasonSchema>;
+/** Optional on a run and on its terminal events; absent from an older server. */
+const RunConclusionFields = {
+  outcome: RunOutcomeSchema.optional(),
+  reason: RunReasonSchema.optional(),
+};
+
 /** Metering, set when the run settles: tool calls plus model turns, and tokens used. */
 const RunMetering = {
   steps: z.number().int().min(0).optional(),
@@ -399,9 +471,57 @@ export const RunSchema = z.object({
   /** Clamped and secret-sanitized before it ever reaches the wire. */
   error: z.string().max(RUN_ERROR_MAX_LENGTH).optional(),
   ...RunMetering,
+  ...RunConclusionFields,
+  /** When its owner asked it to stop: set while the run still settles, kept once it has. Absent from an older server. */
+  stopRequestedAt: IsoDate.optional(),
   createdAt: IsoDate,
 });
 export type Run = z.infer<typeof RunSchema>;
+
+/** "Stopped", with the reply's tool calls when they were counted. */
+function stoppedLabel(counts?: { finished: number; interrupted: number }): string {
+  const parts = [
+    ...(counts && counts.finished > 0 ? [`${counts.finished} finished`] : []),
+    ...(counts && counts.interrupted > 0 ? [`${counts.interrupted} interrupted`] : []),
+  ];
+  return parts.length > 0 ? `Stopped · ${parts.join(", ")}` : "Stopped";
+}
+
+/**
+ * A settled run in one line, from its outcome: nothing for a result that
+ * speaks for itself (achieved), the owner's turn, why it fell short, or how it
+ * stopped. `stopped` counts come from the reply's tool blocks (`toolCallTally`).
+ * A run from before outcomes says only how it ended; an active run says nothing.
+ */
+export function runOutcomeLabel(
+  run: Pick<Run, "status" | "outcome" | "reason">,
+  stopped?: { finished: number; interrupted: number },
+): string {
+  switch (run.outcome) {
+    case "achieved":
+      return "";
+    case "awaiting_input":
+      return "Waiting for you";
+    case "incomplete":
+      return run.reason === "budget_exhausted"
+        ? "Step limit reached"
+        : run.reason === "empty_answer"
+          ? "Ended without a reply"
+          : run.reason === "process_restart"
+            ? "Interrupted by a restart"
+            : "Not verified";
+    case "stopped":
+      return stoppedLabel(stopped);
+    case "failed":
+      return "Something went wrong";
+    default:
+      return run.status === "cancelled"
+        ? "Stopped"
+        : run.status === "failed"
+          ? "Something went wrong"
+          : "";
+  }
+}
 
 export const COMPUTER_HANDOFF_REASON_MAX_LENGTH = 200;
 
@@ -582,15 +702,30 @@ export const BotEventSchema = z.discriminatedUnion("type", [
   /** The bot's reply as settled: every block finished, in order. */
   z.object({ type: z.literal("message.updated"), seq, message: MessageSchema }),
   /** The run's terminal events carry its metering, so an open chat shows it without a reload. */
-  z.object({ type: z.literal("run.completed"), seq, runId: Id, ...RunMetering }),
+  z.object({
+    type: z.literal("run.completed"),
+    seq,
+    runId: Id,
+    ...RunMetering,
+    ...RunConclusionFields,
+  }),
   z.object({
     type: z.literal("run.failed"),
     seq,
     runId: Id,
     error: z.string().max(RUN_ERROR_MAX_LENGTH),
     ...RunMetering,
+    ...RunConclusionFields,
   }),
-  z.object({ type: z.literal("run.cancelled"), seq, runId: Id, ...RunMetering }),
+  z.object({
+    type: z.literal("run.cancelled"),
+    seq,
+    runId: Id,
+    ...RunMetering,
+    ...RunConclusionFields,
+  }),
+  /** Its owner asked the running reply to stop; a tool call may still be settling. `run.cancelled` follows once it has. */
+  z.object({ type: z.literal("run.stopping"), seq, runId: Id }),
   z.object({
     type: z.literal("computer.status"),
     seq,

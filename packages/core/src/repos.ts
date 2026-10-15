@@ -133,8 +133,13 @@ export interface BotRepo {
   createTaskSession(bot: Bot): Promise<Bot>;
   /** Compare-and-set: only an untouched default sub task may adopt its first message. */
   initializeTaskSession(id: string, name: string, task: string): Promise<void>;
+  /** Compare-and-set: shelves an open task session (never a root bot); a no-op once archived. */
+  archive(id: string, at: Date): Promise<void>;
+  /** Compare-and-set: reinstates an archived task session; a no-op while it is open. */
+  restore(id: string): Promise<void>;
   rename(id: string, name: string): Promise<void>;
   findById(id: string): Promise<Bot | null>;
+  /** Every owned bot, archived task sessions included; callers filter on archivedAt. */
   listByUserId(userId: string): Promise<Bot[]>;
   /** Every bot, for process-wide bookkeeping such as adopting running computers. */
   listAll(): Promise<Bot[]>;
