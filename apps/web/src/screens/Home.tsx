@@ -45,7 +45,7 @@ import { BOT_PINS_STORAGE_KEY, loadPinnedBots, storePinnedBots } from "../lib/bo
 import { createBotStatuses } from "../lib/bot-status";
 import type { StoryItem } from "../lib/bot-status-story";
 import { buildStory } from "../lib/bot-status-story";
-import { isRunActive, OWNER_CONTROL } from "../lib/chat-state";
+import { isRunActive, isStopping, OWNER_CONTROL } from "../lib/chat-state";
 import type { CmoView } from "../lib/cmo-space-view";
 import { createComposerSettings, replyOptions } from "../lib/composer-settings";
 import { COMPUTER_SHARE_DEFAULT, storedShare, storeShare } from "../lib/computer-share";
@@ -99,6 +99,7 @@ import { derivePreviews, seedPreviews } from "../lib/workspace/previews";
 import { createSeenMarks } from "../lib/workspace/seen";
 import { createWorkspaceCards } from "../lib/workspace-cards";
 import { createWorkspaceStore } from "../lib/workspace-store";
+import type { StopPhase } from "../MessageComposer";
 import type { NewBot } from "../NewBotChat";
 import { NewBotChat } from "../NewBotChat";
 import { QuestionAnswerError, siteAddress } from "../QuestionCard";
@@ -120,6 +121,9 @@ const SYSTEM_STATUS_DELAYS_MS = [0, 500, 1_000, 2_000] as const;
 
 /** An open library re-reads its pages on this tick, for changes from other windows. */
 const SPACES_REFRESH_MS = 20_000;
+
+/** The server waits 5 s per run and per sub task it stops; past this the client reports the lost reply and keeps Stop pressable. */
+const STOP_TIMEOUT_MS = 20_000;
 
 /** How each view's count is asked. A skill counts only while the bot uses it. */
 const COUNT_ASKS: Record<keyof ViewCounts, (botId: string) => Promise<number>> = {
@@ -296,6 +300,17 @@ export function Home(rawProps: HomeProps) {
   } | null>(null);
   let sessionRequest = false;
   const sessionNonces = new Map<string, string>();
+  type StopRequest = { phase: "requested" | "failed"; runId: string | undefined };
+  /** Stop presses per bot, tied to the run they were for: waiting, or refused. Cleared when that run moves on. */
+  const [stopRequests, setStopRequests] = createSignal<Readonly<Record<string, StopRequest>>>({});
+  const dropStopRequest = (botId: string, runId: string | undefined) =>
+    setStopRequests((current) => {
+      const record = current[botId];
+      if (!record || record.runId !== runId) return current;
+      const next = { ...current };
+      delete next[botId];
+      return next;
+    });
   // A chat opened by this screen's own creation takes focus once it loads: its
   // transcript when the bot spoke first (a question is then one Tab away), else the composer.
   let focusNewSession: { botId: string; transcript: boolean } | null = null;
@@ -480,6 +495,27 @@ export function Home(rawProps: HomeProps) {
       }
       if (frame.kind === "event" && frame.event.type === "run.completed") {
         runCompleted(frame.botId);
+      }
+      if (
+        frame.kind === "event" &&
+        (frame.event.type === "run.started" ||
+          frame.event.type === "run.completed" ||
+          frame.event.type === "run.failed" ||
+          frame.event.type === "run.cancelled")
+      ) {
+        const { botId } = frame;
+        const { type, runId } = frame.event;
+        setStopRequests((current) => {
+          const record = current[botId];
+          if (!record) return current;
+          // A new run supersedes the record; a terminal event clears only the run it was for.
+          // The asked run's own run.started (a snapshot can show it running first) is no new run.
+          const asked = record.runId !== undefined && record.runId === runId;
+          if (type === "run.started" ? asked : record.runId !== undefined && !asked) return current;
+          const next = { ...current };
+          delete next[botId];
+          return next;
+        });
       }
       // The owner's private sign-in has waited a quarter hour: one notice from the hold's
       // bot while Hush is in the background; its click opens that bot's computer.
@@ -1600,9 +1636,50 @@ export function Home(rawProps: HomeProps) {
     return undefined;
   };
 
-  const stop = () => {
+  const stop = async () => {
     const bot = selected();
-    if (bot) void rpc.chat.stop({ botId: bot.id }).catch(() => {});
+    if (!bot) return;
+    const botId = bot.id;
+    if (stopPhase() === "requested") return;
+    const runId = chat()?.run?.id;
+    setStopRequests((current) => ({ ...current, [botId]: { phase: "requested", runId } }));
+    try {
+      const result = await rpc.chat.stop(
+        { botId },
+        { signal: AbortSignal.timeout(STOP_TIMEOUT_MS) },
+      );
+      if (result.state !== "stopping") {
+        // Nothing left to wait for on the server: this press is over, and the chat is read
+        // again in case this window's stream lags.
+        dropStopRequest(botId, runId);
+        if (selectedId() === botId) session.resnapshot();
+      }
+    } catch {
+      // The abort is idempotent: Stop stays pressable, and the line says so, under the run that was asked only.
+      setStopRequests((current) => {
+        const record = current[botId];
+        if (!record || record.runId !== runId) return current;
+        const latest = store.state.chats[botId];
+        if (!latest || latest.run?.id !== runId || !isRunActive(latest)) {
+          const next = { ...current };
+          delete next[botId];
+          return next;
+        }
+        return { ...current, [botId]: { phase: "failed", runId } };
+      });
+    }
+  };
+  /** Where Stop stands for the open chat: this window's live press, then the server's mark, then a refused press. */
+  const stopPhase = (): StopPhase | undefined => {
+    const botId = selectedId();
+    const current = chat();
+    if (!botId || !current || !isRunActive(current)) return undefined;
+    const record = stopRequests()[botId];
+    const own = record && record.runId === current.run?.id ? record.phase : undefined;
+    if (own === "requested") return "requested";
+    // The server's mark outranks a press this window lost, and leaves Stop pressable.
+    if (isStopping(current)) return "stopping";
+    return own;
   };
 
   const respondToMarketing = async (
@@ -2309,7 +2386,8 @@ export function Home(rawProps: HomeProps) {
                 onRetryResearch={retryResearch}
                 revealIntro={revealIntro()}
                 onIntroRevealed={() => setRevealIntro(undefined)}
-                onStop={stop}
+                onStop={() => void stop()}
+                stopPhase={stopPhase()}
                 onSubTask={selectedParent() ? () => void createTask() : undefined}
                 subTaskBusy={sessionCreating()}
                 onReplyInThread={openReplyThread}
@@ -2486,7 +2564,8 @@ export function Home(rawProps: HomeProps) {
                           : computerButton,
                       )
                     }
-                    onStop={stop}
+                    onStop={() => void stop()}
+                    stopPhase={stopPhase()}
                     locked={locked()}
                     onPlans={() => props.onPlans()}
                     onStart={() => {

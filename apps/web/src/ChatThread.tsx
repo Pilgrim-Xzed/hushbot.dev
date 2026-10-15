@@ -18,6 +18,7 @@ import {
   INTRO_TEXT_BLOCK_ID,
   productSiteHost,
   runOutcomeLabel,
+  toolCallTally,
   toolLabel,
 } from "@hush/contracts";
 import type { Accessor } from "solid-js";
@@ -360,7 +361,13 @@ export function ChatThread(props: ChatThreadProps) {
   const settledLine = createMemo(() => {
     const run = props.chat.run;
     if (!run || isRunActive(props.chat) || workflowReply() || cardOnScreen()) return "";
-    return runOutcomeLabel(run);
+    const reply = props.chat.messages.findLast(
+      (message) => message.role === "bot" && message.runId === run.id,
+    );
+    return runOutcomeLabel(
+      run,
+      run.outcome === "stopped" ? toolCallTally(reply?.blocks ?? []) : undefined,
+    );
   });
   // A settled reply with nothing to show (no blocks, or only the bot's tool calls) says nothing
   // on its own; the settled line says how its run ended. A reply claimed before its run is

@@ -15,6 +15,7 @@ import {
 import { Portal } from "solid-js/web";
 import { botArt } from "./lib/bot-identity";
 import { formatUnread } from "./lib/chat-seen";
+import { isStopping } from "./lib/chat-state";
 import { computerStateLabel } from "./lib/computer-labels";
 import type { MessageReceipt } from "./lib/message-receipt";
 import { getMessageReceipt } from "./lib/message-receipt";
@@ -120,7 +121,9 @@ export function BotChatItem(rawProps: BotChatItemProps) {
       : working()
         ? !props.live && run()?.status === "queued"
           ? "Queued"
-          : "Working…"
+          : isStopping({ run: run() ?? null, live: props.live ?? null })
+            ? "Stopping…"
+            : "Working…"
         : props.activeTasks > 0
           ? `${props.activeTasks} ${props.activeTasks === 1 ? "task" : "tasks"} working`
           : message()

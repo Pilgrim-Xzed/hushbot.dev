@@ -269,6 +269,16 @@ export function createWorkspaceStore(): WorkspaceStore {
           setState("chats", botId, "retry", null);
         }
         break;
+      case "run.stopping":
+        // The server marks only a running driver, so a chat that never heard its run start (it was
+        // under way when this window loaded) takes it as running; otherwise only the run this chat
+        // knows as still active. The time is this device's, as setRun dates an unknown run:
+        // readers check only that it is set; a reload brings the server's.
+        if (chat.run === null) setRun(botId, event.runId, "running");
+        if (chat.run?.id === event.runId && ACTIVE_STATUSES.includes(chat.run.status)) {
+          setState("chats", botId, "run", "stopRequestedAt", new Date().toISOString());
+        }
+        break;
       case "message.created":
       case "message.updated": {
         upsertMessage(botId, event.message);

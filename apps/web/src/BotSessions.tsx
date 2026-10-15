@@ -1,6 +1,7 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
 import { runOutcomeLabel } from "@hush/contracts";
 import { For, Show } from "solid-js";
+import { isStopping } from "./lib/chat-state";
 import { awaitsAnswer } from "./lib/question";
 
 export function taskIsRunning(preview: ChatPreview | undefined): boolean {
@@ -11,6 +12,7 @@ export function taskIsRunning(preview: ChatPreview | undefined): boolean {
 function taskStatus(preview: ChatPreview | undefined): string {
   const run = preview?.run;
   if (preview?.control?.request || awaitsAnswer(preview)) return "Needs you";
+  if (run && isStopping({ run, live: null })) return "Stopping";
   if (run?.status === "queued") return "Queued";
   if (run?.status === "running") return "Working";
   if (!run) return "Ready";

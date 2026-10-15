@@ -33,6 +33,7 @@ import type { BotChat } from "./lib/workspace-store";
 import type { RespondToMarketing } from "./MarketingCard";
 import { marketingIdentity } from "./MarketingCard";
 import { MarketingReviewProvider, MarketingTray } from "./MarketingReview";
+import type { StopPhase } from "./MessageComposer";
 import { MessageComposer } from "./MessageComposer";
 import { ScheduleView } from "./ScheduleView";
 import { SkillsView } from "./SkillsView";
@@ -113,6 +114,7 @@ type WorkspaceStageProps = {
   revealIntro: string | undefined;
   onIntroRevealed: () => void;
   onStop: () => void;
+  stopPhase?: StopPhase;
   onSkills: () => void;
   onConnectApps: () => void;
   /** Opens a separate chat with the bot (or its parent). */
@@ -439,6 +441,7 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                         onPlans={() => props.onPlans()}
                         onSend={() => props.onSend()}
                         onStop={() => props.onStop()}
+                        stopPhase={props.stopPhase}
                         onVoiceSend={(text) => props.onVoiceSend(text)}
                         reply={props.voiceReply}
                         onSkills={() => props.onSkills()}

@@ -21,6 +21,12 @@ import { ComposerVoiceDialog, WAITING_FOR_REPLY } from "./ComposerVoiceDialog";
 import type { ComposerSettings } from "./lib/composer-settings";
 import { startLocalDictation } from "./lib/local-speech";
 
+/**
+ * Where Stop stands for the open run: this window asked and waits (Stop waits too), the server
+ * marked the run as stopping (Stop stays pressable: a press is idempotent), or this window's press failed.
+ */
+export type StopPhase = "requested" | "stopping" | "failed";
+
 type MessageComposerProps = {
   botName: string;
   value: string;
@@ -36,6 +42,7 @@ type MessageComposerProps = {
   onPlans?: () => void;
   onSend: () => Promise<void>;
   onStop: () => void;
+  stopPhase?: StopPhase;
   onSkills?: () => void;
   onConnectApps?: () => void;
   onSubTask?: () => void;
@@ -330,6 +337,8 @@ export function MessageComposer(rawProps: MessageComposerProps) {
               type="button"
               class="btn message-composer-send"
               aria-label="Stop"
+              aria-describedby="composer-status"
+              disabled={props.stopPhase === "requested"}
               onClick={() => props.onStop()}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -380,22 +389,26 @@ export function MessageComposer(rawProps: MessageComposerProps) {
         {/* The reply row already announces the wait; the line here only shows it. */}
         <span
           id="composer-status"
-          aria-live={waiting() ? "off" : "polite"}
+          aria-live={waiting() && !props.stopPhase ? "off" : "polite"}
           class={
-            failed() && !waiting()
+            props.stopPhase === "failed" || (failed() && !waiting())
               ? "message-composer-status text-danger"
               : "message-composer-status"
           }
         >
           {props.locked
             ? "Subscribe to send messages."
-            : waiting()
-              ? WAITING_FOR_REPLY
-              : failed()
-                ? "Something went wrong."
-                : props.modelConnected
-                  ? ""
-                  : "No model connected"}
+            : props.stopPhase === "requested" || props.stopPhase === "stopping"
+              ? "Stopping…"
+              : props.stopPhase === "failed"
+                ? "Couldn’t stop"
+                : waiting()
+                  ? WAITING_FOR_REPLY
+                  : failed()
+                    ? "Something went wrong."
+                    : props.modelConnected
+                      ? ""
+                      : "No model connected"}
         </span>
         <Show when={props.locked && props.onPlans}>
           <button

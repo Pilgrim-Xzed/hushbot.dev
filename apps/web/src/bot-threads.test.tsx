@@ -148,6 +148,41 @@ test("a thread row says how its run ended when it fell short, from the run's out
   expect(screen.getByText(`Follow-up for ${THREAD.id}`)).toBeTruthy();
 });
 
+test("a thread whose reply is being stopped reads Stopping…", () => {
+  const run = { id: "test-run", status: "running" as const, createdAt: "2026-01-04T00:00:00.000Z" };
+  const { setProps } = mount({
+    threads: [THREAD],
+    previews: {
+      [THREAD.id]: {
+        ...preview(THREAD.id),
+        run: { ...run, stopRequestedAt: "2026-01-04T00:00:05.000Z" },
+      },
+    },
+  });
+  expect(screen.getByText("Stopping…")).toBeTruthy();
+  expect(screen.queryByText("Working…")).toBeNull();
+  // Without the mark it is simply working; once settled, the run's own line.
+  setProps({ previews: { [THREAD.id]: { ...preview(THREAD.id), run } } });
+  expect(screen.getByText("Working…")).toBeTruthy();
+  expect(screen.queryByText("Stopping…")).toBeNull();
+  setProps({
+    previews: {
+      [THREAD.id]: {
+        ...preview(THREAD.id),
+        run: {
+          ...run,
+          status: "cancelled",
+          outcome: "stopped",
+          reason: "owner_stop",
+          stopRequestedAt: "2026-01-04T00:00:05.000Z",
+        },
+      },
+    },
+  });
+  expect(screen.getByText("Stopped")).toBeTruthy();
+  expect(screen.queryByText("Stopping…")).toBeNull();
+});
+
 test("loading, retry and empty guidance stay distinct while cached rows remain usable", () => {
   const { setProps, onRetry } = mount({ threads: [], loading: true });
   expect(screen.getByRole("status").textContent).toBe("Loading threads…");

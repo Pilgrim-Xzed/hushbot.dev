@@ -192,6 +192,55 @@ test("the active run's stop button calls only onStop", () => {
   expect(props.onSend).not.toHaveBeenCalled();
 });
 
+test("a stop in flight disables Stop and says Stopping…", () => {
+  const { props, setProps } = renderComposer({ running: true, stopPhase: "requested" });
+  const stop = screen.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+  const status = () => document.getElementById("composer-status");
+
+  expect(stop.disabled).toBe(true);
+  expect(stop.getAttribute("aria-describedby")).toBe("composer-status");
+  expect(status()?.textContent).toBe("Stopping…");
+  // The wait is announced, unlike a reply on its way.
+  expect(status()?.getAttribute("aria-live")).toBe("polite");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  fireEvent.click(stop);
+  expect(props.onStop).not.toHaveBeenCalled();
+
+  // The press is over: the run's own wait reads as before.
+  setProps({ stopPhase: undefined });
+  expect(stop.disabled).toBe(false);
+  expect(status()?.textContent).toBe("Waiting for reply…");
+  expect(status()?.getAttribute("aria-live")).toBe("off");
+});
+
+test("a stop the server marked says Stopping… and keeps Stop pressable", () => {
+  const { props } = renderComposer({ running: true, stopPhase: "stopping" });
+  const stop = screen.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+  const status = () => document.getElementById("composer-status");
+
+  expect(stop.disabled).toBe(false);
+  expect(status()?.textContent).toBe("Stopping…");
+  expect(status()?.getAttribute("aria-live")).toBe("polite");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  fireEvent.click(stop);
+  expect(props.onStop).toHaveBeenCalledOnce();
+  expect(props.onSend).not.toHaveBeenCalled();
+});
+
+test("a refused stop keeps Stop pressable and says Couldn’t stop", () => {
+  const { props } = renderComposer({ running: true, stopPhase: "failed" });
+  const stop = screen.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+  const status = () => document.getElementById("composer-status");
+
+  expect(stop.disabled).toBe(false);
+  expect(status()?.textContent).toBe("Couldn’t stop");
+  expect(status()?.classList.contains("text-danger")).toBe(true);
+  expect(status()?.getAttribute("aria-live")).toBe("polite");
+  fireEvent.click(stop);
+  expect(props.onStop).toHaveBeenCalledOnce();
+  expect(props.onSend).not.toHaveBeenCalled();
+});
+
 test("the unchanged draft resizes when its container narrows and ignores height-only changes", () => {
   const observe = vi.fn();
   const disconnect = vi.fn();

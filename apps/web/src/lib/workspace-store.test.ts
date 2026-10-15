@@ -245,6 +245,68 @@ test("terminal events carry the run's outcome into chat.run and the snapshot kee
   });
 });
 
+test("run.stopping marks the active run and is ignored for a settled or another run", () => {
+  const store = createWorkspaceStore();
+  const run = () => store.state.chats["bot-a"]?.run;
+  store.apply(streamedReply("bot-a", "run-1", "m1", 1));
+  expect(run()?.stopRequestedAt).toBeUndefined();
+
+  // Another run's mark never lands on this one.
+  store.apply([event("bot-a", { type: "run.stopping", seq: 3, runId: "run-other" })]);
+  expect(run()?.stopRequestedAt).toBeUndefined();
+
+  store.apply([event("bot-a", { type: "run.stopping", seq: 4, runId: "run-1" })]);
+  expect(run()).toMatchObject({ id: "run-1", status: "running" });
+  expect(typeof run()?.stopRequestedAt).toBe("string");
+  expect(isRunActive(store.state.chats["bot-a"]!)).toBe(true);
+
+  // The run settles: the mark stays on it, with the outcome beside it.
+  store.apply([
+    event("bot-a", {
+      type: "run.cancelled",
+      seq: 5,
+      runId: "run-1",
+      outcome: "stopped",
+      reason: "owner_stop",
+    }),
+  ]);
+  expect(run()).toMatchObject({ id: "run-1", status: "cancelled", outcome: "stopped" });
+  expect(typeof run()?.stopRequestedAt).toBe("string");
+
+  // A mark for a run the store knows has settled changes nothing.
+  store.apply([
+    event("bot-b", { type: "run.started", seq: 1, runId: "run-b" }),
+    event("bot-b", { type: "run.completed", seq: 2, runId: "run-b", outcome: "achieved" }),
+    event("bot-b", { type: "run.stopping", seq: 3, runId: "run-b" }),
+  ]);
+  expect(store.state.chats["bot-b"]?.run).toMatchObject({ id: "run-b", status: "done" });
+  expect(store.state.chats["bot-b"]?.run?.stopRequestedAt).toBeUndefined();
+  // A chat that never heard its run start (under way before this window loaded) takes it as
+  // running and marked: the server marks only a running driver.
+  store.apply([event("bot-c", { type: "run.stopping", seq: 1, runId: "run-c" })]);
+  expect(store.state.chats["bot-c"]?.run).toMatchObject({ id: "run-c", status: "running" });
+  expect(typeof store.state.chats["bot-c"]?.run?.stopRequestedAt).toBe("string");
+  expect(isRunActive(store.state.chats["bot-c"]!)).toBe(true);
+
+  // A snapshot keeps the mark the server recorded.
+  store.loadChat("bot-a", {
+    messages: [],
+    cursor: 9,
+    run: {
+      id: "run-2",
+      status: "running",
+      stopRequestedAt: "2026-01-01T00:00:05.000Z",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+    live: null,
+  });
+  expect(run()).toMatchObject({
+    id: "run-2",
+    status: "running",
+    stopRequestedAt: "2026-01-01T00:00:05.000Z",
+  });
+});
+
 test("deltas for two bots and two messages change nothing, whatever their order", () => {
   const store = createWorkspaceStore();
   store.apply([

@@ -3,6 +3,7 @@ import { runOutcomeLabel } from "@hush/contracts";
 import { createMemo, For, Match, Show, Switch } from "solid-js";
 import { botArt } from "./lib/bot-identity";
 import { formatUnread, unreadCount } from "./lib/chat-seen";
+import { isStopping } from "./lib/chat-state";
 import { awaitsAnswer, messageSummary } from "./lib/question";
 
 type BotThreadsProps = {
@@ -29,7 +30,8 @@ function activityAt(thread: Bot, preview: ChatPreview | undefined): string {
 function previewText(preview: ChatPreview | undefined): string {
   if (!preview) return "Loading…";
   if (preview.run?.status === "queued") return "Queued";
-  if (preview.run?.status === "running") return "Working…";
+  if (preview.run?.status === "running")
+    return isStopping({ run: preview.run, live: null }) ? "Stopping…" : "Working…";
   if (preview.control?.request || awaitsAnswer(preview)) return "Needs you";
   const settled = preview.run ? runOutcomeLabel(preview.run) : "";
   if (settled) return settled;

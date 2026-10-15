@@ -4707,6 +4707,321 @@ test("a replayed frame below the cursor never rewinds a chat's run, while newer 
   expect(navigation.queryByText("Something went wrong")).toBeNull();
 });
 
+type StopAnswer = { ok: true; state: "idle" | "stopping" | "stopped"; runId?: string };
+
+/** A chat.stop call the test answers by hand. */
+function heldStop() {
+  const held: { resolve: (answer: StopAnswer) => void; reject: (error: unknown) => void } = {
+    resolve: () => {},
+    reject: () => {},
+  };
+  chat.stop.mockImplementationOnce(
+    () =>
+      new Promise<StopAnswer>((resolve, reject) => {
+        held.resolve = resolve;
+        held.reject = reject;
+      }),
+  );
+  return held;
+}
+
+const composerStatus = () => document.getElementById("composer-status")?.textContent;
+const composerStop = () => screen.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+
+/** The owner's request to EXISTING_BOT, answered by run-1, which is now under way. */
+async function openRunningChat() {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await emit({ type: "run.started", seq: 1, runId: "run-1" });
+  await emit({
+    type: "message.created",
+    seq: 2,
+    message: {
+      id: "run-1-request",
+      seq: 2,
+      role: "user",
+      blocks: [{ kind: "text", text: "Sort the sample notes." }],
+      runId: "run-1",
+      createdAt: "2026-10-05T09:00:00.000Z",
+    },
+  });
+  return emit;
+}
+
+test("Stop waits for the server: a refused stop says so and stays pressable, and the run's end clears it", async () => {
+  computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  const emit = await openRunningChat();
+  expect(composerStatus()).toBe("Waiting for reply…");
+
+  const first = heldStop();
+  fireEvent.click(composerStop());
+  await settle();
+  expect(composerStop().disabled).toBe(true);
+  expect(composerStatus()).toBe("Stopping…");
+  // A second press while the first waits sends nothing more.
+  fireEvent.click(composerStop());
+  expect(chat.stop).toHaveBeenCalledOnce();
+
+  // The computer's own Stop reads the same press.
+  await openComputer();
+  fireEvent.click(await screen.findByRole("button", { name: "Expand computer" }));
+  const panelStop = within(
+    screen.getByRole("complementary", { name: "Computer" }),
+  ).getByRole<HTMLButtonElement>("button", { name: "Stopping…" });
+  expect(panelStop.disabled).toBe(true);
+  fireEvent.keyDown(document, { key: "Escape" });
+  await settle();
+
+  first.reject(new ORPCError("INTERNAL_SERVER_ERROR", { status: 500 }));
+  await settle();
+  expect(composerStatus()).toBe("Couldn’t stop");
+  expect(document.getElementById("composer-status")?.classList.contains("text-danger")).toBe(true);
+  expect(composerStop().disabled).toBe(false);
+
+  chat.stop.mockResolvedValueOnce({ ok: true, state: "stopped", runId: "run-1" });
+  fireEvent.click(composerStop());
+  await settle();
+  expect(chat.stop).toHaveBeenCalledTimes(2);
+  expect(chat.stop).toHaveBeenLastCalledWith(
+    { botId: EXISTING_BOT.id },
+    { signal: expect.any(AbortSignal) },
+  );
+  // Nothing left to wait for: the press is over and the chat is read again.
+  await waitFor(() => expect(chat.get).toHaveBeenCalledTimes(2));
+  expect(composerStatus()).not.toBe("Couldn’t stop");
+  expect(composerStatus()).not.toBe("Stopping…");
+
+  await emit({
+    type: "run.cancelled",
+    seq: 3,
+    runId: "run-1",
+    outcome: "stopped",
+    reason: "owner_stop",
+  });
+  const thread = within(screen.getByRole("region", { name: "Agent chat" }));
+  expect(await thread.findByText("Stopped")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(composerStatus()).toBe("");
+});
+
+test("a stop the server marked outranks a lost reply, keeps Stop pressable, and a reloaded chat shows it", async () => {
+  const emit = await openRunningChat();
+
+  const held = heldStop();
+  fireEvent.click(composerStop());
+  await settle();
+  // The server marks the run while this window's reply is still on its way.
+  await emit({ type: "run.stopping", seq: 3, runId: "run-1" });
+  expect(composerStatus()).toBe("Stopping…");
+  expect(composerStop().disabled).toBe(true);
+
+  held.reject(new TypeError("Failed to fetch"));
+  await settle();
+  // The reply was lost, but the server holds the request: no failure, and Stop stays pressable.
+  expect(composerStatus()).toBe("Stopping…");
+  expect(screen.queryByText("Couldn’t stop")).toBeNull();
+  expect(composerStop().disabled).toBe(false);
+  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+  expect(navigation.getByText("Stopping…")).toBeTruthy();
+  cleanup();
+
+  // A reload brings the server's mark before any frame does.
+  vi.clearAllMocks();
+  events.subscribe.mockImplementation(async () => createTestStream());
+  chat.get.mockResolvedValue({
+    messages: [],
+    cursor: 3,
+    run: {
+      id: "run-1",
+      status: "running",
+      stopRequestedAt: "2026-10-05T09:00:05.000Z",
+      createdAt: "2026-10-05T09:00:00.000Z",
+    },
+    live: null,
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  await waitFor(() => expect(composerStatus()).toBe("Stopping…"));
+  expect(composerStop().disabled).toBe(false);
+  expect(
+    within(screen.getByRole("navigation", { name: "Bots" })).getByText("Stopping…"),
+  ).toBeTruthy();
+
+  // Pressed again, the server finds nothing left to stop: the chat is read again.
+  chat.stop.mockResolvedValueOnce({ ok: true, state: "idle" });
+  fireEvent.click(composerStop());
+  await settle();
+  expect(chat.stop).toHaveBeenCalledExactlyOnceWith(
+    { botId: EXISTING_BOT.id },
+    { signal: expect.any(AbortSignal) },
+  );
+  await waitFor(() => expect(chat.get).toHaveBeenCalledTimes(2));
+});
+
+test("a late Stop rejection is never blamed on the next run", async () => {
+  const emit = await openRunningChat();
+
+  const held = heldStop();
+  fireEvent.click(composerStop());
+  await settle();
+  expect(composerStatus()).toBe("Stopping…");
+  expect(composerStop().disabled).toBe(true);
+
+  // The asked run ends and the next one starts before the reply comes back.
+  await emit({
+    type: "run.cancelled",
+    seq: 3,
+    runId: "run-1",
+    outcome: "stopped",
+    reason: "owner_stop",
+  });
+  await emit({ type: "run.started", seq: 4, runId: "run-2" });
+  expect(composerStatus()).toBe("Waiting for reply…");
+  expect(composerStop().disabled).toBe(false);
+
+  held.reject(new TypeError("Failed to fetch"));
+  await settle();
+  expect(composerStatus()).toBe("Waiting for reply…");
+  expect(screen.queryByText("Couldn’t stop")).toBeNull();
+  expect(composerStop().disabled).toBe(false);
+});
+
+test("the asked run's own run.started keeps the press, so a refused stop still says so", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  // The run is claimed (running, its reply shell written) before its run.started streams.
+  chat.get.mockResolvedValue({
+    messages: [
+      {
+        id: "run-1-request",
+        seq: 1,
+        role: "user",
+        blocks: [{ kind: "text", text: "Sort the sample notes." }],
+        runId: "run-1",
+        createdAt: "2026-10-05T09:00:00.000Z",
+      },
+    ],
+    cursor: 2,
+    run: { id: "run-1", status: "running", createdAt: "2026-10-05T09:00:00.000Z" },
+    live: null,
+  });
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await waitFor(() => expect(composerStatus()).toBe("Waiting for reply…"));
+
+  const held = heldStop();
+  fireEvent.click(composerStop());
+  await settle();
+  await emit({ type: "run.started", seq: 3, runId: "run-1" });
+  // The same run getting under way is no new run: the press still waits.
+  expect(composerStatus()).toBe("Stopping…");
+  expect(composerStop().disabled).toBe(true);
+  fireEvent.click(composerStop());
+  expect(chat.stop).toHaveBeenCalledOnce();
+
+  held.reject(new ORPCError("INTERNAL_SERVER_ERROR", { status: 500 }));
+  await settle();
+  expect(composerStatus()).toBe("Couldn’t stop");
+  expect(composerStop().disabled).toBe(false);
+});
+
+test("with the computer expanded, a refused stop says so beside the computer's Stop", async () => {
+  computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  await openRunningChat();
+  await openComputer();
+  fireEvent.click(await screen.findByRole("button", { name: "Expand computer" }));
+  const panel = within(screen.getByRole("complementary", { name: "Computer" }));
+  const status = () => document.getElementById("computer-stop-status");
+  // The chat, composer line included, is out of sight while the computer fills the stage.
+  expect(screen.queryByRole("textbox", { name: `Message ${EXISTING_BOT.name}` })).toBeNull();
+
+  const held = heldStop();
+  fireEvent.click(panel.getByRole("button", { name: "Stop" }));
+  await settle();
+  expect(panel.getByRole<HTMLButtonElement>("button", { name: "Stopping…" }).disabled).toBe(true);
+  // Announced here, since the composer's line is hidden; the button already shows it.
+  expect(status()?.textContent).toBe("Stopping…");
+  expect(status()?.getAttribute("aria-live")).toBe("polite");
+  expect(status()?.classList.contains("sr-only")).toBe(true);
+
+  held.reject(new TypeError("Failed to fetch"));
+  await settle();
+  const stop = panel.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+  expect(stop.disabled).toBe(false);
+  expect(panel.getByText("Couldn’t stop")).toBe(status());
+  expect(status()?.classList.contains("text-danger")).toBe(true);
+  expect(status()?.classList.contains("sr-only")).toBe(false);
+  expect(stop.getAttribute("aria-describedby")).toBe("computer-stop-status");
+
+  // Pressed again from the panel, the stop goes through and the line clears.
+  chat.stop.mockResolvedValueOnce({ ok: true, state: "stopping", runId: "run-1" });
+  fireEvent.click(stop);
+  await settle();
+  expect(chat.stop).toHaveBeenCalledTimes(2);
+  expect(panel.queryByText("Couldn’t stop")).toBeNull();
+  expect(panel.getByRole("button", { name: "Stopping…" })).toBeTruthy();
+});
+
+test("no Resume or Continue is offered on a stopped reply", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  const request: Message = {
+    id: "stopped-request",
+    seq: 1,
+    role: "user",
+    blocks: [{ kind: "text", text: "Sort the sample notes." }],
+    runId: "stopped-run",
+    createdAt: "2026-10-05T09:00:00.000Z",
+  };
+  const reply: Message = {
+    id: "stopped-reply",
+    seq: 2,
+    role: "bot",
+    blocks: [
+      { kind: "text", text: "Sorting the sample notes." },
+      { kind: "tool", id: "tool-1", name: "shell", callId: "call-1", status: "complete" },
+      { kind: "tool", id: "tool-2", name: "shell", callId: "call-2", status: "stopped" },
+    ],
+    runId: "stopped-run",
+    createdAt: "2026-10-05T09:00:05.000Z",
+  };
+  chat.get.mockResolvedValue({
+    messages: [request, reply],
+    cursor: 3,
+    run: {
+      id: "stopped-run",
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+      stopRequestedAt: "2026-10-05T09:00:06.000Z",
+      createdAt: request.createdAt,
+    },
+    live: null,
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const thread = within(await screen.findByRole("region", { name: "Agent chat" }));
+  expect(await thread.findByText("Stopped · 1 finished, 1 interrupted")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /resume|continue/i })).toBeNull();
+  expect(thread.queryByText(/resume|continue/i)).toBeNull();
+  // Settled: nothing is stopping, and Stop is gone.
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(screen.queryByText(/Stopping/)).toBeNull();
+  expect(chat.stop).not.toHaveBeenCalled();
+});
+
 test("a bot frame adds a bot to the sidebar and renames it without another list call", async () => {
   // Copies: the workspace store reconciles bots in place.
   bots.list.mockResolvedValue({ bots: [{ ...EXISTING_BOT }] });

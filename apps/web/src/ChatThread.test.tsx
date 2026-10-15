@@ -608,6 +608,77 @@ test("settled runs say how they ended from their outcome", () => {
   expect(document.querySelector(".thread-stopped, .thread-failed")).toBeNull();
 });
 
+test("a stopped reply counts the actions that finished and were interrupted", () => {
+  const stopped: Run = {
+    id: "sample-run",
+    status: "cancelled",
+    outcome: "stopped",
+    reason: "owner_stop",
+    stopRequestedAt: user.createdAt,
+    createdAt: user.createdAt,
+  };
+  const tool = (id: string, status: "complete" | "error" | "stopped"): MessageBlock => ({
+    kind: "tool",
+    id,
+    name: "shell",
+    callId: `call-${id}`,
+    status,
+  });
+  const view = renderWithProps(ChatThread, {
+    bot,
+    chat: chatWith({
+      messages: [
+        user,
+        {
+          ...reply,
+          blocks: [
+            ...reply.blocks,
+            tool("t1", "complete"),
+            tool("t2", "error"),
+            tool("t3", "stopped"),
+          ],
+        },
+      ],
+      run: stopped,
+    }),
+  });
+  const status = () => screen.getByRole("status");
+  expect(status().textContent).toBe("Stopped · 2 finished, 1 interrupted");
+  expect(status().getAttribute("data-outcome")).toBe("stopped");
+  // A stopped run is over: nothing offers to pick it up again.
+  expect(screen.queryByRole("button", { name: /Resume|Continue/ })).toBeNull();
+  expect(screen.queryByText(/Resume|Continue/)).toBeNull();
+
+  view.setProps({
+    chat: chatWith({
+      messages: [user, { ...reply, blocks: [...reply.blocks, tool("t3", "stopped")] }],
+      run: stopped,
+    }),
+  });
+  expect(status().textContent).toBe("Stopped · 1 interrupted");
+
+  view.setProps({
+    chat: chatWith({
+      messages: [user, { ...reply, blocks: [...reply.blocks, tool("t1", "complete")] }],
+      run: stopped,
+    }),
+  });
+  expect(status().textContent).toBe("Stopped · 1 finished");
+
+  // Counts come only from this run's own reply; with no tool calls the line is the bare word.
+  view.setProps({
+    chat: chatWith({
+      messages: [
+        user,
+        { ...reply, runId: "older-run", blocks: [...reply.blocks, tool("t1", "complete")] },
+      ],
+      run: stopped,
+    }),
+  });
+  expect(status().textContent).toBe("Stopped");
+  expect(screen.queryByRole("button", { name: /Resume|Continue/ })).toBeNull();
+});
+
 test("a schedule's instruction reads Scheduled with its time, never as sent or read by the owner", () => {
   const scheduled: Message = { ...user, scheduleId: "sample-schedule" };
   render(() => (

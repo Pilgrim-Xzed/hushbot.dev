@@ -158,6 +158,13 @@ button.computer-chip:hover {
   background: var(--surface-hover);
 }
 
+.computer-stop-status {
+  padding-inline: 4px;
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
 .computer-side-close {
   display: inline-grid;
   place-items: center;

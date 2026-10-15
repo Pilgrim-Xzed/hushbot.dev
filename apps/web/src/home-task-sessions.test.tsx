@@ -45,10 +45,14 @@ const FACEBOOK: Bot = {
   name: "Facebook",
   task: "Research Facebook content ideas.",
 };
-const makePreview = (bot: Bot, status?: "running" | "done"): ChatPreview => ({
+const makePreview = (
+  bot: Bot,
+  status?: "running" | "done",
+  run: Partial<NonNullable<ChatPreview["run"]>> = {},
+): ChatPreview => ({
   botId: bot.id,
   message: null,
-  run: status ? { id: `run-${bot.id}`, status, createdAt: ROOT.createdAt } : null,
+  run: status ? { id: `run-${bot.id}`, status, createdAt: ROOT.createdAt, ...run } : null,
   control: BOT_CONTROL,
 });
 const message = (botId: string): Message => ({
@@ -407,6 +411,46 @@ test("a task row says Done only for a run that achieved its task, and why one fe
   });
   expect(state(INSTAGRAM).textContent).toBe("Needs you");
   expect(state(INSTAGRAM).title).toBe("Waiting for you");
+});
+
+test("a sub task the owner asked to stop reads Stopping", async () => {
+  rpc.chat.previews.mockResolvedValue({
+    previews: [
+      makePreview(ROOT),
+      makePreview(INSTAGRAM, "running", { stopRequestedAt: "2026-01-01T00:00:05.000Z" }),
+      makePreview(FACEBOOK, "running"),
+    ],
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const group = within(await screen.findByRole("group", { name: "Scout tasks" }));
+  const state = (bot: Bot) =>
+    group
+      .getByRole("button", { name: `${bot.name} task` })
+      .querySelector(".bot-session-state") as HTMLElement;
+  const row = (bot: Bot) => group.getByRole("button", { name: `${bot.name} task` });
+  await waitFor(() => expect(state(INSTAGRAM).textContent).toBe("Stopping"));
+  expect(row(INSTAGRAM).getAttribute("aria-description")).toBe("Stopping");
+  expect(state(FACEBOOK).textContent).toBe("Working");
+  // Still under way until it settles: it counts among the working tasks.
+  expect(screen.getByText("2 tasks working")).toBeTruthy();
+
+  // A run under way before this window loaded never streams its run.started: the server's
+  // mark alone moves the row the same way (a parent's stop marks its sub tasks like this).
+  await emit(FACEBOOK.id, { type: "run.stopping", seq: 1, runId: `run-${FACEBOOK.id}` });
+  expect(state(FACEBOOK).textContent).toBe("Stopping");
+  expect(row(FACEBOOK).getAttribute("aria-description")).toBe("Stopping");
+
+  await emit(INSTAGRAM.id, {
+    type: "run.cancelled",
+    seq: 1,
+    runId: `run-${INSTAGRAM.id}`,
+    outcome: "stopped",
+    reason: "owner_stop",
+  });
+  expect(state(INSTAGRAM).textContent).toBe("Stopped");
+  expect(screen.getByText("1 task working")).toBeTruthy();
+  // Rows only read the mark; nothing here asked anything to stop.
+  expect(rpc.chat.stop).not.toHaveBeenCalled();
 });
 
 test("a sub task spawned by a running bot appears under its parent from a bot frame", async () => {
