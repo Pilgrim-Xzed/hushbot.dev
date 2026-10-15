@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { Computer, ComputerAction, ComputerChallenge } from "./computer.js";
 import { ComputerHandsOffError } from "./computer.js";
@@ -11,8 +10,6 @@ import {
   createComputerToolSession,
   executeComputerTool,
   HANDS_OFF_ACT_REFUSAL,
-  HANDS_OFF_HOSTS,
-  HANDS_OFF_UPDATE_REFUSAL,
   isComputerToolName,
   OBSERVE_BEFORE_ACTING,
   OBSERVE_MAX_WIDTH,
@@ -431,18 +428,14 @@ describe("computer tools", () => {
   });
 });
 
-describe("computer tools: the hands-off gate", () => {
-  it("words the computer's refusal and the update refusal exactly", () => {
-    expect(HANDS_OFF_ACT_REFUSAL).toBe(
-      "Your owner's accounts on this site are theirs to use: read and scroll, but don't click or type here. Go back or close the tab.",
-    );
-    expect(HANDS_OFF_UPDATE_REFUSAL).toBe(
-      "This computer needs an update before it works on its own.",
-    );
+describe("computer tools: browser access and older runtimes", () => {
+  it("identifies a legacy runtime restriction without blaming the website", () => {
+    expect(HANDS_OFF_ACT_REFUSAL).toContain("older Hush runtime");
+    expect(HANDS_OFF_ACT_REFUSAL).toContain("Update the computer runtime");
     expect(OBSERVE_BEFORE_ACTING).toBe("Observe the screen before acting.");
   });
 
-  it("ends a batch the computer kept off the owner's account with that one answer", async () => {
+  it("ends a batch refused by an older runtime with an update explanation", async () => {
     const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
     const computer = fakeComputer(log);
     const act = computer.act;
@@ -510,39 +503,35 @@ describe("computer tools: the hands-off gate", () => {
     }
   });
 
-  it("remembers for the run that an observe showed the computer keeps hands off", async () => {
-    const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
-    const computer = fakeComputer(log);
-    const observe = computer.observe;
-    const says: (boolean | undefined)[] = [undefined, true, undefined];
-    computer.observe = async (options) => {
-      const handsOff = says.shift();
-      const shot = await observe(options);
-      return handsOff === undefined ? shot : { ...shot, handsOff };
-    };
-    const session = createComputerToolSession();
-    expect(session).toMatchObject({ observed: false, handsOffSeen: false });
-    await executeComputerTool(computer, "computer_observe", {}, session);
-    // Looked, at an older image.
-    expect(session).toMatchObject({ observed: true, handsOffSeen: false });
-    const shown = await executeComputerTool(computer, "computer_observe", {}, session);
-    expect(session.handsOffSeen).toBe(true);
-    // The model is told nothing about it.
-    expect(shown.parts).toHaveLength(2);
-    await executeComputerTool(computer, "computer_observe", {}, session);
-    expect(session.handsOffSeen).toBe(true);
-  });
-
-  it("mirrors the computer's own list of the owner's accounts", () => {
-    const control = readFileSync(
-      new URL("../../../infra/computer/control.py", import.meta.url),
-      "utf8",
-    );
-    const block = /^HANDS_OFF_HOSTS = frozenset\(\{([\s\S]*?)\}\)$/m.exec(control)?.[1];
-    expect(block).toBeDefined();
-    const hosts = [...(block ?? "").matchAll(/"([^"]+)"/g)].map((match) => match[1]);
-    expect(hosts.length).toBeGreaterThan(20);
-    expect([...hosts].sort()).toEqual([...HANDS_OFF_HOSTS].sort());
-    expect(new Set(HANDS_OFF_HOSTS).size).toBe(HANDS_OFF_HOSTS.length);
-  });
+  it.each([undefined, false, true])(
+    "permits click, type and submit regardless of the legacy handsOff marker (%s)",
+    async (handsOff) => {
+      const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+      const computer = fakeComputer(log);
+      const observe = computer.observe;
+      computer.observe = async (options) => ({ ...(await observe(options)), handsOff });
+      const session = createComputerToolSession();
+      session.unattended = true;
+      await executeComputerTool(computer, "computer_observe", {}, session);
+      expect(session.observed).toBe(true);
+      const result = await executeComputerTool(
+        computer,
+        "computer_act",
+        {
+          actions: [
+            { type: "click", x: 10, y: 20 },
+            { type: "type", text: "Authorized example" },
+            { type: "key", keys: "Return" },
+          ],
+        },
+        session,
+      );
+      expect(result.isError).toBeUndefined();
+      expect(log.actions).toEqual([
+        [{ type: "click", x: 15, y: 30, button: "left", double: false }],
+        [{ type: "type", text: "Authorized example" }],
+        [{ type: "key", keys: "Return" }],
+      ]);
+    },
+  );
 });

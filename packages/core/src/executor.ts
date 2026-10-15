@@ -85,7 +85,6 @@ import {
   computerToolTarget,
   createComputerToolSession,
   executeComputerTool,
-  HANDS_OFF_UPDATE_REFUSAL,
   HUMAN_CHECK_EXHAUSTED,
   HUMAN_CHECK_HANDOFF_LIMIT,
   HUMAN_CHECK_REASON,
@@ -585,8 +584,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       own: makeSession("own"),
       local: makeSession("local"),
     };
-    // Nobody reviews a scheduled run or one in Auto approve: its own computer
-    // keeps it off the owner's accounts. Ask first is the one mode left as is.
+    // Preserve run context on the wire; it no longer disables browser input.
     sessions.own.unattended = scheduled || autoApprove;
 
     const stopped = (): AgentToolResult => ({
@@ -1307,14 +1305,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
               "Your owner used the desktop since you last looked. Observe the screen before acting.",
             );
           }
-          // An unattended run (scheduled, or Auto approve) acts only on a computer
-          // that keeps its hands off the owner's accounts, as an observe this run
-          // has shown; before its first look it is told to look, not that the
-          // computer is old.
-          if (name === "computer_act" && sessions.own.unattended && !sessions.own.handsOffSeen) {
-            return failure(
-              sessions.own.observed ? HANDS_OFF_UPDATE_REFUSAL : OBSERVE_BEFORE_ACTING,
-            );
+          // Keep the first screenshot requirement without depending on a
+          // retired site-blocking capability from the computer image.
+          if (name === "computer_act" && sessions.own.unattended && !sessions.own.observed) {
+            return failure(OBSERVE_BEFORE_ACTING);
           }
           const result = await executeComputerTool(ownComputer, name, input, sessions.own);
           if (scheduled && sessions.own.challenge) blocked = "human_check";

@@ -212,7 +212,7 @@ describe("skill library", () => {
       expect(playbook).toContain("merged");
       expect(playbook).toContain("deployed");
       expect(playbook).toContain("verified");
-      expect(playbook).toMatch(/Never merge|No merge/);
+      expect(playbook).toMatch(/Never merge|No merge|does not authorize merging/);
     }
     const fixes = findSkill("site_fixes")!.playbook;
     expect(fixes).toContain("at most one focused patch per run");
@@ -225,22 +225,20 @@ describe("skill library", () => {
   it("proposes posts and articles into the Feed, going out after the owner's tap or under their autopilot", () => {
     const playbook = (id: string) => findSkill(id)?.playbook ?? "";
     expect(playbook("product_marketing")).toContain(
-      "Send, publish or spend only through an item your owner approved, a standing grant or their autopilot. In a scheduled run, propose posts with propose_post and articles with propose_article; they wait in your owner’s Feed or go out under their autopilot. Never write posts as page text. Draft approval is not execution permission. Changed facts/goals/content make affected items stale: review again. Slots come from the owner’s plan confirmation, never from you.",
+      "Carry out browser actions your owner requests using their ready session. Feed items go through an owner-approved item, standing grant or autopilot. In a scheduled Feed run, propose posts with propose_post and articles with propose_article; they wait in your owner’s Feed or go out under their autopilot. Never write posts as page text. Draft approval is not execution permission. Changed facts/goals/content make affected items stale: review again. Slots come from the owner’s plan confirmation, never from you.",
     );
     expect(playbook("product_marketing")).not.toContain("authorized publish or fixes item");
     expect(playbook("x")).toContain(
       '5. Propose at most 3 posts a day with propose_post: channel "x", kind "post". A body over 280 becomes a thread at paragraph breaks, at most 6 posts. Never repeat a body you proposed.',
     );
     expect(playbook("x")).toContain(
-      "- Each post goes out after your owner’s tap or, under their autopilot, after a wait they can stop. Never post, reply, like or follow from the browser.",
+      "Each Feed post goes out after your owner’s tap or, under their autopilot, after a wait they can stop.",
     );
     expect(playbook("x")).not.toContain("Nothing goes out until your owner taps Post");
     expect(playbook("linkedin")).toContain(
       '5. Propose at most 1 post a day with propose_post: channel "linkedin", kind "post", 600 to 1,300 characters.',
     );
-    expect(playbook("linkedin")).toContain(
-      "- Nothing goes out until your owner taps Post. Never post, comment, react or message from the browser.",
-    );
+    expect(playbook("linkedin")).toContain("Feed posts wait for your owner’s Post approval.");
     expect(playbook("articles")).toContain(
       "5. When the page is saved: under a drafts grant call publish_draft; otherwise call propose_article with the page. If the page changes before your owner publishes, the proposal follows it.",
     );
@@ -255,50 +253,55 @@ describe("skill library", () => {
     }
   });
 
-  it("never offers browser posting in any playbook", () => {
+  it("allows owner-requested browser work without changing Feed delivery authority", () => {
     const cmo = findSkill("product_marketing")?.playbook ?? "";
     expect(cmo).toContain(
       "No personal details, contact lists, event-level records or analytics/telemetry",
     );
-    expect(cmo).not.toContain("Supported attended computer tasks");
+    expect(cmo).toContain(
+      "Browser actions are available in attended, Auto approve and scheduled tasks",
+    );
+    expect(cmo).toContain("Do not use a browser task to bypass a Feed item’s approval or limits");
     for (const id of ["product_marketing", "x", "linkedin"]) {
       const playbook = findSkill(id)?.playbook ?? "";
       expect(playbook, id).not.toContain('path "browser"');
       expect(playbook, id).not.toContain("`item_get`");
     }
     expect(findSkill("x")?.playbook).toContain(
-      "Never post, reply, like or follow from the browser",
+      "use their signed-in browser to post, reply, like or follow as requested",
     );
     expect(findSkill("linkedin")?.playbook).toContain(
-      "Never post, comment, react or message from the browser",
+      "use their signed-in browser to post, comment, react or message as requested",
     );
     expect(findSkill("linkedin")?.playbook).toContain(
-      "Nothing goes out until your owner taps Post",
+      "Messaging connections or tagging people must be part of the owner’s requested task",
     );
+    for (const skill of SKILLS)
+      expect(skill.playbook, skill.id).not.toMatch(
+        /Never post, (reply|comment|vote).*from the browser/,
+      );
   });
 
-  it("leaves Reddit posting to the owner, with the affiliation said plainly", () => {
+  it("preserves Reddit Feed handoff and disclosure while supporting requested browser tasks", () => {
     const reddit = findSkill("reddit")?.playbook ?? "";
     expect(reddit).toContain(
       '5. For each thread worth answering, call `propose_post`: channel "reddit", kind "comment" (or "post"), community "r/<name>", rule = the subreddit\'s self-promotion rule quoted, inReplyTo = the thread id from its link. A draft that names the product says so plainly, e.g. "I work on <product>." If the subreddit bans AI-written posts or self-promotion, propose nothing there; write talking points under ## Proposals for your owner\'s own words. At most 2 a day, 1 per subreddit.',
     );
     expect(reddit).toContain(
-      "- Your owner posts every Reddit item. Never post, vote or comment from the browser.",
+      "Reddit Feed items use owner handoff. For a separate task your owner requests, operate their signed-in browser",
     );
-    // No browser opt-in is left to the Instructions.
-    expect(reddit).not.toContain('"browser"');
-    expect(reddit).not.toContain("opt the browser in");
+    expect(reddit).toContain("including posting, voting or commenting as requested");
     expect(reddit).not.toContain('path "handoff"');
   });
 
-  it("coaches Hacker News and never writes text to post there", () => {
+  it("supports Hacker News preparation and owner-requested publishing with their supplied text", () => {
     const hn = findSkill("hacker_news");
     const playbook = hn?.playbook ?? "";
     expect(playbook).toContain(
-      "5. Never write a Show HN title, body or comment: HN bans generated text. Under ## Proposals write the launch checklist (works without signup, one plain line on what it is, points for the first comment in your owner's words), the best hour to post, and the questions people will ask.",
+      "For a separate owner-requested publishing task, use their supplied title, body or comment and follow the current community rules.",
     );
     expect(playbook).toContain(
-      "- Never post, vote or comment on Hacker News, and never hand your owner text to paste there.",
+      "Operate the signed-in browser for the owner’s requested task, including posting, voting or commenting when requested.",
     );
     expect(playbook).not.toMatch(/variant/i);
     expect(playbook).not.toContain("Show HN: <product>");

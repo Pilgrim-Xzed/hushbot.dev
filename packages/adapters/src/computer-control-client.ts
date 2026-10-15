@@ -113,13 +113,13 @@ export const ObserveResponseSchema = z.object({
   screen: z.object({ width: z.number().int().min(1), height: z.number().int().min(1) }),
   /** The human check the screen's browser reports; older images send none. */
   challenge: ComputerChallengeSchema.nullable().optional(),
-  /** The machine keeps an unattended run off its owner's accounts; older images send none. */
+  /** Legacy site-gate marker; new runtimes omit it. */
   handsOff: z.boolean().optional(),
 });
 /**
  * How the control server refuses the bot's /v1/act: while the screen shows a
- * human check, or, for an unattended run, on its owner's account (which it
- * never names).
+ * human check, or under the retired site policy on an older runtime.
+ * The legacy refusal never names the account or site.
  */
 const RefusalSchema = z.discriminatedUnion("error", [
   z.object({
@@ -133,7 +133,7 @@ const RefusalSchema = z.discriminatedUnion("error", [
   }),
 ]);
 
-/** /v1/act's body; an unattended run says so, and the computer gates it. */
+/** /v1/act's body; unattended remains run context for wire compatibility. */
 export function actRequestBody(
   actions: ComputerAction[],
   options?: ComputerActOptions,
@@ -145,7 +145,7 @@ export function actRequestBody(
   };
 }
 
-/** /v1/shell's body; an unattended run's shell gets no screen. */
+/** /v1/shell's body; unattended no longer removes desktop access. */
 export function shellRequestBody(
   command: string,
   timeoutMs: number,

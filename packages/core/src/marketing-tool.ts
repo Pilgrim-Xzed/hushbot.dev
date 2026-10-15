@@ -6,11 +6,11 @@ import type { DraftLintBrand, DraftLintVoice } from "./draft-lint.js";
 import { lintMarketingCard } from "./draft-lint.js";
 
 /**
- * Social networks ban scripted posting, so no item reaches one (or mail) from
- * the bot's browser: refused at tool input, never in the stored card's schema.
+ * Social and mail Feed cards use connected API delivery or owner handoff.
+ * Separate owner-requested computer actions do not use this card delivery path.
  */
 export const SOCIAL_BROWSER_REFUSAL =
-  'Social posts never go out from your browser. Use "api" with a connected account, or "handoff".';
+  'Social and mail Feed cards support "api" with a connected account, or "handoff". This card and receipt workflow does not record separate owner-requested browser actions.';
 
 export const PRESENT_MARKETING_TOOL = "present_marketing";
 

@@ -3,9 +3,9 @@
 // set by reading and writing this browser's cookies through this extension,
 // over native messaging (cookie-host.py). Over the same host it reports one
 // thing of its own: whether the page on screen is a human check (challenge.js),
-// so the bot stops and its owner takes over. Asked, it also names the site of
-// the tab on screen, so a run nobody watches never clicks or types on the
-// owner's social or mail accounts (control.py). No network, nothing stored,
+// so the bot stops and its owner takes over. The active-site query stays for
+// compatibility with older control services; current input handling does not
+// restrict sites. No network, nothing stored,
 // and unlike a DevTools connection it leaves the browser an ordinary one, so
 // sign-in pages do not see it as automated.
 
