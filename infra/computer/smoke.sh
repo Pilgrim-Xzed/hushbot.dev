@@ -213,23 +213,15 @@ for _ in $(seq 1 60); do
 done
 report "chromium starts on a named screen" "$ok"
 
-# The hands-off gate reaches the installed extension: an unattended key on a
-# new tab (no origin) is let through once the native host has joined, which
-# proves the extension answers "active". A 409 hands_off before it joins is
-# expected, so the act itself is polled.
-ok=1
-for _ in $(seq 1 40); do
-  code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
-    -H "Content-Type: application/json" -X POST \
-    --data '{"screen":"smoke-a","unattended":true,"actions":[{"type":"move","x":300,"y":300},{"type":"key","keys":"ctrl+l"}]}' \
-    "$BASE/v1/act" 2>/dev/null)
-  if [[ "$code" == "200" ]]; then
-    ok=0
-    break
-  fi
-  sleep 0.5
-done
-report "unattended act answered by the gate" "$ok"
+# Unattended input uses the same desktop actions as an attended run. It no
+# longer waits for an active-site answer from the browser extension.
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -X POST \
+  --data '{"screen":"smoke-a","unattended":true,"actions":[{"type":"move","x":300,"y":300},{"type":"key","keys":"ctrl+l"}]}' \
+  "$BASE/v1/act" 2>/dev/null)
+[[ "$code" == "200" ]]; report "unattended input reaches its desktop" $?
+out=$(req /v1/shell '{"screen":"smoke-a","unattended":true,"command":"test -n \"$DISPLAY\" && test -n \"$HUSH_SCREEN\""}' 2>/dev/null)
+echo "$out" | grep -q '"exitCode":0'; report "unattended shell retains its display" $?
 out=$(req /v1/shell '{"screen":"smoke-b","command":"/opt/hush/libexec/xdotool search --class chromium"}' 2>/dev/null)
 echo "$out" | grep -q '"exitCode":1'; report "screens keep their own windows" $?
 

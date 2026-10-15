@@ -15,10 +15,9 @@ managed challenge) and when it is gone, as a kind and a site origin only. A
 Peer keeps the latest; control.py hands it to the bot's harness, which stops
 and asks the owner. Nothing here reads or solves anything on the page.
 
-Asked, the extension also names the site of the tab on screen
-(active_origin): control.py checks it before each input of a run nobody
-watches, so such a run never clicks or types on the owner's accounts. That
-answer is used once and dropped, never kept or logged.
+The extension's active_origin query remains available for compatibility with
+older control services. Current input handling does not gate actions by site.
+An origin answer is returned once and dropped, never kept or logged.
 
 Nothing drives the browsers here: no DevTools connection, so sign-in pages
 see an ordinary browser rather than an automated one (a DevTools pipe sets
@@ -52,8 +51,7 @@ MAX_HELLO_BYTES = 4 * 1024
 CHALLENGE_KINDS = frozenset({"cloudflare", "hcaptcha", "recaptcha", "other"})
 # A site origin: scheme, host and maybe a port, so never a path, query or title.
 ORIGIN = re.compile(r"https?://[A-Za-z0-9.\-:\[\]]{1,260}")
-# The site on screen is asked before each input of a run nobody watches: an
-# answer slower than this counts as none, and the input is refused.
+# Compatibility queries for the active site stay bounded when a browser stalls.
 ACTIVE_TIMEOUT_SEC = 0.5
 
 

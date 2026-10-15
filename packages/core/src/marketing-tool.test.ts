@@ -465,7 +465,10 @@ describe("publish card lint", () => {
     ).toMatchObject({ ok: false });
   });
 
-  it("refuses a social item through the browser and any Hacker News item, at tool input only", () => {
+  it("limits Feed delivery paths without prohibiting separate requested browser actions", () => {
+    expect(SOCIAL_BROWSER_REFUSAL).toContain("Social and mail Feed cards");
+    expect(SOCIAL_BROWSER_REFUSAL).toContain("separate owner-requested browser actions");
+    expect(SOCIAL_BROWSER_REFUSAL).not.toContain("never go out from your browser");
     const item = publish.items[0]!;
     const withItem = (over: Partial<typeof item>): MarketingCard => ({
       ...publish,

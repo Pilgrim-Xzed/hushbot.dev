@@ -251,7 +251,7 @@ describe("computer control client: runs nobody watches", () => {
     });
   });
 
-  it("reads whether the machine keeps hands off from observe; older images say nothing", async () => {
+  it("accepts observations with or without the legacy site-gate marker", async () => {
     const shot = {
       pngBase64: "iVBORw0KGgo=",
       width: 400,
@@ -273,7 +273,7 @@ describe("computer control client: runs nobody watches", () => {
     for (const provider of [createFakeComputerProvider(), createFakeHostComputerProvider()]) {
       const computer = provider.computer({ machineId: "m-example", screenId: "bot-1" });
       await computer.ensureRunning();
-      expect((await computer.observe()).handsOff).toBe(true);
+      expect((await computer.observe()).handsOff).toBeUndefined();
     }
   });
 

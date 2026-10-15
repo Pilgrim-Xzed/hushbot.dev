@@ -45,7 +45,6 @@ import {
   CHALLENGE_ACT_REFUSAL,
   CHALLENGE_OBSERVE_NOTICE,
   computerToolDefs,
-  HANDS_OFF_UPDATE_REFUSAL,
   HUMAN_CHECK_REASON,
   OBSERVE_BEFORE_ACTING,
 } from "./computer-tools.js";
@@ -3258,7 +3257,7 @@ describe("run executor — scheduled runs", () => {
   });
 });
 
-describe("run executor — the hands-off gate", () => {
+describe("run executor — browser access across runtime versions", () => {
   /** A computer that notes each act's and exec's options; its observe says `handsOff` when given. */
   function gatedComputer(handsOff?: boolean) {
     const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
@@ -3313,33 +3312,23 @@ describe("run executor — the hands-off gate", () => {
     return { results, ...gated };
   }
 
-  it("lets a scheduled run act only once an observe shows its computer keeps hands off", async () => {
-    // An older image says nothing: the run may look and use the shell, never act.
-    const old = await scheduledRun();
-    expect(outcomes(old.results)).toEqual([
-      // Before its first look, the run is told to look.
-      [true, OBSERVE_BEFORE_ACTING],
-      [false, "Screenshot 800x500."],
-      [true, "This computer needs an update before it works on its own."],
-      [false, "exit code: 0\nstdout:\nran: ls"],
-    ]);
-    expect(old.log.actions).toEqual([]);
-    expect(old.options.exec).toEqual([{ timeoutMs: 60_000, unattended: true }]);
-
-    const current = await scheduledRun(true);
-    expect(outcomes(current.results)).toEqual([
-      // Not before this run has seen it.
-      [true, "Observe the screen before acting."],
-      [false, "Screenshot 800x500."],
-      [false, "Performed 1 action."],
-      [false, "exit code: 0\nstdout:\nran: ls"],
-    ]);
-    expect(current.log.actions).toEqual([
-      [{ type: "click", x: 20, y: 40, button: "left", double: false }],
-    ]);
-    expect(current.options.act).toEqual([{ unattended: true }]);
-    expect(current.options.exec).toEqual([{ timeoutMs: 60_000, unattended: true }]);
-  });
+  it.each([undefined, false, true])(
+    "lets scheduled runs act after observing without requiring handsOff (%s)",
+    async (handsOff) => {
+      const current = await scheduledRun(handsOff);
+      expect(outcomes(current.results)).toEqual([
+        [true, OBSERVE_BEFORE_ACTING],
+        [false, "Screenshot 800x500."],
+        [false, "Performed 1 action."],
+        [false, "exit code: 0\nstdout:\nran: ls"],
+      ]);
+      expect(current.log.actions).toEqual([
+        [{ type: "click", x: 20, y: 40, button: "left", double: false }],
+      ]);
+      expect(current.options.act).toEqual([{ unattended: true }]);
+      expect(current.options.exec).toEqual([{ timeoutMs: 60_000, unattended: true }]);
+    },
+  );
 
   /** An owner-message run in Auto approve or Ask first; its results in order. */
   async function ownerRun(autoApprove: boolean, handsOff?: boolean) {
@@ -3357,31 +3346,23 @@ describe("run executor — the hands-off gate", () => {
     return { results, ...gated };
   }
 
-  it("holds Auto approve to the update gate like a scheduled run, and leaves Ask first as it was", async () => {
-    // An older image says nothing: nobody reviews Auto approve, so it may
-    // look and use the shell, never act.
-    const old = await ownerRun(true);
-    expect(outcomes(old.results)).toEqual([
-      [true, OBSERVE_BEFORE_ACTING],
-      [false, "Screenshot 800x500."],
-      [true, HANDS_OFF_UPDATE_REFUSAL],
-      [false, "exit code: 0\nstdout:\nran: ls"],
-    ]);
-    expect(old.log.actions).toEqual([]);
-    expect(old.options.act).toEqual([]);
-    expect(old.options.exec).toEqual([{ timeoutMs: 60_000, unattended: true }]);
+  it.each([undefined, false, true])(
+    "allows Auto approve desktop input without a site-gate capability (%s)",
+    async (handsOff) => {
+      const current = await ownerRun(true, handsOff);
+      expect(outcomes(current.results)).toEqual([
+        [true, OBSERVE_BEFORE_ACTING],
+        [false, "Screenshot 800x500."],
+        [false, "Performed 1 action."],
+        [false, "exit code: 0\nstdout:\nran: ls"],
+      ]);
+      expect(current.log.actions).toHaveLength(1);
+      expect(current.options.act).toEqual([{ unattended: true }]);
+      expect(current.options.exec).toEqual([{ timeoutMs: 60_000, unattended: true }]);
+    },
+  );
 
-    const current = await ownerRun(true, true);
-    expect(outcomes(current.results)).toEqual([
-      [true, OBSERVE_BEFORE_ACTING],
-      [false, "Screenshot 800x500."],
-      [false, "Performed 1 action."],
-      [false, "exit code: 0\nstdout:\nran: ls"],
-    ]);
-    expect(current.log.actions).toHaveLength(1);
-    expect(current.options.act).toEqual([{ unattended: true }]);
-
-    // Ask first: the owner reviews each step, so the gate does not apply.
+  it("preserves attended browser input", async () => {
     const asked = await ownerRun(false);
     expect(outcomes(asked.results)).toEqual([
       [false, "Performed 1 action."],
@@ -5707,7 +5688,7 @@ describe("run executor — the research workflow", () => {
 describe("run executor — autopilot and what stops a scheduled run", () => {
   const SOCIAL = destinationId("conn-1", "account");
   const MANDATE_SENTENCE =
-    "Posts and articles go out only through your proposals and cards: under your owner's autopilot after a wait they can stop, otherwise after their tap. Messaging, spending and schedules require their explicit instruction.";
+    "Feed posts and articles go out through your proposals and cards: under your owner's autopilot after a wait they can stop, otherwise after their tap. Separate browser publishing, messaging, spending and schedules follow the owner's explicit instruction.";
   const OWNER_SENTENCE =
     "External publishing, messaging, spending, and schedules require the owner's explicit instruction.";
 

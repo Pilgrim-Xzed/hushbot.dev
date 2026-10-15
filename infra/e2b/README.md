@@ -27,7 +27,7 @@ are optional: leave `HUSH_COMPUTER_CLOUD` unset (or `none`) and no bot has one.
    get the new one. The script overlays the checkout's public control files and `desktop/`
    tree (Chromium policy, native-host manifest and the hush extension) onto that image and
    reruns the image's own install step (`infra/computer/install.sh`), so the template carries
-   the checkout's hands-off gate before the next image is published. Existing sandboxes,
+   the checkout's browser-control behavior before the next image is published. Existing sandboxes,
    including paused ones, retain their runtime until an operator updates it; rebuilding a
    template does not replace their files or memory. The script prints only the template's id
    and name.

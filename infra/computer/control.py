@@ -18,17 +18,10 @@ check (browser.py): /v1/observe carries it as "challenge" and GET
 /v1/challenge?screen= answers it alone, so the bot's harness stops and hands
 the desktop to the owner. Nothing here attempts or waits out such a page.
 
-A run nobody watches (a schedule, or Auto approve) says so ("unattended" on
-/v1/act and /v1/shell), and its hands stay off the owner's accounts: before
-each of its inputs but a move, a scroll or a wait, the screen's browser names
-the site on screen, and on a social, mail or ads site (HANDS_OFF_HOSTS) the
-run may read and scroll but never click or type. A browser that does not
-answer is refused too. On x.com, linkedin.com and reddit.com (OWNER_ONLY_HOSTS)
-every bot's input is refused the same way, watched or not; only the owner's
-takeover acts there. Its shells get no way to the screen: no DISPLAY, and
-xdotool sits outside every PATH. /v1/observe says this machine enforces it
-("handsOff"), as a guard against a run's mistakes: the shell shares the uid
-(README). The site is used once and dropped, never stored or logged.
+Bots can operate every site on their computer, including the owner's signed-in
+sessions. The legacy "unattended" flag on /v1/act and /v1/shell remains accepted,
+but does not restrict sites or remove the shell's display. Human-verification
+checks still wait for the owner, whose takeover is marked with holder:"owner".
 
 With egress on (egress.py), every screen's browser reaches the internet only
 through hush's egress proxy: from its static address, or, for a screen whose
@@ -163,48 +156,6 @@ SCROLL_BUTTONS = {"up": "4", "down": "5"}
 # this server drives the screens with it.
 XDOTOOL = "/opt/hush/libexec/xdotool"
 
-# The owner's accounts a run nobody watches must never act on: the bot posts
-# only through API connections. Each entry covers its subdomains, and a host's
-# "www." is dropped first. core/computer-tools.ts mirrors this list (a test
-# reads it from here).
-HANDS_OFF_HOSTS = frozenset({
-    # Social
-    "x.com", "twitter.com", "linkedin.com", "instagram.com", "threads.net",
-    "threads.com", "facebook.com", "tiktok.com", "reddit.com",
-    "news.ycombinator.com", "substack.com", "producthunt.com",
-    "indiehackers.com", "medium.com", "quora.com", "youtube.com", "bsky.app",
-    "discord.com", "pinterest.com", "mastodon.social",
-    # Mail and ads
-    "mail.google.com", "outlook.live.com", "outlook.office.com",
-    "ads.google.com", "ads.microsoft.com",
-    # Publishing, CRM, chat and more mail. github.com: comments, merges and
-    # releases are public writes under the owner's identity; git in the shell
-    # and the GitHub App connection are the sanctioned paths, and reading
-    # stays. wordpress.com: <site>.wordpress.com/wp-admin publishes; CMS
-    # drafts go through the grant. shopify.com: admin. and accounts. move
-    # products, discounts and money; storefronts are myshopify.com and stay
-    # open. buffer.com and slack.com whole, since workspaces sign in on
-    # <ws>.slack.com and Buffer on login. and account.; app.hubspot.com only,
-    # hubspot.com is a reading resource; both Outlook hosts because each
-    # serves /mail/ itself today.
-    "github.com", "wordpress.com", "shopify.com", "buffer.com",
-    "app.hubspot.com", "slack.com", "outlook.office365.com",
-    "outlook.cloud.microsoft", "mail.yahoo.com", "mail.proton.me",
-    "web.whatsapp.com", "web.telegram.org", "messenger.com",
-})
-# The networks the owner posts on by hand from their bot's screen (the Feed
-# opens the composer there): no bot input lands on them, watched or not, so a
-# filled composer left on screen is the owner's alone. The rest of
-# HANDS_OFF_HOSTS is kept from runs nobody watches. A subset of
-# HANDS_OFF_HOSTS (test_control holds it so).
-OWNER_ONLY_HOSTS = frozenset({"x.com", "twitter.com", "linkedin.com", "reddit.com"})
-# On the gated sites, the keys that only leave or reload the page (compared
-# without case, a whole key action at a time).
-HANDS_OFF_KEYS = frozenset({"ctrl+t", "ctrl+w", "alt+left", "f5", "ctrl+r", "escape"})
-# Inputs that never need the site: they point and read.
-HANDS_OFF_FREE = frozenset({"move", "scroll", "wait"})
-# What an unattended shell's environment never carries: the way to a screen.
-SCREEN_ENV_KEYS = ("DISPLAY", "XAUTHORITY", "HUSH_SCREEN")
 # The default screen's Chromium profile and, as `-screens/<id>`, every named
 # screen's: the owner's sessions (cookie databases under
 # --password-store=basic), which no file route reads, writes or lists. A guard
@@ -221,16 +172,6 @@ MAINTENANCE = threading.Lock()
 
 class RequestError(Exception):
     """Invalid client input; message is safe (never echoes request content)."""
-
-
-class HandsOff(Exception):
-    """A bot's input refused on the owner's account (unattended on any gated
-    site, any run on OWNER_ONLY_HOSTS, or with the site unknown); `performed`
-    inputs of its batch ran first. Carries no site."""
-
-    def __init__(self, performed):
-        super().__init__("hands off")
-        self.performed = performed
 
 
 class Challenge(Exception):
@@ -843,14 +784,6 @@ def parse_holder(body):
     raise RequestError("invalid holder")
 
 
-def shell_env(screen, unattended):
-    """A shell's environment: its screen's, so GUI programs open there; for a
-    run nobody watches, the same without any way to a screen."""
-    if not unattended:
-        return screen.env
-    return {name: value for name, value in screen.env.items() if name not in SCREEN_ENV_KEYS}
-
-
 def handle_shell(body):
     command = body.get("command")
     if not isinstance(command, str) or not command:
@@ -858,13 +791,13 @@ def handle_shell(body):
     timeout_ms = body.get("timeoutMs", DEFAULT_SHELL_TIMEOUT_MS)
     if not _is_int(timeout_ms) or not 0 < timeout_ms <= MAX_SHELL_TIMEOUT_MS:
         raise RequestError("invalid timeoutMs")
-    unattended = parse_unattended(body)
+    parse_unattended(body)  # Retained for compatibility with existing clients.
     # The shared home on this screen's display: GUI programs open there.
     screen = screen_for(body)
     proc = subprocess.Popen(
         ["bash", "-lc", command],
         cwd=HOME,
-        env=shell_env(screen, unattended),
+        env=screen.env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         stdin=subprocess.DEVNULL,
@@ -945,8 +878,6 @@ def handle_observe(body):
         "screen": {"width": screen_width, "height": screen_height},
         # What the browser says the pixels show: a human check, or nothing.
         "challenge": BRIDGE_SERVER.challenge(screen.id),
-        # This machine keeps an unattended run's hands off the owner's accounts.
-        "handsOff": True,
     }
 
 
@@ -1179,63 +1110,6 @@ class ScreenFrames:
             return 200, content_type, metadata, payload
 
 
-def hands_off_host(origin, hosts=HANDS_OFF_HOSTS):
-    """Whether a site origin is one of `hosts` (HANDS_OFF_HOSTS unless given)
-    or under one; an origin that names no host is treated as one."""
-    try:
-        host = urllib.parse.urlsplit(origin).hostname
-    except ValueError:
-        return True
-    if not host:
-        return True
-    host = host.rstrip(".").removeprefix("www.")
-    return any(host == blocked or host.endswith("." + blocked) for blocked in hosts)
-
-
-def _screen_has_browser(screen):
-    """Whether a Chromium runs on a screen: its processes carry the screen's
-    DISPLAY, and a named screen's its HUSH_SCREEN. Unsure is yes."""
-    markers = {b"DISPLAY=" + screen.display.encode("ascii")}
-    if screen.id is not None:
-        markers.add(b"HUSH_SCREEN=" + screen.id.encode("ascii"))
-    try:
-        pids = _browser_pids()
-    except OSError:
-        return True
-    for pid in pids:
-        try:
-            with open(f"/proc/{pid}/environ", "rb") as handle:
-                if markers.intersection(handle.read().split(b"\0")):
-                    return True
-        except OSError:
-            # Gone since it was listed.
-            pass
-    return False
-
-
-def hands_off_refuses(screen, action, hosts=HANDS_OFF_HOSTS):
-    """Whether one input of a run nobody watches must not run now. Moves,
-    scrolls and waits always run. Anything else asks the screen's browser for
-    the site on screen, afresh, since the input before may have changed it: on
-    the owner's accounts (`hosts`) only the keys that leave or reload the page
-    run, and a browser that does not answer is refused. A screen with no
-    browser has no site to protect. The site is used here and dropped. A
-    watched run is held off OWNER_ONLY_HOSTS the same way."""
-    kind = action.get("type") if isinstance(action, dict) else None
-    if kind in HANDS_OFF_FREE:
-        return False
-    answered, origin = BRIDGE_SERVER.active_origin(screen.id)
-    if not answered:
-        return _screen_has_browser(screen)
-    if origin is None or not hands_off_host(origin, hosts):
-        return False
-    if kind == "key":
-        keys = action.get("keys")
-        chords = keys.split() if isinstance(keys, str) else []
-        return not chords or any(chord.lower() not in HANDS_OFF_KEYS for chord in chords)
-    return True
-
-
 def handle_act(body):
     actions = body.get("actions")
     if not isinstance(actions, list) or len(actions) > MAX_ACTIONS:
@@ -1260,13 +1134,6 @@ def handle_act(body):
                     report = BRIDGE_SERVER.challenge(screen.id)
                     if report is not None:
                         raise Challenge(report, index)
-                # The owner's input never asks the browser. A bot's is held
-                # off every gated site unattended and off the posting
-                # networks in every run.
-                if not owner and hands_off_refuses(
-                    screen, action, HANDS_OFF_HOSTS if unattended else OWNER_ONLY_HOSTS
-                ):
-                    raise HandsOff(index)
                 try:
                     run_action(action, screen.env)
                 except RequestError:
@@ -1631,9 +1498,6 @@ class Handler(BaseHTTPRequestHandler):
                 "challenge": refusal.challenge,
                 "performed": refusal.performed,
             })
-        except HandsOff as refusal:
-            # A count only: never the site.
-            self._reply(409, {"error": "hands_off", "performed": refusal.performed})
         except NoFreeScreen:
             self._reply(503, {"error": "no free screen"})
         except Exception:

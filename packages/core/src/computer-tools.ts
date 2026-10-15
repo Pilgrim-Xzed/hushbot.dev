@@ -33,59 +33,11 @@ export const HUMAN_CHECK_HANDOFF_LIMIT = 2;
 export const HUMAN_CHECK_TIMEOUT = "Your owner did not take over. Stop this task.";
 /** The model's answer once the run's human-check handoffs are spent. */
 export const HUMAN_CHECK_EXHAUSTED = "This site keeps asking for human checks. Stop this task.";
-/** The computer refused an input on its owner's account: any run on X, LinkedIn or Reddit, an unattended run on every gated site (ComputerHandsOffError). */
+/** An older computer runtime still enforces the retired site-based input policy. */
 export const HANDS_OFF_ACT_REFUSAL =
-  "Your owner's accounts on this site are theirs to use: read and scroll, but don't click or type here. Go back or close the tab.";
-/** An unattended run's computer_act after it looked and its computer did not say it keeps hands off. */
-export const HANDS_OFF_UPDATE_REFUSAL = "This computer needs an update before it works on its own.";
-/** An unattended run's computer_act before it has looked at the screen at all. */
+  "This computer is running an older Hush runtime that still blocks browser input on this site. Update the computer runtime to enable full browser operation; signing in or handing back control will not remove the old gate. Do not claim the website refused the action or retry the blocked input.";
+/** A computer action needs a current screenshot for its coordinates. */
 export const OBSERVE_BEFORE_ACTING = "Observe the screen before acting.";
-
-/**
- * The owner's accounts an unattended run never clicks or types on, each with
- * its subdomains: the computer's own list (infra/computer/control.py
- * `HANDS_OFF_HOSTS`, which a test holds this to). The computer enforces it.
- */
-export const HANDS_OFF_HOSTS: readonly string[] = [
-  "x.com",
-  "twitter.com",
-  "linkedin.com",
-  "instagram.com",
-  "threads.net",
-  "threads.com",
-  "facebook.com",
-  "tiktok.com",
-  "reddit.com",
-  "news.ycombinator.com",
-  "substack.com",
-  "producthunt.com",
-  "indiehackers.com",
-  "medium.com",
-  "quora.com",
-  "youtube.com",
-  "bsky.app",
-  "discord.com",
-  "pinterest.com",
-  "mastodon.social",
-  "mail.google.com",
-  "outlook.live.com",
-  "outlook.office.com",
-  "ads.google.com",
-  "ads.microsoft.com",
-  "github.com",
-  "wordpress.com",
-  "shopify.com",
-  "buffer.com",
-  "app.hubspot.com",
-  "slack.com",
-  "outlook.office365.com",
-  "outlook.cloud.microsoft",
-  "mail.yahoo.com",
-  "mail.proton.me",
-  "web.whatsapp.com",
-  "web.telegram.org",
-  "messenger.com",
-];
 
 const relativePath = z
   .string()
@@ -174,16 +126,10 @@ export interface ComputerToolSession {
    * computer_act is refused: solving it is the owner's, never the model's.
    */
   challenge: ComputerChallenge | null;
-  /**
-   * Nobody watches this run (a scheduled run, or Auto approve): its input
-   * and shells go to the computer marked so, and the computer keeps them
-   * off the owner's accounts.
-   */
+  /** Whether this is a scheduled or Auto approve run; sent as runtime context. */
   unattended?: boolean;
   /** This run has looked at the screen at least once. */
   observed: boolean;
-  /** An observe this run said the computer keeps an unattended run's hands off. */
-  handsOffSeen: boolean;
   /** Called with scaled actions after they succeed, before the next action. */
   onActions?(actions: ComputerAction[]): Promise<void> | void;
   /** Checked before each action of a batch; false stops the remainder. */
@@ -191,7 +137,7 @@ export interface ComputerToolSession {
 }
 
 export function createComputerToolSession(): ComputerToolSession {
-  return { scale: 1, challenge: null, observed: false, handsOffSeen: false };
+  return { scale: 1, challenge: null, observed: false };
 }
 
 /**
@@ -287,7 +233,6 @@ async function observeComputer(
   const challenge = ComputerChallengeSchema.safeParse(shot.challenge);
   session.challenge = challenge.success ? challenge.data : null;
   session.observed = true;
-  if (shot.handsOff === true) session.handsOffSeen = true;
   return {
     parts: [
       {
@@ -358,8 +303,8 @@ export async function executeComputerTool(
           if (session.unattended) await computer.act([action], { unattended: true });
           else await computer.act([action]);
         } catch (error) {
-          // The computer kept this run off its owner's account: the batch
-          // ends here, and the model hears where it may go instead.
+          // Older machines can retain the retired site gate until their
+          // runtime is updated. Do not misreport it as a website refusal.
           if (error instanceof ComputerHandsOffError) {
             return failure(
               done ? `${performedText(done)} ${HANDS_OFF_ACT_REFUSAL}` : HANDS_OFF_ACT_REFUSAL,

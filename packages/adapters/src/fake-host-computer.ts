@@ -111,7 +111,7 @@ function createFakeHostComputer(
       assertReachable();
       const width = Math.min(options?.maxWidth ?? SCREEN.width, SCREEN.width);
       const height = Math.round((width * SCREEN.height) / SCREEN.width);
-      return { pngBase64: TINY_PNG_BASE64, width, height, screen: { ...SCREEN }, handsOff: true };
+      return { pngBase64: TINY_PNG_BASE64, width, height, screen: { ...SCREEN } };
     },
     async stream(signal) {
       assertReachable();

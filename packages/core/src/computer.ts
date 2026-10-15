@@ -116,8 +116,8 @@ export interface Computer {
   /** Stops the whole machine, every screen on it. */
   stop(): Promise<void>;
   /**
-   * Runs in the shared home, with GUI programs opening on this screen; for a
-   * run nobody watches (`unattended`), with no way to the screen at all.
+   * Runs in the shared home, with GUI programs opening on this screen.
+   * Attended and unattended runs have the same desktop access.
    */
   exec(command: string, options?: ComputerExecOptions): Promise<ExecResult>;
   /**
@@ -157,9 +157,8 @@ export interface Computer {
    * Performs the actions in order. While the screen shows a human check
    * (`ComputerChallenge`), the computer performs none of the bot's and throws
    * `ComputerChallengeError`; the owner's, from their takeover, go through.
-   * A run nobody watches (`unattended`) never clicks or types on its owner's
-   * social, mail or ads accounts: the computer refuses with
-   * `ComputerHandsOffError`.
+   * Site-based input restrictions are retired. Older computer runtimes may
+   * still return `ComputerHandsOffError` until they are updated.
    */
   act(actions: ComputerAction[], options?: ComputerActOptions): Promise<void>;
   readFile(path: string): Promise<string>;
@@ -177,8 +176,8 @@ export interface ComputerScreenshot {
   /** The human check the screen's browser reports on it; null or absent is none. */
   challenge?: ComputerChallenge | null;
   /**
-   * True when this computer keeps an unattended run's hands off its owner's
-   * accounts (infra/computer/control.py); an older image says nothing.
+   * Legacy site-gate marker from older runtimes. New runtimes omit it;
+   * callers must not require it before permitting desktop actions.
    */
   handsOff?: boolean;
 }
@@ -192,7 +191,7 @@ export interface ComputerActOptions {
 
 export interface ComputerExecOptions {
   timeoutMs?: number;
-  /** A run nobody watches: its shell gets no display to drive. */
+  /** Run context retained for wire compatibility; no desktop restriction. */
   unattended?: boolean;
 }
 
@@ -224,15 +223,15 @@ export class ComputerChallengeError extends Error {
 }
 
 /**
- * The computer refused an unattended run's input on its owner's account (or
- * with the site on screen unknown). It never says which site.
+ * An older runtime refused input under the retired site policy.
+ * Kept for wire compatibility during computer upgrades; names no site.
  */
 export class ComputerHandsOffError extends Error {
   /** How many of the batch's actions ran before the refusal. */
   readonly performed: number;
 
   constructor(performed = 0) {
-    super("The computer kept an unattended run off its owner's accounts.");
+    super("The computer's older runtime still enforces site-based input restrictions.");
     this.name = "ComputerHandsOffError";
     this.performed = performed;
   }

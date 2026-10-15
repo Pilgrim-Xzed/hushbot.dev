@@ -89,6 +89,15 @@ describe("item tools", () => {
     expect(isItemToolName("toString")).toBe(false);
   });
 
+  it("scopes receipt limitations to the Feed without refusing separate browser tasks", () => {
+    const definitions = itemToolDefs({ update: true });
+    for (const name of ["item_get", "item_update"]) {
+      const description = definitions.find((definition) => definition.name === name)?.description;
+      expect(description).toContain("separate owner-requested browser actions");
+      expect(description).not.toContain("Never a social post or mail");
+    }
+  });
+
   it("lists the bot's items newest first, one line each without the body, capped", async () => {
     const { repos, call } = setup();
     expect(textOf(await call("items_list", {}))).toBe("No items.");

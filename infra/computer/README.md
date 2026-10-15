@@ -17,73 +17,54 @@ is for; `infra/e2b/README.md` and `infra/daytona/README.md` say how to serve it.
 
 ## Image version
 
-This checkout carries the hands-off gate: an unattended `/v1/act` is refused on social, mail,
-ads, publishing, CRM and chat sites (`HANDS_OFF_HOSTS` in control.py, 38 hosts mirrored in
-`packages/core/src/computer-tools.ts`), and refused with 409 `challenge` while the screen's
-browser reports a human check (the owner's takeover, `holder:"owner"`, passes); the Chromium
-profile directories are closed to the file routes; an unattended `/v1/shell` gets no display.
-On X, LinkedIn and Reddit (`OWNER_ONLY_HOSTS`) a bot's clicks and typing are refused in every
-run; the owner's takeover is the only hand that posts there. The site is read from the focused
-window's active tab, so the gate holds while that window has focus.
-It is a guard against a run's mistakes, not a boundary against the model: the shell shares
-uid 1000 with the displays, the bridge socket and the profiles.
+This checkout lets bots operate every site on their computer, including signed-in
+X, LinkedIn, Reddit, mail and other accounts. It no longer blocks clicks, typing or keys
+by site or run mode. Shell commands retain their screen environment in attended and
+unattended runs. The `unattended` request flag remains accepted and validated for wire
+compatibility; observations no longer advertise the removed `handsOff` capability.
 
-It also carries the lifecycle routes behind Settings → Bots’ computer: `POST /v1/restart`
-takes every screen's desktop down and brings the default one back (a named screen returns on
-its next request), and `POST /v1/signout` quits every browser, removes every Chromium profile
-and empties the cookie bridge; neither touches the home's files. Like the gate, these routes
-guard against a run's mistakes, not against the model: a bot's shell shares uid 1000, can
-read the control token and could reach either route on loopback, as it could already do the
-same by hand (`pkill chromium`, `rm -rf ~/.config/chromium*`, `pkill Xvfb`). They add
-orderliness, not capability, and that stands until bot shells run under a second uid. Reset
-computer, the only destructive action, is provider-side (the machine is destroyed and created
-afresh) and unreachable from inside.
+Human-verification checks still return 409 `challenge` for bot input, including input in
+an unattended run. The owner's takeover, `holder:"owner"`, can complete the check.
+Authentication, action validation, input serialization and timeouts are unchanged.
+Chromium profile directories remain closed to the file routes. That file guard is not a
+boundary against the model: the shell shares uid 1000 with the displays, bridge socket
+and profiles.
 
-Which machines have it:
+The lifecycle routes behind Settings → Bots' computer remain: `POST /v1/restart` takes
+every screen's desktop down and brings the default one back; a named screen returns on
+its next request. `POST /v1/signout` quits every browser, removes every Chromium profile
+and empties the cookie bridge; neither route touches the home's files. A bot's shell
+shares uid 1000 and can reach these operations with the control token, as it could already
+do by hand. Reset computer destroys the machine provider-side and is not an in-VM route.
 
-- E2B: the template overlays this checkout's control files and `desktop/` on the published
-  image and reruns `install.sh`, the image's own last step, so sandboxes created after
-  `pnpm computer:e2b-template` is rerun carry the gate. Existing and paused sandboxes keep
-  the runtime they were created with.
-- Daytona: a snapshot is the published image as is, so it carries the gate only from
-  v0.0.7.
+**The published v0.0.8 image still has the old site restrictions.** It is pinned in
+`packages/adapters/scripts/computer-image.ts` as `COMPUTER_IMAGE`, which both template
+builders read. Updating this checkout or the API does not update an existing computer.
+An existing or paused sandbox keeps its runtime, browser sign-ins and files.
 
-**On a machine without the gate, an unattended run (scheduled or Auto approve) looks and
-uses the shell but performs no computer action**: observe never says `handsOff`, and the app
-refuses to act without it.
+Roll out full browser access with the matching API/core release:
 
-**v0.0.8 is the published image** (`docker.io/xzed/hush-computer:v0.0.8@sha256:f7c9f369…`,
-pinned once in `packages/adapters/scripts/computer-image.ts` as `COMPUTER_IMAGE`, which both
-`build-e2b-template.ts` and `build-daytona-snapshot.ts` read). Published 2026-10-14 from the
-same Dockerfile and package set as v0.0.7 (the 471 Debian packages, Chromium included, are
-the same versions; only `control.py` and `browser.py` changed): it adds the `OWNER_ONLY_HOSTS`
-gate in every run, the `/v1/restart` and `/v1/signout` routes behind Settings → Bots' computer,
-and the cookie bridge's clear. v0.0.7 (2026-10-13, digest `1f924ff0…`: `git`, `ffmpeg`, `jq`,
-`python3-bs4` for the CMO bot's channel skills and the hands-off gate; republished 2026-10-14,
-digest `e8bb5bdd…`: plus `install.sh`, the 409 challenge, the profile denial and thirteen more
-gated hosts) stays published; v0.0.6 lacks the four tools and the gate. A machine keeps the
-build it was created with until it is recreated.
+1. Deploy the API/core that no longer requires the removed `handsOff` capability. Older
+   APIs refuse unattended actions when that capability is absent.
+2. Rebuild the E2B template with `pnpm computer:e2b-template`. Its install overlay copies
+   this checkout's control files and desktop onto the published base image; only newly
+   created sandboxes receive those changes.
+3. Publish a new image tag, update its digest pin in `computer-image.ts`, and rebuild the
+   E2B template and any Daytona snapshot used by the deployment. Daytona snapshots use
+   the published image directly. Never replace an existing published tag.
+4. Existing computers need a separately planned runtime update or replacement. Do not
+   reset one to apply this change without accounting for the owner's files and sign-ins.
 
 Publishing is a deliberate step, never part of a merge:
 
 ```sh
-pnpm computer:publish docker.io/<namespace>/hush-computer:v0.0.8
+pnpm computer:publish docker.io/<namespace>/hush-computer:v0.0.9
 ```
 
-It builds for `linux/amd64`, pushes, and prints the digest-pinned reference. Put that
-reference in `computer-image.ts`, then rebuild the E2B template or Daytona snapshot
-(`pnpm computer:e2b-template`, `pnpm computer:daytona-snapshot`). Machines created
-afterwards get the new image; existing ones keep theirs.
-
-Rollout of the gate, in order:
-
-1. Merge.
-2. Rerun `pnpm computer:e2b-template`: sandboxes created afterwards carry the gate; existing
-   and paused ones keep the old runtime, and an unattended run on them looks but does not
-   act until they are recreated.
-3. Same release: publish the image, move `COMPUTER_IMAGE`, and rerun
-   `pnpm computer:e2b-template` (v0.0.7 and v0.0.8 both done 2026-10-14). Daytona is not
-   in use; its snapshot would need `pnpm computer:daytona-snapshot` the same way.
+The command builds for `linux/amd64`, pushes, and prints the digest-pinned reference.
+Use that reference for `COMPUTER_IMAGE` before running `pnpm computer:e2b-template` or
+`pnpm computer:daytona-snapshot`. This source change does not itself publish an image or
+update a live machine.
 
 ## What is in it
 

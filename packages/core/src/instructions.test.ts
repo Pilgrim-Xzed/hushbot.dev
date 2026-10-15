@@ -38,6 +38,30 @@ describe("agentInstructions document references", () => {
   });
 });
 
+describe("agentInstructions signed-in browser access", () => {
+  it.each([{}, { autoApprove: true }, { scheduled: true }])(
+    "offers browser actions for the owner's task in every run mode (%o)",
+    (run) => {
+      const system = agentInstructions(bot, { computer: true, ...run });
+      expect(system).toContain("navigate, click, type, post, reply, react, follow or send");
+      expect(system).toContain("Hush has no site-based browser restrictions");
+      expect(system).toContain("Stay within their requested task or configured schedule");
+      expect(system).not.toContain("Hush restricts clicks and typing");
+      expect(system).not.toContain("never post, comment, vote, like, follow or message");
+    },
+  );
+
+  it("resumes the authorized task after private sign-in without repeated approval", () => {
+    const system = agentInstructions(bot, { computer: true, appRequests: true });
+    expect(system).toContain("resume their authorized task without requesting approval again");
+    expect(system).toContain("it does not create an API connection or a Feed autopilot mandate");
+    expect(system).toContain("Never type passwords, verification codes, or payment details");
+    expect(agentInstructions(bot, { computer: false })).not.toContain(
+      "Hush has no site-based browser restrictions",
+    );
+  });
+});
+
 describe("agentInstructions owner rules", () => {
   it("keeps sign-in credentials in private mode even when owner rules allow routine work", () => {
     const system = agentInstructions(bot, {
@@ -125,7 +149,7 @@ describe("agentInstructions template brief", () => {
   });
 });
 
-describe("agentInstructions never offers browser posting", () => {
+describe("agentInstructions browser tasks and Feed delivery", () => {
   const template = { id: "cmo" as const, spaceId: "product-space" };
   const options = {
     computer: true,
@@ -133,14 +157,12 @@ describe("agentInstructions never offers browser posting", () => {
     appRequests: true,
     template,
   };
-  const FIXED_SENTENCE = "never record a receipt for a post the owner makes";
-
-  it("keeps social posts and mail with the owner, on their screen or a connected destination", () => {
+  it("distinguishes Feed delivery from separately authorized browser tasks", () => {
     const system = agentInstructions(bot, options);
-    expect(system).toContain(FIXED_SENTENCE);
-    expect(system).toContain("refuses your clicks and typing on X, LinkedIn and Reddit");
-    expect(system).not.toContain('path "browser"');
-    expect(system).not.toContain("item_get");
+    expect(system).toContain("publish cards support an authorized connected API destination");
+    expect(system).toContain("carry those out in the signed-in browser and verify the result");
+    expect(system).toContain("Do not create a Feed receipt for an action");
+    expect(system).not.toContain("refuses your clicks and typing");
   });
 
   it("keeps a handoff for whatever no connected destination carries", () => {
@@ -148,24 +170,20 @@ describe("agentInstructions never offers browser posting", () => {
       ...options,
       destinations: [{ id: "sample:account", name: "Sample account", channels: ["x"] }],
     });
-    expect(system).toContain("Anything else stays a handoff the owner posts by hand");
-    expect(system).not.toContain("browser path needs no API connection");
+    expect(system).toContain("Other social and mail card items stay a handoff");
+    expect(system).toContain("not a restriction on separately authorized browser tasks");
   });
 
   it.each([{ scheduled: true }, { autoApprove: true }, { computer: false }])(
-    "never offers an attended path (%o)",
+    "keeps configured Feed mandates without a blanket browser ban (%o)",
     (override) => {
       const system = agentInstructions(bot, { ...options, ...override });
-      expect(system).not.toContain("For attended X or LinkedIn posting");
-      expect(system).not.toContain("Browser publishing requires an attended chat");
-      expect(system).toContain("LinkedIn has no unattended publishing mandate");
-      // The fixed sentence is about the bot's computer: said only where it has one.
-      if (override.computer === false) expect(system).not.toContain(FIXED_SENTENCE);
-      else expect(system).toContain(FIXED_SENTENCE);
-      if (override.scheduled || override.autoApprove)
-        expect(system).toContain(
-          "never post, comment, vote, like, follow or message from the browser",
-        );
+      expect(system).toContain("LinkedIn Feed workflow has no unattended publishing mandate");
+      expect(system).toContain("do not use the browser to bypass a Feed item's approval");
+      expect(system).not.toContain("never post, comment, vote, like, follow or message");
+      if (override.computer === false)
+        expect(system).not.toContain("Hush has no site-based browser restrictions");
+      else expect(system).toContain("Hush has no site-based browser restrictions");
     },
   );
 });
@@ -336,9 +354,7 @@ describe("agentInstructions under the owner's autopilot", () => {
   const OWNER_SENTENCE =
     "External publishing, messaging, spending, and schedules require the owner's explicit instruction.";
   const MANDATE_SENTENCE =
-    "Posts and articles go out only through your proposals and cards: under your owner's autopilot after a wait they can stop, otherwise after their tap. Messaging, spending and schedules require their explicit instruction.";
-  const BAN =
-    "never post, comment, vote, like, follow or message from the browser on any social site or mail";
+    "Feed posts and articles go out through your proposals and cards: under your owner's autopilot after a wait they can stop, otherwise after their tap. Separate browser publishing, messaging, spending and schedules follow the owner's explicit instruction.";
 
   it("says who lets posts go out: the owner, or with a live mandate their autopilot (R10, X6)", () => {
     expect(publishingSentence({})).toBe(OWNER_SENTENCE);
@@ -369,25 +385,33 @@ describe("agentInstructions under the owner's autopilot", () => {
       ...(autopilot ? { autopilot } : {}),
     });
     expect(system).toContain(
-      `Your owner isn't watching this run, so it proposes into their Feed with propose_post and propose_article. Autopilot is on for X (up to 2 a day) and articles on Example blog (1 a day): what you propose there goes out after a wait unless your owner stops it, so propose only what you would stand behind; everything else waits for their tap. Never on its own: replies, messages, likes, follows, ads or spending. Never present a card, never write posts as page text, and ${BAN}.`,
+      "Autopilot is on for X (up to 2 a day) and articles on Example blog (1 a day)",
+    );
+    expect(system).toContain("This Feed mandate does not include replies, messages");
+    expect(system).toContain("do not use them to bypass the Feed workflow");
+    expect(system).toContain(
+      "Browser actions remain available within a separately authorized task",
     );
     expect(system).not.toContain("nothing goes out before");
-    // The ban is said once, in the propose paragraph.
-    expect(system.split(BAN)).toHaveLength(2);
   });
 
-  it("keeps the tap-only propose paragraph without autopilot, with the same browser ban", () => {
+  it("keeps tap-only Feed proposals without prohibiting separate browser tasks", () => {
     const system = agentInstructions(bot, { computer: true, scheduled: true, propose: true });
     expect(system).toContain(
-      `Each waits there, shown as it will appear, until your owner taps Post or Publish or posts it themselves; nothing goes out before. Never present a card, never write posts as page text, and ${BAN}.`,
+      "Each waits there, shown as it will appear, until your owner taps Post or Publish or posts it themselves; nothing goes out before.",
+    );
+    expect(system).toContain("Never present a card and never write posts as page text");
+    expect(system).toContain(
+      "Browser actions remain available within a separately authorized task",
     );
     expect(system).not.toContain("Autopilot is on");
-    expect(system.split(BAN)).toHaveLength(2);
   });
 
   it("drops the drafts paragraph's card clause while autopilot is on", () => {
     const tapOnly = agentInstructions(bot, { computer: false, drafts: ["Fake blog"] });
-    expect(tapOnly).toContain("Articles only; nothing else goes out without a card.");
+    expect(tapOnly).toContain(
+      "Articles only; other actions follow the owner's task authorization.",
+    );
     const system = agentInstructions(bot, {
       computer: false,
       drafts: ["Fake blog"],
@@ -395,16 +419,14 @@ describe("agentInstructions under the owner's autopilot", () => {
       autopilot: "X (up to 2 a day)",
     });
     expect(system).toContain("within the grant's daily cap. Articles only.");
-    expect(system).not.toContain("nothing else goes out without a card");
+    expect(system).not.toContain("Articles only; other actions");
   });
 
-  it("tells every run nobody reviews to keep off social sites and mail in the browser (R13)", () => {
-    const ban = `Nobody reviews this run, so ${BAN}.`;
-    expect(agentInstructions(bot, { computer: true, scheduled: true })).toContain(ban);
-    expect(agentInstructions(bot, { computer: true, autoApprove: true })).toContain(ban);
-    // Ask first is reviewed as it goes; and without a computer there is no browser.
-    expect(agentInstructions(bot, { computer: true })).not.toContain(BAN);
-    expect(agentInstructions(bot, { computer: false, scheduled: true })).not.toContain(BAN);
+  it("does not turn an SEO review into merge authority or a permanent browser prohibition", () => {
+    const system = agentInstructions(bot, { computer: true, seo: true });
+    expect(system).toContain("SEO review and autopilot do not authorize merge or deployment");
+    expect(system).toContain("Carry out a separate explicit owner request for those actions");
+    expect(system).not.toContain("Never merge or deploy through the computer");
   });
 
   it("summarizes where autopilot is on, and nothing when it is on nowhere", () => {

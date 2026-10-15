@@ -351,13 +351,13 @@ export function itemToolDefs(options: {
           {
             name: "item_get",
             description:
-              "Read one authorized browser item's exact owner-approved body and current version before publishing it on the owner's own site or CMS from your browser. Never a social post or mail: the owner posts those. This does not authorize another item or a retry after an uncertain publish.",
+              "Read one authorized site or CMS Feed browser item's exact owner-approved body and current version before publishing it. Social and mail Feed items use connected API delivery or owner handoff; this ledger does not represent separate owner-requested browser actions. This does not authorize another item or a retry after an uncertain publish.",
             inputSchema: ITEM_TOOL_SCHEMAS.item_get,
           },
           {
             name: "item_update",
             description:
-              "Record the receipt for an authorized site or cms item you published from your own browser (status published, with its url), or mark it failed or skipped. Only authorized or delivering browser items; never a social post or mail, an item your owner posts by hand, or one an adapter delivers.",
+              "Record the receipt for an authorized site or cms Feed item you published from your browser (status published, with its url), or mark it failed or skipped. Supports authorized or delivering site or cms browser items only. Social and mail Feed receipts, owner handoffs and adapter deliveries use their own workflow; do not record separate owner-requested browser actions here.",
             inputSchema: ITEM_TOOL_SCHEMAS.item_update,
           },
         ]
