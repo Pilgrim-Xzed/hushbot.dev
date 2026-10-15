@@ -1,4 +1,4 @@
-import type { Bot, BotEvent, ChatPreview } from "@hush/contracts";
+import type { Bot, BotEvent, ChatPreview, Message } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
 import { cleanup, render, screen, waitFor } from "@solidjs/testing-library";
@@ -385,6 +385,71 @@ test("a sign-in reminder says nothing while Hush is focused, with the switch off
     seq: 4,
     control: { holder: "owner", request: null, signIn: HOLD, notice: "sign-in-idle" },
   });
+  await flush(10);
+  expect(shown).toHaveLength(0);
+});
+
+/** A reply of Scout's that ended on a question for the owner. */
+const askedForHelp = (seq: number): Message => ({
+  id: `scout-asking-${seq}`,
+  seq,
+  role: "bot",
+  runId: `run-${seq}`,
+  createdAt: "2026-10-12T11:50:00.000Z",
+  blocks: [
+    { kind: "text", id: "t1", text: "Which first?", status: "done" },
+    { kind: "question", id: "q1", question: "Which first?", options: [{ label: "Notes" }] },
+  ],
+});
+
+test("a bot that stops to ask notifies once in the background and opens its chat", async () => {
+  localStorage.setItem("hush.feed.notify", "1");
+  await mount(false);
+  await emit(SCOUT.id, { type: "message.created", seq: 1, message: askedForHelp(1) });
+  await completed(SCOUT.id, 1);
+  await flush(10);
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toMatchObject({
+    title: "Hush",
+    options: { body: `${SCOUT.name} needs you`, tag: `hush-needs-you:${SCOUT.id}` },
+  });
+  // The same question again is not news; a later one is.
+  await emit(SCOUT.id, { type: "message.updated", seq: 2, message: askedForHelp(1) });
+  await flush(10);
+  expect(shown).toHaveLength(1);
+  await emit(SCOUT.id, { type: "message.created", seq: 3, message: askedForHelp(3) });
+  await completed(SCOUT.id, 3);
+  await flush(10);
+  expect(shown).toHaveLength(2);
+
+  vi.spyOn(window, "focus").mockImplementation(() => {});
+  instances[0]?.onclick?.();
+  expect(await screen.findByRole("heading", { name: SCOUT.name })).toBeTruthy();
+  expect(instances[0]?.close).toHaveBeenCalledOnce();
+});
+
+test("a bot that stops to ask says nothing while Hush is focused, with the switch off, or at night", async () => {
+  await mount(true);
+  localStorage.setItem("hush.feed.notify", "1");
+  await emit(SCOUT.id, { type: "message.created", seq: 1, message: askedForHelp(1) });
+  await completed(SCOUT.id, 1);
+  await flush(10);
+  expect(shown).toHaveLength(0);
+  cleanup();
+
+  localStorage.removeItem("hush.feed.notify");
+  await mount(false);
+  await emit(SCOUT.id, { type: "message.created", seq: 1, message: askedForHelp(1) });
+  await completed(SCOUT.id, 1);
+  await flush(10);
+  expect(shown).toHaveLength(0);
+  cleanup();
+
+  localStorage.setItem("hush.feed.notify", "1");
+  vi.setSystemTime(new Date(2026, 9, 12, 23, 0, 0));
+  await mount(false);
+  await emit(SCOUT.id, { type: "message.created", seq: 1, message: askedForHelp(1) });
+  await completed(SCOUT.id, 1);
   await flush(10);
   expect(shown).toHaveLength(0);
 });

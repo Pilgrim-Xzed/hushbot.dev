@@ -62,6 +62,8 @@ must be **dropped on read** (the server filters with `BotEventSchema.safeParse`)
 - `block.updated {runId, messageId, block}`: a block created or finished; replaces the client's
   copy of that block (including any streamed text).
 - `block.delta {runId, messageId, blockId, delta}`: text to append to a streaming block.
+  (Superseded 2026-10-14: no server sends it; a reply's words go out whole when the block
+  closes. See `docs/DESIGN.md`, Conversation, and `docs/research/muse-study.md`.)
 - `run.retry {runId, attempt, nextAt}`: the model call failed before producing output and will
   be retried.
 
@@ -115,7 +117,8 @@ existing test that still describes wanted behavior; rewrite the ones about remov
    - Text deltas: ensure a current text block (`{kind: "text", id, text: "", status:
      "streaming"}` appended to the live message, `publishLive block.updated`), append to its text
      in memory, and coalesce deltas with the existing 50 ms flusher into `publishLive block.delta`.
-     **Never persist deltas.**
+     **Never persist deltas.** (Superseded 2026-10-14: the block is announced empty and its
+     words are published once, when it closes; no deltas at all.)
    - `tool.called`: close the open text block (status `done`, `messages.update`, `publishLive
      block.updated` with the full block), append `{kind: "tool", id, name, callId, status:
      "running"}` (persist + live). `tool.completed`: update that block's status and

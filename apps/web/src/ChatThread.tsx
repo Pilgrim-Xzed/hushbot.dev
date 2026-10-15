@@ -41,13 +41,14 @@ import { useChatDocumentItems, useChatDocuments } from "./ChatDocuments";
 import { ChatImage } from "./ChatImage";
 import { CodingWorkflow } from "./CodingWorkflow";
 import { botArt } from "./lib/bot-identity";
+import type { RunActivity } from "./lib/chat-state";
 import { isRunActive } from "./lib/chat-state";
-import { Markdown, MarkdownStream } from "./lib/markdown";
+import { Markdown, StableMarkdown } from "./lib/markdown";
 import { narrationBoundary } from "./lib/message-content";
 import type { MessageReceipt } from "./lib/message-receipt";
 import { getMessageReceipts } from "./lib/message-receipt";
 import type { QuestionAnswer, QuestionState } from "./lib/question";
-import { messageText } from "./lib/question";
+import { awaitsAnswer, messageText } from "./lib/question";
 import { createEventListener, createMediaQuery, Keyed } from "./lib/solid";
 import type { BotChat } from "./lib/workspace-store";
 import type { RespondToMarketing } from "./MarketingCard";
@@ -124,6 +125,37 @@ const STUCK_WITHIN_PX = 48;
 const GESTURE_GATE_MS = 250;
 /** Input that scrolls the transcript: wheel and touch, the scrollbar, and keys on the focused log. */
 const GESTURE_EVENTS = ["wheel", "touchstart", "pointerdown", "mousedown", "keydown"] as const;
+
+/**
+ * What the bot is doing now, in the words the chat shows: queued, the tool
+ * at work, or typing. The reply row, the heading under the bot's name and
+ * the work card all say the same thing from this one place.
+ */
+export function activityLabelOf(chat: RunActivity): string {
+  if (chat.run?.status === "queued" && chat.live === null) return "Queued";
+  const blocks = chat.live?.message.blocks ?? [];
+  // An open text block: the bot is writing, and its words arrive whole when
+  // it closes, for a tool call or the step's end. Nothing of them shows before.
+  const tail = blocks.at(-1);
+  if (tail?.kind === "text" && tail.status === "streaming") return TYPING;
+  const running = blocks.findLast(
+    (block): block is ToolBlock => block.kind === "tool" && block.status === "running",
+  );
+  return running ? (ACTIVITY_LABELS[toolLabel(running.name)] ?? "Thinking") : "Thinking";
+}
+
+/**
+ * Changes each time a bubble lands in the live reply. The status line drops
+ * whatever it still had to say then: the words are the news, and a label for
+ * a state that ended before them would read as a contradiction under them.
+ */
+export function bubbleKeyOf(chat: RunActivity): string {
+  let landed = 0;
+  for (const block of chat.live?.message.blocks ?? []) {
+    if (block.kind === "text" && block.status === "done") landed += 1;
+  }
+  return `${chat.live?.runId ?? chat.run?.id ?? ""}:${landed}`;
+}
 
 /** Hidden progress and computer events must not reformat or measure the transcript. */
 export function ChatThread(props: ChatThreadProps) {
@@ -212,17 +244,15 @@ export function ChatThread(props: ChatThreadProps) {
   });
   // The reply row carries the working indicator once it exists; before that a row of its own does.
   const liveRow = () => isRunActive(props.chat) && shellId() === undefined;
-  const activityLabel = createMemo(() => {
-    if (props.chat.run?.status === "queued" && props.chat.live === null) return "Queued";
-    const blocks = props.chat.live?.message.blocks ?? [];
-    // Words still arriving: it types until they close, for a tool or the step's end.
-    const tail = blocks.at(-1);
-    if (tail?.kind === "text" && tail.status === "streaming" && tail.text.trim()) return TYPING;
-    const running = blocks.findLast(
-      (block): block is ToolBlock => block.kind === "tool" && block.status === "running",
-    );
-    return running ? (ACTIVITY_LABELS[toolLabel(running.name)] ?? "Thinking") : "Thinking";
-  });
+  const activityLabel = createMemo(() => activityLabelOf(props.chat));
+  const bubbleKey = createMemo(() => bubbleKeyOf(props.chat));
+  // The run ended on a card that waits for the owner: the card is the state
+  // on screen, and this says it once for readers who cannot see it.
+  const settledWaiting = createMemo(
+    () =>
+      !isRunActive(props.chat) &&
+      awaitsAnswer({ run: props.chat.run, message: props.chat.messages.at(-1) ?? null }),
+  );
   const receipts = createMemo(() => getMessageReceipts(props.chat.messages, props.chat.run));
   const latestId = createMemo(() => props.chat.messages.at(-1)?.id);
 
@@ -365,7 +395,7 @@ export function ChatThread(props: ChatThreadProps) {
                   aria-label={`${props.bot.name}'s response`}
                 >
                   <div class="msg-body">
-                    <ThinkingLine label={activityLabel()} />
+                    <ThinkingLine label={activityLabel()} resetKey={bubbleKey()} />
                   </div>
                 </article>
               )}
@@ -383,6 +413,11 @@ export function ChatThread(props: ChatThreadProps) {
           </Switch>
         </div>
       </div>
+      <Show when={settledWaiting()}>
+        <span class="sr-only" role="status">
+          {WAITING}
+        </span>
+      </Show>
       <Show when={awayFromLatest()}>
         <button
           type="button"
@@ -513,19 +548,19 @@ function MessageRow(props: {
   onRetryResearch: ((url: string) => void | Promise<void>) | undefined;
   appState: (id: string) => AppRequestState;
 }) {
-  // The running copy of this message, while it streams.
+  // The running copy of this message, while its run writes it.
   const live = () => {
     const running = props.chat.live;
     return running !== null && running.message.id === props.message.id ? running.message : null;
   };
   // It stands in for the stored shell. A memo, so a live change elsewhere reaches no stored row.
   const shown = createMemo(() => live() ?? props.message);
-  // A reply that streams keeps the DOM it has as text arrives and when the
-  // stored copy takes over, so its renderer is chosen the moment the live copy
-  // appears (the shell has no prose yet) and never swapped back. A memo, read
-  // before any bubble mounts in the same update; the shell's `message.created`
-  // can precede `run.started`, so the run at mount says nothing.
-  const streamed = createMemo<boolean>((was) => was || live() !== null, false);
+  // A reply written while on screen keeps the DOM it has when the stored copy
+  // takes over, so its renderer is chosen the moment the live copy appears
+  // (the shell has no prose yet) and never swapped back. A memo, read before
+  // any bubble mounts in the same update; the shell's `message.created` can
+  // precede `run.started`, so the run at mount says nothing.
+  const arrivedLive = createMemo<boolean>((was) => was || live() !== null, false);
   const date = () => new Date(props.message.createdAt);
   const text = createMemo(() => messageText(shown()));
   // The owner's bubble shows a review or app decision as its receipt; the saved words stay for Copy.
@@ -675,7 +710,7 @@ function MessageRow(props: {
                         <Match when={segment().kind === "text" && !segment().hidden}>
                           <TextBubble
                             block={shown().blocks[segment().at] as TextBlock}
-                            streamed={streamed()}
+                            arrivedLive={arrivedLive()}
                           />
                         </Match>
                         <Match when={segment().kind === "image"}>
@@ -750,7 +785,7 @@ function MessageRow(props: {
               </Match>
             </Switch>
             <Show when={working()}>
-              <ThinkingLine label={props.activityLabel} />
+              <ThinkingLine label={props.activityLabel} resetKey={bubbleKeyOf(props.chat)} />
             </Show>
             <div class="msg-footer">
               <div class="msg-meta">
@@ -839,18 +874,22 @@ export function GlobeGlyph() {
   );
 }
 
-/** Prose at a fixed position in the reply; empty text leaves no bubble. */
-function TextBubble(props: { block: TextBlock; streamed: boolean }) {
+/**
+ * Prose at a fixed position in the reply, shown whole once its block has
+ * closed: a block still open is the bot typing, and the status line says so.
+ * Empty text leaves no bubble.
+ */
+function TextBubble(props: { block: TextBlock; arrivedLive: boolean }) {
   const renderInline = useChatDocuments();
   const renderListItem = useChatDocumentItems();
   // Only the text itself reaches the renderer: a block swapped for its stored copy parses nothing.
-  const source = createMemo(() => props.block.text);
+  const source = createMemo(() => (props.block.status === "streaming" ? "" : props.block.text));
   return (
     <Show when={source().trim()}>
       <div class="msg-bubble">
         <div class="msg-text msg-markdown">
           <Show
-            when={props.streamed}
+            when={props.arrivedLive}
             fallback={
               <Markdown
                 source={source()}
@@ -859,9 +898,8 @@ function TextBubble(props: { block: TextBlock; streamed: boolean }) {
               />
             }
           >
-            <MarkdownStream
+            <StableMarkdown
               source={source()}
-              live={props.block.status === "streaming"}
               renderInline={renderInline}
               renderListItem={renderListItem}
             />
@@ -1011,13 +1049,32 @@ const PENDING_MAX = 3;
 /**
  * The label to show: the source, paced so every activity is seen for its
  * dwell. Activities that finished meanwhile queue up in order; a "Thinking"
- * between two of them is a breath, not a state worth holding.
+ * between two of them is a breath, not a state worth holding. A change of
+ * `resetKey` (a bubble landed) drops the queue and shows the source at once.
  */
-function createPacedLabel(source: Accessor<string>): Accessor<string> {
+function createPacedLabel(source: Accessor<string>, resetKey?: Accessor<string>): Accessor<string> {
   const [shown, setShown] = createSignal(untrack(source));
   let since = Date.now();
   let pending: string[] = [];
   let timer: number | undefined;
+
+  if (resetKey) {
+    // A memo, so a reply's blocks changing without a bubble landing resets nothing.
+    const landed = createMemo(resetKey);
+    createEffect(
+      on(
+        landed,
+        () => {
+          pending = [];
+          window.clearTimeout(timer);
+          timer = undefined;
+          setShown(untrack(source));
+          since = Date.now();
+        },
+        { defer: true },
+      ),
+    );
+  }
 
   const drain = () => {
     timer = undefined;
@@ -1048,21 +1105,25 @@ function createPacedLabel(source: Accessor<string>): Accessor<string> {
 }
 
 /** What the bot is doing now: the turning mark and the paced label beside it. */
-export function ThinkingLine(props: { label: string }) {
+export function ThinkingLine(props: { label: string; resetKey?: string }) {
   return (
     <div class="chat-activity">
       <ActivityMark />
-      <ActivityTicker label={props.label} />
+      <ActivityTicker label={props.label} resetKey={props.resetKey} />
     </div>
   );
 }
 
 /**
  * The label alone, paced and rolling: each new state rolls up into place as
- * the last one rolls away, and the one now showing is announced.
+ * the last one rolls away, and the one now showing is announced, unless
+ * another ticker on the page already announces the same words.
  */
-export function ActivityTicker(props: { label: string }) {
-  const label = createPacedLabel(() => props.label);
+export function ActivityTicker(props: { label: string; announce?: boolean; resetKey?: string }) {
+  const label = createPacedLabel(
+    () => props.label,
+    () => props.resetKey ?? "",
+  );
   const [leaving, setLeaving] = createSignal<{ text: string }>();
   // Not deferred: the first run must record the label the next one replaces.
   createEffect(
@@ -1082,7 +1143,12 @@ export function ActivityTicker(props: { label: string }) {
           </span>
         )}
       </Show>
-      <span class="activity-now" role="status" aria-live="polite">
+      <span
+        class="activity-now"
+        role={props.announce === false ? undefined : "status"}
+        aria-live={props.announce === false ? undefined : "polite"}
+        aria-hidden={props.announce === false || undefined}
+      >
         <Keyed by={label}>{(text) => <span class="activity-label">{text}</span>}</Keyed>
       </span>
     </span>

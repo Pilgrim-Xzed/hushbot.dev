@@ -19,7 +19,7 @@ import { formatUnread } from "./lib/chat-seen";
 import { computerStateLabel } from "./lib/computer-labels";
 import type { MessageReceipt } from "./lib/message-receipt";
 import { getMessageReceipt } from "./lib/message-receipt";
-import { messageSummary } from "./lib/question";
+import { awaitsAnswer, messageSummary } from "./lib/question";
 import { createEventListener, createOutsidePointer } from "./lib/solid";
 
 export type { StageView, ViewCounts } from "./lib/types";
@@ -101,6 +101,8 @@ export function BotChatItem(rawProps: BotChatItemProps) {
   // Busy while a reply streams, or while the run is still queued or running.
   const working = () =>
     Boolean(props.live) || run()?.status === "queued" || run()?.status === "running";
+  // The bot stopped to ask: the row says so where a receipt would go.
+  const needsYou = () => !working() && !hasDraft() && awaitsAnswer(props.preview);
   // A schedule's instruction was posted on the owner's behalf, not typed by them.
   const scheduled = () => message()?.role === "user" && message()?.scheduleId !== undefined;
   const text = createMemo(() => {
@@ -112,7 +114,7 @@ export function BotChatItem(rawProps: BotChatItemProps) {
       ? props.draft?.trim()
       : working()
         ? !props.live && run()?.status === "queued"
-          ? "Waiting…"
+          ? "Queued"
           : "Working…"
         : props.activeTasks > 0
           ? `${props.activeTasks} ${props.activeTasks === 1 ? "task" : "tasks"} working`
@@ -202,10 +204,17 @@ export function BotChatItem(rawProps: BotChatItemProps) {
               )}
             </Show>
           </span>
-          <span class="bot-chat-preview" data-working={(working() && !hasDraft()) || undefined}>
+          <span
+            class="bot-chat-preview"
+            data-working={(working() && !hasDraft()) || undefined}
+            data-needs-you={needsYou() || undefined}
+          >
             <Switch>
               <Match when={hasDraft()}>
                 <span class="bot-chat-draft">Draft:</span>
+              </Match>
+              <Match when={needsYou()}>
+                <span class="bot-chat-needs-you">Needs you</span>
               </Match>
               <Match when={receipt()}>{(current) => <PreviewReceipt receipt={current()} />}</Match>
             </Switch>

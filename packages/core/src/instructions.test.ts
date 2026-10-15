@@ -14,6 +14,16 @@ const bot: Bot = {
 const RULES_HEADING =
   "Your owner set these rules. Follow them; built-in safety rules still apply and ask_owner is still required for passwords, codes and payment details:";
 
+describe("agentInstructions register", () => {
+  it("asks for messages as to a person, with one line before any card", () => {
+    const system = agentInstructions(bot, { computer: false });
+    expect(system).toContain("Write as you would message a person");
+    expect(system).toContain("one thought each, no headings");
+    expect(system).toContain("anything long goes on a Space page you link");
+    expect(system).toContain("Before a card or a question, one line on what you did first.");
+  });
+});
+
 describe("agentInstructions document references", () => {
   it("uses tool-provided title links while keeping ids out of prose", () => {
     const system = agentInstructions(bot, { computer: false });

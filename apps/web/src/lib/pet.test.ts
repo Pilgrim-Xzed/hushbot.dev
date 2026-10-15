@@ -29,6 +29,20 @@ const preview = (botId: string, overrides: Partial<ChatPreview> = {}): ChatPrevi
 
 const NEEDS_YOU: ChatPreview["control"] = { holder: "bot", request: { reason: "Sign in" } };
 
+/** A reply that ended on a question for the owner (the intro's question when `intro`). */
+const asking = (seq: number, createdAt: string, intro = false): Message => ({
+  ...message(seq, createdAt),
+  blocks: [
+    { kind: "text", id: "t1", text: "Which first?", status: "done" },
+    {
+      kind: "question",
+      id: intro ? "intro-question" : "q1",
+      question: "Which first?",
+      options: [{ label: "Notes" }],
+    },
+  ],
+});
+
 describe("mostRecentBotId", () => {
   it("picks the newest activity across messages, runs, and creation", () => {
     const bots = [
@@ -112,6 +126,22 @@ describe("bellCount", () => {
     expect(bellCount([preview("bot-a")], {})).toBe(0);
   });
 
+  it("counts a bot that stopped on a question, not one still working or a new bot's opener", () => {
+    const done = run("done", "2026-01-01T00:00:00.000Z");
+    const waiting = preview("bot-a", { message: asking(3, "2026-01-01T00:00:00.000Z"), run: done });
+    expect(bellCount([waiting], { "bot-a": 3 })).toBe(1);
+    const working = preview("bot-b", {
+      message: asking(3, "2026-01-01T00:00:00.000Z"),
+      run: run("running", "2026-01-01T00:00:00.000Z"),
+    });
+    expect(bellCount([working], { "bot-b": 3 })).toBe(0);
+    const opener = preview("bot-c", {
+      message: asking(3, "2026-01-01T00:00:00.000Z", true),
+      run: done,
+    });
+    expect(bellCount([opener], { "bot-c": 3 })).toBe(0);
+  });
+
   it("leaves out the owner's own messages past the seen mark", () => {
     const previews = [preview("bot-a", { message: message(5, "2026-01-01T00:00:00.000Z") })];
     // Seen to 1; the owner sent seq 4: replies 2, 3 and 5 are unread.
@@ -131,6 +161,17 @@ describe("bellTarget", () => {
       preview("bot-c", { control: NEEDS_YOU }),
     ];
     expect(bellTarget(previews, { "bot-a": 1 })).toBe("bot-b");
+  });
+
+  it("leads to a bot that stopped on a question before an unread chat", () => {
+    const previews = [
+      preview("bot-a", { message: message(5, "2026-03-01T00:00:00.000Z") }),
+      preview("bot-b", {
+        message: asking(3, "2026-01-01T00:00:00.000Z"),
+        run: run("done", "2026-01-01T00:00:00.000Z"),
+      }),
+    ];
+    expect(bellTarget(previews, { "bot-a": 1, "bot-b": 3 })).toBe("bot-b");
   });
 
   it("otherwise leads to the newest chat with unread messages", () => {

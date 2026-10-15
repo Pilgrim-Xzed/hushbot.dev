@@ -359,26 +359,10 @@ export function createWorkspaceStore(): WorkspaceStore {
         if (live) updateBlock(botId, live, event.block);
         break;
       }
-      case "block.delta": {
-        const live = ensure(botId).live;
-        if (!live || live.runId !== event.runId || live.message.id !== event.messageId) return;
-        const index = live.message.blocks.findIndex((block) => blockId(block) === event.blockId);
-        const block = live.message.blocks[index];
-        // Only a block still streaming takes text; a finished one already has it all.
-        if (block?.kind !== "text" || block.status !== "streaming") return;
-        setState(
-          "chats",
-          botId,
-          "live",
-          "message",
-          "blocks",
-          index,
-          produce((draft) => {
-            if (draft.kind === "text") draft.text += event.delta;
-          }),
-        );
+      case "block.delta":
+        // An older server's text as it was written. A reply's words arrive
+        // whole, in the block that closes; nothing shows before that.
         break;
-      }
       case "run.retry":
         setState("chats", botId, "retry", { attempt: event.attempt, nextAt: event.nextAt });
         break;

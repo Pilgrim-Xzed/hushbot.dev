@@ -476,3 +476,16 @@ describe("skill procedures", () => {
     expect(remove.safeParse({ skillId: "bug_triage" }).success).toBe(false);
   });
 });
+
+describe("playbook replies", () => {
+  it("ask for a line or two and a link, never a report shape, as the chat register does", () => {
+    for (const id of ["chief_of_staff", "researcher", "product_marketing"] as const) {
+      const skill = SKILLS.find((candidate) => candidate.id === id);
+      expect(skill, id).toBeDefined();
+      const reply = skill?.playbook.split("## How to reply")[1] ?? "";
+      expect(reply, id).not.toContain("bullets");
+      expect(reply, id).not.toContain("Results, artifact, uncertainty");
+      expect(reply, id).toMatch(/link/);
+    }
+  });
+});
