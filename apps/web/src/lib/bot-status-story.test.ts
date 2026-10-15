@@ -114,6 +114,17 @@ describe("buildStory", () => {
     expect(stepsOnly).toHaveLength(1);
   });
 
+  it("ignores a silent scheduled occurrence, sentence or not", () => {
+    for (const blocks of [[], reply.blocks]) {
+      const items = buildStory({
+        bot: BOT,
+        quip: "Q",
+        preview: preview({ message: { ...reply, blocks, outcome: "nothing_due" } }),
+      });
+      expect(items).toHaveLength(1);
+    }
+  });
+
   it("tells a reply that only asks by its question", () => {
     const asking: Message = {
       ...reply,

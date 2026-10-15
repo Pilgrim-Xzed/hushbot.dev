@@ -79,7 +79,7 @@ export type AutopilotRow = z.infer<typeof AutopilotRowSchema>;
 /** A slot run in the last 24 hours that stopped short and needs the owner. */
 export const AutopilotBlockedSchema = z.object({
   slot: z.enum(CMO_SLOT_IDS),
-  outcome: z.enum(["human_check", "needs_owner", "needs_plan"]),
+  outcome: z.enum(["human_check", "needs_owner", "needs_plan", "waiting_app"]),
   at: IsoDate,
 });
 export type AutopilotBlocked = z.infer<typeof AutopilotBlockedSchema>;

@@ -12,6 +12,7 @@ import type {
   ScheduleDay,
   ScheduleEffort,
   ScheduleOutcome,
+  SilentOutcome,
   SkillId,
 } from "@hush/contracts";
 import {
@@ -101,6 +102,8 @@ interface MessageRow {
   runId: string | null;
   clientNonce: string | null;
   scheduleId: string | null;
+  /** Absent on rows read before the column existed. */
+  outcome?: string | null;
   inference: DbInference | null;
   /** Absent on rows read before the column existed. */
   contextTokens?: number | null;
@@ -142,6 +145,7 @@ function toMessage(row: MessageRow): Message {
     runId: row.runId ?? undefined,
     clientNonce: row.clientNonce ?? undefined,
     scheduleId: row.scheduleId ?? undefined,
+    outcome: (row.outcome as SilentOutcome | null | undefined) ?? undefined,
     inference: row.inference ? INFERENCES[row.inference] : undefined,
     contextTokens: row.contextTokens ?? undefined,
     createdAt: row.createdAt,
@@ -1045,6 +1049,7 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
               runId: message.runId ?? null,
               clientNonce: message.clientNonce ?? null,
               scheduleId: message.scheduleId ?? null,
+              outcome: message.outcome ?? null,
               inference: message.inference ? DB_INFERENCES[message.inference] : null,
               contextTokens: message.contextTokens ?? null,
               createdAt: message.createdAt,
@@ -1064,6 +1069,7 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
             ...(message.contextTokens !== undefined
               ? { contextTokens: message.contextTokens }
               : {}),
+            ...(message.outcome ? { outcome: message.outcome } : {}),
           },
         });
       },
@@ -1073,9 +1079,12 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
         });
         return row ? toMessage(row) : null;
       },
-      async findLatestByBot(botId: string): Promise<Message | null> {
+      async findLatestByBot(
+        botId: string,
+        options?: { spoken?: boolean },
+      ): Promise<Message | null> {
         const row = await prisma.message.findFirst({
-          where: { botId },
+          where: { botId, ...(options?.spoken ? { outcome: null } : {}) },
           orderBy: { seq: "desc" },
         });
         return row ? toMessage(row) : null;

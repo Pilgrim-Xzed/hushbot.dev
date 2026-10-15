@@ -9,6 +9,7 @@
     <link rel="icon" type="image/svg+xml" href="/assets/brand/app-icon.svg?v=quiet-fold" />
     <script>document.documentElement.classList.add("js");</script>
     <link rel="preload" href="/assets/fonts/onsell/geist-mono-latin-797e433a.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/onsell/inter-latin-v20.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/src/site.css" />
     <link rel="stylesheet" href="/src/landing.css" />
     <link rel="stylesheet" href="/src/prose.css" />
@@ -58,7 +59,7 @@
               <svg class="icon" aria-hidden="true"><use href="#i-people"/></svg>
               <h3>Who else sees it.</h3>
               <ul class="legal-list">
-                <li>An AI gateway and model provider: what a run sends.</li>
+                <li>An AI gateway and model provider: what a run sends, kept by neither.</li>
                 <li>E2B: your bots’ computer.</li>
                 <li>Google Cloud and Cloudflare: hosting.</li>
               </ul>
@@ -132,13 +133,13 @@
 
             <h2 id="use">How we use it</h2>
             <p>Only to run Hush for you: to sign you in, run your bots and their schedules, deliver what you approve, apply your plan, and keep the service secure and working.</p>
-            <p>We don’t sell your data, use it for ads or build a profile of you. Hush does not train AI models on it.</p>
+            <p>We don’t sell your data, use it for ads or build a profile of you. Hush does not train AI models on it, and sends it only to AI providers that don’t either (see <a href="#models">AI models</a>).</p>
 
             <h2 id="third-parties">Who else sees it</h2>
             <p>Hush runs on other companies’ services. Each one handles what its part needs, under its own privacy terms, and some may handle it outside your country.</p>
             <h3 id="models">AI models</h3>
-            <p>Your bots think with third-party AI models, reached through the Vercel AI Gateway. Today the default is DeepSeek V4.1 Flash, and Xiaomi MiMo can be picked instead. The gateway passes each request to a provider that serves the model.</p>
-            <p>A run sends what the model needs: the conversation, pages your bot reads, results of its tools, text from web pages, and screenshots of its screen. Copy your bot prepares to publish also gets a second read by the model. These are ordinary cloud AI requests, not sealed from the gateway or the provider. What they keep, and for how long, is set by their terms.</p>
+            <p>Your bots think with third-party AI models, reached through the Vercel AI Gateway. Today the default is DeepSeek V4.1 Flash, and Xiaomi MiMo can be picked instead. The gateway passes each request to a provider that serves the model. Every request asks for zero data retention, so it goes only to a provider that has agreed with Vercel to keep nothing once it has replied, and so to train nothing on it. A model with no such provider gets no request at all.</p>
+            <p>A run sends what the model needs: the conversation, pages your bot reads, results of its tools, text from web pages, and screenshots of its screen. Copy your bot prepares to publish gets a second read by the model, and a coding tool on your bots’ computer reaches the model the same way. These are cloud AI requests, not sealed in hardware: the gateway and the provider read them to answer. Afterwards neither keeps them. The gateway states that it retains no prompts or outputs, and the provider is held to its zero data retention agreement, whose terms, and any features a provider excludes from it, are on <a href="https://vercel.com/docs/ai-gateway/zero-data-retention">Vercel’s zero data retention page</a>.</p>
             <h3 id="computer">Your bots’ computer</h3>
             <p>Your bots share one cloud computer, run by E2B. Its files, memory, screens and browser sign-ins live there, and E2B can read them. Its browser is set never to save passwords or cards.</p>
             <p>After 30 idle minutes it pauses, with its memory and disk kept. Hush does not delete it today. Its screen is sent to you live and not stored.</p>
@@ -177,6 +178,7 @@
               <li><strong>Sessions:</strong> until they expire or you sign out.</li>
               <li><strong>Team invites:</strong> they work for 7 days. Their hashed records stay.</li>
               <li><strong>Live screen events:</strong> until the run ends.</li>
+              <li><strong>What a run sends the model:</strong> not kept by the gateway or the provider once it has replied (see <a href="#models">AI models</a>).</li>
               <li><strong>Shared screenshots:</strong> the newest 20 per bot.</li>
               <li><strong>Everything else,</strong> including your bots, chats and computer: until it is deleted. Some of it you can delete yourself (see <a href="#choices">Your choices</a>).</li>
               <li><strong>Backups:</strong> deleted data can stay in database backups for up to seven days.</li>

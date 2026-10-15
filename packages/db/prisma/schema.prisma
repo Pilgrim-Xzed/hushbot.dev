@@ -210,6 +210,8 @@ model Message {
   clientNonce   String?
   /// Set only on the user message a schedule fired. A plain column, not a foreign key.
   scheduleId    String?
+  /// Set on a silent scheduled occurrence's instruction and reply: why nothing was said.
+  outcome       String?
   /// Set on bot messages when written: whether the model ran confidentially.
   inference     Inference?
   /// Set on bot messages: tokens in the model's context after its latest call. A count only.

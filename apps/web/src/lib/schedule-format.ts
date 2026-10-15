@@ -85,7 +85,8 @@ export function recurrenceLabel(
 
 /**
  * The last outcome worth a word; a task that ran says nothing, and so does a
- * code a newer server sends that this web doesn't know.
+ * code a newer server sends that this web doesn't know. A silent occurrence
+ * says it here, never in the chat.
  */
 export function outcomeLabel(outcome: ScheduleOutcome | null): string | null {
   if (outcome === "busy") return "Skipped: busy";
@@ -93,6 +94,10 @@ export function outcomeLabel(outcome: ScheduleOutcome | null): string | null {
   if (outcome === "missed") return "Missed";
   if (outcome === "human_check") return "Stopped: a human check";
   if (outcome === "needs_owner") return "Stopped: needs you on the computer";
+  if (outcome === "nothing_due") return "Nothing due. No model or computer used.";
+  if (outcome === "paused") return "Recurring work is paused. Nothing ran.";
+  if (outcome === "changed") return "This task changed. No model or computer used.";
+  if (outcome === "waiting_app") return "Waiting for your app request.";
   return null;
 }
 

@@ -524,6 +524,66 @@ test("a schedule's instruction reads Scheduled with its time, never as sent or r
   expect(screen.queryByText("Stopped")).toBeNull();
 });
 
+test("a scheduled check with nothing to say leaves one muted line, no bubbles, and the last word where it was", () => {
+  const asking: Message = {
+    ...reply,
+    blocks: [
+      {
+        kind: "question",
+        id: "q-1",
+        question: "Which notes first?",
+        options: [{ label: "Oldest" }, { label: "Newest" }],
+      },
+    ],
+  };
+  const instruction: Message = {
+    ...user,
+    id: "quiet-instruction",
+    seq: 3,
+    runId: "quiet-run",
+    scheduleId: "sample-schedule",
+    outcome: "nothing_due",
+    createdAt: "2026-10-04T09:00:00.000Z",
+  };
+  const quiet: Message = {
+    ...reply,
+    id: "quiet-reply",
+    seq: 4,
+    runId: "quiet-run",
+    // The sentence an older client shows stays out of sight here.
+    blocks: [{ kind: "text", text: "Nothing due. No model or computer used." }],
+    outcome: "nothing_due",
+    createdAt: "2026-10-04T09:00:01.000Z",
+  };
+  render(() => (
+    <ChatThread
+      bot={bot}
+      chat={chatWith({
+        messages: [user, asking, instruction, quiet],
+        run: { id: "quiet-run", status: "done", createdAt: quiet.createdAt },
+      })}
+      onAnswer={vi.fn(async () => true)}
+    />
+  ));
+  expect(screen.queryByRole("article", { name: "Scheduled message" })).toBeNull();
+  expect(screen.queryByText("Nothing due. No model or computer used.")).toBeNull();
+  expect(screen.getAllByRole("article")).toHaveLength(2);
+  const line = document.querySelector(".thread-quiet");
+  const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(
+    new Date(quiet.createdAt),
+  );
+  expect(line?.textContent).toBe(`Checked · ${time}`);
+  expect(line?.querySelector("time")?.getAttribute("datetime")).toBe(quiet.createdAt);
+  expect(line?.getAttribute("data-outcome")).toBe("nothing_due");
+  // The occurrence began a new day: its label still shows, once.
+  expect(document.querySelectorAll(".thread-day")).toHaveLength(2);
+  // The question before it is still the conversation's last word, so it is still open.
+  expect(document.querySelector<HTMLElement>(".question-card")?.dataset.state).toBe("open");
+  expect(screen.getByRole("radio", { name: "Oldest" }).getAttribute("aria-disabled")).not.toBe(
+    "true",
+  );
+});
+
 test("new messages follow the bottom, respect scrolling up, and resume when the reader returns", () => {
   vi.useFakeTimers();
   const chat = chatWith({ messages: [user] });

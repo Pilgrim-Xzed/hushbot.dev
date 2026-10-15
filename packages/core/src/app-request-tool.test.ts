@@ -474,8 +474,13 @@ describe("contextual request_app runtime lifecycle", () => {
     const next = await send("scheduled-2");
     expect(calls).toBe(1);
     expect((await f.repos.runs.findById(next))?.status).toBe("done");
-    expect(JSON.stringify((await f.repos.messages.listByBot(f.bot.id)).at(-1))).toContain(
-      "No model or computer used",
+    // Silent: the wait is recorded on the reply and the schedule, not spoken.
+    expect((await f.repos.messages.listByBot(f.bot.id)).at(-1)).toMatchObject({
+      runId: next,
+      outcome: "waiting_app",
+    });
+    expect((await f.repos.schedules.findById(f.bot.id, "scheduled-research"))?.lastOutcome).toBe(
+      "waiting_app",
     );
     expect(f.computer.ensureRunning).not.toHaveBeenCalled();
   });

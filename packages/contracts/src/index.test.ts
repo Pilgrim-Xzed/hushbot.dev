@@ -291,6 +291,17 @@ describe("MessageSchema", () => {
     }
   });
 
+  it("carries why a silent scheduled occurrence said nothing, on a wordless reply too", () => {
+    for (const outcome of ["nothing_due", "paused", "changed", "waiting_app"]) {
+      const silent = { ...botMessage, blocks: [], outcome };
+      expect(MessageSchema.parse(silent)).toEqual(silent);
+    }
+    expect("outcome" in MessageSchema.parse(botMessage)).toBe(false);
+    for (const outcome of ["ran", "Nothing due.", "", null]) {
+      expect(MessageSchema.safeParse({ ...botMessage, outcome }).success).toBe(false);
+    }
+  });
+
   it("carries the schedule that fired a user message and leaves it absent otherwise", () => {
     const scheduled = {
       id: "m3",
@@ -311,6 +322,12 @@ describe("MessageSchema", () => {
 
 describe("ChatPreviewSchema", () => {
   const preview = { botId: "b1", message: null, run: null, control: BOT_CONTROL };
+
+  it("carries the chat's latest seq when the server tells it, and nothing otherwise", () => {
+    expect(ChatPreviewSchema.parse({ ...preview, seq: 12 })).toEqual({ ...preview, seq: 12 });
+    expect("seq" in ChatPreviewSchema.parse(preview)).toBe(false);
+    expect(ChatPreviewSchema.safeParse({ ...preview, seq: 0 }).success).toBe(false);
+  });
 
   it("carries each bot's desktop control, including a pending owner request", () => {
     expect(ChatPreviewSchema.parse(preview)).toEqual(preview);

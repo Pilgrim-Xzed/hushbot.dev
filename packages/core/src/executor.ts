@@ -9,7 +9,9 @@ import type {
   MessageBlock,
   QuestionBlock,
   ScheduleEffort,
+  ScheduleOutcome,
   SeoBlock,
+  SilentOutcome,
   SiteBlock,
   Skill,
   TextBlock,
@@ -166,6 +168,20 @@ const CONTEXT_TOKENS_MAX = 2 ** 31 - 1;
  */
 export const SCHEDULED_PROMPT_PREFIX =
   "Scheduled task (runs on its own; the owner isn't watching). Instruction:\n";
+
+/**
+ * A client from before silent outcomes shows a silent reply as a bot bubble
+ * with this sentence, so the sentence stays in the reply for one release; a
+ * current client hides any reply that carries an outcome, words or not.
+ * Switch off with the release after this one ships.
+ */
+export const LEGACY_SILENT_TEXT = true;
+export const SILENT_SENTENCES: Readonly<Record<SilentOutcome, string>> = {
+  nothing_due: "Nothing due. No model or computer used.",
+  paused: "Recurring work is paused. Nothing ran.",
+  changed: "This scheduled task changed. No model or computer used.",
+  waiting_app: "Waiting for your app request. No model or computer used.",
+};
 
 /**
  * A run's step budget per effort: a scheduled run's own, or the one its owner
@@ -405,10 +421,12 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         ? siteBlock.url
         : null;
     // A fresh start still posts into the bot's one chat; the model just sees none of it.
+    // A silent occurrence said nothing, so the model never reads one.
     const turns: AgentHistoryMessage[] = options?.freshStart
       ? []
       : all
           .slice(0, promptIndex >= 0 ? promptIndex : all.length)
+          .filter((message) => message.outcome === undefined)
           .map((message) => ({
             role: message.role === "user" ? ("user" as const) : ("assistant" as const),
             text: historyText(message),
@@ -679,6 +697,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     let humanCheckHandoffs = 0;
     // What stopped a scheduled run for its owner, written on its schedule once the run is over.
     let blocked: "human_check" | "needs_owner" | null = null;
+    // Why a scheduled run had nothing to say; recorded, never spoken.
+    let silent: SilentOutcome | null = null;
     // What the critic said this run, by copy: each is judged once, and only a PASS vouches.
     const criticMemory = createCriticMemory();
     /** The lint and the critic over publish copy, the same for a card and a proposal. */
@@ -1470,7 +1490,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           block.kind === "coding",
       );
       if (review >= 0) blocks.push(...blocks.splice(review, 1));
-      if (status === "done" && blocks.length === 0) {
+      if (status === "done" && blocks.length === 0 && reply.outcome === undefined) {
         blocks.push({ kind: "text", id: randomUUID(), text: "Done.", status: "done" });
       }
       // A sub task still working for a run that is over has nobody to report to.
@@ -1506,6 +1526,29 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
                 ...metering,
               },
       );
+    };
+
+    /**
+     * A scheduled occurrence with nothing to say ends here, without a bubble:
+     * the outcome goes on its instruction and its reply, and on its schedule
+     * once the run is over. The reply keeps the shell receipts and cursors
+     * assume, with no blocks of its own.
+     */
+    const finalizeSilent = async (outcome: SilentOutcome): Promise<void> => {
+      silent = outcome;
+      reply.outcome = outcome;
+      live.message.outcome = outcome;
+      if (promptMessage) {
+        promptMessage.outcome = outcome;
+        await deps.repos.messages.update(promptMessage);
+        await appendEvent(botId, (seq) => ({
+          type: "message.updated",
+          seq,
+          message: wireMessage(promptMessage),
+        }));
+      }
+      await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
+      await finalize("done", LEGACY_SILENT_TEXT ? SILENT_SENTENCES[outcome] : "");
     };
 
     /** Waits the retry delay, or until the run is stopped. */
@@ -1568,8 +1611,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           !options.enabled ||
           (!appContinuation && instruction !== options.instruction))
       ) {
-        await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
-        await finalize("done", "This scheduled task changed. No model or computer used.");
+        await finalizeSilent("changed");
         return;
       }
       if (
@@ -1577,8 +1619,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         scheduled &&
         (await deps.repos.marketingAutopilot.find(bot.parentBotId ?? botId))?.workPausedAt
       ) {
-        await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
-        await finalize("done", "Recurring work is paused. Nothing ran.");
+        await finalizeSilent("paused");
         return;
       }
       receipts =
@@ -1668,9 +1709,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         !appContinuation &&
         (await pendingAppRequestForSchedule(deps, botId, scheduleId))
       ) {
-        blocked = "needs_owner";
-        await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
-        await finalize("done", "Waiting for your app request. No model or computer used.");
+        await finalizeSilent("waiting_app");
         return;
       }
       // What is due since the slot last ran, built by code; a failed read stops the run.
@@ -1696,8 +1735,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           : null;
       const digest = work?.digest ?? "";
       if (work && !work.due && !appContinuation) {
-        await appendEvent(botId, (seq) => ({ type: "run.started", seq, runId: run.id }));
-        await finalize("done", "Nothing due. No model or computer used.");
+        await finalizeSilent("nothing_due");
         return;
       }
       release = own ? deps.boots.hold(botId, own) : undefined;
@@ -1954,8 +1992,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       // Written once the run is over, so the "ran" its firing wrote never
       // hides it; a sub task writes on its root's schedule, whose id it
       // carries, and a human check one of them met outranks needing the owner.
-      if (blocked && scheduleId !== undefined) {
-        const outcome = blocked;
+      const outcome: ScheduleOutcome | null = silent ?? blocked;
+      if (outcome && scheduleId !== undefined) {
         await (async () => {
           const current = await deps.repos.schedules.findById(bot.parentBotId ?? botId, scheduleId);
           if (outcome === "needs_owner" && current?.lastOutcome === "human_check") return;

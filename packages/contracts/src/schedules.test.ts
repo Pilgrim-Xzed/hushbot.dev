@@ -100,7 +100,7 @@ describe("run metering", () => {
 });
 
 describe("schedule outcomes", () => {
-  it("adds the computer stops after the original codes", () => {
+  it("adds the computer stops and the silent outcomes after the original codes", () => {
     expect(SCHEDULE_OUTCOMES).toEqual([
       "ran",
       "busy",
@@ -108,8 +108,12 @@ describe("schedule outcomes", () => {
       "missed",
       "human_check",
       "needs_owner",
+      "nothing_due",
+      "paused",
+      "changed",
+      "waiting_app",
     ]);
-    for (const lastOutcome of ["human_check", "needs_owner"]) {
+    for (const lastOutcome of ["human_check", "needs_owner", "nothing_due", "waiting_app"]) {
       const ran = { ...schedule, lastRunAt: "2026-10-12T07:05:00.000Z", lastOutcome };
       expect(outputOf(appContract.schedules.list).parse({ schedules: [ran] })).toEqual({
         schedules: [ran],

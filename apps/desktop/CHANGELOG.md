@@ -13,6 +13,10 @@ the latest release names the next version; without one, a release is the next pa
 - The message box says Waiting for reply… while a reply is on its way; a chat queued behind another reads Queued in the sidebar.
 - Bots write shorter messages, one thought each, and put long material on a Space page they link.
 
+## 0.8.2
+
+- Your bots' model requests now ask for zero data retention: only providers that keep nothing after the reply, and never train on it, answer them.
+
 ## 0.8.0
 
 - Post from the Feed on the bot's computer: Hush opens the composer, you paste and press Post.

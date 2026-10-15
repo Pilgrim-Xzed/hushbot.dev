@@ -1,5 +1,6 @@
 import type { Bot, ChatPreview, ComputerState } from "@hush/contracts";
 import { isRunActive } from "./chat-state";
+import { isSilent } from "./message-content";
 import { messageSummary } from "./question";
 
 /**
@@ -33,7 +34,8 @@ export function buildStory({ bot, quip, preview, computer }: StoryInput): StoryI
     items.push({ id: `run:${run.id}`, kind: "working" });
   }
   const message = preview?.message;
-  if (message && message.role === "bot") {
+  // A silent scheduled occurrence is no news.
+  if (message && message.role === "bot" && !isSilent(message)) {
     const active =
       message.runId !== undefined &&
       message.runId === run?.id &&

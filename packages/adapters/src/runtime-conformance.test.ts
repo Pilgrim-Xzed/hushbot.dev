@@ -6,11 +6,11 @@ import {
   questionToolDefs,
   spaceToolDefs,
 } from "@hush/core";
-import type { ModelMessage, streamText } from "ai";
+import type { LanguageModel, ModelMessage, streamText } from "ai";
 import { APICallError } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
-import { createGatewayRuntime } from "./gateway-runtime.js";
+import { createGatewayRuntime, GATEWAY_ZERO_DATA_RETENTION } from "./gateway-runtime.js";
 import { createModelRuntime } from "./model-runtime.js";
 import type { ScriptedTurn } from "./scripted-runtime.js";
 import { createScriptedRuntime } from "./scripted-runtime.js";
@@ -315,6 +315,7 @@ interface CapturedArgs {
   stopWhen?: unknown;
   maxRetries?: number;
   reasoning?: string;
+  providerOptions?: Record<string, Record<string, unknown>>;
 }
 
 function fakeStreamText(parts: (args: CapturedArgs) => AsyncGenerator<StreamPart>): {
@@ -725,6 +726,31 @@ describe("gateway runtime", () => {
 
     await collect(gatewayRuntime(impl), makeRequest({ maxSteps: 12 }).request);
     expect([stopsAfter(11), stopsAfter(12), stopsAfter(40)]).toEqual([false, true, false]);
+  });
+
+  it("asks the gateway for zero data retention on every call", async () => {
+    const { impl, captured } = fakeStreamText(async function* () {
+      yield { type: "finish", finishReason: "stop" };
+    });
+    await collect(gatewayRuntime(impl), makeRequest().request);
+    expect(captured.args?.providerOptions).toEqual({ gateway: { zeroDataRetention: true } });
+    await collect(gatewayRuntime(impl), makeRequest({ reasoning: "high", maxSteps: 2 }).request);
+    expect(captured.args?.providerOptions).toEqual({ gateway: { zeroDataRetention: true } });
+    expect(GATEWAY_ZERO_DATA_RETENTION).toEqual({ gateway: { zeroDataRetention: true } });
+  });
+
+  it("sends no provider options unless its factory set some", async () => {
+    const { impl, captured } = fakeStreamText(async function* () {
+      yield { type: "finish", finishReason: "stop" };
+    });
+    const model = { modelId: "fixture", provider: "fixture", config: { headers: () => ({}) } };
+    const runtime = createModelRuntime({
+      model: model as unknown as LanguageModel,
+      inference: "standard",
+      streamTextImpl: impl,
+    });
+    await collect(runtime, makeRequest().request);
+    expect(captured.args).not.toHaveProperty("providerOptions");
   });
 
   it("asks for the request's reasoning only when it sets one", async () => {

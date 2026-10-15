@@ -113,6 +113,12 @@ test("a chat's question is open only while it is the last word and nothing runs"
   ).toBeUndefined();
   expect(openQuestion({ messages: [asking, answer], run: done, live: null })).toBeUndefined();
   expect(openQuestion({ messages: [], run: null, live: null })).toBeUndefined();
+  // A silent scheduled occurrence since said nothing: the question is still the last word.
+  const quiet: Message[] = [
+    { ...answer, id: "quiet-instruction", seq: 8, scheduleId: "daily", outcome: "nothing_due" },
+    { ...asking, id: "quiet-reply", seq: 9, blocks: [], outcome: "nothing_due" },
+  ];
+  expect(openQuestion({ messages: [asking, ...quiet], run: done, live: null })).toBe(QUESTION);
 });
 
 test("a chat's run and latest message wait on the owner the same way a preview does", () => {

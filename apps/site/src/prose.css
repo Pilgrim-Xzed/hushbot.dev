@@ -1,13 +1,15 @@
-/* Long-form text: blog posts and the legal pages, on the hero description's column. A
-   section of it sits under a hairline (landing.css), like the changelog's releases. Square
-   bullets echo the pixel face; zero-padded numbers echo the changelog's line index. */
+/* Long-form text: blog posts and the legal pages, on the hero description's column, in
+   the sans face; headings, numbering and code keep the mono voice. A section of it sits
+   under a hairline (landing.css), like the changelog's releases. Square bullets echo the
+   pixel face; zero-padded numbers echo the changelog's line index. */
 .prose {
   max-inline-size: 600px;
   margin-inline: auto;
   color: var(--ink);
-  font-size: 13px;
-  line-height: 1.9;
-  letter-spacing: -0.01em;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.6;
+  letter-spacing: 0;
   overflow-wrap: break-word;
 }
 .prose > * + * {
@@ -18,17 +20,19 @@
 }
 .launch-page .prose h2 {
   margin-block-start: 48px;
-  font-size: 17px;
+  font-family: var(--font-mono);
+  font-size: 18px;
   font-weight: 500;
-  line-height: 1.3;
-  letter-spacing: -0.02em;
+  line-height: 1.35;
+  letter-spacing: 0;
 }
 .launch-page .prose h3 {
   margin-block-start: 32px;
-  font-size: 14px;
+  font-family: var(--font-mono);
+  font-size: 15px;
   font-weight: 500;
   line-height: 1.5;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
 }
 .prose > :is(h2, h3) + * {
   margin-block-start: 12px;
@@ -41,7 +45,7 @@
   text-decoration-color: currentColor;
 }
 .prose strong {
-  font-weight: 550;
+  font-weight: 600;
 }
 .prose :is(ul, ol) {
   display: grid;
@@ -68,7 +72,8 @@
 }
 .prose ol > li::marker {
   color: var(--muted);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 .prose blockquote {
   margin: 0;
@@ -83,7 +88,8 @@
   padding: 1px 5px;
   border-radius: 4px;
   background: var(--site-subtle);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 14px;
 }
 .prose pre {
   overflow-x: auto;
@@ -91,7 +97,8 @@
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--site-surface);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 13px;
   line-height: 1.7;
 }
 .prose pre code {

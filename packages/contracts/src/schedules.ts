@@ -1,5 +1,5 @@
 import * as z from "zod";
-import { MESSAGE_TEXT_MAX_LENGTH, MODEL_ID_MAX_LENGTH } from "./chat.js";
+import { MESSAGE_TEXT_MAX_LENGTH, MODEL_ID_MAX_LENGTH, SILENT_OUTCOMES } from "./chat.js";
 import { Id, IsoDate } from "./domain.js";
 import type { ScheduleEffort } from "./effort.js";
 import { ScheduleEffortSchema } from "./effort.js";
@@ -23,8 +23,9 @@ export { isValidTimeZone, localDateKey, TimeZoneSchema } from "./time-zone.js";
 /**
  * How the latest due occurrence went; "missed" means it was too late to run.
  * "human_check" and "needs_owner" mean the run stopped on the computer: at a
- * human check, or at something only the owner can do. An older web shows no
- * label for a code it doesn't know.
+ * human check, or at something only the owner can do. The silent outcomes
+ * mean it ran and had nothing to say, so the chat shows no bubble. An older
+ * web shows no label for a code it doesn't know.
  */
 export const SCHEDULE_OUTCOMES = [
   "ran",
@@ -33,6 +34,7 @@ export const SCHEDULE_OUTCOMES = [
   "missed",
   "human_check",
   "needs_owner",
+  ...SILENT_OUTCOMES,
 ] as const;
 export type ScheduleOutcome = (typeof SCHEDULE_OUTCOMES)[number];
 export const ScheduleOutcomeSchema = z.enum(SCHEDULE_OUTCOMES);

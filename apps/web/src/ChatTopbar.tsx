@@ -6,6 +6,7 @@ import { BotSessionBreadcrumb } from "./BotSessions";
 import { ActivityTicker, activityLabelOf, bubbleKeyOf, WAITING } from "./ChatThread";
 import { botArt } from "./lib/bot-identity";
 import { isRunActive } from "./lib/chat-state";
+import { lastSpoken } from "./lib/message-content";
 import { awaitsAnswer } from "./lib/question";
 import { Keyed } from "./lib/solid";
 import type { BotChat } from "./lib/workspace-store";
@@ -54,7 +55,7 @@ export function ChatTopbar(props: ChatTopbarProps) {
     const chat = props.chat;
     if (!chat) return undefined;
     if (isRunActive(chat)) return activityLabelOf(chat);
-    return awaitsAnswer({ run: chat.run, message: chat.messages.at(-1) ?? null })
+    return awaitsAnswer({ run: chat.run, message: lastSpoken(chat.messages) ?? null })
       ? WAITING
       : undefined;
   });

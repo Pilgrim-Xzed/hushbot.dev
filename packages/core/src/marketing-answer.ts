@@ -96,7 +96,12 @@ export async function marketingAnswered(
   botId: string,
   answer: MarketingAnswer,
 ): Promise<AnsweredMarketing> {
-  return decision(await deps.repos.messages.findLatestByBot(botId), answer, false);
+  // The review stays the latest message across a silent scheduled occurrence.
+  return decision(
+    await deps.repos.messages.findLatestByBot(botId, { spoken: true }),
+    answer,
+    false,
+  );
 }
 
 /**

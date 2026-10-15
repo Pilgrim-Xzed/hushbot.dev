@@ -3,12 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Privacy-first AI bots with cloud computers to get things done. No email at signup. Your AI bot. Privacy first." />
+    <meta name="description" content="Confidential AI bots with cloud computers to get things done. Zero data retention, never trained on your data, no email at signup. Your AI bot. Privacy first." />
     <meta name="color-scheme" content="light" />
     <title>Hush · Your AI bot. Privacy first.</title>
     <link rel="icon" type="image/svg+xml" href="/assets/brand/app-icon.svg?v=quiet-fold" />
     <script>document.documentElement.classList.add("js");</script>
     <link rel="preload" href="/assets/fonts/onsell/geist-mono-latin-797e433a.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/onsell/inter-latin-v20.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/src/site.css" />
     <link rel="stylesheet" href="/src/landing.css" />
     <script type="module" src="/src/main.ts"></script>
@@ -22,7 +23,7 @@
         <div class="wrap hero-content">
           <a class="hero-kicker" href="#privacy-answer"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg> Private by design</a>
           <h1 id="hero-title">Meet your private AI bot.</h1>
-          <p class="hero-description">Give it a task. Hush uses AI and a cloud computer to get to work.</p>
+          <p class="hero-description">Give it a task. Hush uses confidential AI and a cloud computer to get to work.</p>
           <div class="hero-actions"><a class="btn" href="/pricing.html">Explore Hush</a><mac-download></mac-download></div>
         </div>
         <div class="wrap showcase" id="computer">
@@ -37,12 +38,12 @@
             <p class="showcase-caption" data-field-quiet>A little more help. A lot less oversharing.</p>
           </div>
         </div>
-        <div class="wrap foundation-strip"><a href="/privacy.html#signup"><svg class="icon" aria-hidden="true"><use href="#i-people"/></svg> No email at signup</a><a href="#computer-answer"><svg class="icon" aria-hidden="true"><use href="#i-computer"/></svg> Computer use</a><a href="#features"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg> Useful skills</a><a href="#features"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg> Scheduled tasks</a></div>
+        <div class="wrap foundation-strip"><a href="#confidential-answer"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg> Confidential bots</a><a href="#retention-answer"><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg> Never trained on</a><a href="#retention-answer"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg> Zero data retention</a><a href="/privacy.html#signup"><svg class="icon" aria-hidden="true"><use href="#i-people"/></svg> No email at signup</a></div>
       </section>
 
-      <section class="manifesto-section" id="seen" aria-labelledby="privacy-title"><div class="wrap"><h2 id="privacy-title">An AI bot that thinks with you,<br /> works for you, <span>and puts your privacy first.</span><br /> Bring your ideas. <span>Leave your identity out.</span></h2><p>No name, email, or phone at signup. Just a random account number.<br /> Stored only as a hash. No analytics or tracking.</p><a class="text-link" href="/privacy.html">Understand your privacy <span aria-hidden="true">↗</span></a></div></section>
+      <section class="manifesto-section" id="seen" aria-labelledby="privacy-title"><div class="wrap"><h2 id="privacy-title">An AI bot that thinks with you,<br /> works for you, <span>and puts your privacy first.</span><br /> Bring your ideas. <span>Leave your identity out.</span></h2><p>No name, email, or phone at signup. Just a random account number, stored only as a hash.<br /> Your bots think with zero data retention: nothing is kept after a reply,<br /> and nothing you share trains a model. No analytics or tracking.</p><a class="text-link" href="/privacy.html">Understand your privacy <span aria-hidden="true">↗</span></a></div></section>
 
-      <section class="bot-invitation" aria-label="Explore your Hush bot"><div class="invitation-inner"><img src="/assets/hush.png" width="254" height="280" alt="" loading="lazy" /><div><h2>Your bot. Your way.</h2><p>A private start to your next big idea.</p></div><a class="btn" href="/pricing.html">Explore Hush</a></div></section>
+      <section class="bot-invitation" aria-label="Explore your Hush bot"><div class="invitation-inner"><img src="/assets/hush.png" width="254" height="280" alt="" loading="lazy" /><div><h2>Your bot. Your way.</h2><p>A confidential start to your next big idea.</p></div><a class="btn" href="/pricing.html">Explore Hush</a></div></section>
 
       <section class="capabilities-section" id="features" aria-labelledby="features-title"><div class="wrap"><div class="section-heading"><span class="section-label">THINK. DO. REPEAT.</span><h2 id="features-title">More than a conversation.</h2><p>Everything your bot needs to move your work forward.</p></div><div class="feature-grid">
         <article class="feature-card"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><h3>Waits for your yes.</h3><p>Nothing is published or sent without your say-so. Sign-ins stay with you, in private.</p><a class="text-link" href="#ask-first-answer">How it asks <span aria-hidden="true">↗</span></a></article>
@@ -65,18 +66,27 @@
               <summary>What is Hush?<span aria-hidden="true">+</span></summary>
               <p>
                 Hush is a privacy-first AI bot that can chat, keep context, and
-                get work done on a computer. Every bot thinks with an AI model
-                you pick and uses a cloud computer for browser, terminal, and
+                get work done on a computer. Every bot thinks with a confidential
+                AI model and uses a cloud computer for browser, terminal, and
                 file tasks. Skills help you shape how they work.
               </p>
             </details>
-            <details id="models-answer">
-              <summary>Which AI models does Hush use?<span aria-hidden="true">+</span></summary>
-              <p>Third-party models, through the Vercel AI Gateway: DeepSeek
-                V4.1 Flash by default, or Xiaomi MiMo if you pick it. What a run
-                needs, like your messages and what your bot reads, goes to the
-                gateway and the model’s provider.</p>
+            <details id="confidential-answer">
+              <summary>What makes a bot confidential?<span aria-hidden="true">+</span></summary>
+              <p>Its model keeps nothing. Every request goes through the Vercel
+                AI Gateway with zero data retention on, so only a provider that
+                has agreed to drop what it is sent once it has replied, and never
+                to train on it, can answer. The models are DeepSeek V4.1 Flash
+                by default, or Xiaomi MiMo if you pick it.</p>
               <a class="text-link" href="/privacy.html#models">Who sees what <span aria-hidden="true">↗</span></a>
+            </details>
+            <details id="retention-answer">
+              <summary>What happens to my data?<span aria-hidden="true">+</span></summary>
+              <p>Zero data retention. What a run sends to the model is used to
+                answer and then dropped: nothing is kept after the reply, and
+                nothing you share trains a model, ours or anyone’s. Conversations
+                and files stay with your bots, in your workspace, for you.</p>
+              <a class="text-link" href="/privacy.html">Read the privacy policy <span aria-hidden="true">↗</span></a>
             </details>
             <details id="ask-first-answer">
               <summary>What does my bot do on its own?<span aria-hidden="true">+</span></summary>
@@ -94,6 +104,7 @@
                 Signup collects no name, email, or phone. Your account number
                 and sessions are stored only as hashes, keys to services you
                 connect are encrypted, and Hush has no analytics or telemetry.
+                Your bots think with zero data retention.
                 Conversations and files are saved for your bots, so anything
                 you share there may identify you. Model and computer providers
                 have their own privacy terms.

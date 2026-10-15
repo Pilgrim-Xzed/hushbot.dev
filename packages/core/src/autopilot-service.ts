@@ -100,7 +100,12 @@ const VIEW_DESTINATIONS_MAX = 100;
 const DESTINATION_NAME_MAX = 120;
 /** A slot run that stopped short shows on the card this long. */
 const BLOCKED_SHOWN_MS = DAY_MS;
-const BLOCKED_OUTCOMES: ReadonlySet<string> = new Set(["human_check", "needs_owner", "needs_plan"]);
+const BLOCKED_OUTCOMES: ReadonlySet<string> = new Set([
+  "human_check",
+  "needs_owner",
+  "needs_plan",
+  "waiting_app",
+]);
 const CMO_SLOTS: ReadonlySet<string> = new Set(CMO_SLOT_IDS);
 /** Hold codes code lifts on its own once the cause clears (A§3.9). */
 const REGATED: ReadonlySet<string> = new Set<ItemNeed>(["paused", "budget", "first_post"]);
@@ -407,8 +412,8 @@ async function scheduleHeld(
  *   newest connection first, at most 100, `connectedAt` its connection's
  *   `createdAt`; `otherDestinations` counts connected CMSes that can't
  *   unpublish.
- * - `blocked`: slot schedules whose `lastOutcome` is human_check, needs_owner
- *   or needs_plan, with `lastRunAt` in the last 24 h.
+ * - `blocked`: slot schedules whose `lastOutcome` is human_check, needs_owner,
+ *   needs_plan or waiting_app, with `lastRunAt` in the last 24 h.
  */
 export async function autopilotView(
   deps: AutopilotDeps,

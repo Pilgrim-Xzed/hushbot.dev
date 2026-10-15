@@ -104,7 +104,9 @@ desktop and public site. The launch catalog is in USD:
 Every plan includes the same setup; plans differ only in bot limit and price.
 Every bot runs through the Vercel AI Gateway on `HUSH_MODEL` (default
 `xiaomi/mimo-v2.6-pro`) or a model its owner picks from `HUSH_MODELS` under the composer;
-inference is standard, so replies carry no private-inference mark. Each bot gets a screen on its owner's one shared cloud machine (E2B, or Daytona with
+inference is standard, so replies carry no private-inference mark, and every gateway request
+asks for zero data retention (`providerOptions.gateway.zeroDataRetention`), so only providers
+that keep nothing after the reply serve it, and a model with none fails. Each bot gets a screen on its owner's one shared cloud machine (E2B, or Daytona with
 `HUSH_COMPUTER_CLOUD=daytona`). An owner's bots share that machine's files, shell and
 browser sign-ins (signing in once serves them all); each drives its own screen, so several
 work side by side. Bots stay apart by personality and workspace, not by machine. There is

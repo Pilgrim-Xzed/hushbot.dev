@@ -105,6 +105,29 @@
   font-weight: 400;
 }
 
+/* A scheduled check that had nothing to say: one muted hairline, no bubble. */
+.thread-quiet {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-block: 2px;
+  color: var(--muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+
+.thread-quiet::before,
+.thread-quiet::after {
+  content: "";
+  flex: 1;
+  border-block-start: 1px solid var(--line);
+}
+
+.thread-quiet-label {
+  flex: none;
+  opacity: 0.85;
+}
+
 .msg {
   display: flex;
   align-items: flex-start;
