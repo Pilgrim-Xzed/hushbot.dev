@@ -4,7 +4,6 @@ import type { AgentRuntime } from "@hush/core";
 import type { streamText } from "ai";
 import { createGateway } from "ai";
 import { readBounded } from "./computer-control-client.js";
-import type { ModelProviderOptions } from "./model-runtime.js";
 import { createModelRuntime } from "./model-runtime.js";
 
 /** The gateway's public model catalog: names and context windows, no key needed. */
@@ -12,15 +11,6 @@ export const GATEWAY_MODELS_URL = "https://ai-gateway.vercel.sh/v1/models";
 /** The catalog is ~0.5 MB; anything far past that is not the catalog. */
 const GATEWAY_MODELS_MAX_BYTES = 4 * 1024 * 1024;
 const GATEWAY_MODELS_TIMEOUT_MS = 3_000;
-
-/**
- * Sent with every gateway call: the gateway then routes it only to providers
- * under a zero-data-retention agreement, and refuses a model that has none.
- * The privacy policy (apps/site/privacy.html#models) promises this.
- */
-export const GATEWAY_ZERO_DATA_RETENTION: ModelProviderOptions = {
-  gateway: { zeroDataRetention: true },
-};
 
 export interface GatewayRuntimeOptions {
   /** Vercel AI Gateway API key; passed explicitly, never read from env. */
@@ -41,7 +31,6 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions): AgentRunti
   return createModelRuntime({
     model: gateway(options.model),
     inference: "standard",
-    providerOptions: GATEWAY_ZERO_DATA_RETENTION,
     maxSteps: options.maxSteps,
     streamTextImpl: options.streamTextImpl,
   });

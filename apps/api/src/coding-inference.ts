@@ -1,4 +1,4 @@
-import { GATEWAY_ZERO_DATA_RETENTION, verifyCodingModelAccess } from "@hush/adapters";
+import { verifyCodingModelAccess } from "@hush/adapters";
 import type { Repos } from "@hush/core";
 import { Hono } from "hono";
 import * as z from "zod";
@@ -11,7 +11,7 @@ const Body=z.object({
   parallel_tool_calls:z.boolean().optional(),
 });
 export interface CodingInferenceOptions {controlSecret:string;gatewayKey:string;model:string;fetch?:typeof fetch}
-/** Native agent ingress: never uses browser cookies or forwards provider credentials to the sandbox. Every request it forwards asks the gateway for zero data retention, like the runtime's own. */
+/** Native agent ingress: never uses browser cookies or forwards provider credentials to the sandbox. */
 export function createCodingInferenceRouter(deps:{repos:Repos;now:()=>Date;options:CodingInferenceOptions|null}) {
   const app=new Hono();
   app.post("/:taskId/v1/chat/completions",async(c)=>{
@@ -45,7 +45,7 @@ export function createCodingInferenceRouter(deps:{repos:Repos;now:()=>Date;optio
     let upstream:Response;
     try {upstream=await (options.fetch??fetch)("https://ai-gateway.vercel.sh/v1/chat/completions",{
       method:"POST",headers:{Authorization:`Bearer ${options.gatewayKey}`,"Content-Type":"application/json"},
-      body:JSON.stringify({...request,max_tokens:Math.min(max_tokens??max_completion_tokens??8192,8192),providerOptions:GATEWAY_ZERO_DATA_RETENTION}),signal:controller.signal,redirect:"error",
+      body:JSON.stringify({...request,max_tokens:Math.min(max_tokens??max_completion_tokens??8192,8192)}),signal:controller.signal,redirect:"error",
     });}catch{clearTimeout(timeout);c.req.raw.signal.removeEventListener("abort",abort);return c.json({error:"model_unavailable"},502);}
     if(!upstream.ok||!upstream.body){clearTimeout(timeout);c.req.raw.signal.removeEventListener("abort",abort);await upstream.body?.cancel();return c.json({error:"model_unavailable"},502);}
     const reader=upstream.body.getReader();let bytes=0;
