@@ -1,35 +1,51 @@
-/* An open workspace canvas; only conversation rows and real activity need structure. */
+/* Home shares the conversation canvas: a compact header and flat activity rows. */
 .dashboard {
   container: dashboard / inline-size;
   inline-size: 100%;
-  max-inline-size: 1040px;
-  margin-inline: auto;
-  padding: 40px 40px 56px;
+  min-block-size: 100%;
   color: var(--ink);
 }
 .dashboard-intro {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
-  margin-block-end: 32px;
+  gap: 16px;
+  min-block-size: 64px;
+  padding: 12px 24px;
+  border-block-end: 1px solid var(--line);
 }
-.dashboard-identity {
+.dashboard-identity,
+.dashboard-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   min-inline-size: 0;
 }
-.dashboard-eyebrow {
-  margin-block-end: 8px;
+.dashboard-header-actions {
+  flex-shrink: 0;
+  gap: 16px;
+}
+.dashboard-workspace-icon {
+  display: grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--canvas);
   color: var(--ink-muted);
-  font-size: 11px;
-  line-height: 18px;
+}
+.dashboard-workspace-icon svg {
+  inline-size: 18px;
+  block-size: 18px;
 }
 .dashboard-intro h1 {
-  max-inline-size: 30ch;
   overflow-wrap: anywhere;
-  font-size: 28px;
-  font-weight: 600;
-  line-height: 36px;
-  letter-spacing: -0.035em;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 24px;
+  letter-spacing: -0.015em;
 }
 .dashboard-intro h1:focus {
   outline: none;
@@ -37,37 +53,37 @@
 .dashboard-connection {
   display: flex;
   align-items: center;
-  gap: 7px;
-  margin-block-start: 10px;
+  gap: 6px;
   color: var(--ink-muted);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
 }
 .dashboard-connection::before {
   content: "";
   inline-size: 5px;
   block-size: 5px;
+  flex-shrink: 0;
   border-radius: 50%;
   background: var(--line-strong);
 }
 .dashboard-connection[data-connected]::before {
-  background: var(--primary);
+  background: var(--ink-muted);
 }
 .dashboard-create {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  min-block-size: 36px;
-  padding: 8px 12px;
+  gap: 6px;
+  min-block-size: 32px;
+  padding: 5px 10px;
   border: 1px solid var(--primary);
   border-radius: 5px;
   background: var(--primary);
   color: var(--on-primary);
-  font-size: 12px;
-  line-height: 18px;
-  font-weight: 500;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  font-weight: 700;
 }
 .dashboard-create:hover {
   border-color: var(--primary-strong);
@@ -78,7 +94,7 @@
   block-size: 14px;
 }
 .dashboard-toolbar {
-  margin-block-end: 4px;
+  padding-inline: 24px;
   border-block-end: 1px solid var(--line);
 }
 .dashboard-toolbar:empty {
@@ -88,7 +104,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 20px;
+  gap: 0 24px;
   min-inline-size: 0;
   margin: 0;
   padding: 0;
@@ -98,45 +114,52 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   min-block-size: 40px;
-  padding: 9px 0;
+  padding: 8px 0;
   margin-block-end: -1px;
   border: 0;
   border-block-end: 2px solid transparent;
   border-radius: 0;
   background: transparent;
   color: var(--ink-muted);
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  font-weight: 700;
 }
 .dashboard-filter span {
+  min-inline-size: 18px;
+  padding-inline: 4px;
+  border-radius: 4px;
+  background: var(--canvas);
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
+  line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
 .dashboard-filter:hover,
 .dashboard-filter[aria-pressed="true"] {
-  color: var(--ink);
+  color: var(--ink-strong);
 }
 .dashboard-filter[aria-pressed="true"] {
-  border-block-end-color: var(--primary);
+  border-block-end-color: var(--ink);
 }
 .dashboard-filter:focus-visible {
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 .dashboard-text-button {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  min-block-size: 36px;
+  gap: 6px;
+  min-block-size: 32px;
   padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--ink);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  font-weight: 700;
 }
 .dashboard-text-button:hover {
   text-decoration: underline;
@@ -147,10 +170,10 @@
   block-size: 14px;
 }
 .dashboard-activity-pending {
-  margin-block: 12px;
+  padding: 8px 24px;
   color: var(--ink-muted);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
 }
 .dashboard-bot-list {
   margin: 0;
@@ -162,13 +185,13 @@
 }
 .dashboard-bot {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) auto 14px;
+  grid-template-columns: 36px minmax(0, 1fr) auto 14px;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   inline-size: 100%;
   min-inline-size: 0;
-  min-block-size: 84px;
-  padding: 16px 4px;
+  min-block-size: 68px;
+  padding: 12px 24px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -181,11 +204,18 @@
 .dashboard-bot:focus-visible {
   outline-offset: -2px;
 }
-.dashboard-bot-icon {
+.dashboard-bot-icon,
+.dashboard-first-icon {
   display: grid;
   place-items: center;
+  overflow: hidden;
+  inline-size: 36px;
+  block-size: 36px;
+  border-radius: 5px;
+  background: var(--profile-surface);
 }
-.dashboard-bot-icon img {
+.dashboard-bot-icon img,
+.dashboard-first-icon img {
   inline-size: 30px;
   block-size: 34px;
   object-fit: contain;
@@ -194,54 +224,58 @@
 .dashboard-bot-main {
   display: grid;
   min-inline-size: 0;
-  gap: 6px;
+  gap: 1px;
 }
 .dashboard-bot-identity {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 2px 10px;
   min-inline-size: 0;
 }
 .dashboard-bot-name {
-  overflow-wrap: anywhere;
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 20px;
+  display: block;
+  overflow: hidden;
+  font-size: var(--type-body-size);
+  font-weight: 700;
+  line-height: var(--type-ui-leading);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .dashboard-bot-preview {
   overflow: hidden;
   color: var(--ink-muted);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .dashboard-bot-meta {
   display: grid;
   justify-items: end;
-  gap: 6px;
+  gap: 2px;
   max-inline-size: 140px;
   text-align: end;
 }
 .dashboard-bot-status {
+  padding-inline: 5px;
+  border-radius: 4px;
   color: var(--ink-muted);
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--type-caption-size);
+  line-height: 18px;
 }
 .dashboard-bot-meta time {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
 .dashboard-bot[data-tone="active"] .dashboard-bot-status {
-  color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--ink);
 }
 .dashboard-bot[data-tone="attention"] .dashboard-bot-status {
+  background: var(--warning-soft);
   color: var(--warning);
 }
 .dashboard-bot[data-tone="failed"] .dashboard-bot-status {
+  background: var(--danger-soft);
   color: var(--danger);
 }
 .dashboard-bot-action {
@@ -252,185 +286,107 @@
   inline-size: 14px;
   block-size: 14px;
 }
+.dashboard-empty,
+.dashboard-first {
+  margin: 32px 24px;
+}
 .dashboard-empty {
   display: grid;
   justify-items: start;
-  padding-block: 44px;
   color: var(--ink-muted);
 }
 .dashboard-empty > svg {
   inline-size: 24px;
   block-size: 24px;
-  margin-block-end: 14px;
+  margin-block-end: 12px;
 }
-.dashboard-empty h3 {
-  margin-block-end: 6px;
-  color: var(--ink);
+.dashboard-empty h3,
+.dashboard-first h3 {
+  margin-block-end: 4px;
+  color: var(--ink-strong);
   font-size: 18px;
   line-height: 26px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
+  font-weight: 700;
+  letter-spacing: -0.015em;
 }
 .dashboard-empty p,
+.dashboard-first p,
 .dashboard-notice {
-  max-inline-size: 42ch;
-  color: var(--ink-muted);
-  font-size: 13px;
-  line-height: 20px;
-}
-.dashboard-empty .dashboard-create,
-.dashboard-empty .dashboard-text-button {
-  margin-block-start: 20px;
-}
-.dashboard-notice {
-  padding-block: 16px;
-}
-/* With no bots yet the canvas introduces the crew: the looks a first bot can
-   take, as portraits in the assistant's ring, stacked like the app stack on
-   Connect apps. Pointing at the stack or at Create fans them out. */
-.dashboard[data-first] {
-  display: flex;
-  flex-direction: column;
-  min-block-size: 100%;
-}
-.dashboard[data-first] .dashboard-bots {
-  display: grid;
-  flex: 1;
-  place-items: center;
-  padding-block-end: 40px;
-}
-.dashboard-first {
-  display: grid;
-  justify-items: center;
-  text-align: center;
-}
-.dashboard-crew {
-  display: flex;
-  margin-block-end: 22px;
-}
-.dashboard-crew-portrait {
-  display: grid;
-  place-items: center;
-  inline-size: 56px;
-  block-size: 56px;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  background: var(--canvas);
-  box-shadow: 0 0 0 4px var(--surface);
-  transition:
-    translate var(--duration) var(--ease-spring),
-    rotate var(--duration) var(--ease-spring);
-}
-.dashboard-crew-portrait + .dashboard-crew-portrait {
-  margin-inline-start: -12px;
-}
-.dashboard-crew-portrait img {
-  inline-size: 38px;
-  block-size: 42px;
-  object-fit: contain;
-  image-rendering: pixelated;
-}
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
-    .dashboard-crew-portrait:nth-child(1) {
-    translate: -10px 2px;
-    rotate: -8deg;
-  }
-  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
-    .dashboard-crew-portrait:nth-child(2) {
-    translate: -4px -3px;
-    rotate: -3deg;
-  }
-  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
-    .dashboard-crew-portrait:nth-child(3) {
-    translate: 4px -3px;
-    rotate: 3deg;
-  }
-  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
-    .dashboard-crew-portrait:nth-child(4) {
-    translate: 10px 2px;
-    rotate: 8deg;
-  }
-  /* The bots notice you, one after another. */
-  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover)) .dashboard-crew-portrait img {
-    animation: bot-hop calc(var(--duration) * 2.5) var(--ease-out);
-  }
-  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
-    .dashboard-crew-portrait:nth-child(2)
-    img {
-    animation-delay: 50ms;
-  }
-  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
-    .dashboard-crew-portrait:nth-child(3)
-    img {
-    animation-delay: 100ms;
-  }
-  :is(.dashboard-crew:hover, .dashboard-first:has(.btn:hover))
-    .dashboard-crew-portrait:nth-child(4)
-    img {
-    animation-delay: 150ms;
-  }
-}
-.dashboard-first h3 {
-  margin-block-end: 6px;
-  color: var(--ink);
-  font-family: var(--font-display);
-  font-size: var(--type-title-size);
-  font-weight: 600;
-  line-height: var(--type-title-leading);
-  letter-spacing: -0.035em;
-}
-.dashboard-first p {
-  max-inline-size: 42ch;
+  max-inline-size: 48ch;
   color: var(--ink-muted);
   font-size: var(--type-ui-size);
   line-height: var(--type-ui-leading);
 }
-.dashboard-first .btn {
-  margin-block-start: 20px;
+.dashboard-empty .dashboard-text-button {
+  margin-block-start: 12px;
 }
-.dashboard-first .btn svg {
-  inline-size: 14px;
-  block-size: 14px;
+.dashboard-notice {
+  padding: 24px;
 }
-@container dashboard (max-width: 560px) {
+.dashboard-first {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  max-inline-size: 560px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.dashboard-first-copy {
+  min-inline-size: 0;
+}
+.dashboard-first .dashboard-create {
+  margin-block-start: 16px;
+}
+@container dashboard (max-width: 640px) {
   .dashboard-intro {
-    align-items: flex-start;
-    gap: 16px;
-    margin-block-end: 24px;
+    flex-wrap: wrap;
+    gap: 8px 16px;
   }
-  .dashboard-intro h1 {
-    font-size: 24px;
-    line-height: 32px;
+  .dashboard-header-actions {
+    flex-wrap: wrap;
+    gap: 8px 12px;
   }
   .dashboard-bot {
-    grid-template-columns: 28px minmax(0, 1fr) auto;
-    gap: 10px;
-  }
-  .dashboard-bot-icon img {
-    inline-size: 26px;
-    block-size: 30px;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
   }
   .dashboard-bot-action {
     display: none;
   }
   .dashboard-bot-meta {
-    max-inline-size: 90px;
+    max-inline-size: 100px;
+  }
+}
+@container dashboard (max-width: 420px) {
+  .dashboard-intro,
+  .dashboard-bot {
+    padding-inline: 16px;
+  }
+  .dashboard-toolbar,
+  .dashboard-activity-pending {
+    padding-inline: 16px;
   }
   .dashboard-filters {
-    gap: 4px 16px;
+    gap: 0 16px;
+  }
+  .dashboard-empty,
+  .dashboard-first {
+    margin-inline: 16px;
+    margin-block: 24px;
+  }
+  .dashboard-first {
+    padding: 16px;
+  }
+  .dashboard-bot {
+    gap: 10px;
   }
 }
-@media (max-width: 1100px) {
-  .dashboard {
-    padding: 32px 24px 48px;
-  }
-}
-@media (max-width: 520px) {
-  .dashboard {
-    padding: 28px 20px 40px;
-  }
-  .dashboard-intro {
-    flex-wrap: wrap;
+@media (pointer: coarse) {
+  .dashboard-create,
+  .dashboard-filter,
+  .dashboard-text-button {
+    min-block-size: 44px;
   }
 }

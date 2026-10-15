@@ -1,13 +1,7 @@
-/* Work the server did around a reply. In the chat it is one card: the site's
-   icon and what it reads, what it is doing and for how long, a bar per phase
-   that fills as its steps finish, and once settled what it produced. The whole
-   card is one button (its ::after covers the card) that opens the workflow in
-   the side pane (workflow-panel.css); the outcome's controls sit above it. The
-   title takes the display face; the meta, the bar's words and the chips the
-   controls' face. Timing comes from tokens.css, so reduced motion keeps every
-   state and drops the travel. */
+/* A compact attachment under the reply. Its title opens the workflow pane;
+   the outcome's controls sit above that target and keep their own actions. */
 .workflow-card {
-  --workflow-avatar: 32px;
+  --workflow-avatar: 24px;
   position: relative;
   display: grid;
   grid-template-columns: var(--workflow-avatar) minmax(0, 1fr) 14px;
@@ -18,28 +12,26 @@
     ". outcome outcome"
     ". error error";
   align-items: center;
-  column-gap: var(--space-3);
-  inline-size: 400px;
+  column-gap: var(--space-2);
+  inline-size: 560px;
   max-inline-size: 100%;
-  padding: var(--space-3) var(--space-4) var(--space-4);
+  padding: var(--space-3);
   border: 1px solid var(--line);
-  border-radius: var(--radius-card);
+  border-inline-start: 3px solid var(--line-strong);
+  border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
-  box-shadow: var(--shadow-card);
-  transition:
-    border-color var(--duration) var(--ease),
-    box-shadow var(--duration) var(--ease);
-}
-
-/* Settled, it sits flat in the history like an answered question. */
-.workflow-card:not([data-status="running"]) {
   box-shadow: none;
+  transition: border-color var(--duration) var(--ease);
 }
 
 .workflow-card:hover,
 .workflow-card[data-open] {
   border-color: var(--line-strong);
+}
+
+.workflow-card[data-status="failed"] {
+  border-inline-start-color: var(--danger);
 }
 
 .workflow-card[data-entering] {
@@ -55,8 +47,8 @@
 }
 
 .workflow-avatar .site-icon {
-  background: var(--canvas);
-  box-shadow: inset 0 0 0 1px var(--line);
+  background: transparent;
+  box-shadow: none;
 }
 
 .workflow-avatar .site-icon-monogram {
@@ -71,7 +63,7 @@
   border: 0;
   background: transparent;
   color: var(--ink);
-  font: 600 var(--type-chat-size) / var(--type-chat-leading) var(--font-display);
+  font: 700 var(--type-attachment-size, var(--type-ui-size)) / var(--type-ui-leading) var(--font);
   text-align: start;
   cursor: pointer;
 }
@@ -80,7 +72,7 @@
   content: "";
   position: absolute;
   inset: -1px;
-  border-radius: var(--radius-card);
+  border-radius: 6px;
 }
 
 .workflow-open:focus-visible {
@@ -149,26 +141,26 @@
   flex: none;
 }
 
-/* A segment per phase, as wide as its steps with a floor for a short one,
-   each a slim track that fills step by step, its phase named under it. */
+/* A slim segment per phase, weighted by its steps and able to shrink with
+   the conversation column. Its label stays directly under the track. */
 .workflow-bar {
   display: flex;
   grid-area: bar;
   gap: var(--space-2);
   min-inline-size: 0;
-  margin-block-start: var(--space-4);
+  margin-block-start: var(--space-2);
 }
 
 .workflow-bar-phase {
   display: grid;
   flex: var(--workflow-steps, 1) 1 0%;
   gap: var(--space-1);
-  min-inline-size: var(--space-16);
+  min-inline-size: 0;
 }
 
 .workflow-bar-track {
   display: flex;
-  block-size: 4px;
+  block-size: 3px;
   overflow: hidden;
   border-radius: var(--radius-pill);
   background: var(--line);
@@ -217,7 +209,7 @@
   align-items: center;
   gap: var(--space-2);
   min-inline-size: 0;
-  margin-block-start: var(--space-3);
+  margin-block-start: var(--space-2);
 }
 
 .workflow-chip {
@@ -226,13 +218,13 @@
   gap: var(--space-1);
   min-inline-size: 0;
   max-inline-size: 100%;
-  min-block-size: 26px;
+  min-block-size: 30px;
   padding: 0 var(--space-3);
   border: 1px solid transparent;
-  border-radius: var(--radius-pill);
-  background: var(--canvas);
+  border-radius: 6px;
+  background: transparent;
   color: var(--ink-muted);
-  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
+  font: var(--type-ui-size) / var(--type-ui-leading) var(--font);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -250,7 +242,14 @@ button.workflow-chip {
 
 button.workflow-chip:hover:not(:disabled) {
   border-color: var(--line-strong);
-  background: var(--surface);
+  background: var(--canvas);
+}
+
+.workflow-outcome > span.workflow-chip {
+  min-block-size: 0;
+  padding: 0;
+  border: 0;
+  font: var(--type-caption-size) / var(--type-caption-leading) var(--font);
 }
 
 button.workflow-chip:focus-visible {

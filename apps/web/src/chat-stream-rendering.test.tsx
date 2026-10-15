@@ -11,12 +11,11 @@ import { render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
 import { ACTIVITY_DWELL_MS, ChatThread } from "./ChatThread";
 import type * as MarkdownModule from "./lib/markdown";
-import type * as ReceiptModule from "./lib/message-receipt";
 import type { BotChat, WorkspaceStore } from "./lib/workspace-store";
 import { createWorkspaceStore, emptyBotChat } from "./lib/workspace-store";
 import { flush } from "./test-solid";
 
-const work = vi.hoisted(() => ({ markdown: vi.fn(), receipts: vi.fn() }));
+const work = vi.hoisted(() => ({ markdown: vi.fn() }));
 vi.mock("./lib/markdown", async () => {
   const actual = await vi.importActual<typeof MarkdownModule>("./lib/markdown");
   return {
@@ -24,16 +23,6 @@ vi.mock("./lib/markdown", async () => {
     Markdown: (props: { source: string }) => {
       work.markdown(props.source);
       return <actual.Markdown {...props} />;
-    },
-  };
-});
-vi.mock("./lib/message-receipt", async () => {
-  const actual = await vi.importActual<typeof ReceiptModule>("./lib/message-receipt");
-  return {
-    ...actual,
-    getMessageReceipts: (...args: Parameters<typeof actual.getMessageReceipts>) => {
-      work.receipts();
-      return actual.getMessageReceipts(...args);
     },
   };
 });
@@ -577,9 +566,7 @@ test("25 stray deltas do no work with 480 stored messages, and the closing block
   const last = () => document.querySelector("article:last-of-type .msg-bubble");
   expect(last()).toBeNull();
   expect(work.markdown).toHaveBeenCalledTimes(240);
-  expect(work.receipts).toHaveBeenCalledOnce();
   work.markdown.mockClear();
-  work.receipts.mockClear();
   const scroller = screen.getByRole("log");
   const measureHeight = vi.fn(() => 12_000);
   const measureClient = vi.fn(() => 640);
@@ -596,7 +583,6 @@ test("25 stray deltas do no work with 480 stored messages, and the closing block
   expect(measureHeight).not.toHaveBeenCalled();
   expect(measureClient).not.toHaveBeenCalled();
   expect(writeScroll).not.toHaveBeenCalled();
-  expect(work.receipts).not.toHaveBeenCalled();
   expect(screen.getByText("Stored answer 0")).toBe(original);
   expect(sameNodes(document.querySelectorAll(".msg-bubble"), bubbles)).toBe(true);
   expect(last()).toBeNull();
@@ -609,7 +595,6 @@ test("25 stray deltas do no work with 480 stored messages, and the closing block
   expect(paragraph?.textContent).toBe("Opening.");
   expect(arrived?.querySelectorAll("p")[1]?.textContent).toBe(`Next${" next".repeat(25)}`);
   expect(work.markdown).not.toHaveBeenCalled();
-  expect(work.receipts).not.toHaveBeenCalled();
   expect(screen.getByText("Stored answer 0")).toBe(original);
   expect(
     sameNodes(document.querySelectorAll(".msg-bubble"), [...bubbles, arrived as Element]),
@@ -624,7 +609,6 @@ test("25 stray deltas do no work with 480 stored messages, and the closing block
     event({ type: "run.completed", seq: 484, runId: "active-run" }),
   ]);
   expect(work.markdown).not.toHaveBeenCalled();
-  expect(work.receipts).toHaveBeenCalledOnce();
   expect(measureHeight).toHaveBeenCalledOnce();
   expect(writeScroll).toHaveBeenCalledExactlyOnceWith(12_000);
   expect(screen.getByText("Stored answer 0")).toBe(original);

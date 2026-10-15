@@ -97,7 +97,7 @@ export function AppRequestCard(props: AppRequestCardProps) {
         <span class="app-request-icon" data-app={props.block.appId}>
           <AppGlyph appId={props.block.appId} />
         </span>
-        <div>
+        <div class="app-request-title">
           <h3 id={titleId}>{name()}</h3>
           <p class="app-request-status" role="status">
             {status()}

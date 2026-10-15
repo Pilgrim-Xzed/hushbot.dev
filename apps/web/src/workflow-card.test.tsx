@@ -282,8 +282,8 @@ test("the title says what the workflow did, for every way it can end", () => {
   // No step rows and no timeline in the chat: the pane holds them.
   expect(document.querySelector(".workflow-step")).toBeNull();
   expect(document.querySelector(".workflow-phase")).toBeNull();
-  // The title is set in the display face.
-  expect(styles).toMatch(/\.workflow-open \{[^}]*var\(--font-display\)/);
+  // Attachment titles use the compact UI face.
+  expect(styles).toMatch(/\.workflow-open \{[^}]*var\(--font\)/);
 });
 
 test("the avatar is the site's own icon from the app's origin, its first letter while it loads and when it fails", () => {
@@ -305,8 +305,8 @@ test("the avatar is the site's own icon from the app's origin, its first letter 
   render(() => <WorkflowCard {...baseProps} block={read} active={false} />);
   expect(avatar()?.querySelector("img")).toBeNull();
   expect(monogram()).toBe("A");
-  // On the app's surfaces, not a results page's.
-  expect(styles).toMatch(/\.workflow-avatar \.site-icon \{\s*background: var\(--canvas\)/);
+  // The icon sits directly on the message attachment.
+  expect(styles).toMatch(/\.workflow-avatar \.site-icon \{\s*background: transparent/);
 });
 
 test("running, the second line is the research's live activity and its clock, and the card's name carries the state", () => {
@@ -378,7 +378,7 @@ test("the bar has a segment per phase, as wide as its steps, each filling as its
     segments().map((segment) => segment.style.getPropertyValue("--workflow-steps"));
   expect(steps()).toEqual(["4", "1"]);
   expect(styles).toMatch(
-    /\.workflow-bar-phase \{[^}]*flex: var\(--workflow-steps, 1\) 1 0%;[^}]*min-inline-size: var\(--space-16\)/,
+    /\.workflow-bar-phase \{[^}]*flex: var\(--workflow-steps, 1\) 1 0%;[^}]*min-inline-size: 0/,
   );
   expect(cells(segments()[0])).toEqual(["done", "done", "running", "pending"]);
   expect(cells(segments()[1])).toEqual([]);
@@ -619,7 +619,7 @@ test("a block still running once its run ended reads as stopped", () => {
   expect(segments()[1]?.dataset.status).toBe("failed");
 });
 
-test("a card arriving live rises in and breathes a shadow; history sits still and flat", () => {
+test("a card arriving live rises in; both active work and history stay flat", () => {
   const view = renderWithProps(WorkflowCard, {
     ...baseProps,
     block: reading,
@@ -630,8 +630,7 @@ test("a card arriving live rises in and breathes a shadow; history sits still an
   view.setProps({ entering: false });
   expect(card()?.hasAttribute("data-entering")).toBe(false);
   expect(styles).toMatch(/\.workflow-card\[data-entering\] \{\s*animation: question-arrive/);
-  expect(styles).toMatch(/\.workflow-card \{[^}]*box-shadow: var\(--shadow-card\)/);
-  expect(styles).toMatch(/\.workflow-card:not\(\[data-status="running"\]\) \{\s*box-shadow: none/);
+  expect(styles).toMatch(/\.workflow-card \{[^}]*box-shadow: none/);
 });
 
 test("work that starts while the owner watches opens beside the chat once, without taking focus", async () => {

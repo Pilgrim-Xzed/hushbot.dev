@@ -12,15 +12,13 @@
   /* A column that never outgrows the card, whatever the width floor below asks. */
   grid-template-columns: minmax(0, 1fr);
   inline-size: fit-content;
-  max-inline-size: 100%;
+  max-inline-size: min(100%, 560px);
   padding: 10px var(--question-inset) var(--question-inset);
   border: 1px solid var(--line);
-  border-radius: var(--radius-small);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
-  transition:
-    padding var(--question-fold) var(--ease-out),
-    box-shadow var(--duration) var(--ease);
+  border-inline-start: 3px solid var(--line-strong);
+  border-radius: 6px;
+  background: transparent;
+  transition: padding var(--question-fold) var(--ease-out);
 }
 
 .question-card:focus {
@@ -52,7 +50,7 @@
 
 /* Cards keep a readable width below the flat message text. */
 .msg-bot .question-card {
-  max-inline-size: min(100%, 440px);
+  max-inline-size: min(100%, 560px);
 }
 
 .msg-bot .msg-bubble + .question-card,
@@ -62,20 +60,16 @@
 
 .question-text {
   margin: 0;
-  padding-inline: 10px;
+  padding-inline: 8px;
   color: var(--ink);
   font-size: var(--type-chat-size);
   line-height: var(--type-chat-leading);
-  font-weight: 500;
+  font-weight: 700;
   overflow-wrap: anywhere;
   transition: color var(--duration) var(--ease);
 }
 
-/* Settled: the question goes quiet and the card sits flat in the history. */
-.question-card:not([data-state="open"]) {
-  box-shadow: none;
-}
-
+/* Settled: the question goes quiet and the selected answer stays readable. */
 .question-card:not([data-state="open"]) .question-text {
   color: var(--muted);
   font-weight: 400;
@@ -87,10 +81,10 @@
 }
 
 .question-group {
-  margin-block-start: 8px;
+  margin-block-start: 6px;
   overflow: hidden;
-  border-radius: calc(var(--radius-small) - var(--question-inset));
-  background: var(--canvas);
+  border-radius: 3px;
+  background: transparent;
   transition: margin-block-start var(--question-fold) var(--ease-out);
 }
 
@@ -104,7 +98,7 @@
 .question-row {
   display: grid;
   grid-template-rows: 1fr;
-  box-shadow: 0 -1px 0 color-mix(in srgb, var(--line-strong) 40%, var(--line));
+  box-shadow: 0 -1px 0 var(--line);
   transition:
     grid-template-rows var(--question-fold) var(--ease-out),
     opacity var(--duration) var(--ease);
@@ -135,9 +129,9 @@
 .question-row-body {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-block-size: 40px;
-  padding: 7px 12px 7px 10px;
+  gap: 8px;
+  min-block-size: 36px;
+  padding: 6px 8px;
 }
 
 .question-option {
@@ -159,12 +153,12 @@
 }
 
 .question-option:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--ink-muted);
   outline-offset: -2px;
 }
 
 .question-card[data-state="open"] .question-option[aria-checked="true"] {
-  background: var(--primary-soft);
+  background: var(--canvas);
 }
 
 .question-option[aria-disabled="true"] {
@@ -191,18 +185,15 @@
   min-inline-size: 0;
   font-size: var(--type-ui-size);
   line-height: 18px;
-  font-weight: 500;
+  font-weight: 700;
   overflow-wrap: anywhere;
 }
 
 .question-suggested {
-  padding: 0 7px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--primary) 9%, transparent);
-  color: var(--primary);
-  font-size: 11px;
+  color: var(--ink-muted);
+  font-size: 12px;
   line-height: 18px;
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .question-description {
@@ -212,7 +203,7 @@
   overflow-wrap: anywhere;
 }
 
-/* The number that picks the row, on a soft tint of the ink with no border:
+/* The number that picks the row, on a quiet neutral key:
    it deepens when pointed at, gives a little when pressed (pointer or
    keyboard), and picked it fills and its number springs into a check. */
 .question-key {
@@ -222,10 +213,11 @@
   flex-shrink: 0;
   inline-size: 20px;
   block-size: 20px;
-  border-radius: 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
   background: color-mix(in srgb, var(--ink) var(--key-tint), transparent);
   color: var(--muted);
-  font: 500 11px / 1 var(--font);
+  font: 700 11px / 1 var(--font);
   font-variant-numeric: tabular-nums;
   transition:
     background-color var(--duration) var(--ease),
@@ -262,8 +254,9 @@
 }
 
 .question-key[data-picked] {
-  background: var(--primary);
-  color: var(--on-primary);
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
 }
 
 .question-key[data-picked] .question-key-glyph {
@@ -288,8 +281,8 @@
 }
 
 .question-own {
-  border-end-start-radius: calc(var(--radius-small) - var(--question-inset));
-  border-end-end-radius: calc(var(--radius-small) - var(--question-inset));
+  border-end-start-radius: 3px;
+  border-end-end-radius: 3px;
 }
 
 .question-card[data-state="open"] .question-own-clip:focus-within {
@@ -304,13 +297,13 @@
 
 .question-own .question-row-body {
   align-items: flex-start;
-  padding-block: 10px;
+  padding-block: 8px;
 }
 
 .question-own-label {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: 8px;
   flex: 1;
   min-inline-size: 0;
 }
@@ -318,8 +311,8 @@
 /* A question with a field puts it first: one line for a website address in
    the composer's style, a link in its key, the options under it. */
 .question-field {
-  border-start-start-radius: calc(var(--radius-small) - var(--question-inset));
-  border-start-end-radius: calc(var(--radius-small) - var(--question-inset));
+  border-start-start-radius: 3px;
+  border-start-end-radius: 3px;
 }
 
 .question-field .question-own-clip {
@@ -421,14 +414,14 @@
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  inline-size: 26px;
-  block-size: 26px;
+  inline-size: 30px;
+  block-size: 30px;
   margin-block: -3px;
   padding: 0;
-  border: 1px solid var(--primary);
-  border-radius: 50%;
-  background: var(--primary);
-  color: var(--on-primary);
+  border: 1px solid var(--ink);
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--paper);
   animation: question-pop var(--duration) var(--ease-spring);
 }
 
@@ -444,13 +437,13 @@
 }
 
 .question-own-send:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--ink-muted);
   outline-offset: 2px;
 }
 
 .question-error {
   margin: 8px 0 4px;
-  padding-inline: 10px;
+  padding-inline: 8px;
   color: var(--danger);
   font-size: var(--type-caption-size);
   line-height: var(--type-caption-leading);
@@ -458,12 +451,23 @@
 
 @media (hover: hover) and (pointer: fine) {
   .question-option:not([aria-disabled="true"]):hover {
-    background: var(--primary-soft);
+    background: var(--canvas);
   }
 
   .question-option:not([aria-disabled="true"]):hover .question-key:not([data-picked]) {
     --key-tint: 13%;
     color: var(--ink);
+  }
+}
+
+@media (pointer: coarse) {
+  .question-row-body {
+    min-block-size: 40px;
+  }
+
+  .question-own-send {
+    inline-size: 36px;
+    block-size: 36px;
   }
 }
 

@@ -45,8 +45,6 @@ import type { RunActivity } from "./lib/chat-state";
 import { isRunActive } from "./lib/chat-state";
 import { Markdown, StableMarkdown } from "./lib/markdown";
 import { isSilent, lastSpoken, narrationBoundary } from "./lib/message-content";
-import type { MessageReceipt } from "./lib/message-receipt";
-import { getMessageReceipts } from "./lib/message-receipt";
 import type { QuestionAnswer, QuestionState } from "./lib/question";
 import { awaitsAnswer, messageText } from "./lib/question";
 import { createEventListener, createMediaQuery, Keyed } from "./lib/solid";
@@ -253,7 +251,6 @@ export function ChatThread(props: ChatThreadProps) {
       !isRunActive(props.chat) &&
       awaitsAnswer({ run: props.chat.run, message: lastSpoken(props.chat.messages) ?? null }),
   );
-  const receipts = createMemo(() => getMessageReceipts(props.chat.messages, props.chat.run));
   // A silent scheduled occurrence since leaves the last reply that spoke the latest.
   const latestId = createMemo(() => lastSpoken(props.chat.messages)?.id);
 
@@ -371,7 +368,6 @@ export function ChatThread(props: ChatThreadProps) {
                   chat={props.chat}
                   message={message}
                   newDay={newDay(index())}
-                  receipt={receipts()[index()] ?? null}
                   active={shellId() === message.id}
                   latest={latestId() === message.id}
                   arriving={arrival()?.messageId === message.id}
@@ -537,7 +533,6 @@ function MessageRow(props: {
   chat: BotChat;
   message: Message;
   newDay: boolean;
-  receipt: MessageReceipt | null;
   /** The active run's reply: its tools are in progress and it works until its answer is visible. */
   active: boolean;
   /** The conversation's last message: only its question is still the owner's to answer. */
@@ -824,13 +819,6 @@ function MessageRow(props: {
               <ThinkingLine label={props.activityLabel} resetKey={bubbleKeyOf(props.chat)} />
             </Show>
             <div class="msg-footer">
-              <Show when={props.receipt}>
-                {(receipt) => (
-                  <div class="msg-delivery">
-                    <DeliveryReceipt receipt={receipt()} />
-                  </div>
-                )}
-              </Show>
               <Show when={text().trim()}>
                 <CopyMessage text={text()} response={props.message.role === "bot"} />
               </Show>
@@ -1035,36 +1023,6 @@ const dateFormatter = new Intl.DateTimeFormat(undefined, {
 });
 const timeFormatter = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 
-const RUN_LABELS = {
-  queued: "Queued",
-  running: "Replying",
-  cancelled: "Stopped",
-  failed: "Reply failed",
-} as const;
-
-function DeliveryReceipt(props: { receipt: MessageReceipt }) {
-  return (
-    <>
-      <span class="msg-receipt" data-delivery={props.receipt.delivery}>
-        <svg class="msg-receipt-icon" viewBox="0 0 16 12" aria-hidden="true">
-          <path d="m1 6.5 3.5 3.5L10.5 2.5" />
-          <Show when={props.receipt.delivery === "read"}>
-            <path d="m6 6.5 3.5 3.5L15 2.5" />
-          </Show>
-        </svg>
-        <span>{props.receipt.delivery === "read" ? "Read" : "Sent"}</span>
-      </span>
-      <Show when={props.receipt.runStatus}>
-        {(status) => (
-          <span class="msg-run-status" data-status={status()}>
-            {RUN_LABELS[status()]}
-          </span>
-        )}
-      </Show>
-    </>
-  );
-}
-
 /** What the live status line says while a tool runs. */
 const ACTIVITY_LABELS: Record<string, string> = {
   Shell: "Running a command",
@@ -1154,7 +1112,7 @@ function createPacedLabel(source: Accessor<string>, resetKey?: Accessor<string>)
   return shown;
 }
 
-/** What the bot is doing now: the turning mark and the paced label beside it. */
+/** What the bot is doing now: a small mark and the paced label beside it. */
 export function ThinkingLine(props: { label: string; resetKey?: string }) {
   return (
     <div class="chat-activity">

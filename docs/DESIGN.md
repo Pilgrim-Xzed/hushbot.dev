@@ -71,7 +71,7 @@ navigation and behavior remain Hush's own.
 | Radius scale | Shared tokens retain control 10px, small 12px, card 16px and panel 20px; compact bot rows use 6px, the shell and composer use 8px |
 | Navigation | 52px rail and 44px titlebar share chrome shading; the flat bot list has its own gray surface |
 | Bot list | Permanent Hush entry, command search, 30px single-line rows, 20px rounded-square portraits, neutral selection and inline status/unread indicators |
-| Workspace overview | Actual workspace name above flat work rows and activity filters, without an internal topbar |
+| Workspace overview | Compact 64px workspace header, 40px activity filters and flat 68px conversation rows with 36px square portraits |
 | Conversation header | One 56px row with bot identity, actual activity and a right-aligned Chat options menu; task sessions keep their parent breadcrumb |
 | Workspace pages | Flat section dividers and restrained controls; Teams uses one open canvas with an inline team selector |
 | Workspace frame | Flat sidebar and content with 8px outer content corners and an 8px end/bottom gutter; titlebar divider aligns with the chat edge |
@@ -181,16 +181,16 @@ focused on the current account, workspace, plan or bot choice.
 - **Quick setup**: one compact screen within the desktop window, with no numbered
   tracker. `Ready for your first message.` (`Choose a plan, then say hello.`) holds the
   shared plan picker, `Monthly`/`Yearly` and the full selected total. There is no bot or
-  computer step: the first bot is made in chat. The initial plan is the active plan or
+  computer step: the first bot is created in the workspace form. The initial plan is the active plan or
   Classified.
   - The action says `Subscribe & open chat`, or `Open chat` when an active plan already
     covers the choice; `Confirming your plan…` while it works. Existing coverage is reused
     without another purchase; its term is displayed and locked. `No auto-renewal` stays
     beside the selected total. A lost checkout response is reconciled from the current
     subscription before any retry purchases again. Hosted checkout hands off to its
-    validated web URL; a return or reload lands in the new bot's chat once the plan is
+    validated web URL; a return or reload lands in the new bot form once the plan is
     active, and back in setup until then.
-  - Success opens Home on a new bot's chat (below); setup itself creates no bot and starts
+  - Success opens Home on the new bot form (below); setup itself creates no bot and starts
     no computer. Failures read `Your plan couldn’t be applied. Check your selection and
     try again.` for a refused plan and `Couldn’t finish setup. Try again.` otherwise.
   - Before the actions, one quiet line says `A subscription is required to send messages
@@ -211,21 +211,19 @@ focused on the current account, workspace, plan or bot choice.
   show the single line `Something went wrong.` in `--danger` beside
   the control that failed, only while the failure state is live. Creation, chat-load,
   task-load, page-load, and skill-load failures use the recovery copy specified below.
-- **New bot**: every `New bot` action, and finishing Quick setup, opens a new bot's chat
-  inside the workspace, with or without a plan. Nothing is saved until its first message,
-  so an explored, unsent new bot costs no room on the plan. Choosing another bot, an area
-  or the overview leaves it.
-  - The header reads `New bot` (then the typed name) beside the chosen look. The empty
-    chat centres the bot: a large portrait, a borderless display-type field `Name your
-    bot` (focused on open; Enter moves to the composer) and a radio row `Look` of the four
-    characters. Conversation starters and the composer sit below as in any empty chat.
-  - The first message saves the bot with the typed name, or, left blank, the opening
-    words of that message (cut at a word, at most 32 characters; `New bot` if nothing is
-    left), then opens its chat and sends the message there. A message that fails to send
-    after the bot is saved waits in its composer.
-  - Without coverage the composer is locked with `Subscribe to send messages.` and
-    `See plans`. A full plan shows `Your plan holds 5 bots.` (its own limit; `1 bot` for
-    Restricted) with `See plans`, keeping the name and message. Every regular bot counts
+- **New bot**: every `New bot` action, and finishing Quick setup, opens an unsaved bot
+  form inside the workspace, with or without a plan. Choosing another bot, an area or
+  the overview leaves it. Nothing is saved until the explicit `Create` action.
+  - The header reads `New bot` (then the typed name) beside the chosen look. A compact,
+    left-aligned form uses the same neutral surface as chat, without wallpaper or a large
+    mascot. The existing type question comes first; a labeled name field and square
+    character choices provide identity. All four looks remain keyboard-selectable.
+  - `Create` saves the typed name, or the template/character default when blank, and
+    opens the saved bot's chat. Type and appearance changes stay local until then.
+    The CMO type reveals product setup and the review/autopilot choice; identity stays
+    behind `Customize bot`. An uncertain template save retries the same request.
+  - Without coverage, `Create` opens plans. A full plan shows `Your plan holds 5 bots.`
+    (its own limit; `1 bot` for Restricted) with `See plans`, keeping the form. Every regular bot counts
     toward the plan's limit; the canonical Hush workspace assistant is the only record
     excluded, and its compute still requires coverage. The server enforces this.
   - A bot's name renames in place: clicking it in the chat header turns it into a field;
@@ -273,11 +271,13 @@ focused on the current account, workspace, plan or bot choice.
     New bot and the selected bot's tools. Arrow keys choose, Enter opens, Escape closes;
     modal focus stays contained and returns to the opener. Search text is not transmitted
     or persisted.
-  - With no bot selected, an open canvas shows the actual workspace name as its heading
-    and an actionable worklist, without a separate inner header. `All bots`, `Working`
-    and `Needs attention` filter real preview state. Rows show the next useful action,
-    recorded activity and honest loading or unavailable states. The model connection is
-    explicit. With no bots, the same surface offers `New bot`.
+  - With no bot selected, a compact workspace header shows the actual workspace name,
+    quiet model connection status and `Create a bot`. `All bots`, `Working` and
+    `Needs attention` filter real root-bot preview state. Flat 68px rows use 36px square
+    portraits, bold names, single-line previews, recorded dates and compact status labels.
+    Loading and unavailable activity remain distinct from zero activity. With no companion
+    bots, a small aligned panel offers one `Create a bot` action; it has no circular
+    portrait fan, oversized hero or invented activity.
   - A selected bot has one 56px header: plain identity and actual connection/run state,
     and a right-aligned three-dot `Chat options` button. The identity
     is not a dropdown trigger. There are no conversation-header tabs or expandable
@@ -397,11 +397,21 @@ focused on the current account, workspace, plan or bot choice.
 - Group stored messages by their actual creation date, using a centered date divider. Show
   their local creation time beside the author. Do not invent timestamps for a reply that
   is still being written.
-- Receipt marks report evidence, not elapsed time. A stored owner message earns `Sent`.
-  `Read` requires a later, durable bot reply with content and the same non-null run id.
-  A queued or running request, a connection flag, or a completed run without that reply
-  does not prove reading. Show `Queued`, `Replying`, `Stopped`, or `Reply failed` only for
-  the matching run and its actual status; bot messages do not receive owner-delivery marks.
+- The transcript has no delivery ticks, `Sent` or `Read` labels, or per-message run footer.
+  The bot's live activity and explicit failed/stopped notices carry actual progress once.
+  Saved approval and app-access decisions remain part of the conversation and Copy; these
+  record actions the owner took, rather than message delivery.
+- Interactive questions, app requests, workflow updates, review documents, coding and SEO
+  attachments share a compact message attachment treatment: up to 560px wide, 6px corners,
+  a thin neutral border and a 3px start rule. Titles use 14px bold interface type; secondary
+  information uses 12px, with 30px actions and larger touch controls. Keep questions readable
+  at 15px. Selected states stay neutral, while failures retain semantic danger styling.
+  Avoid large icon tiles, shadows, gradient headings and duplicate status rows. Long review
+  content still opens in its existing pane, and every approval remains explicit.
+- Inline code and code blocks use neutral bordered surfaces. Document mentions stay compact;
+  list-leading documents use an icon/title row and a short description beside a quiet rule.
+  Image previews keep their aspect ratio within a 400px by 320px boundary and open at full size.
+  Live activity uses a small muted mark with restrained opacity motion and readable status text.
 - A scheduled task that fires posts its instruction into the bot's own chat, and the bot's
   reply follows it like any other. The instruction retains the flat row layout and is
   distinguished by `Scheduled · 09:00` beside the author (its stored creation time, in the reader's

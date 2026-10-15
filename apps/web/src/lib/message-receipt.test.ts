@@ -1,7 +1,7 @@
 import type { Message, Run } from "@hush/contracts";
 import { expect, test } from "vitest";
 import { MARKETING_BRIEF } from "../test-marketing";
-import { getMessageReceipt, getMessageReceipts } from "./message-receipt";
+import { getMessageReceipt } from "./message-receipt";
 
 const user: Message = {
   id: "message-user",
@@ -73,7 +73,6 @@ test("a reply that only asks a question proves Read", () => {
     ],
   };
   expect(getMessageReceipt(user, [user, asking], null)?.delivery).toBe("read");
-  expect(getMessageReceipts([user, asking], null)[0]?.delivery).toBe("read");
 });
 
 test("a reply that opens on its workflow card proves the owner's site was read", () => {
@@ -92,9 +91,8 @@ test("a reply that opens on its workflow card proves the owner's site was read",
     delivery: "read",
     runStatus: "running",
   });
-  expect(getMessageReceipts([site, working], run)[0]?.delivery).toBe("read");
   // An empty reply shell is not yet a reply.
-  expect(getMessageReceipts([site, { ...working, blocks: [] }], run)[0]?.delivery).toBe("sent");
+  expect(getMessageReceipt(site, [site, { ...working, blocks: [] }], run)?.delivery).toBe("sent");
 });
 
 test("durable tool activity proves Read while cancellation remains a separate fact", () => {
@@ -129,7 +127,7 @@ test("a schedule's instruction was never sent by the owner, so it has no receipt
   expect(getMessageReceipt(scheduled, [scheduled], run)).toBeNull();
 });
 
-test("linear receipt derivation matches individual receipts and treats owned images as a durable reply", () => {
+test("owned images count as durable replies without changing another run's receipts", () => {
   const imageReply: Message = {
     ...reply,
     blocks: [
@@ -147,9 +145,7 @@ test("linear receipt derivation matches individual receipts and treats owned ima
   const scheduled: Message = { ...later, id: "scheduled-user", scheduleId: "schedule-one" };
   const messages = [user, imageReply, later, scheduled];
   const run: Run = { id: "another-run", status: "running", createdAt: user.createdAt };
-  const receipts = getMessageReceipts(messages, run);
-  expect(receipts).toEqual(messages.map((message) => getMessageReceipt(message, messages, run)));
-  expect(receipts).toEqual([
+  expect(messages.map((message) => getMessageReceipt(message, messages, run))).toEqual([
     { delivery: "read", runStatus: null },
     null,
     { delivery: "sent", runStatus: "running" },

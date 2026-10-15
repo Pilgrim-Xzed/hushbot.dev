@@ -1,5 +1,4 @@
 import type { Bot, ChatPreview } from "@hush/contracts";
-import { BOT_CHARACTERS } from "@hush/contracts";
 import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
 import { botArt } from "./lib/bot-identity";
 import { isRunActive } from "./lib/chat-state";
@@ -143,24 +142,28 @@ export function Dashboard(props: DashboardProps) {
         : "Your bots";
 
   return (
-    <div class="dashboard" data-first={(known() && props.bots.length === 0) || undefined}>
+    <div class="dashboard">
       <section class="dashboard-overview" aria-label="Workspace status">
         <div class="dashboard-intro">
           <div class="dashboard-identity">
-            <p class="dashboard-eyebrow">Workspace</p>
+            <span class="dashboard-workspace-icon">
+              <Workspace />
+            </span>
             <h1 ref={(element) => props.headingRef?.(element)} tabindex={-1}>
               {props.workspaceName || "Your workspace."}
             </h1>
+          </div>
+          <div class="dashboard-header-actions">
             <p class="dashboard-connection" data-connected={props.modelConnected || undefined}>
               {props.modelConnected ? "Model connected" : "No model connected"}
             </p>
+            <Show when={known() && props.bots.length > 0}>
+              <button type="button" class="dashboard-create" onClick={() => props.onCreateBot()}>
+                <Plus />
+                Create a bot
+              </button>
+            </Show>
           </div>
-          <Show when={known() && props.bots.length > 0}>
-            <button type="button" class="dashboard-create" onClick={() => props.onCreateBot()}>
-              <Plus />
-              Create a bot
-            </button>
-          </Show>
         </div>
         <div class="dashboard-toolbar">
           <Show when={known() && props.bots.length > 0}>
@@ -269,21 +272,17 @@ export function Dashboard(props: DashboardProps) {
           </Match>
           <Match when={props.bots.length === 0}>
             <div class="dashboard-first">
-              <div class="dashboard-crew" aria-hidden="true">
-                <For each={BOT_CHARACTERS}>
-                  {(character) => (
-                    <span class="dashboard-crew-portrait">
-                      <img src={botArt({ character })} alt="" />
-                    </span>
-                  )}
-                </For>
+              <span class="dashboard-first-icon">
+                <img src={botArt({ character: "hush" })} alt="" />
+              </span>
+              <div class="dashboard-first-copy">
+                <h3>Create your first bot.</h3>
+                <p>Choose a character and give it a task.</p>
+                <button type="button" class="dashboard-create" onClick={() => props.onCreateBot()}>
+                  <Plus />
+                  Create a bot
+                </button>
               </div>
-              <h3>Create your first bot.</h3>
-              <p>Choose a character and give it a task.</p>
-              <button type="button" class="btn" onClick={() => props.onCreateBot()}>
-                <Plus />
-                Create a bot
-              </button>
             </div>
           </Match>
           <Match when={visibleRows().length === 0}>
@@ -313,6 +312,17 @@ export function Dashboard(props: DashboardProps) {
         </Switch>
       </section>
     </div>
+  );
+}
+
+function Workspace() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="4" y="4" width="6" height="6" rx="1" />
+      <rect x="14" y="4" width="6" height="6" rx="1" />
+      <rect x="4" y="14" width="6" height="6" rx="1" />
+      <rect x="14" y="14" width="6" height="6" rx="1" />
+    </svg>
   );
 }
 

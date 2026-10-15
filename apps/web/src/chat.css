@@ -54,16 +54,15 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-block-size: 36px;
-  padding: 8px 12px;
+  min-block-size: 30px;
+  padding: 4px 10px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
+  border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
-  box-shadow: var(--shadow-card);
   font-size: var(--type-ui-size);
   line-height: var(--type-ui-leading);
-  font-weight: 500;
+  font-weight: 700;
   transition:
     background var(--duration),
     border-color var(--duration),
@@ -348,12 +347,12 @@ a.msg-site:focus-visible {
   max-inline-size: 100%;
   padding: 1px 6px;
   margin-inline: 2px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  background: var(--primary-soft);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--canvas);
   color: var(--ink);
   font: inherit;
-  font-weight: 500;
+  font-weight: 700;
   line-height: inherit;
   text-align: start;
   vertical-align: baseline;
@@ -389,8 +388,11 @@ a.msg-site:focus-visible {
 .chat-document-entry {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-1);
+  gap: 2px;
+  inline-size: min(100%, 560px);
   min-inline-size: 0;
+  padding: 6px 12px;
+  border-inline-start: 3px solid var(--line-strong);
 }
 
 .chat-document-link.chat-document-link-row {
@@ -398,11 +400,11 @@ a.msg-site:focus-visible {
   align-items: start;
   gap: var(--space-2);
   inline-size: fit-content;
-  min-block-size: var(--space-8);
+  min-block-size: 28px;
   margin: 0;
   padding: var(--space-1) 0;
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: 4px;
   background: transparent;
 }
 
@@ -446,8 +448,9 @@ a.msg-site:focus-visible {
   max-inline-size: 100%;
   overflow-x: auto;
   padding: 10px 12px;
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--surface) 60%, var(--primary-soft));
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--canvas);
   font-size: var(--type-ui-size);
   line-height: var(--type-ui-leading);
   white-space: pre;
@@ -458,9 +461,18 @@ a.msg-site:focus-visible {
   font-size: 0.9em;
 }
 
+.msg-markdown .markdown :not(pre) > code {
+  padding: 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--canvas);
+}
+
 .msg-markdown .markdown blockquote {
   padding-block: 2px;
   padding-inline-start: 10px;
+  border-inline-start: 3px solid var(--line-strong);
+  color: var(--ink-muted);
 }
 
 .msg-markdown .markdown blockquote p + p {
@@ -479,14 +491,13 @@ a.msg-site:focus-visible {
   min-block-size: 0;
 }
 
-.msg-meta,
-.msg-delivery {
+.msg-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 3px 6px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   line-height: var(--type-caption-leading);
 }
 
@@ -586,26 +597,6 @@ a.msg-site:focus-visible {
   block-size: 10px;
 }
 
-.msg-receipt {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.msg-receipt-icon {
-  inline-size: 12px;
-  block-size: 10px;
-  stroke-width: 1.6;
-}
-
-.msg-receipt[data-delivery="read"] {
-  color: var(--success);
-}
-
-.msg-run-status[data-status="failed"] {
-  color: var(--danger);
-}
-
 .thread-failed,
 .thread-stopped {
   align-self: flex-start;
@@ -640,12 +631,13 @@ a.msg-site:focus-visible {
 
 .chat-image {
   position: relative;
-  inline-size: 320px;
+  inline-size: 400px;
   max-inline-size: 100%;
+  max-block-size: 320px;
   margin: 0;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
+  border-radius: 6px;
   background: var(--canvas);
 }
 /* Separate pieces of one reply keep apart, prose or picture alike. */

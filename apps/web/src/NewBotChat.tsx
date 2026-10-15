@@ -9,11 +9,8 @@ import {
   PRODUCT_URL_MAX_LENGTH,
 } from "@hush/contracts";
 import { createSignal, For, onMount, Show, untrack } from "solid-js";
-import { ChatMascot } from "./ChatMascot";
-import { ChatWallpaper } from "./ChatWallpaper";
 import { botArt, CHARACTER_LABELS, CHARACTER_TRAITS } from "./lib/bot-identity";
 import type { QuestionAnswer } from "./lib/question";
-import { Keyed } from "./lib/solid";
 import { botsLine, subscriptionRefusal } from "./lib/subscription";
 import { QuestionCard, siteAddress } from "./QuestionCard";
 
@@ -44,11 +41,7 @@ const TYPE_QUESTION: QuestionBlock = {
   options: botTypeOptions(),
 };
 
-/**
- * Identity, then what kind of bot: the type question is asked under the
- * identity card as the bot's first message would be, and its pick is kept
- * here until Create. Nothing is saved before that.
- */
+/** A local type and identity draft. Nothing is saved before Create. */
 export function NewBotChat(props: NewBotChatProps) {
   const [character, setCharacter] = createSignal(untrack(() => props.character));
   const [name, setName] = createSignal("");
@@ -78,22 +71,8 @@ export function NewBotChat(props: NewBotChatProps) {
   const frozen = () => saving() || attempt() !== undefined;
   const [saving, setSaving] = createSignal(false);
   const [refusal, setRefusal] = createSignal<"full" | "failed">();
-  // Each pick and each Create is worth a cheer.
-  const [cheers, setCheers] = createSignal(0);
-  // Which way the last turn went, so the next look slides in from that side.
-  const [turn, setTurn] = createSignal(0);
   let nameInput!: HTMLInputElement;
   let productInput: HTMLInputElement | HTMLTextAreaElement | undefined;
-
-  const pickLook = (next: BotCharacter, direction: number) => {
-    setTurn(direction);
-    setCharacter(next);
-  };
-  const step = (direction: 1 | -1) => {
-    const at = BOT_CHARACTERS.indexOf(character());
-    const count = BOT_CHARACTERS.length;
-    pickLook(BOT_CHARACTERS[(at + direction + count) % count] ?? character(), direction);
-  };
 
   onMount(() => nameInput.focus({ preventScroll: true }));
 
@@ -103,7 +82,6 @@ export function NewBotChat(props: NewBotChatProps) {
     if (at === undefined) return false;
     setPick(at);
     setEntering(false);
-    setCheers((count) => count + 1);
     return true;
   };
 
@@ -126,7 +104,6 @@ export function NewBotChat(props: NewBotChatProps) {
     }
     setRefusal(undefined);
     setSaving(true);
-    setCheers((count) => count + 1);
     try {
       const identity = attempt() ?? {
         name: name().trim() || template()?.defaultName || CHARACTER_LABELS[character()],
@@ -159,7 +136,6 @@ export function NewBotChat(props: NewBotChatProps) {
         </div>
       </header>
       <main class="stage workspace-stage">
-        <ChatWallpaper />
         <div class="stage-main new-bot-main">
           <form
             class="new-bot-intro"
@@ -169,20 +145,17 @@ export function NewBotChat(props: NewBotChatProps) {
               void create();
             }}
           >
-            {/* The bot's first question, as its message row; the card above is its face. */}
-            <div class="msg msg-bot new-bot-type">
-              <div class="msg-body">
-                <QuestionCard
-                  block={TYPE_QUESTION}
-                  state="open"
-                  entering={entering()}
-                  ownWords={false}
-                  disabled={frozen()}
-                  answer={answer()}
-                  onAnswer={chooseType}
-                  onReopen={() => setPick(undefined)}
-                />
-              </div>
+            <div class="new-bot-type">
+              <QuestionCard
+                block={TYPE_QUESTION}
+                state="open"
+                entering={entering()}
+                ownWords={false}
+                disabled={frozen()}
+                answer={answer()}
+                onAnswer={chooseType}
+                onReopen={() => setPick(undefined)}
+              />
             </div>
             <Show when={templateId() === "cmo"}>
               <section class="new-cmo-setup" aria-label="Your product">
@@ -280,83 +253,53 @@ export function NewBotChat(props: NewBotChatProps) {
               </section>
             </Show>
             <div class="new-bot-identity" hidden={templateId() === "cmo" && !customize()}>
-              <div class="new-bot-stage">
-                <button
-                  type="button"
-                  class="new-bot-turn"
-                  aria-label="Previous look"
-                  disabled={frozen()}
-                  data-motion="back"
-                  onClick={() => step(-1)}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="m15 6-6 6 6 6" />
-                  </svg>
-                </button>
-                {/* A new look remounts the figure, sliding it in from the side it came from. */}
-                <Keyed by={character}>
-                  {(look) => (
-                    <div class="new-bot-figure" style={{ "--turn": untrack(turn) }}>
-                      <ChatMascot
-                        art={botArt({ character: look })}
-                        heard={name()}
-                        cheer={`${cheers()}`}
-                      />
-                    </div>
-                  )}
-                </Keyed>
-                <button
-                  type="button"
-                  class="new-bot-turn"
-                  aria-label="Next look"
-                  disabled={frozen()}
-                  data-motion="forward"
-                  onClick={() => step(1)}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="m9 6 6 6-6 6" />
-                  </svg>
-                </button>
+              <div class="new-bot-name-row">
+                <img class="new-bot-avatar" src={botArt({ character: character() })} alt="" />
+                <label class="new-bot-name-field">
+                  <span>Bot name</span>
+                  <input
+                    ref={nameInput}
+                    class="new-bot-name"
+                    placeholder={template()?.defaultName ?? "Name your bot"}
+                    disabled={frozen()}
+                    maxlength={BOT_NAME_MAX_LENGTH}
+                    autocomplete="off"
+                    spellcheck={false}
+                    value={name()}
+                    onInput={(event) => setName(event.currentTarget.value)}
+                  />
+                </label>
               </div>
-              <input
-                ref={nameInput}
-                class="new-bot-name"
-                aria-label="Bot name"
-                placeholder={template()?.defaultName ?? "Name your bot"}
-                disabled={frozen()}
-                maxlength={BOT_NAME_MAX_LENGTH}
-                autocomplete="off"
-                spellcheck={false}
-                value={name()}
-                onInput={(event) => setName(event.currentTarget.value)}
-              />
-              <p class="new-bot-who" aria-live="polite">
-                <span>{CHARACTER_LABELS[character()]}</span> · {CHARACTER_TRAITS[character()]}
-              </p>
               <fieldset class="new-bot-looks">
                 <legend>Look</legend>
                 <For each={BOT_CHARACTERS}>
-                  {(option, index) => (
-                    <input
-                      type="radio"
-                      class="new-bot-dot"
-                      name="new-bot-look"
-                      value={option}
-                      aria-label={CHARACTER_LABELS[option]}
-                      title={CHARACTER_LABELS[option]}
-                      checked={character() === option}
-                      disabled={frozen()}
-                      onChange={() =>
-                        pickLook(option, Math.sign(index() - BOT_CHARACTERS.indexOf(character())))
-                      }
-                    />
+                  {(option) => (
+                    <label class="new-bot-look">
+                      <input
+                        type="radio"
+                        name="new-bot-look"
+                        value={option}
+                        checked={character() === option}
+                        disabled={frozen()}
+                        onChange={() => setCharacter(option)}
+                      />
+                      <span class="new-bot-look-art">
+                        <img src={botArt({ character: option })} alt="" />
+                      </span>
+                      <span>{CHARACTER_LABELS[option]}</span>
+                    </label>
                   )}
                 </For>
               </fieldset>
+              <p class="new-bot-who" aria-live="polite">
+                <span>{CHARACTER_LABELS[character()]}</span> · {CHARACTER_TRAITS[character()]}
+              </p>
             </div>
-            <button type="submit" class="btn new-bot-create" disabled={saving()}>
-              Create
-            </button>
+            <div class="new-bot-actions">
+              <button type="submit" class="btn new-bot-create" disabled={saving()}>
+                Create
+              </button>
+            </div>
             <Show when={refusal() === "full" ? props.plan : null}>
               {(plan) => (
                 <p class="new-bot-limit" role="alert">

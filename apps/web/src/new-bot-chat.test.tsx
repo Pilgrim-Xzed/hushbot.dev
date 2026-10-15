@@ -26,15 +26,13 @@ const typeQuestion = () => screen.getByRole("radiogroup", { name: "What kind of 
 const typeRow = (name: string) => within(typeQuestion()).getByRole("radio", { name });
 const typeRows = () => within(typeQuestion()).getAllByRole("radio");
 const typeCard = () => document.querySelector<HTMLElement>(".new-bot-type .question-card");
-const face = () =>
-  document.querySelector<HTMLElement>(".new-bot-figure .pet-stage")?.dataset.expression;
 
-test("a new bot starts blank: a name, a look, and the type question as its first message", () => {
+test("a new bot starts with a type choice, a labeled name and its appearance options", () => {
   renderNewBot();
   expect(document.activeElement).toBe(nameField());
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Hush" }).checked).toBe(true);
   expect(createButton().disabled).toBe(false);
-  // No conversation yet: no greeting, starters or composer. The one question is the bot's own.
+  // No conversation yet: no greeting, starters or composer.
   expect(screen.queryByRole("article")).toBeNull();
   expect(screen.queryByRole("region", { name: "Conversation starters" })).toBeNull();
   expect(screen.queryByRole("textbox", { name: /^Message / })).toBeNull();
@@ -45,18 +43,20 @@ test("a new bot starts blank: a name, a look, and the type question as its first
   ]);
   expect(typeRows().every((row) => row.getAttribute("aria-checked") === "false")).toBe(true);
   expect(screen.queryByText("Suggested")).toBeNull();
-  // Asked under the identity card in the thread's own row, rising in, with no own-words row.
-  expect(typeQuestion().closest(".msg.msg-bot .msg-body")).toBeTruthy();
+  expect(typeQuestion().closest("form")).toBe(nameField().form);
+  expect(
+    typeQuestion().compareDocumentPosition(nameField()) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(typeCard()?.hasAttribute("data-entering")).toBe(true);
   expect(document.querySelector(".question-own")).toBeNull();
+  expect(document.querySelector(".chat-wallpaper, .chat-mascot")).toBeNull();
 
   fireEvent.input(nameField(), { target: { value: "  Field notes " } });
   expect(screen.getByRole("heading", { name: "Field notes" })).toBeTruthy();
 });
 
-test("a pick stays on this screen: the mascot cheers, the card folds, and nothing is created", async () => {
+test("a pick stays on this screen: the card folds and nothing is created", async () => {
   const props = renderNewBot();
-  expect(face()).toBe("idle");
   fireEvent.click(typeRow("Run my marketing"));
   if (screen.queryByRole("textbox", { name: "Product website" }))
     fireEvent.input(screen.getByRole("textbox", { name: "Product website" }), {
@@ -66,7 +66,6 @@ test("a pick stays on this screen: the mascot cheers, the card folds, and nothin
   if (website) fireEvent.input(website, { target: { value: "example.com" } });
   await flush(2);
   expect(props.onCreate).not.toHaveBeenCalled();
-  expect(face()).toBe("happy");
   expect(typeCard()?.dataset.state).toBe("answered");
   expect(typeRows().map((row) => row.textContent)).toEqual([
     "1Run my marketingResearches your product and prepares marketing for review",
@@ -129,6 +128,11 @@ test("Create saves the latched template under its default name, with a stable re
   });
   // Frozen with the uncertain save, the choice holds: its kept row is no way back for now.
   expect(nameField().disabled).toBe(true);
+  expect(
+    [...document.querySelectorAll<HTMLInputElement>("input[name='new-bot-look']")].every(
+      (radio) => radio.disabled,
+    ),
+  ).toBe(true);
   expect(typeRow("Run my marketing").getAttribute("aria-disabled")).toBe("true");
   fireEvent.click(typeRow("Run my marketing"));
   if (screen.queryByRole("textbox", { name: "Product website" }))
@@ -218,22 +222,37 @@ test("Create saves the bot under its typed name, or its look's when left empty",
   expect(props.onCreate).toHaveBeenCalledTimes(2);
 });
 
-test("the mascot is the picker: the arrows turn through the looks, round and back, and say who each is", async () => {
+test("all four looks are visible native radio choices and selecting one updates the saved identity", async () => {
   const props = renderNewBot();
   const who = () => document.querySelector(".new-bot-who")?.textContent;
-  const figure = () => document.querySelector(".new-bot-figure .pet-mascot")?.getAttribute("src");
+  const figure = () => document.querySelector(".new-bot-avatar")?.getAttribute("src");
+  const looks = screen.getByRole("group", { name: "Look" });
+  const options = within(looks).getAllByRole<HTMLInputElement>("radio");
+  expect(options.map((radio) => radio.labels?.[0]?.textContent)).toEqual([
+    "Hush",
+    "Lens",
+    "Scout",
+    "Patch",
+  ]);
+  expect(options.every((radio) => radio.type === "radio" && !radio.disabled)).toBe(true);
+  expect([...looks.querySelectorAll("img")].map((img) => img.getAttribute("src"))).toEqual([
+    "/assets/bots/hush-confidential.png",
+    "/assets/bots/lens-confidential.png",
+    "/assets/bots/scout-confidential.png",
+    "/assets/bots/patch-confidential.png",
+  ]);
   expect(who()).toBe("Hush · Calm and discreet");
 
-  fireEvent.click(screen.getByRole("button", { name: "Next look" }));
+  fireEvent.click(within(looks).getByRole("radio", { name: "Lens" }));
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Lens" }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Hush" }).checked).toBe(false);
   expect(who()).toBe("Lens · Analytical and precise");
   expect(figure()).toBe("/assets/bots/lens-confidential.png");
 
-  // Back past the first look comes round to the last.
-  fireEvent.click(screen.getByRole("button", { name: "Previous look" }));
-  fireEvent.click(screen.getByRole("button", { name: "Previous look" }));
+  fireEvent.click(within(looks).getByRole("radio", { name: "Patch" }));
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Patch" }).checked).toBe(true);
   expect(who()).toBe("Patch · Hands-on and practical");
+  expect(props.onCreate).not.toHaveBeenCalled();
 
   fireEvent.click(createButton());
   await flush(2);
