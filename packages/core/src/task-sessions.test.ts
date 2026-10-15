@@ -1,7 +1,7 @@
 import { BOT_SESSION_LIMIT, DEFAULT_TASK_SESSION_NAME } from "@hush/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime } from "./agent.js";
-import { BotNotFoundError, getChat, sendMessage } from "./chat.js";
+import { BotNotFoundError, getChat, SendMismatchError, sendMessage } from "./chat.js";
 import { createComputerBoots } from "./computer-boot.js";
 import { createComputerControl } from "./computer-control.js";
 import { createBotEvents } from "./events.js";
@@ -299,11 +299,21 @@ describe("blank sub task conversations", () => {
     });
     const run = (await repos.runs.findById(first.runId))!;
     await repos.runs.update({ ...run, status: "done", finishedAt: now() });
+    // A retry under the first nonce with other words is refused, never a retitle.
+    await expect(
+      sendMessage(chat, {
+        userId: "owner",
+        botId: child.id,
+        clientNonce: "one",
+        text: "Different retry text",
+      }),
+    ).rejects.toBeInstanceOf(SendMismatchError);
+    expect(await repos.bots.findById(child.id)).toEqual(first.bot);
     const replay = await sendMessage(chat, {
       userId: "owner",
       botId: child.id,
       clientNonce: "one",
-      text: "Different retry text",
+      text: "Plan a week of posts for my Instagram account",
     });
     expect(replay.replayed).toBe(true);
     expect(replay.bot).toEqual(first.bot);
@@ -394,7 +404,13 @@ describe("blank sub task conversations", () => {
       text: "Original first message",
     };
     await expect(sendMessage(chat, input)).rejects.toThrow("Offline");
-    const healed = await sendMessage(chat, { ...input, text: "Changed retry text" });
+    // A retry with other words heals nothing: the nonce names the stored message.
+    await expect(
+      sendMessage(chat, { ...input, text: "Changed retry text" }),
+    ).rejects.toBeInstanceOf(SendMismatchError);
+    expect(await repos.bots.findById(child.id)).toEqual(child);
+    const healed = await sendMessage(chat, input);
+    expect(healed.replayed).toBe(false);
     expect(healed.bot).toMatchObject({
       name: "Original first message",
       task: "Original first message",

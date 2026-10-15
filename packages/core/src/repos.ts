@@ -146,7 +146,11 @@ export interface BotRepo {
 }
 
 export interface MessageRepo {
-  /** Allocates the next per-bot seq and stores the built message atomically. */
+  /**
+   * Allocates the next per-bot seq and stores the built message atomically. A
+   * user message whose `clientNonce` the bot already holds is refused and
+   * consumes no seq (Prisma: the `(botId, clientNonce)` unique index, P2002).
+   */
   append(botId: string, build: (seq: number) => Message): Promise<Message>;
   /**
    * Stores a reply's blocks, inference and context tokens as they stand (a

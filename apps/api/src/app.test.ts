@@ -718,12 +718,17 @@ describe("rpc", () => {
     });
     expect(sent.bot).not.toHaveProperty("userId");
     expect((await client.bots.createSession(open)).bot).toEqual(sent.bot);
+    // Other words under the first message's nonce are refused, never a retitle.
+    await expect(
+      client.chat.send({ botId: child.id, text: "Changed retry", clientNonce: "first-message" }),
+    ).rejects.toMatchObject({ code: "SEND_MISMATCH", status: 409 });
     const replay = await client.chat.send({
       botId: child.id,
-      text: "Changed retry",
+      text: "Manage my Instagram account",
       clientNonce: "first-message",
     });
     expect(replay.runId).toBe(sent.runId);
+    expect(replay.replayed).toBe(true);
     expect(replay.bot).toEqual(sent.bot);
     expect((await client.bots.list()).bots).toHaveLength(2);
   });
@@ -2089,7 +2094,7 @@ describe("rpc", () => {
   });
 
   it("replays a retried send and rejects chat on unknown bots", async () => {
-    const { client } = createHarness({
+    const { client, repos } = createHarness({
       runtime: createTestRuntime(),
       computers: createFakeComputerProvider(),
     });
@@ -2098,9 +2103,25 @@ describe("rpc", () => {
 
     const send = { botId: bot.id, text: "Hello there.", clientNonce: "nonce-retry" };
     const first = await client.chat.send(send);
+    expect(first).toEqual({
+      runId: expect.any(String),
+      messageId: expect.any(String),
+      replayed: false,
+    });
     await consumeRun(client, bot.id);
-    expect(await client.chat.send(send)).toEqual(first);
-    expect((await client.chat.get({ botId: bot.id })).messages).toHaveLength(2);
+    const run = await repos.runs.findById(first.runId);
+    expect(await client.chat.send(send)).toEqual({ ...first, replayed: true });
+    // The stored events, not a stream that stops at the first terminal event:
+    // the replay never drives the finished run again.
+    await untilSettled(client, bot.id, 2);
+    const events = await repos.events.listSince(bot.id, 0);
+    expect(events.filter((event) => event.type === "run.started")).toHaveLength(1);
+    expect(await repos.runs.findById(first.runId)).toEqual(run);
+    const { messages } = await client.chat.get({ botId: bot.id });
+    expect(messages).toHaveLength(2);
+    expect(messages.filter((message) => message.role === "user")).toEqual([
+      expect.objectContaining({ id: first.messageId }),
+    ]);
 
     const unknownBot = "00000000-0000-4000-8000-000000000000";
     await expect(client.chat.get({ botId: unknownBot })).rejects.toMatchObject({
@@ -2112,6 +2133,201 @@ describe("rpc", () => {
       control: BOT_CONTROL,
       egress: EGRESS_OFF,
     });
+  });
+
+  it("refuses a retried nonce with other words as SEND_MISMATCH, storing and echoing neither", async () => {
+    const { client, repos } = createHarness({ runtime: createTestRuntime() });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const send = { botId: bot.id, text: "First sample words.", clientNonce: "nonce-mismatch" };
+    const first = await client.chat.send(send);
+    await consumeRun(client, bot.id);
+    const messages = await repos.messages.listByBot(bot.id);
+    const events = await repos.events.listSince(bot.id, 0);
+
+    const error = await client.chat.send({ ...send, text: "Second sample words." }).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({
+      code: "SEND_MISMATCH",
+      status: 409,
+      message: "That retry doesn't match the message it repeats",
+    });
+    const said = JSON.stringify(error);
+    expect(said).not.toContain("First sample words");
+    expect(said).not.toContain("Second sample words");
+    expect(said).not.toContain("nonce-mismatch");
+    // The stored message stands, and nothing else was written or announced.
+    expect(await repos.messages.listByBot(bot.id)).toEqual(messages);
+    expect(await repos.events.listSince(bot.id, 0)).toEqual(events);
+    expect(messages.filter((message) => message.role === "user")).toEqual([
+      expect.objectContaining({
+        id: first.messageId,
+        blocks: [{ kind: "text", text: "First sample words." }],
+      }),
+    ]);
+  });
+
+  it("refuses a send while the bot works as RUN_ACTIVE, storing nothing", async () => {
+    const { client, repos } = createHarness({ runtime: createTestRuntime() });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    // A run another window started, still at work.
+    const busy = "00000000-0000-4000-8000-0000000000a1";
+    await repos.runs.create({
+      id: busy,
+      botId: bot.id,
+      status: "running",
+      createdAt: new Date("2026-01-02T03:04:05.000Z"),
+    });
+    const messages = await repos.messages.listByBot(bot.id);
+    const events = await repos.events.listSince(bot.id, 0);
+
+    const error = await client.chat
+      .send({ botId: bot.id, text: "A sample request.", clientNonce: "nonce-busy" })
+      .then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+    expect(error).toMatchObject({ code: "RUN_ACTIVE", status: 409, message: "A run is active" });
+    expect(JSON.stringify(error)).not.toContain("A sample request");
+    expect(await repos.messages.listByBot(bot.id)).toEqual(messages);
+    expect(await repos.messages.findByClientNonce(bot.id, "nonce-busy")).toBeNull();
+    expect(await repos.events.listSince(bot.id, 0)).toEqual(events);
+    expect(await repos.runs.findLatestByBot(bot.id)).toMatchObject({ id: busy, status: "running" });
+  });
+
+  it("a replay of a queued run whose driver never claimed starts it once", async () => {
+    const { client, repos } = createHarness({ runtime: createTestRuntime() });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    // What a send left when its process ended before any driver claimed the run.
+    const runId = "00000000-0000-4000-8000-0000000000b1";
+    const messageId = "00000000-0000-4000-8000-0000000000b2";
+    const createdAt = new Date("2026-01-02T03:04:05.000Z");
+    await repos.messages.append(bot.id, (seq) => ({
+      id: messageId,
+      botId: bot.id,
+      seq,
+      role: "user",
+      blocks: [{ kind: "text", text: "A sample request." }],
+      runId,
+      clientNonce: "nonce-unclaimed",
+      createdAt,
+    }));
+    await repos.runs.create({ id: runId, botId: bot.id, status: "queued", createdAt });
+    const send = { botId: bot.id, text: "A sample request.", clientNonce: "nonce-unclaimed" };
+
+    expect(await client.chat.send(send)).toEqual({ runId, messageId, replayed: true });
+    const events = await consumeRun(client, bot.id);
+    expect(events.at(-1)).toMatchObject({ type: "run.completed", runId });
+    expect((await repos.runs.findById(runId))?.status).toBe("done");
+    // A later retry replays the finished run without driving it again: read from
+    // the stored events, since a stream from seq 0 stops at the first terminal one.
+    const finished = await repos.runs.findById(runId);
+    expect(await client.chat.send(send)).toEqual({ runId, messageId, replayed: true });
+    await untilSettled(client, bot.id, 2);
+    const after = await repos.events.listSince(bot.id, 0);
+    expect(after.filter((event) => event.type === "run.started")).toEqual([
+      expect.objectContaining({ runId }),
+    ]);
+    expect(after.filter((event) => event.type === "run.completed")).toHaveLength(1);
+    expect(await repos.runs.findById(runId)).toEqual(finished);
+    const stored = await repos.messages.listByBot(bot.id);
+    expect(stored.filter((message) => message.role === "user")).toHaveLength(1);
+    expect(
+      stored.filter((message) => message.runId === runId && message.role === "bot"),
+    ).toHaveLength(1);
+  });
+
+  it("a retry of an accepted send replays after its model is retired, and a new send with that model is still refused", async () => {
+    const m1: ModelOption = { id: "example/m1", name: "Model One", contextWindow: null };
+    const m2: ModelOption = { id: "example/m2", name: "Model Two", contextWindow: null };
+    const repos = createMemoryRepos();
+    const offering = createHarness({
+      repos,
+      runtime: createTestRuntime(),
+      model: m1.id,
+      models: [m1, m2],
+    });
+    await signIn(offering.client);
+    const { bot } = await offering.client.bots.create({ name: "Scout" });
+    const input = {
+      botId: bot.id,
+      text: "Plan the launch.",
+      clientNonce: "nonce-retired",
+      model: m2.id,
+    };
+    const first = await offering.client.chat.send(input);
+    expect(first.replayed).toBe(false);
+    expect((await consumeRun(offering.client, bot.id)).at(-1)?.type).toBe("run.completed");
+
+    // The same store behind a server that no longer offers the model.
+    const retired = createHarness({
+      repos,
+      runtime: createTestRuntime(),
+      model: m1.id,
+      models: [m1],
+    });
+    retired.jar.cookie = offering.jar.cookie;
+    expect(await retired.client.chat.send(input)).toEqual({ ...first, replayed: true });
+    const messages = await repos.messages.listByBot(bot.id);
+    expect(messages.filter((message) => message.role === "user")).toHaveLength(1);
+
+    const error = await retired.client.chat.send({ ...input, clientNonce: "nonce-fresh" }).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({ code: "BAD_REQUEST", message: "That model isn't available." });
+    expect(JSON.stringify(error)).not.toContain(m2.id);
+    expect(JSON.stringify(error)).not.toContain("Plan the launch");
+    expect(await repos.messages.listByBot(bot.id)).toEqual(messages);
+    expect(await repos.messages.findByClientNonce(bot.id, "nonce-fresh")).toBeNull();
+  });
+
+  it("refuses another account's bot before the model check, alike whether it holds the nonce or not", async () => {
+    const m1: ModelOption = { id: "example/m1", name: "Model One", contextWindow: null };
+    const { app, client, repos } = createHarness({
+      runtime: createTestRuntime(),
+      model: m1.id,
+      models: [m1],
+    });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const held = {
+      botId: bot.id,
+      text: "Plan the launch.",
+      clientNonce: "nonce-held",
+      model: m1.id,
+    };
+    await client.chat.send(held);
+    expect((await consumeRun(client, bot.id)).at(-1)?.type).toBe("run.completed");
+    const messages = await repos.messages.listByBot(bot.id);
+    const events = await repos.events.listSince(bot.id, 0);
+
+    const stranger = connect(app).client;
+    await signIn(stranger);
+    const unoffered = "example/not-offered";
+    const refusals: unknown[] = [];
+    for (const clientNonce of ["nonce-held", "nonce-unheld"]) {
+      refusals.push(
+        await stranger.chat.send({ ...held, clientNonce, model: unoffered }).then(
+          () => null,
+          (caught: unknown) => caught,
+        ),
+      );
+    }
+    for (const error of refusals) {
+      expect(error).toMatchObject({ code: "NOT_FOUND", status: 404 });
+      const said = JSON.stringify(error);
+      expect(said).not.toContain(unoffered);
+      expect(said).not.toContain("Plan the launch");
+    }
+    // One answer either way: nothing tells the stranger which nonces the bot holds.
+    expect(JSON.stringify(refusals[0])).toBe(JSON.stringify(refusals[1]));
+    expect(await repos.messages.listByBot(bot.id)).toEqual(messages);
+    expect(await repos.events.listSince(bot.id, 0)).toEqual(events);
   });
 
   it.each(["e2b", "daytona"] as const)(
@@ -2261,7 +2477,7 @@ describe("rpc", () => {
     expect(JSON.stringify(snapshot)).not.toContain("Research my product website");
     // An uncertain transport retry returns its original failed run; it never
     // duplicates or silently retries the request just because a page reloaded.
-    expect(await reloaded.client.chat.send(input)).toEqual(accepted);
+    expect(await reloaded.client.chat.send(input)).toEqual({ ...accepted, replayed: true });
     expect(
       (await repos.messages.listByBot(bot.id)).filter((message) => message.role === "user"),
     ).toHaveLength(1);

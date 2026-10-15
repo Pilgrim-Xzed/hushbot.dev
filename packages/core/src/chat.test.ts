@@ -31,6 +31,7 @@ import {
   RunActiveError,
   reconcileStaleRuns,
   requireComputerStart,
+  SendMismatchError,
   SITE_BLOCK_ID,
   SiteUrlError,
   sendMessage,
@@ -120,8 +121,75 @@ describe("sendMessage", () => {
       text: "hello",
       clientNonce: "n1",
     });
-    expect(second).toEqual({ runId: first.runId, replayed: true });
-    expect(await repos.messages.listByBot("bot-1")).toHaveLength(1);
+    expect(second).toEqual({ runId: first.runId, messageId: first.messageId, replayed: true });
+    const stored = await repos.messages.listByBot("bot-1");
+    expect(stored).toHaveLength(1);
+    // The id names the stored user message, the same on the replay.
+    expect(stored[0]).toMatchObject({ id: first.messageId, role: "user", clientNonce: "n1" });
+  });
+
+  it("refuses a nonce replay whose words differ, writes nothing, and never repeats either text", async () => {
+    const { deps, repos } = await setup();
+    const first = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Original words",
+      clientNonce: "n1",
+    });
+    const before = await repos.events.listSince("bot-1", 0);
+    const refused = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Changed words",
+      clientNonce: "n1",
+    }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(SendMismatchError);
+    const said = JSON.stringify({
+      message: (refused as Error).message,
+      name: (refused as Error).name,
+    });
+    expect(said).not.toContain("Original words");
+    expect(said).not.toContain("Changed words");
+    const stored = await repos.messages.listByBot("bot-1");
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      id: first.messageId,
+      blocks: [{ kind: "text", text: "Original words" }],
+    });
+    expect(await repos.events.listSince("bot-1", 0)).toEqual(before);
+    expect((await repos.runs.findById(first.runId))?.status).toBe("queued");
+    expect(await repos.runs.findLatestByBot("bot-1")).toMatchObject({ id: first.runId });
+  });
+
+  it("takes the same words under a fresh nonce as a new assignment once the bot is free", async () => {
+    const { deps, repos } = await setup();
+    const first = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "hello",
+      clientNonce: "n1",
+    });
+    const run = await repos.runs.findById(first.runId);
+    if (!run) throw new Error("expected the first run");
+    await repos.runs.update({ ...run, status: "done" });
+    // A deliberate repeat: only the nonce says a send is a retry, never its words.
+    const second = await sendMessage(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "hello",
+      clientNonce: "n2",
+    });
+    expect(second.replayed).toBe(false);
+    expect(second.runId).not.toBe(first.runId);
+    expect(second.messageId).not.toBe(first.messageId);
+    expect((await repos.runs.findById(second.runId))?.status).toBe("queued");
+    const users = (await repos.messages.listByBot("bot-1")).filter(
+      (message) => message.role === "user",
+    );
+    expect(users).toEqual([
+      expect.objectContaining({ id: first.messageId, runId: first.runId, clientNonce: "n1" }),
+      expect.objectContaining({ id: second.messageId, runId: second.runId, clientNonce: "n2" }),
+    ]);
   });
 
   it("rejects a send while a run is active", async () => {
@@ -152,7 +220,7 @@ describe("sendMessage", () => {
       text: "hello",
       clientNonce: "n1",
     });
-    expect(healed).toEqual({ runId: "ghost-run", replayed: false });
+    expect(healed).toEqual({ runId: "ghost-run", messageId: "m1", replayed: false });
     expect((await ghost.deps.repos.runs.findById("ghost-run"))?.status).toBe("queued");
   });
 
@@ -184,7 +252,7 @@ describe("sendMessage", () => {
     await repos.runs.update(run);
     await expect(
       sendMessage(deps, { userId: "user-1", botId: "bot-1", text: "hello", clientNonce: "n1" }),
-    ).resolves.toEqual({ runId: "ghost-run", replayed: false });
+    ).resolves.toEqual({ runId: "ghost-run", messageId: "m1", replayed: false });
   });
 
   it("reconcileStaleRuns cancels stranded runs, settling the reply they left", async () => {
@@ -1006,8 +1074,50 @@ describe("site messages", () => {
     expect(serialized).not.toContain("utm_source");
     expect(serialized).not.toContain("Research my product website");
     // A retry replays the same run.
-    await expect(sendMessage(deps, send(cmo.id, SITE))).resolves.toEqual({ runId, replayed: true });
+    await expect(sendMessage(deps, send(cmo.id, SITE))).resolves.toEqual({
+      runId,
+      messageId: expect.any(String),
+      replayed: true,
+    });
     expect(await repos.messages.listByBot(cmo.id)).toHaveLength(1);
+  });
+
+  it("refuses a nonce replay that swaps a site for words or for another site", async () => {
+    const { repos, deps, cmo } = await cmoSetup();
+    const first = await sendMessage(deps, send(cmo.id, SITE));
+    const before = await repos.events.listSince(cmo.id, 0);
+    const OTHER = "https://other.example/";
+    for (const swapped of [
+      // Words under the site's nonce.
+      {
+        userId: "user-1",
+        botId: cmo.id,
+        text: "Plan my launch.",
+        clientNonce: send(cmo.id, SITE).clientNonce,
+      },
+      // Another site under it.
+      send(cmo.id, OTHER),
+    ]) {
+      const refused = await sendMessage(deps, swapped).catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(SendMismatchError);
+      const said = (refused as Error).message;
+      expect(said).not.toContain("acme.example");
+      expect(said).not.toContain("other.example");
+      expect(said).not.toContain("Plan my launch");
+    }
+    const stored = await repos.messages.listByBot(cmo.id);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      id: first.messageId,
+      blocks: [{ kind: "site", id: SITE_BLOCK_ID, url: SITE }],
+    });
+    expect(await repos.events.listSince(cmo.id, 0)).toEqual(before);
+    // The first send still replays as itself.
+    await expect(sendMessage(deps, send(cmo.id, SITE))).resolves.toEqual({
+      runId: first.runId,
+      messageId: first.messageId,
+      replayed: true,
+    });
   });
 
   it("keeps setup intent beside its site durably and binds nonce retries to the exact choice", async () => {

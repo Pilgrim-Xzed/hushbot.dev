@@ -7006,6 +7006,66 @@ describe("run executor — stop phases", () => {
     expect(types.filter((type) => type === "run.stopping")).toHaveLength(1);
   });
 
+  it("a second start of a tracked run neither replaces its driver promise nor lets stop() report early", async () => {
+    const entered = deferred();
+    const release = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        entered.resolve();
+        // The call ignores the abort and returns on its own.
+        await release.promise;
+        yield { type: "tool.completed", name: "shell", callId: "c1", outcome: "ok", durationMs: 7 };
+      }),
+      null,
+    );
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Run the shell.",
+      clientNonce: "n1",
+    });
+    fixture.executor.start(runId);
+    // A replayed send before the claim, and a recovered chat while the driver works.
+    fixture.executor.start(runId);
+    await entered.promise;
+    fixture.executor.start(runId);
+
+    let result: StopResult | undefined;
+    const stopped = fixture.executor.stop("bot-1").then((stop) => {
+      result = stop;
+      return stop;
+    });
+    let waited = false;
+    const waiting = fixture.executor.wait(runId).then(() => {
+      waited = true;
+    });
+    await vi.waitFor(async () => expect((await storedTypes(fixture)).at(-1)).toBe("run.stopping"));
+    await sleep(20);
+    // The one driver still runs its call: neither the stop nor a wait has settled.
+    expect(result).toBeUndefined();
+    expect(waited).toBe(false);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "running" });
+
+    release.resolve();
+    expect(await stopped).toEqual({ state: "stopped", runId });
+    await waiting;
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+    const types = await storedTypes(fixture);
+    expect(types.filter((type) => type === "run.started")).toHaveLength(1);
+    expect(
+      types.filter((type) => ["run.completed", "run.failed", "run.cancelled"].includes(type)),
+    ).toEqual(["run.cancelled"]);
+    const replies = (await fixture.repos.messages.listByBot("bot-1")).filter(
+      (message) => message.role === "bot",
+    );
+    expect(replies).toHaveLength(1);
+  });
+
   it("an error that returns after the stop stays interrupted, and a second Stop writes no second mark", async () => {
     const entered = deferred();
     const release = deferred();

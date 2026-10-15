@@ -351,6 +351,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
   const retryBaseMs = deps.retryBaseMs ?? RETRY_BASE_MS;
 
   const start = (runId: string, options: RunStartOptions = {}): void => {
+    // One driver per run: a second start (a replayed send, a boot replay, a recovered
+    // chat) must not replace the promise stop() and wait() track.
+    if (finishedByRun.has(runId)) return;
     const finished = execute(runId, options).catch(() => {
       // execute() already recorded the failure on the run.
     });

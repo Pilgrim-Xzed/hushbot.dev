@@ -469,9 +469,9 @@ describe("chat.send with a site", () => {
     const input = siteInput(bot.id, "example.com", SITE);
     const sent = await client.chat.send(input);
     // An uncertain transport retry returns its original run: nothing doubles.
-    expect(await client.chat.send(input)).toEqual(sent);
+    expect(await client.chat.send(input)).toEqual({ ...sent, replayed: true });
     const messages = await settled(3);
-    expect(await client.chat.send(input)).toEqual(sent);
+    expect(await client.chat.send(input)).toEqual({ ...sent, replayed: true });
     expect(messages.filter((message) => message.role === "user")).toEqual([
       expect.objectContaining({ blocks: [{ kind: "site", id: "site", url: SITE }] }),
     ]);
@@ -641,8 +641,22 @@ describe("chat.send with a site", () => {
     for (const word of PAGE_WORDS) {
       expect(JSON.stringify([messages, events, streamed])).not.toContain(word);
     }
-    // The bot takes the next message: the stopped run no longer holds it.
-    expect(await client.chat.send(siteInput(bot.id, SITE))).toEqual(sent);
+    // A retry of the stopped send replays it; a new message is taken: the
+    // stopped run no longer holds the bot.
+    expect(await client.chat.send(siteInput(bot.id, SITE))).toEqual({ ...sent, replayed: true });
+    const next = await client.chat.send({
+      botId: bot.id,
+      text: "Plan the launch.",
+      clientNonce: "after-stop",
+    });
+    expect(next).toMatchObject({ replayed: false });
+    expect(next.runId).not.toBe(sent.runId);
+    const after = await settled(5);
+    expect(after).toHaveLength(5);
+    expect(after.slice(-2)).toEqual([
+      expect.objectContaining({ role: "user", runId: next.runId }),
+      expect.objectContaining({ role: "bot", runId: next.runId }),
+    ]);
   });
 
   it("settles a workflow a crashed process left running when the next one starts", async () => {

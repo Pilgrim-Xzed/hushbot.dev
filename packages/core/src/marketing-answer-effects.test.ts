@@ -225,7 +225,11 @@ describe("what an owner's decision sets in motion", () => {
       status: "waiting",
       path: "handoff",
     });
-    expect(await f.send(authorize)).toEqual({ runId: first.runId, replayed: true });
+    expect(await f.send(authorize)).toEqual({
+      runId: first.runId,
+      messageId: expect.any(String),
+      replayed: true,
+    });
     expect(await f.repos.marketingItems.listByBot("bot")).toHaveLength(3);
     // No Space: nothing to learn into, and no schedule either.
     expect(await f.repos.schedules.listByBot("bot")).toEqual([]);
@@ -668,6 +672,7 @@ describe("api items, their delivery and standing grants", () => {
       await f.send({ blockId: "api-card", version: 1, action: "authorize", selectedIds: all }),
     ).toEqual({
       runId: first.runId,
+      messageId: expect.any(String),
       replayed: true,
     });
     expect(Object.keys(await itemsById(f.repos))).toHaveLength(3);

@@ -300,6 +300,43 @@ describe("createMemoryRepos", () => {
     expect((await repos.messages.findByClientNonce("b1", "n1"))?.scheduleId).toBe("s1");
   });
 
+  it("append refuses a second message under a bot's used clientNonce and keeps the seq", async () => {
+    const repos = createMemoryRepos();
+    const message = (botId: string, id: string, seq: number, clientNonce?: string): Message => ({
+      id,
+      botId,
+      seq,
+      role: "user",
+      blocks: [{ kind: "text", text: "Summarize the news." }],
+      ...(clientNonce ? { clientNonce } : {}),
+      createdAt,
+    });
+    await repos.messages.append("b1", (seq) => message("b1", "m1", seq, "n1"));
+    const seen: number[] = [];
+    await expect(
+      repos.messages.append("b1", (seq) => {
+        seen.push(seq);
+        return message("b1", "m2", seq, "n1");
+      }),
+    ).rejects.toThrow();
+    expect(seen).toEqual([2]);
+    // Nothing stored, and the refused append consumed no seq.
+    expect((await repos.messages.listByBot("b1")).map((entry) => entry.id)).toEqual(["m1"]);
+    expect(await repos.messages.findByClientNonce("b1", "n1")).toMatchObject({ id: "m1", seq: 1 });
+    expect(
+      await repos.messages.append("b1", (seq) => message("b1", "m3", seq, "n2")),
+    ).toMatchObject({ seq: 2 });
+    // Messages without a nonce never collide.
+    await repos.messages.append("b1", (seq) => message("b1", "m4", seq));
+    await repos.messages.append("b1", (seq) => message("b1", "m5", seq));
+    expect((await repos.messages.listByBot("b1")).map((entry) => entry.seq)).toEqual([1, 2, 3, 4]);
+    // The nonce is unique per bot: another bot accepts the same one.
+    expect(
+      await repos.messages.append("b2", (seq) => message("b2", "m6", seq, "n1")),
+    ).toMatchObject({ seq: 1 });
+    expect(await repos.messages.findByClientNonce("b2", "n1")).toMatchObject({ id: "m6" });
+  });
+
   it("round-trips schedules within their bot and returns copies", async () => {
     const repos = createMemoryRepos();
     const input: Schedule = { ...schedule, days: [...schedule.days] };

@@ -355,7 +355,8 @@ export async function listChatPreviews(
 /**
  * Stores the user message, creates the queued run, and announces both.
  * Retried sends (same clientNonce) return the original run without
- * duplicating anything. The caller starts the executor.
+ * duplicating anything. The caller starts the executor. `messageId` is the
+ * stored user message, the same on a replay.
  */
 export async function sendMessage(
   deps: ChatDeps,
@@ -371,7 +372,7 @@ export async function sendMessage(
     marketingAnswer?: MarketingAnswer;
     appAnswer?: AppAnswer;
   },
-): Promise<{ runId: string; replayed: boolean; bot?: Bot }> {
+): Promise<{ runId: string; messageId: string; replayed: boolean; bot?: Bot }> {
   // Ownership first, so someone else's bot stays indistinguishable from a missing one.
   const bot = await requireBot(deps, input.userId, input.botId);
   const result = await enqueueUserMessage(deps, {
@@ -502,10 +503,11 @@ function acceptedSiteUrl(bot: Bot, site: string, scheduled: boolean): string {
  * The one path a user-role message takes into a bot's chat, whether its owner
  * sent it (`sendMessage`) or a schedule fired it (`scheduleId` set). Callers
  * resolve the bot first; ownership is theirs to check. Throws
- * SubscriptionRequiredError, RunActiveError or SiteUrlError. The caller
- * starts the executor. `answering` marks the open question the message
- * answers; it never makes the send fail. `site` makes the message a site
- * block (the address, never the text) and the run a research run.
+ * SubscriptionRequiredError, RunActiveError, SendMismatchError or
+ * SiteUrlError. The caller starts the executor. `answering` marks the open
+ * question the message answers; it never makes the send fail. `site` makes
+ * the message a site block (the address, never the text) and the run a
+ * research run.
  */
 export async function enqueueUserMessage(
   deps: ChatDeps,
@@ -520,7 +522,7 @@ export async function enqueueUserMessage(
     marketingAnswer?: MarketingAnswer;
     appAnswer?: AppAnswer;
   },
-): Promise<{ runId: string; replayed: boolean }> {
+): Promise<{ runId: string; messageId: string; replayed: boolean }> {
   const { bot } = input;
   // Gated on the bot owner's plan before anything is written, replays and heals included.
   // The lock makes the nonce/active checks and the creates one atomic step
@@ -573,6 +575,16 @@ export async function enqueueUserMessage(
       }
       const marketing = await replayMarketingAnswer(deps, bot.id, existing, input.marketingAnswer);
       const app = await replayAppAnswer(deps, bot.id, existing, input.appAnswer);
+      // A nonce reused with other words or another site is a bug, never a quiet
+      // replay. Card answers were checked above, block for block; here the
+      // stored first block must be the retry's text, or its site.
+      if (!marketing && !app) {
+        const original = existing.blocks[0];
+        const same = site
+          ? original?.kind === "site" && original.url === site
+          : original?.kind === "text" && original.text === input.text;
+        if (!same) throw new SendMismatchError();
+      }
       await initializeSessionFromMessage(deps, bot, existing);
       // Heal a send that crashed between message and run creation: recreate
       // the run the stored message already points at, and let it start. Never
@@ -605,7 +617,7 @@ export async function enqueueUserMessage(
           message: wireMessage(existing),
         }));
       }
-      return { runId: existing.runId, replayed: run !== null };
+      return { runId: existing.runId, messageId: existing.id, replayed: run !== null };
     }
     if (await deps.repos.runs.findActiveByBot(bot.id)) throw new RunActiveError();
     if (
@@ -690,7 +702,7 @@ export async function enqueueUserMessage(
       seq,
       message: wireMessage(message),
     }));
-    return { runId, replayed: false };
+    return { runId, messageId: message.id, replayed: false };
   });
 }
 

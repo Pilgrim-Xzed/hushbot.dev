@@ -112,7 +112,7 @@ describe("marketing chat RPC", () => {
     expect(owner?.blocks).toContainEqual(
       expect.objectContaining({ kind: "text", cmoSetupIntent: "autopilot" }),
     );
-    expect(await f.client.chat.send(input)).toEqual(sent);
+    expect(await f.client.chat.send(input)).toEqual({ ...sent, replayed: true });
     await expect(f.client.chat.send({ ...input, setupIntent: "review" })).rejects.toMatchObject({
       code: "BAD_REQUEST",
     });
@@ -152,7 +152,10 @@ describe("marketing chat RPC", () => {
     expect(text?.kind === "text" && text.text).not.toContain("Publish immediately");
     expect(text?.kind === "text" && text.marketingReceipt?.blockId).toBe(proposal.id);
     expect(f.requests[0]?.tools.some((tool) => tool.name === "present_marketing")).toBe(true);
-    expect(await f.client.chat.send(f.input)).toEqual({ runId: result.runId });
+    expect(await f.client.chat.send(f.input)).toMatchObject({
+      runId: result.runId,
+      replayed: true,
+    });
     expect(
       (await f.repos.messages.listByBot(f.bot.id)).filter((message) => message.role === "user"),
     ).toHaveLength(1);

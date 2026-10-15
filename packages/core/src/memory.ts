@@ -584,8 +584,15 @@ export function createMemoryRepos(): Repos {
     },
     messages: {
       async append(botId, build) {
-        const message = build(nextSeq(messageSeqs, botId));
         const list = messages.get(botId) ?? [];
+        const message = build((messageSeqs.get(botId) ?? 0) + 1);
+        // The (botId, clientNonce) unique index: a repeated nonce fails and consumes no seq.
+        if (
+          message.clientNonce !== undefined &&
+          list.some((stored) => stored.clientNonce === message.clientNonce)
+        )
+          throw new Error("Message already exists");
+        nextSeq(messageSeqs, botId);
         list.push({ ...message, blocks: structuredClone(message.blocks) });
         messages.set(botId, list);
         return message;

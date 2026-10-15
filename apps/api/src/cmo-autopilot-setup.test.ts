@@ -225,7 +225,7 @@ describe("CMO autopilot setup", () => {
     expect(autopilot.work?.enabledSchedules).toBe(3);
     expect(autopilot.work?.nextRunAt).toEqual(expect.any(String));
     expect(autopilot.rows.every((row) => row.state === "off" && !row.mandate)).toBe(true);
-    expect(await f.client.chat.send(input)).toEqual(sent);
+    expect(await f.client.chat.send(input)).toEqual({ ...sent, replayed: true });
     expect(f.requests).toHaveLength(1);
     expect(await f.repos.schedules.listByBot(f.bot.id)).toEqual(schedules);
   });
