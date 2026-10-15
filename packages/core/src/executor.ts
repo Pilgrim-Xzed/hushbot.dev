@@ -47,7 +47,7 @@ import {
   executeBrowserActivityTool,
   isBrowserActivityToolName,
 } from "./browser-activity.js";
-import { historyText, messageText, wireMessage } from "./chat.js";
+import { messageText, modelHistoryText, wireMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { CHAT_IMAGE_MAX_BYTES } from "./chat-images.js";
 import { cmoAutopilotSetup, savedSetupPage } from "./cmo-autopilot-setup.js";
@@ -483,7 +483,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
             .filter((message) => message.outcome === undefined)
             .map((message) => ({
               role: message.role === "user" ? ("user" as const) : ("assistant" as const),
-              text: historyText(message),
+              text: modelHistoryText(message),
             }))
             .filter((m) => m.text.length > 0),
         ];

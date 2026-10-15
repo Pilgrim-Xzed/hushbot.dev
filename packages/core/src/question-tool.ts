@@ -54,7 +54,7 @@ export function questionToolDefs(options: { enabled: boolean }): AgentToolDef[] 
     {
       name: ASK_TOOL,
       description:
-        'Put one question to your owner, with options they pick from. Ask only when you are blocked on a choice that is theirs to make; otherwise take the sensible default, say which, and go on. Give two to four distinct options of one to five words, your recommendation first. Don\'t add an "Other" option: your owner can always answer in their own words. Never ask for personal details, passwords or codes. Asking ends your reply, so say what you did first.',
+        'Put one question to your owner, with options they pick from. Ask only when you are blocked on a choice that is theirs to make; otherwise take the sensible default and go on. Give two to four distinct options of one to five words, your recommendation first. Don\'t add an "Other" option: your owner can always answer in their own words. Never ask for personal details, passwords or codes. Asking ends your reply. Add a short lead-in only when it gives context the question needs.',
       inputSchema: QUESTION_TOOL_SCHEMAS.ask,
       endsTurn: true,
     },
