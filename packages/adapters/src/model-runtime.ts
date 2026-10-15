@@ -22,11 +22,6 @@ export interface ModelRuntimeOptions {
   model: LanguageModel;
   /** Whether the provider runs this model inside hardware enclaves; set by the provider factory. */
   inference: Inference;
-  /**
-   * Provider-specific options sent with every call, such as the gateway's
-   * zero data retention; set by the provider factory, never by a request.
-   */
-  providerOptions?: ModelProviderOptions;
   /** Upper bound on model <-> tool loop steps, unless a request sets its own. */
   maxSteps?: number;
   /** Test seam; defaults to the real streamText. */
@@ -34,9 +29,6 @@ export interface ModelRuntimeOptions {
 }
 
 type ModelToolOutput = Awaited<ReturnType<NonNullable<Tool["toModelOutput"]>>>;
-
-/** What `streamText` accepts as `providerOptions`; the SDK does not export the type. */
-export type ModelProviderOptions = NonNullable<Parameters<typeof streamText>[0]["providerOptions"]>;
 
 /**
  * Model runtime over any AI SDK language model. The SDK owns the multi-step
@@ -66,7 +58,6 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
         tools: buildTools(request, durations),
         stopWhen: endsTurn.size > 0 ? [budget, turnEnded(endsTurn)] : budget,
         ...(request.reasoning ? { reasoning: request.reasoning } : {}),
-        ...(options.providerOptions ? { providerOptions: options.providerOptions } : {}),
         abortSignal: request.signal,
         maxRetries: 0,
         // The SDK otherwise logs provider errors, which can carry prompts,
