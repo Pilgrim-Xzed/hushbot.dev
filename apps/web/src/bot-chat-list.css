@@ -117,18 +117,17 @@
   inline-size: 34px;
   block-size: 34px;
 }
-/* The conversation panel sits inside the shared titlebar and icon-rail chrome. */
+/* The conversation list is a flat, compact panel beside the icon rail. */
 .side-panel {
   container-type: inline-size;
   flex: 1;
   min-inline-size: 0;
   display: flex;
   flex-direction: column;
-  padding-block: 0 14px;
+  padding-block: 8px;
   margin: 0;
-  border: 0;
-  border-start-start-radius: var(--radius-card);
-  border-end-start-radius: var(--radius-card);
+  border-inline-end: 1px solid var(--line);
+  border-radius: 0;
   background: var(--sidebar-surface);
 }
 .side-panel-head {
@@ -152,38 +151,48 @@
   font-size: 18px;
   letter-spacing: -0.5px;
 }
+.side-conversations {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.side-conversations > .nav {
+  flex: none;
+  overflow: visible;
+}
 .side-panel .nav {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin: 12px 0 0;
-  padding: 0 0 12px;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 0 0 8px;
 }
-/* New bot floats at the list's bottom-right corner, the way a messenger
-   starts a new chat. It ends the list, so the last row scrolls clear of it. */
+.side-panel .nav-group {
+  margin-block-end: 6px;
+}
+/* Creating a bot stays with the list it adds to. */
 .side-fab {
-  position: sticky;
-  inset-block-end: 0;
-  z-index: 1;
-  display: grid;
-  place-items: center;
-  align-self: flex-end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: stretch;
   flex-shrink: 0;
-  inline-size: 44px;
-  block-size: 44px;
-  margin: auto 14px 0 0;
-  padding: 0;
+  min-block-size: 30px;
+  margin: 2px 8px 0;
+  padding: 4px 8px;
   border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--primary);
-  box-shadow: var(--shadow-card);
-  color: var(--on-primary);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 14px;
   transition:
     background var(--duration),
     scale var(--duration) var(--ease-out);
 }
 .side-fab:hover {
-  background: var(--primary-strong);
+  background: var(--canvas);
+  color: var(--ink);
 }
 .side-fab svg {
   inline-size: 18px;
@@ -194,46 +203,34 @@
 .side-panel .nav > p {
   padding-inline: 14px;
 }
-/* Compact conversation rows: portrait, name and time, then the latest message. */
+/* A single line per bot; preview text remains in its accessible description. */
 .bot-chat-item {
   position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  min-block-size: 64px;
-  border-radius: var(--radius-control);
-  margin: 2px 8px;
+  min-block-size: 30px;
+  border-radius: 6px;
+  margin: 1px 8px;
   transition:
     background var(--duration),
     scale var(--duration) var(--ease-out);
 }
-.bot-chat-item::after {
-  content: "";
-  position: absolute;
-  inset-inline: 0;
-  inset-block-end: 0;
-  block-size: 1px;
-  background: color-mix(in srgb, var(--line) 45%, transparent);
-  pointer-events: none;
-}
 .bot-chat-item:hover,
 .bot-chat-item[data-menu-open] {
-  background: var(--canvas);
+  background: var(--sidebar-hover);
 }
 .bot-chat-item[data-selected] {
-  background: color-mix(in srgb, var(--emphasis) 48%, var(--sidebar-surface));
+  background: var(--sidebar-selected);
   box-shadow: none;
-}
-.bot-chat-item[data-selected]::after {
-  background: transparent;
 }
 .nav-group .bot-chat-select {
   display: block;
   min-inline-size: 0;
-  min-block-size: 64px;
-  padding: 11px 12px;
+  min-block-size: 30px;
+  padding: 4px 27px 4px 6px;
   margin: 0;
-  border-radius: var(--radius-control);
+  border-radius: 6px;
   background: transparent;
   text-align: start;
   font-weight: 400;
@@ -244,61 +241,44 @@
   /* app.css bolds [aria-current] nav buttons; the name alone carries weight here. */
   font-weight: 400;
 }
-/* The bot portrait opens its story; its ring carries the unseen state. */
+/* The portrait opens the computer. */
 .nav-group .bot-chat-dp {
   position: relative;
   display: grid;
   place-items: center;
-  inline-size: 42px;
-  block-size: 42px;
-  margin-inline-start: 10px;
+  inline-size: 26px;
+  block-size: 26px;
+  margin: 0 0 0 4px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: 5px;
   background: transparent;
 }
 .bot-chat-avatar {
   display: grid;
   place-items: center;
-  inline-size: 36px;
-  block-size: 36px;
+  inline-size: 20px;
+  block-size: 20px;
   border: 0;
-  border-radius: 50%;
-  background: var(--surface);
+  border-radius: 4px;
+  background: var(--canvas);
   overflow: hidden;
 }
 .bot-chat-avatar img {
-  inline-size: 30px;
-  block-size: 34px;
+  inline-size: 18px;
+  block-size: 20px;
   object-fit: contain;
   image-rendering: pixelated;
 }
-/* The status ring is always there: accent while unseen, muted once viewed. */
-.bot-chat-ring {
-  position: absolute;
-  inset: 0;
-  inline-size: 42px;
-  block-size: 42px;
-  opacity: 0.75;
-  pointer-events: none;
-}
-.bot-chat-ring circle {
-  fill: none;
-  stroke: var(--line-strong);
-  stroke-width: 2;
-  stroke-linecap: round;
-  transition: stroke var(--duration);
-}
-.bot-chat-dp[data-unseen] .bot-chat-ring circle {
-  stroke: var(--accent);
-}
 .bot-chat-copy {
-  display: grid;
-  gap: 5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-inline-size: 0;
   align-self: center;
 }
 .bot-chat-heading {
+  flex: 1;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -316,10 +296,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--font-display);
+  font-family: var(--font);
   font-size: 14px;
-  font-weight: 550;
-  letter-spacing: -0.015em;
+  font-weight: 400;
+  letter-spacing: 0;
 }
 .bot-chat-pinned {
   display: inline-flex;
@@ -331,41 +311,37 @@
   block-size: 10px;
 }
 .bot-chat-heading time {
-  flex-shrink: 0;
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
+  display: none;
 }
 .bot-chat-preview {
   display: flex;
   align-items: center;
-  gap: 5px;
+  flex-shrink: 0;
+  gap: 4px;
   min-inline-size: 0;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.bot-chat-preview {
-  padding-inline-end: 22px;
+  font-size: 10px;
+  line-height: 16px;
 }
 .bot-chat-preview[data-working] {
   color: var(--accent);
 }
+.bot-chat-preview[data-working]::before {
+  content: "";
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
 .bot-chat-snippet {
-  flex: 1;
-  min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: none;
 }
 .bot-chat-draft {
   flex-shrink: 0;
   color: var(--accent);
 }
 .bot-chat-receipt {
-  display: inline-flex;
-  flex-shrink: 0;
+  display: none;
 }
 .bot-chat-receipt svg {
   inline-size: 16px;
@@ -375,6 +351,7 @@
   color: var(--accent);
 }
 .bot-chat-receipt[data-failed] {
+  display: inline-flex;
   color: var(--danger);
 }
 .bot-chat-unread {
@@ -382,8 +359,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-inline-size: 18px;
-  block-size: 18px;
+  min-inline-size: 16px;
+  block-size: 16px;
   padding-inline: 5px;
   border-radius: 999px;
   background: var(--accent);
@@ -395,8 +372,9 @@
 .bot-chat-item[data-unread] .bot-chat-heading time {
   color: var(--ink);
 }
-.bot-chat-item[data-unread] .bot-chat-heading strong {
-  font-weight: 600;
+.bot-chat-item[data-unread] .bot-chat-heading strong,
+.bot-chat-item[data-selected] .bot-chat-heading strong {
+  font-weight: 700;
 }
 .bot-chat-item[data-unread] .bot-chat-preview {
   color: var(--ink);
@@ -619,9 +597,9 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  margin-inline: 14px;
-  padding-block-start: 12px;
-  border-block-start: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+  margin-inline: 10px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--line);
   color: var(--muted);
   font-size: 10px;
 }
@@ -649,17 +627,17 @@
   background: var(--emphasis);
 }
 .side-bot-group-title {
-  margin: 12px 0 4px;
-  padding-inline: 12px;
+  margin: 10px 0 4px;
+  padding-inline: 16px;
   color: var(--ink-muted);
-  font-size: var(--type-caption-size);
+  font-size: 13px;
   line-height: var(--type-caption-leading);
   font-weight: 500;
 }
 .nav-group .bot-chat-more {
   position: absolute;
-  inset-inline-end: 7px;
-  inset-block-end: 7px;
+  inset-inline-end: 3px;
+  inset-block-start: 3px;
   display: grid;
   place-items: center;
   inline-size: 24px;
@@ -755,46 +733,27 @@
 }
 
 @container (max-width: 210px) {
-  .nav-group .bot-chat-dp,
-  .bot-chat-ring {
-    inline-size: 36px;
-    block-size: 36px;
-  }
-  .bot-chat-avatar {
-    inline-size: 30px;
-    block-size: 30px;
-  }
-  .bot-chat-avatar img {
-    inline-size: 26px;
-    block-size: 28px;
-  }
   .nav-group .bot-chat-select {
-    padding-inline: 9px 10px;
+    padding-inline: 4px 27px;
   }
   .bot-chat-heading {
     gap: 6px;
   }
-  .bot-chat-heading strong {
-    font-size: 13px;
-  }
-  .bot-chat-heading time {
-    font-size: 10px;
-  }
 }
 
-/* Search reads as the sidebar's own field, with its shortcut on keycaps. */
+/* Search keeps the same compact row rhythm, with its shortcut on keycaps. */
 .side-search {
   display: flex;
   flex-shrink: 0;
   align-items: center;
   gap: 8px;
-  min-block-size: 36px;
-  margin: 10px 12px 6px;
+  min-block-size: 30px;
+  margin: 6px 8px 2px;
   /* The magnifier lines up with the link icons below: 1px border + 7px. */
   padding: 0 8px 0 7px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--surface);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   color: var(--ink-muted);
   font-size: var(--type-ui-size);
   text-align: start;
@@ -804,7 +763,7 @@
     scale var(--duration) var(--ease-out);
 }
 .side-search:hover {
-  border-color: var(--line-strong);
+  background: var(--canvas);
   color: var(--ink);
 }
 .side-search svg {
@@ -826,8 +785,7 @@
   block-size: 20px;
   padding-inline: 4px;
   border: 1px solid var(--line);
-  border-block-end-width: 2px;
-  border-radius: 5px;
+  border-radius: 3px;
   background: var(--sidebar-surface);
   color: var(--ink-muted);
   font: 10px var(--font-mono);

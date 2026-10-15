@@ -13,7 +13,6 @@ import { ChatDocuments } from "./ChatDocuments";
 import { ChatStarters } from "./ChatStarters";
 import type { AnswerQuestion } from "./ChatThread";
 import { ChatThread } from "./ChatThread";
-import { ChatWallpaper } from "./ChatWallpaper";
 import { CmoFeed } from "./CmoFeed";
 import { CmoSetupBar, cmoReady } from "./CmoSpaceEntry";
 import { CmoWorkControls } from "./CmoWorkControls";
@@ -243,7 +242,6 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                 </Keyed>
               </Match>
               <Match when={botView() === "chat"}>
-                <ChatWallpaper />
                 <div class="stage-main">
                   <Switch>
                     <Match when={props.chatFailed}>

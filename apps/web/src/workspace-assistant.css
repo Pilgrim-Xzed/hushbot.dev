@@ -1,28 +1,29 @@
 .workspace-assistant {
   flex-shrink: 0;
-  padding: 18px 12px 4px;
+  padding: 4px 8px 0;
 }
 .workspace-assistant-button {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 5px;
+  gap: 8px;
   inline-size: 100%;
-  padding: 8px;
+  min-block-size: 30px;
+  padding: 4px 7px;
   border: 0;
-  border-radius: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--ink);
+  text-align: start;
 }
 .workspace-assistant-portrait {
   position: relative;
   display: grid;
   place-items: center;
-  inline-size: 54px;
-  block-size: 54px;
-  margin-block-end: 4px;
-  border: 1px solid var(--line);
-  border-radius: 50%;
+  flex-shrink: 0;
+  inline-size: 20px;
+  block-size: 20px;
+  border: 0;
+  border-radius: 4px;
   background: var(--canvas);
   transition:
     background var(--duration),
@@ -30,50 +31,61 @@
     scale var(--duration) var(--ease-out);
 }
 .workspace-assistant-portrait > img {
-  inline-size: 38px;
-  block-size: 42px;
+  inline-size: 18px;
+  block-size: 20px;
   object-fit: contain;
   image-rendering: pixelated;
 }
-.workspace-assistant-button:hover .workspace-assistant-portrait,
-.workspace-assistant-button[aria-current] .workspace-assistant-portrait {
-  background: var(--emphasis);
-  border-color: var(--ink-muted);
+.workspace-assistant-button:hover {
+  background: var(--sidebar-hover);
+}
+.workspace-assistant-button[aria-current] {
+  background: var(--sidebar-selected);
+}
+.workspace-assistant-button:focus-visible {
+  outline: 1px solid var(--ink-muted);
+  outline-offset: -1px;
 }
 .workspace-assistant-badge {
   position: absolute;
-  inset-inline-end: -3px;
-  inset-block-end: -1px;
+  inset-inline-end: -4px;
+  inset-block-end: -2px;
   display: grid;
   place-items: center;
-  inline-size: 18px;
-  block-size: 18px;
-  border: 2px solid var(--paper);
+  inline-size: 10px;
+  block-size: 10px;
+  border: 1px solid var(--sidebar-surface);
   border-radius: 50%;
   background: var(--primary);
   color: var(--on-primary);
 }
 .workspace-assistant-badge svg {
-  inline-size: 11px;
-  block-size: 11px;
+  inline-size: 6px;
+  block-size: 6px;
   fill: currentColor;
   stroke: none;
 }
 .workspace-assistant-button strong {
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 500;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+}
+.workspace-assistant-button[aria-current] strong {
+  font-weight: 700;
 }
 .workspace-assistant-caption {
-  color: var(--ink-muted);
-  font-size: 11px;
-  line-height: 16px;
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .workspace-assistant-error {
   margin: 4px 0;
   color: var(--danger);
   font-size: 11px;
-  text-align: center;
+  padding-inline: 7px;
 }
 .side-rail .side-rail-assistant {
   display: none;

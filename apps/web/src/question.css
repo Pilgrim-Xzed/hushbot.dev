@@ -50,27 +50,14 @@
   animation-delay: var(--question-delay, 0ms);
 }
 
-/* One message: under the bot's words the card takes the same width, a hair
-   below, and the corners where the two meet draw in. */
-.msg-bot .msg-bubble:has(+ .question-card),
-.msg-bot .msg-bubble + .question-card {
-  align-self: stretch;
+/* Cards keep a readable width below the flat message text. */
+.msg-bot .question-card {
+  max-inline-size: min(100%, 440px);
 }
 
-.msg-bot .msg-bubble:has(+ .question-card) {
-  border-end-start-radius: calc(var(--radius-small) / 2);
-  border-end-end-radius: calc(var(--radius-small) / 2);
-}
-
-.msg-bot .msg-bubble + .question-card {
-  inline-size: auto;
-  margin-block-start: 1px;
-  border-start-start-radius: calc(var(--radius-small) / 2);
-  border-start-end-radius: calc(var(--radius-small) / 2);
-}
-
+.msg-bot .msg-bubble + .question-card,
 .msg-bot .chat-image + .question-card {
-  margin-block-start: 6px;
+  margin-block-start: 8px;
 }
 
 .question-text {

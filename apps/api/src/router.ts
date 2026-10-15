@@ -59,6 +59,10 @@ import {
   BotNotFoundError,
   beginComputerSignIn,
   botComputerFor,
+  ChannelInputError,
+  ChannelMessageConflictError,
+  ChannelNameConflictError,
+  ChannelNotFoundError,
   CmoSetupError,
   ComputerSignInConflictError,
   ComputerSignInRequiredError,
@@ -68,6 +72,7 @@ import {
   confirmBackup,
   createBot,
   createBotSession,
+  createChannel,
   createPage,
   createRule,
   createSchedule,
@@ -88,6 +93,7 @@ import {
   ensureWorkspaceAssistant,
   finishComputerSignIn,
   followAccountEvents,
+  getChannel,
   getChat,
   getEntitlement,
   getPage,
@@ -102,6 +108,8 @@ import {
   leaveTeam,
   listAllPages,
   listBots,
+  listChannelMessages,
+  listChannels,
   listChatPreviews,
   listMarketingItems,
   listPages,
@@ -157,6 +165,7 @@ import {
   SpaceNotFoundError,
   SubscriptionRequiredError,
   searchPages,
+  sendChannelMessage,
   sendMessage,
   setAutopilot,
   setSkillEnabled,
@@ -337,7 +346,7 @@ async function serviceCall<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
-    // Another bot's (or account's) schedule, space, page, skill or item reads as missing.
+    // Inaccessible resources read exactly like missing resources.
     if (
       error instanceof BotNotFoundError ||
       error instanceof ScheduleNotFoundError ||
@@ -345,6 +354,7 @@ async function serviceCall<T>(work: () => Promise<T>): Promise<T> {
       error instanceof PageNotFoundError ||
       error instanceof SkillNotFoundError ||
       error instanceof TeamNotFoundError ||
+      error instanceof ChannelNotFoundError ||
       error instanceof MarketingItemNotFoundError
     ) {
       throw new ORPCError("NOT_FOUND");
@@ -360,7 +370,9 @@ async function serviceCall<T>(work: () => Promise<T>): Promise<T> {
       error instanceof PageConflictError ||
       error instanceof MarketingItemConflictError ||
       error instanceof MarketingItemTransitionError ||
-      error instanceof TeamMemberExistsError
+      error instanceof TeamMemberExistsError ||
+      error instanceof ChannelNameConflictError ||
+      error instanceof ChannelMessageConflictError
     ) {
       throw new ORPCError("CONFLICT");
     }
@@ -392,8 +404,12 @@ async function serviceCall<T>(work: () => Promise<T>): Promise<T> {
     ) {
       throw new ORPCError("FORBIDDEN");
     }
-    // A fixed page's title and place: refused without a word, never echoing content.
-    if (error instanceof PageMoveError || error instanceof PageFixedError) {
+    // Invalid channel input or fixed page edits never echo submitted content.
+    if (
+      error instanceof PageMoveError ||
+      error instanceof PageFixedError ||
+      error instanceof ChannelInputError
+    ) {
       throw new ORPCError("BAD_REQUEST");
     }
     // The link is never repeated: only that it is not the channel's.
@@ -917,6 +933,29 @@ export function createRouter({
           throw error;
         }
       }),
+    },
+    channels: {
+      list: authed.channels.list.handler(({ context, input }) =>
+        serviceCall(() => listChannels(services, { ...input, userId: context.user.id })),
+      ),
+      create: authed.channels.create.handler(async ({ context, input }) => ({
+        channel: await serviceCall(() =>
+          createChannel(services, { ...input, userId: context.user.id }),
+        ),
+      })),
+      get: authed.channels.get.handler(({ context, input }) =>
+        serviceCall(() => getChannel(services, { ...input, userId: context.user.id })),
+      ),
+      messages: authed.channels.messages.handler(async ({ context, input }) => ({
+        messages: await serviceCall(() =>
+          listChannelMessages(services, { ...input, userId: context.user.id }),
+        ),
+      })),
+      send: authed.channels.send.handler(async ({ context, input }) => ({
+        message: await serviceCall(() =>
+          sendChannelMessage(services, { ...input, userId: context.user.id }),
+        ),
+      })),
     },
     billing: {
       subscribe: authed.billing.subscribe.handler(async ({ context, input }) => {

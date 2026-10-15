@@ -65,6 +65,13 @@ const computer = vi.hoisted(() => ({
   revokeEgress: vi.fn(),
 }));
 const teams = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }));
+const channels = vi.hoisted(() => ({
+  list: vi.fn(),
+  get: vi.fn(),
+  messages: vi.fn(),
+  send: vi.fn(),
+  create: vi.fn(),
+}));
 const system = vi.hoisted(() => ({ status: vi.fn() }));
 const schedules = vi.hoisted(() => ({
   list: vi.fn(),
@@ -133,6 +140,7 @@ vi.mock("./lib/rpc", () => ({
     pages,
     skills,
     teams,
+    channels,
     feed,
     items,
     grants,
@@ -141,6 +149,16 @@ vi.mock("./lib/rpc", () => ({
 }));
 
 const TEAM: TeamSummary = { ...ENTITLED_ME.team!, role: "owner", memberCount: 1 };
+const GENERAL_CHANNEL = {
+  id: "channel-general",
+  teamId: TEAM.id,
+  name: "general",
+  visibility: "public" as const,
+  createdAt: TEAM.createdAt,
+};
+const CHANNEL_MEMBERS = [
+  { id: TEAM.id, role: "owner" as const, joinedAt: TEAM.createdAt, isYou: true },
+];
 
 const OWNER_CONTROL: ComputerControl = { holder: "owner", request: null };
 const NO_COMPUTERS: SystemStatus["computers"] = {
@@ -270,6 +288,14 @@ beforeEach(() => {
   pages.search.mockResolvedValue({ pages: [] });
   skills.list.mockResolvedValue({ skills: [] });
   teams.list.mockResolvedValue({ teams: [TEAM] });
+  channels.list.mockResolvedValue({
+    team: TEAM,
+    channels: [GENERAL_CHANNEL],
+    members: CHANNEL_MEMBERS,
+    bots: [],
+  });
+  channels.get.mockResolvedValue({ channel: GENERAL_CHANNEL, members: CHANNEL_MEMBERS, bots: [] });
+  channels.messages.mockResolvedValue({ messages: [] });
   teams.get.mockResolvedValue({
     team: TEAM,
     members: [{ id: TEAM.id, role: "owner", joinedAt: TEAM.createdAt, isYou: true }],
@@ -2912,13 +2938,11 @@ test("every bot carries a playful status and the viewer's mood card swaps it for
   expect(screen.getByRole("dialog", { name: `${EXISTING_BOT.name}’s status` })).toBeTruthy();
 });
 
-test("View status opens the status viewer and the ring reads seen once it closes", async () => {
+test("View status opens the status viewer and closing returns focus to the portrait", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const dp = await screen.findByRole("button", { name: `${EXISTING_BOT.name}’s computer` });
-  // Never viewed on this device: the ring is armed.
-  expect(dp.getAttribute("data-unseen")).toBe("true");
   expect(screen.queryByRole("dialog", { name: `${EXISTING_BOT.name}’s status` })).toBeNull();
 
   viewStatus(EXISTING_BOT.name);
@@ -2926,12 +2950,8 @@ test("View status opens the status viewer and the ring reads seen once it closes
   fireEvent.click(within(viewer).getByRole("button", { name: "Close status" }));
 
   expect(screen.queryByRole("dialog", { name: `${EXISTING_BOT.name}’s status` })).toBeNull();
-  expect(dp.getAttribute("data-unseen")).toBeNull();
-  // Closing lands keyboard focus back on the dp that opened the story.
+  // Closing lands keyboard focus back on the bot's portrait.
   expect(document.activeElement).toBe(dp);
-  // The viewed signature is a per-device convenience: opaque ids only.
-  const stored = JSON.parse(localStorage.getItem("hush-status-seen") ?? "{}");
-  expect(String(stored[EXISTING_BOT.id]).startsWith("mood:")).toBe(true);
 });
 
 test("the row still selects the chat without opening the status viewer", async () => {
@@ -2947,7 +2967,7 @@ test("the row still selects the chat without opening the status viewer", async (
   ).toBe("true");
 });
 
-test("a background bot's reply arrives on the stream with its badge and ring, without polling", async () => {
+test("a background bot's reply arrives on the stream with its unread badge, without polling", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   const emit = streamEvents();
   const reply: Message = {
@@ -2968,12 +2988,6 @@ test("a background bot's reply arrives on the stream with its badge and ring, wi
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const savedItem = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
   expect(await savedItem.findByText("Say hello")).toBeTruthy();
-  const dp = screen.getByRole("button", { name: `${SAVED_BOT.name}’s computer` });
-
-  // View the story now, so only a real change re-arms the ring.
-  viewStatus(SAVED_BOT.name);
-  fireEvent.click(screen.getByRole("button", { name: "Close status" }));
-  expect(dp.getAttribute("data-unseen")).toBeNull();
 
   await emit({ type: "message.created", seq: 3, message: reply }, SAVED_BOT.id);
 
@@ -2982,8 +2996,6 @@ test("a background bot's reply arrives on the stream with its badge and ring, wi
   expect(savedItem.getByText("Fresh findings.")).toBeTruthy();
   const badge = savedItem.getByText("3");
   expect(badge.getAttribute("aria-label")).toBe("3 unread");
-  // The story gained the reply, so its signature moved past the viewed one.
-  expect(dp.getAttribute("data-unseen")).toBe("true");
 });
 
 test("a live frame for a run the snapshot already settled never resurrects it", async () => {
@@ -3548,9 +3560,13 @@ test("Schedule, Spaces and Mailbox live in the rail, Search sits above the bot l
   expect(screen.getByRole("navigation", { name: "Bots" }).contains(viewNavigation)).toBe(false);
   const botList = screen.getByRole("navigation", { name: "Bots" });
   expect(viewNavigation.closest(".side-panel")).toBeNull();
-  expect(screen.getByRole("button", { name: "Search workspace" }).nextElementSibling).toBe(botList);
-  // No group heading or divider above an unpinned list.
-  expect(within(botList).queryByRole("heading")).toBeNull();
+  expect(screen.getByRole("button", { name: "Search workspace" }).nextElementSibling).toBe(
+    botList.parentElement,
+  );
+  expect(botList.previousElementSibling).toBe(
+    screen.getByRole("region", { name: "Workspace channels" }),
+  );
+  expect(within(botList).getByRole("heading", { name: "Bots" })).toBeTruthy();
   // New bot floats at the end of the bot list, like a messenger's compose button.
   const newBot = within(botList).getByRole("button", { name: "New bot" });
   expect(newBot.nextElementSibling).toBeNull();
@@ -4154,6 +4170,39 @@ test("Overview returns to the same bot without losing its unsent draft", async (
   expect(chat.send).not.toHaveBeenCalled();
 });
 
+test("channels open from the sidebar and returning to a bot preserves its unsent draft", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: `Message ${EXISTING_BOT.name}`,
+  });
+  const draft = "Keep this draft while I visit a channel.";
+  fireEvent.input(input, { target: { value: draft } });
+  fireEvent.click(await screen.findByRole("button", { name: "general, public channel" }));
+
+  expect(await screen.findByRole("textbox", { name: "Message general" })).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: `Message ${EXISTING_BOT.name}` })).toBeNull();
+  expect(channels.get).toHaveBeenCalledWith({ channelId: GENERAL_CHANNEL.id });
+  expect(screen.getByRole("button", { name: "Home" }).getAttribute("aria-current")).toBe("page");
+
+  fireEvent.click(
+    within(screen.getByRole("navigation", { name: "Bots" })).getByRole("button", {
+      name: EXISTING_BOT.name,
+    }),
+  );
+  expect(
+    (
+      await screen.findByRole<HTMLTextAreaElement>("textbox", {
+        name: `Message ${EXISTING_BOT.name}`,
+      })
+    ).value,
+  ).toBe(draft);
+  expect(screen.queryByRole("textbox", { name: "Message general" })).toBeNull();
+  expect(teams.list).toHaveBeenCalledTimes(1);
+  expect(channels.list).toHaveBeenCalledTimes(1);
+  expect(chat.send).not.toHaveBeenCalled();
+});
+
 test("workspace search filters local results and switching bots preserves the current draft", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
@@ -4164,17 +4213,18 @@ test("workspace search filters local results and switching bots preserves the cu
   fireEvent.input(input, { target: { value: draft } });
   const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
   fireEvent.click(screen.getByRole("button", { name: "Search workspace" }));
-  const search = screen.getByRole("combobox");
+  const palette = within(screen.getByRole("dialog", { name: "Search workspace" }));
+  const search = screen.getByRole("combobox", { name: "Search bots and actions" });
 
   fireEvent.input(search, { target: { value: "  FIELD  " } });
-  expect(screen.getAllByRole("option")).toHaveLength(1);
-  expect(screen.getByRole("option").textContent).toContain(SAVED_BOT.name);
+  expect(palette.getAllByRole("option")).toHaveLength(1);
+  expect(palette.getByRole("option").textContent).toContain(SAVED_BOT.name);
   expect(navigation.getByRole("button", { name: EXISTING_BOT.name })).toBeTruthy();
   expect(navigation.getByRole("button", { name: SAVED_BOT.name })).toBeTruthy();
   expect(input.value).toBe(draft);
 
   fireEvent.input(search, { target: { value: "missing-bot" } });
-  expect(screen.queryByRole("option")).toBeNull();
+  expect(palette.queryByRole("option")).toBeNull();
   expect(screen.getByText("No matches. Try a bot or a workspace tool.")).toBeTruthy();
   expect(input.value).toBe(draft);
   expect(chat.get).toHaveBeenCalledExactlyOnceWith({
@@ -4188,8 +4238,9 @@ test("workspace search filters local results and switching bots preserves the cu
   fireEvent.keyDown(search, { key: "Enter" });
   expect(await screen.findByRole("heading", { name: SAVED_BOT.name })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Search workspace" }));
-  fireEvent.input(screen.getByRole("combobox"), { target: { value: EXISTING_BOT.name } });
-  fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+  const reopenedSearch = screen.getByRole("combobox", { name: "Search bots and actions" });
+  fireEvent.input(reopenedSearch, { target: { value: EXISTING_BOT.name } });
+  fireEvent.keyDown(reopenedSearch, { key: "Enter" });
   const restored = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: `Message ${EXISTING_BOT.name}`,
   });
@@ -4217,8 +4268,6 @@ test("starters sit above the composer, preserve drafts and disappear once the ch
   const starterRegion = screen.getByRole("region", { name: "Conversation starters" });
   const starters = within(starterRegion);
   const composer = input.closest(".message-composer");
-  const wallpaper = stage.querySelector(".chat-wallpaper");
-  expect(wallpaper).not.toBeNull();
   const dock = composer?.closest(".chat-compose-dock");
   expect(starterRegion.nextElementSibling).toBe(composer);
   expect(composer?.closest("main")).toBe(stage);
@@ -4268,7 +4317,6 @@ test("starters sit above the composer, preserve drafts and disappear once the ch
   await waitFor(() => expect(stage.querySelector(".chat-mascot")).toBeNull());
   expect(input.value).toBe(draft);
   expect(input.closest(".message-composer")).toBe(composer);
-  expect(stage.querySelector(".chat-wallpaper")).toBe(wallpaper);
 
   // The prepared or edited draft belongs to its bot, not the next empty conversation.
   fireEvent.click(
@@ -4488,19 +4536,19 @@ test("Team and Settings navigation preserve the selected conversation and its un
   const draft = "Keep this idea for Field notes.";
   fireEvent.input(input, { target: { value: draft } });
   const rail = within(screen.getByRole("navigation", { name: "Workspace tools" }));
-  expect(teams.list).not.toHaveBeenCalled();
+  await waitFor(() => expect(teams.list).toHaveBeenCalledOnce());
 
   fireEvent.click(rail.getByRole("button", { name: "Settings" }));
   expect(await screen.findByRole("heading", { name: "Settings" })).toBeTruthy();
   expect(rail.getByRole("button", { name: "Settings" }).getAttribute("aria-current")).toBe("page");
   expect(screen.queryByRole("textbox", { name: `Message ${SAVED_BOT.name}` })).toBeNull();
-  expect(teams.list).not.toHaveBeenCalled();
+  expect(teams.list).toHaveBeenCalledOnce();
 
   fireEvent.click(rail.getByRole("button", { name: "Teams" }));
   expect(await screen.findByRole("region", { name: "Teams" })).toBeTruthy();
   expect(await screen.findByRole("combobox", { name: "Select team" })).toBeTruthy();
   await waitFor(() => expect(teams.get).toHaveBeenCalledExactlyOnceWith({ teamId: TEAM.id }));
-  expect(teams.list).toHaveBeenCalledOnce();
+  expect(teams.list).toHaveBeenCalledTimes(2);
   expect(rail.getByRole("button", { name: "Teams" }).getAttribute("aria-current")).toBe("page");
 
   fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));

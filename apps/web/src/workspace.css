@@ -30,8 +30,8 @@
   min-block-size: 0;
   overflow: hidden;
   padding: 0;
-  border-radius: 0 var(--radius-card) var(--radius-card) 0;
-  border-inline-start: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  border-radius: 0 8px 8px 0;
+  border-inline-start: 1px solid var(--line);
   background: var(--surface);
 }
 .hush-workspace .topbar {
@@ -47,20 +47,23 @@
 .agent-heading {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   min-inline-size: 0;
   border: 0;
   background: transparent;
   text-align: start;
-  padding: 4px;
+  padding: 4px 0;
   min-block-size: 40px;
   border-radius: 4px;
   max-inline-size: 100%;
 }
 .agent-heading > img {
   flex-shrink: 0;
-  inline-size: 20px;
-  block-size: 20px;
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 1px;
+  border-radius: 5px;
+  background: var(--profile-surface);
   object-fit: contain;
   image-rendering: pixelated;
 }
@@ -74,9 +77,10 @@
 }
 .agent-heading-copy h2 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 20px;
+  font-size: 17px;
+  font-weight: 900;
+  line-height: 22px;
+  color: var(--ink-strong);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -107,9 +111,9 @@
   border-radius: 4px;
   background: var(--primary-soft);
   color: var(--ink);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 20px;
+  font-size: 17px;
+  font-weight: 900;
+  line-height: 22px;
 }
 .bot-title-input::placeholder {
   color: var(--ink-muted);
@@ -344,22 +348,9 @@
   min-block-size: 0;
   background: var(--surface);
 }
-.chat-wallpaper {
-  position: absolute;
-  z-index: -1;
-  inset: 0;
-  inline-size: 100%;
-  block-size: 100%;
-  color: var(--muted);
-  opacity: 0.09;
-  pointer-events: none;
-}
-[data-theme="dark"] .chat-wallpaper {
-  opacity: 0.075;
-}
 .workspace-stage .stage-main {
   overflow: hidden;
-  padding: 0 clamp(16px, 3vw, 40px);
+  padding: 0;
 }
 .chat-load-error {
   margin-block: auto;
@@ -375,9 +366,9 @@
   inline-size: 100%;
   display: grid;
   justify-items: center;
-  gap: 10px;
-  padding: 10px clamp(16px, 3vw, 40px) 14px;
-  background: transparent;
+  gap: 8px;
+  padding: 8px 20px 12px;
+  background: var(--surface);
 }
 /* A bot waiting for its first message peeks over the end of its composer: head
    above the field's edge, body hidden by the field's own fill. The starters
@@ -420,9 +411,6 @@
   }
 }
 @container (max-width: 560px) {
-  .workspace-stage .stage-main {
-    padding-inline: 12px;
-  }
   .chat-compose-dock {
     padding-inline: 16px;
   }
@@ -498,9 +486,6 @@
   }
   .workspace-topbar-actions .icon-btn {
     inline-size: 30px;
-  }
-  .workspace-stage .stage-main {
-    padding-inline: 12px;
   }
   .chat-compose-dock {
     padding: 10px 12px 14px;

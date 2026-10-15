@@ -1,8 +1,8 @@
 .chat-activity {
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-block-size: 30px;
+  gap: 7px;
+  min-block-size: 24px;
   color: var(--muted);
   font-size: var(--type-caption-size);
   line-height: var(--type-caption-leading);

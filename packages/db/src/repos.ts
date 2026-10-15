@@ -63,6 +63,7 @@ import {
   nextMarketingScanAt,
   TeamExistsError,
 } from "@hush/core";
+import { createPrismaChannelRepo } from "./channels.js";
 import { createPrismaCodingRepo } from "./coding.js";
 import { createPrismaConnectionRepos } from "./connections.js";
 import type { Inference as DbInference, PrismaClient } from "./generated/client.js";
@@ -1542,6 +1543,7 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
         return spent;
       },
     },
+    channels: createPrismaChannelRepo(prisma),
     seo: createPrismaSeoRepo(prisma),
     coding: createPrismaCodingRepo(prisma),
     marketingAutopilot: {

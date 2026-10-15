@@ -48,8 +48,6 @@ const renderRow = (props: Partial<Parameters<typeof BotChatItem>[0]> = {}) =>
         bot={BOT}
         selected={false}
         preview={previewWith(reply, null)}
-        story={[]}
-        statusUnseen={false}
         unread={3}
         onSelect={() => {}}
         onOpenStatus={() => {}}

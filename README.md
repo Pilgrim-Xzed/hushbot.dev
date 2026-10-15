@@ -158,6 +158,13 @@ For an existing database, review the additive SQL upgrades under
 upgrades with writers stopped and a tested backup. They preserve existing conversations.
 Regenerate the Prisma client after updating the schema.
 
+Workspace channels and their text messages use the additive migration
+[`20261015010000_workspace_channels`](packages/db/prisma/migrations/20261015010000_workspace_channels/migration.sql).
+For self-hosted Postgres deployments following this repository's migration history, run
+`pnpm db:generate` and the normal `pnpm db:migrate` before starting the updated API. The
+`general` and `announcements` channels are created once when a workspace's channels first open.
+Memory mode needs no migration and does not retain channels after restart.
+
 ## Privacy model
 
 - An account is a random 120-bit number. Onboarding collects nothing else; there are no

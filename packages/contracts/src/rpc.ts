@@ -4,6 +4,7 @@ import { agentCardsContract } from "./agent-cards.js";
 import { agentMailContract } from "./agent-mail.js";
 import { OpenRequestedAppInput } from "./app-requests.js";
 import { autopilotContract } from "./autopilot-contract.js";
+import { channelsContract } from "./channels.js";
 import {
   ChatPreviewSchema,
   COMPUTER_SURFACE_DEFAULT,
@@ -185,6 +186,7 @@ export const appContract = {
     /** Marks the account number as saved. */
     confirmBackup: oc.output(ok),
   },
+  channels: channelsContract,
   teams: {
     /** CONFLICT when the caller already has a team. */
     create: oc.input(z.object({ name: TeamNameInput })).output(z.object({ team: TeamSchema })),

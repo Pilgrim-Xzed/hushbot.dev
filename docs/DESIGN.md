@@ -1,38 +1,38 @@
 # Hush desktop design
 
-The desktop uses Onsell Clarity v2 as its typography, spacing and component foundation.
-Hush refines that foundation with ivory and graphite surfaces and a selectable accent,
-with restrained violet as the default. Monochrome offers a neutral black/charcoal or
-white/gray foundation instead.
+The desktop uses compact Lato typography, neutral gray surfaces and flat conversation rows.
+The sidebar keeps Hush's bots, task sessions and workspace destinations, with dense avatar
+rows and restrained selection fills. Monochrome is the default accent; other accents remain
+available in Appearance.
 `apps/web/src/tokens.css` is the authoritative source for the live product; Hush compatibility
 aliases resolve to its semantic values. The older material in `design/` remains a record of
 the original HUSH system; it does not override the desktop direction here.
 
 ## Principles
 
-Ivory paper, graphite surfaces, readable type and restraint. Primary controls use the chosen
-accent; fine borders and quiet emphasis fills establish focus and selection. Success uses muted
+Neutral gray surfaces, readable type and restraint. Primary controls use the chosen
+accent; fine borders and quiet fills establish focus and selection. Sidebar hover and selection
+stay neutral across accent choices. Success uses muted
 blue, warning uses amber and danger uses rose; colors describe actual states. Product
 surfaces, profiles and statuses use no green or dark green. Light and dark share token
-names via `[data-theme]`. Violet, Blue, Bronze, Rose and Neutral preserve the ivory/graphite
-foundation. The sixth choice, Monochrome, uses neutral black/charcoal surfaces with a white
-accent in dark mode and white/gray surfaces with a black accent in light mode. Status
+names via `[data-theme]`. Violet, Blue, Bronze, Rose, Neutral and Monochrome share the
+neutral foundation. Monochrome uses a white accent in dark mode and a black accent in light mode. Status
 colors retain their meaning across every choice.
 Transitions use the 160ms fast-motion token and disappear under `prefers-reduced-motion`.
 
 The October 2026 desktop refresh adds local command search, pinned bots, an actionable
-workspace worklist, a permanent Hush assistant and transcript copy/latest controls. Inter,
-Geist Mono and Instrument Sans
-are bundled locally for interface text, code/keys and the wordmark respectively. Neutral
+workspace worklist, a permanent Hush assistant and transcript copy/latest controls. Lato,
+Geist Mono and Instrument Sans are bundled locally for interface/chat text, code/keys and
+the wordmark respectively. Neutral
 surfaces and dividers establish hierarchy. See [the desktop audit](research/grok-bot-desktop-audit.md)
 for observed competitor capabilities and remaining feature gaps.
 
 ## Tokens
 
 - Keep `apps/web/src/tokens.css` as the product's single semantic token source. `--paper`
-  is the warm app background, `--surface` the panel, and `--canvas` the neutral input or
-  question fill. Light surfaces pair ivory and white with the chosen accent; dark surfaces
-  pair graphite with its dark-theme counterpart. Violet defaults to pale lilac in dark mode.
+  is the app background, `--surface` the panel, and `--canvas` the neutral input or
+  question fill. Light surfaces pair white and gray; dark surfaces use distinct neutral grays.
+  `--sidebar-selected` and `--sidebar-hover` keep bot and task selection independent of the accent.
   `--primary`, `--on-primary`, `--primary-soft`,
   `--emphasis`, `--ink-muted` and the line tokens carry the interface. Existing `--accent` and `--accent-soft` names
   are compatibility aliases for the active `--primary` and `--primary-soft`. `--success` and
@@ -40,43 +40,43 @@ for observed competitor capabilities and remaining feature gaps.
   rather than introducing green. Research illustration accents use blue and glow uses lilac.
 - Theme: `data-theme` on `<html>` — default follows `prefers-color-scheme`; appearance
   controls persist an explicit override in localStorage (wrapped in try/catch).
-- Accent: **Settings → Appearance → Accent color** offers Violet (default), Blue, Bronze,
-  Rose, Neutral and Monochrome as a labeled radio group. Monochrome uses the stored value
-  `mono`; it also changes the foundation tokens to remove their color cast.
+- Accent: **Settings → Appearance → Accent color** offers Violet, Blue, Bronze,
+  Rose, Neutral and Monochrome (default) as a labeled radio group. Monochrome uses the stored value
+  `mono`.
   `data-accent` on `<html>` selects semantic
   token values for both light and dark. The choice applies immediately and is saved on
   this device, independently of the theme or account. Only the accent name is stored;
-  no preference is sent to the server. Unknown saved values fall back to Violet. If
+  no preference is sent to the server. Unknown saved values fall back to Monochrome. If
   storage is unavailable, the choice remains usable for the current session.
 - Map tokens through Tailwind `@theme inline` as today, keeping `--color-*: initial` so
   non-token color utilities cannot compile. Component recipes that are cleaner as plain CSS
   (buttons, inputs, panels, nav) belong in the product stylesheets; do not import the old
   design site's `system.css` wholesale.
-- Type: Appearance offers macOS system type, Hush (Geist Mono controls and chat,
-  Inter documents and Instrument Sans headings), and Default (the installed OpenCode desktop's
+- Type: Appearance offers macOS system type, Hush (Lato interface, headings and chat,
+  Geist Mono code/keys and Instrument Sans wordmark), and Default (the installed OpenCode desktop's
   Inter / IBM Plex Mono pairing). Hush remains the initial preference. The choice applies immediately
   and is saved only on the device. Font files and OFL licenses ship with the app; the
   macOS option uses the operating system font stack. No font request leaves the device.
   Noto Sans Arabic remains available as a fallback.
 
-### Onsell mapping
+### Desktop geometry
 
-The source references are Onsell's desktop `renderer/styles/tokens.css`, `fonts.css`,
-`AppLayout.tsx`, `screens/Ask.tsx` and `components/AskAnswer.tsx`. Hush keeps the compact
-reading scale and spacing while refining colors for its own identity. Content, bot identities
-and behavior remain Hush's own.
+The earlier Onsell foundation established the titlebar and icon rail. The current treatment
+uses compact sidebar rows and a flat, full-width transcript. Content, bot identities,
+navigation and behavior remain Hush's own.
 
 | Element | Desktop value or treatment |
 | --- | --- |
-| Type scale | Caption 12/18px, UI 14/20px, body 15/24px, section 16/24px, title 24/32px |
-| Radius scale | Control 10px, small 12px, card 16px, panel 20px; softly rounded bot selection and content pane |
-| Navigation | 52px rail and 44px titlebar share chrome shading; the inset bot list has its own surface without a rail divider |
-| Bot list | Permanent Hush entry, one command-search entry, circular portraits, quiet rounded selection and muted dividers |
+| Type scale | Caption 12/18px, UI 13/20px, body/chat 15/22px, section 16/24px, title 24/32px; sidebar names 14px |
+| Radius scale | Shared tokens retain control 10px, small 12px, card 16px and panel 20px; compact bot rows use 6px, the shell and composer use 8px |
+| Navigation | 52px rail and 44px titlebar share chrome shading; the flat bot list has its own gray surface |
+| Bot list | Permanent Hush entry, command search, 30px single-line rows, 20px rounded-square portraits, neutral selection and inline status/unread indicators |
 | Workspace overview | Actual workspace name above flat work rows and activity filters, without an internal topbar |
-| Conversation header | One 56px row with plain identity, a Skills action without a count badge, and a right-aligned Chat options menu; the titlebar has one computer toggle |
+| Conversation header | One 56px row with bot identity, actual activity and a right-aligned Chat options menu; task sessions keep their parent breadcrumb |
 | Workspace pages | Flat section dividers and restrained controls; Teams uses one open canvas with an inline team selector |
-| Workspace frame | Bot list and content form a 16px outer frame with an 8px end/bottom gutter; titlebar divider aligns with the chat edge |
-| Transcript | 720px reading column; neutral user questions, unboxed assistant replies and local Hush doodles continuous behind the composer |
+| Workspace frame | Flat sidebar and content with 8px outer content corners and an 8px end/bottom gutter; titlebar divider aligns with the chat edge |
+| Transcript | Full-width flat rows; 36px rounded-square portraits, author and stored time above 15/22px text; no wallpaper |
+| Composer | Solid neutral dock and rectangular 8px field; text above the add, dictation and Send/Stop controls |
 | Empty conversation | Suggestion chips directly above the compact composer; no central portrait, identity or heading |
 
 ## Assets (already vendored in `apps/web/public/assets/`)
@@ -89,6 +89,8 @@ and behavior remain Hush's own.
   explicitly before its first message, never derived from the bot id.
 - `hush.png` (mascot still), `hush-working.gif` (working-state loop; only play while
   a real run is active; otherwise use stills).
+- `fonts/lato/`: Regular, Bold, Black, Italic and Bold Italic faces with their SIL OFL
+  license. Fonts are served with the app; the interface makes no external font requests.
 
 ## Plans and access
 
@@ -232,29 +234,33 @@ focused on the current account, workspace, plan or bot choice.
     characters, and never logged. Sub tasks keep their breadcrumb.
 - **Home — the desktop workspace** (the app's main face):
   - A 44px titlebar reserves the native window controls and provides sidebar visibility,
-    previous/next bot navigation, and a single computer icon. Unavailable navigation
-    stays disabled. The computer toggle has an accessible show/hide name, pressed state
-    and actual computer status; there are no top Chat/Computer pills. An open computer
+    previous/next bot navigation and the current context. Unavailable navigation
+    stays disabled; there are no top Chat/Computer pills. An open computer
     retains its expand/restore control.
-  - A 52px rail holds Home, Teams and Settings and shares the titlebar's chrome shade.
-    The bot list has its own inset surface without a line between it and the rail.
-    Spaces remains below New bot and Schedule. The titlebar divider before the folder
+  - A 52px rail holds Home, Teams, Schedule, Spaces, Mailbox and Settings, plus Feed for a
+    selected CMO. It shares the titlebar's chrome shade. Schedule and Feed act on the selected
+    bot; Spaces opens the shared workspace library. The bot list has its own flat gray surface.
+    The titlebar divider before the folder
     follows the content edge as the sidebar resizes. The sidebar starts at 268px overall and resizes within 236–396px
     using its seam or arrow keys; double-click restores the default. Width is saved on the
     device; collapse lasts for the current session. A narrow window uses a dismissible drawer.
-  - The sidebar starts with the permanent `Hush` workspace assistant and `New bot`.
-    `Schedule` and `Spaces` sit below it, matching New bot's Inter UI type and weight.
-    Schedule acts on the selected bot; Spaces opens the shared workspace library.
-    `Search workspace` opens the command palette. There is no brand heading or
-    separate bot-filter input. Team and plan controls
-    sit in the footer; the plan opens Pricing and the team opens Teams.
-  - Bot rows follow a compact messenger layout: circular portrait, name and time above the
-    preview, with a muted divider below. Rows have 10px corners and an 8px horizontal
-    inset; selection uses a quiet fill and keyboard focus has a thin visible border. Each row shows its
-    actual preview or working state and factual unread count. A draft suppresses the
-    unread badge. Selecting a bot opens its chat and closes the narrow drawer. The row's separate status
-    control opens its existing viewer.
-  - `Pin` and `Unpin` move bots between `Pinned` and `Bots` groups. Only opaque bot IDs are
+  - The sidebar starts with the permanent `Hush` workspace assistant, its task sessions and
+    `Search workspace`, which opens the command palette. Workspace channels, bot rows and
+    their task sessions follow; a compact `New bot` row remains in the list and `Connect apps`
+    sits in the footer.
+    There is no separate bot-filter input. Collapsing the sidebar keeps the icon rail and
+    exposes its Hush assistant entry.
+  - Bot rows are single-line, 30px high, with 20px rounded-square portraits, 14px names,
+    6px corners and an 8px horizontal inset. Selected and unread names are bold. Neutral
+    `--sidebar-selected` and `--sidebar-hover` fills apply across accent choices; keyboard
+    focus has a thin visible border. Previews and timestamps do not take a second line;
+    the latest preview remains in the accessible description and hover tooltip. Working,
+    failed, `Needs you`, draft and unread indicators stay compact and inline. A draft suppresses
+    the unread badge. Selecting a bot opens its chat and closes the narrow drawer. Its separate
+    portrait opens the computer, while the row menu retains `View status`. Portraits have no
+    status ring. Task sessions sit beneath their parent in 26px rows
+    (36px in narrow windows), with their actual state.
+  - `Pin` and `Unpin` move bots to and from the list's leading `Pinned` group. Only opaque bot IDs are
     stored locally. Seen marks likewise store bot IDs and sequence numbers, never message
     content; blocked storage leaves the interface usable without persistent preferences.
   - A bot's status story uses data already on screen: its catalog quip, active run, latest
@@ -273,17 +279,15 @@ focused on the current account, workspace, plan or bot choice.
     recorded activity and honest loading or unavailable states. The model connection is
     explicit. With no bots, the same surface offers `New bot`.
   - A selected bot has one 56px header: plain identity and actual connection/run state,
-    a `Skills` action without a count badge and a right-aligned three-dot `Chat options` button. The identity
+    and a right-aligned three-dot `Chat options` button. The identity
     is not a dropdown trigger. There are no conversation-header tabs or expandable
-    per-row view trees. Schedule lives in the sidebar; Spaces is workspace-wide.
-  - The bot list and content share an outer frame with 16px corners and an 8px end/bottom
+    per-row view trees. Schedule lives in the rail; Spaces is workspace-wide. Skills opens from
+    the composer's `Use a skill` action.
+  - The content has 8px outer corners and an 8px end/bottom
     gutter on desktop. Narrow windows stay edge-to-edge. Reading gutters belong inside each view.
-  - The conversation restores the local Hush doodle wallpaper over the neutral reading
-    surface. `ChatWallpaper.tsx` renders a static SVG tile of paper characters, chat marks,
-    locks, notes and tools using token color; it is decorative, noninteractive and hidden
-    from assistive technology. It makes no network request. Keep contrast low enough for
-    compact reply bubbles. The pattern continues behind the transparent composer dock without
-    a separate background strip. Before the first message, show only concise suggestion
+  - The conversation has a solid neutral reading surface with no wallpaper. Flat message rows
+    span the available chat column and the solid composer dock uses the same surface.
+    Before the first message, show only concise suggestion
     chips directly above the composer; omit the central portrait, name, description and
     heading. A starter fills an empty draft and focuses the composer; it never sends or
     replaces existing text. The header and sidebar retain the saved bot identity.
@@ -336,6 +340,26 @@ focused on the current account, workspace, plan or bot choice.
   Destructive confirmations, permission checks and recoverable failures remain explicit.
   Primary team actions use the selected accent, while destructive actions retain danger.
 
+### Workspace channels
+
+- Channels belong to an existing Team. The channel workspace selector switches between owned
+  and joined teams without changing private bot conversations or billing ownership. Each team
+  starts with public `#general` and `#announcements`, created once and reused on later visits.
+- Public channels use `#` and are available to everyone currently in that workspace. Private
+  channels use a lock and include their creator plus selected members. Other members, including
+  an unselected owner, cannot list, read or post to them. Leaving or removal ends access;
+  rejoining does not restore an old private membership.
+- Any current member can create a channel. People appear as anonymous `You`, `Owner` and
+  `Member` labels, with `Former member` for a departed author. No human names or account IDs
+  are exposed. Selected bots show their existing bot identities; only the workspace owner can
+  select their own root bots. Bot membership is metadata and starts no model run, tool call or
+  automatic reply, and grants no access to private bot chats or computers.
+- Channels contain saved text conversations, author labels and stored timestamps. Messages
+  load in sequence and exact retries reuse the pending message's nonce to avoid duplicates.
+  Loading, unavailable access and retry states remain explicit. Public names are unique within
+  a team; private names are scoped to their creator so creation cannot reveal another member's
+  hidden channel. Memory mode loses channel data on restart; Postgres persists it.
+
 ### Hush workspace assistant
 
 - `Hush` stays above the user's bot groups and remains available through the rail and
@@ -356,13 +380,12 @@ focused on the current account, workspace, plan or bot choice.
 
 ### Conversation
 
-- Keep the transcript within `--workspace-column` (720px), with chat text at 14/21px (bot
-  prose at 24px leading) and metadata at 12/18px. Owner messages align to the inline end in
-  neutral `--canvas` bubbles, at most 85% wide, with 12px corners and 8px/12px padding. Bot
-  replies are `--primary-soft` bubbles with a hairline of `--accent-line`, 12px corners and
-  12px/16px padding, one bubble per text block, with no decorative avatar or repeated author
-  label; messages sit 12px apart. Wrap long text and preserve user line breaks;
-  assistant text uses the safe Markdown renderer.
+- Let the transcript fill the available chat column, with 15/22px text and compact metadata.
+  Owner and bot rows share the inline-start edge, with a 36px rounded-square portrait,
+  an author label and the stored local time above the text. The owner uses a generic glyph,
+  never a personal photo. Prose has no bubble fill or border; cards and attachments retain
+  their own boundaries. Rows use 6px/20px padding and a quiet hover fill. Wrap long text and
+  preserve user line breaks; assistant text uses the safe Markdown renderer.
 - The transcript scrolls independently of the header and composer. New content follows
   only while the reader stays near the bottom, including pane reflow. Scrolling up preserves
   the reading position. `Latest` appears while away, returns to the newest content and
@@ -371,25 +394,25 @@ focused on the current account, workspace, plan or bot choice.
   source Markdown, excludes tool activity, and writes only after activation. Success and
   failure have visible, accessible feedback; unavailable or denied clipboard access offers
   text-selection guidance. No clipboard reads, content logs, persistence or network calls.
-- Group stored messages by their actual creation date. Show their local creation time below
-  each bubble. Do not invent timestamps for a reply that is still being written.
+- Group stored messages by their actual creation date, using a centered date divider. Show
+  their local creation time beside the author. Do not invent timestamps for a reply that
+  is still being written.
 - Receipt marks report evidence, not elapsed time. A stored owner message earns `Sent`.
   `Read` requires a later, durable bot reply with content and the same non-null run id.
   A queued or running request, a connection flag, or a completed run without that reply
   does not prove reading. Show `Queued`, `Replying`, `Stopped`, or `Reply failed` only for
   the matching run and its actual status; bot messages do not receive owner-delivery marks.
 - A scheduled task that fires posts its instruction into the bot's own chat, and the bot's
-  reply follows it like any other. The instruction is not the owner's message: it keeps the
-  inline-end side but drops the owner's voice — `--canvas` with a dashed `--line-strong`
-  border — and its meta reads `Scheduled · 09:00` (its stored creation time, in the reader's
+  reply follows it like any other. The instruction retains the flat row layout and is
+  distinguished by `Scheduled · 09:00` beside the author (its stored creation time, in the reader's
   short time format) with no receipt or run mark. Its
-  accessible name is `Scheduled message`. In the sidebar its preview reads `Scheduled: …`
+  accessible name is `Scheduled message`. In the sidebar its accessible preview reads `Scheduled: …`
   instead of `You: …`, without a receipt tick. The reply raises the unread badge and the
   pet's `Notifications` bell as usual.
 - A reply's words arrive whole, as a message from a person does: never token by token. The
   server opens a text block empty when the model starts writing and sends the words once,
   when the block closes at the next tool call or the step's end, so a reply that works
-  arrives as several short bubbles in order. While the run works, one status line under the
+  arrives as several short text blocks in order. While the run works, one status line under the
   reply says what it is doing in plain words (`Thinking`, the tool at work such as
   `Running a command`, `Typing` once a text block is open, `Waiting for you` once it
   has asked); the same words sit under the bot's name in the chat heading, where they stay
@@ -405,9 +428,10 @@ focused on the current account, workspace, plan or bot choice.
   replace the conversation and the dock; the draft waits in memory and returns with
   the chat. A failed chat load shows `Couldn’t load this chat.` and `Try again` in the
   conversation area without removing the draft field.
-- Use a compact neutral rounded field, at least 52px high, with a 40px inline Send/Stop
-  button. The textarea starts at one row and 40px high; grow with its content to 140px,
-  then scroll inside it. The dock is transparent so the doodles continue behind it.
+- Use a rectangular neutral field with 8px corners, at least 92px high. The textarea occupies
+  the top row; add, dictation and a 32px Send/Stop control sit underneath. The textarea starts
+  at one row and 40px high; grow with its content to 140px, then scroll inside it. The dock
+  has a solid `--surface` background; it has no wallpaper or transparent patterned layer.
   Enter sends; Shift+Enter adds a newline. Keep this keyboard hint available to assistive
   technology without a permanent visible second row. Show status below only when needed.
   IME confirmation and held-key repeats never submit. Use the shared

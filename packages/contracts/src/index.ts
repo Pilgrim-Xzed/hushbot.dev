@@ -4,6 +4,7 @@ export * from "./app-requests.js";
 export * from "./autopilot.js";
 export * from "./autopilot-contract.js";
 export * from "./bot-templates.js";
+export * from "./channels.js";
 export * from "./chat.js";
 export * from "./cmo-slots.js";
 export * from "./cmo-space.js";

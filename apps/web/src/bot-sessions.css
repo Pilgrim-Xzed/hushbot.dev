@@ -3,8 +3,8 @@
 .bot-session-list {
   display: grid;
   gap: 1px;
-  margin: 0 8px 6px 22px;
-  padding-inline-start: 6px;
+  margin: 1px 8px 5px 24px;
+  padding-inline-start: 5px;
   padding-block: 0;
   padding-inline-end: 0;
   min-inline-size: 0;
@@ -13,36 +13,36 @@
 }
 /* Under a bot, the thread hangs from the center of its portrait. */
 .nav-group .bot-session-list {
-  margin-inline-start: 38px;
+  margin-inline-start: 24px;
 }
 .bot-session-list .bot-session-row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-inline-size: 0;
   inline-size: 100%;
   min-block-size: 26px;
   margin: 0;
-  padding: 3px 8px;
+  padding: 3px 6px;
   border: 0;
   border-radius: 6px;
-  color: var(--muted);
+  color: var(--ink-muted);
   background: transparent;
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
   line-height: 18px;
   text-align: start;
   cursor: pointer;
 }
 .bot-session-list .bot-session-row:hover {
-  background: var(--surface-hover);
+  background: var(--sidebar-hover);
   color: var(--ink);
 }
 .bot-session-list .bot-session-row[aria-current] {
   color: var(--ink);
-  background: var(--accent-soft);
-  font-weight: 500;
+  background: var(--sidebar-selected);
+  font-weight: 700;
 }
 .bot-session-name {
   flex: 1;

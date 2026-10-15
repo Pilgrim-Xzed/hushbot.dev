@@ -282,7 +282,7 @@ test("an unavailable clipboard gives selectable-text guidance", async () => {
   expect(screen.getByRole("status").textContent).toBe("Couldn’t copy. Select the text to copy it.");
 });
 
-test("stored bubbles include server timestamps, day separators, and factual delivery receipts", () => {
+test("message headers identify the author and server time without changing delivery receipts", () => {
   const nextDay: Message = {
     ...user,
     id: "message-next",
@@ -296,7 +296,12 @@ test("stored bubbles include server timestamps, day separators, and factual deli
 
   expect(thread.querySelectorAll(".thread-day")).toHaveLength(2);
   expect(
-    [...thread.querySelectorAll(".msg-time")].map((time) => time.getAttribute("datetime")),
+    [...thread.querySelectorAll(".msg-author > strong")].map((author) => author.textContent),
+  ).toEqual(["You", "Archive", "You"]);
+  expect(
+    [...thread.querySelectorAll(".msg-author .msg-time")].map((time) =>
+      time.getAttribute("datetime"),
+    ),
   ).toEqual(messages.map((message) => message.createdAt));
   const outgoing = screen.getAllByRole("article", { name: "Your message" });
   expect(within(outgoing[0]!).getByText("Read")).toBeTruthy();
@@ -509,6 +514,7 @@ test("a schedule's instruction reads Scheduled with its time, never as sent or r
 
   expect(screen.queryByRole("article", { name: "Your message" })).toBeNull();
   const instruction = screen.getByRole("article", { name: "Scheduled message" });
+  expect(instruction.querySelector(".msg-author > strong")?.textContent).toBe("Schedule");
   expect(instruction.querySelector(".msg-bubble")?.textContent).toBe("Sort these sample notes.");
   const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(
     new Date(scheduled.createdAt),

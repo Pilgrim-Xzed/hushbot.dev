@@ -157,7 +157,10 @@ test("pinning groups bots first without opening their chats or losing keyboard f
   fireEvent.click(screen.getByRole("menuitem", { name: "Pin" }));
   expect(sidebarOrder()).toEqual([OTHER.name, BOT.name]);
   expect(sidebar.getByRole("heading", { name: "Pinned" })).toBeTruthy();
-  expect(sidebar.getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["Pinned"]);
+  expect(sidebar.getAllByRole("heading").map((heading) => heading.textContent)).toEqual([
+    "Bots",
+    "Pinned",
+  ]);
   expect(document.activeElement).toBe(options);
   fireEvent.click(options);
   const unpin = screen.getByRole("menuitem", { name: "Unpin" });

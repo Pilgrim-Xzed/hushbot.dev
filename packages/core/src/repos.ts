@@ -8,6 +8,7 @@ import type {
 } from "@hush/contracts";
 import type { AgentCardsRepo } from "./agent-cards.js";
 import type { AgentMailBindingRepo } from "./agent-mail-bindings.js";
+import type { ChannelRepo } from "./channel-repo.js";
 import type { CodingRepo } from "./coding-repo.js";
 import type {
   Bot,
@@ -422,6 +423,7 @@ export interface MarketingAutopilotRepo {
 }
 
 export interface Repos {
+  channels: ChannelRepo;
   coding: CodingRepo;
   seo: SeoRepo;
   computerSignIns: ComputerSignInRepo;

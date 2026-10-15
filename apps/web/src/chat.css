@@ -1,4 +1,4 @@
-/* A narrow reading column, neutral questions, and answers in the selected accent. */
+/* One flat transcript: portraits and authors anchor every message to the same edge. */
 .stage-main {
   min-block-size: 0;
   inline-size: 100%;
@@ -17,7 +17,7 @@
   position: relative;
   flex: 1;
   min-block-size: 0;
-  inline-size: min(100%, var(--workspace-column));
+  inline-size: 100%;
   display: flex;
 }
 
@@ -29,7 +29,7 @@
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  padding: 24px 2px 16px;
+  padding: 16px 0 12px;
   scrollbar-width: none;
   overscroll-behavior: contain;
   scroll-padding-block: 24px;
@@ -85,7 +85,7 @@
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 2px;
   min-block-size: 100%;
 }
 
@@ -93,16 +93,24 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  margin-block: 2px 4px;
+  margin-block: 2px 12px;
+}
+
+.thread-day::before,
+.thread-day::after {
+  content: "";
+  flex: 1;
+  border-block-start: 1px solid var(--line);
 }
 
 .thread-day-label {
-  padding-block: 2px;
-  color: var(--muted);
+  padding: 3px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--ink);
   font-size: var(--type-caption-size);
   line-height: var(--type-caption-leading);
-  font-weight: 400;
+  font-weight: 700;
 }
 
 /* A scheduled check that had nothing to say: one muted hairline, no bubble. */
@@ -110,7 +118,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-block: 2px;
+  margin: 6px 20px;
   color: var(--muted);
   font-size: var(--type-caption-size);
   line-height: var(--type-caption-leading);
@@ -129,47 +137,68 @@
 }
 
 .msg {
+  position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: 10px;
+  padding: 6px 20px;
 }
 
-.msg-user {
-  justify-content: flex-end;
-}
-
-.msg-bot + .msg-user {
-  margin-block-start: 0;
+.msg:hover {
+  background: color-mix(in srgb, var(--emphasis) 24%, transparent);
 }
 
 .msg-avatar,
 .msg-owner-avatar {
-  display: none;
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  inline-size: 36px;
+  block-size: 36px;
+  margin-block-start: 2px;
+  border-radius: 5px;
+  background: var(--profile-surface);
+  color: var(--profile-ink);
+}
+
+.msg-avatar {
+  padding: 2px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.msg-owner-avatar svg {
+  inline-size: 26px;
+  block-size: 26px;
 }
 
 .msg-body {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  flex: 0 1 auto;
-  inline-size: fit-content;
+  flex: 1;
+  inline-size: 100%;
   min-inline-size: 0;
   max-inline-size: 100%;
   gap: 2px;
 }
 
 .msg-author {
-  display: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  min-block-size: 21px;
+  max-inline-size: 100%;
+  line-height: 21px;
 }
 
-.msg-bot .msg-body {
-  max-inline-size: min(92%, 640px);
-}
-
-.msg-user .msg-body {
-  align-items: flex-end;
-  margin-inline-start: auto;
-  max-inline-size: 85%;
+.msg-author > strong {
+  min-inline-size: 0;
+  color: var(--ink-strong);
+  font-size: 15px;
+  font-weight: 900;
+  overflow-wrap: anywhere;
 }
 
 .msg-bubble {
@@ -182,12 +211,8 @@
 .msg-bot .msg-bubble {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-3);
-  max-inline-size: min(100%, var(--workspace-column));
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid color-mix(in srgb, var(--accent-line) 38%, transparent);
-  border-radius: var(--radius-small);
-  background: var(--primary-soft);
+  gap: var(--space-2);
+  inline-size: 100%;
 }
 
 .msg-bot .msg-bubble > * {
@@ -218,16 +243,6 @@
 }
 
 .msg-user .msg-bubble {
-  border-radius: var(--radius-small);
-  background: var(--canvas);
-  color: var(--ink);
-  padding: 8px 12px;
-}
-
-/* A scheduled instruction keeps its sender's side without claiming a delivery receipt. */
-.msg-user[data-scheduled] .msg-bubble {
-  border: 1px dashed var(--line-strong);
-  background: var(--canvas);
   color: var(--ink);
 }
 
@@ -279,23 +294,19 @@ a.msg-site:focus-visible {
   line-height: var(--type-chat-leading);
 }
 
-.msg-bot .msg-text {
-  line-height: var(--type-body-leading);
-}
-
 .msg-markdown {
   min-inline-size: 0;
   white-space: normal;
 }
 
 .msg-markdown .markdown > * + * {
-  margin-block-start: var(--space-3);
+  margin-block-start: var(--space-2);
 }
 
 .msg-markdown .markdown :is(h2, h3, h4) {
   font-size: var(--type-chat-size);
-  line-height: var(--type-body-leading);
-  font-weight: 600;
+  line-height: var(--type-chat-leading);
+  font-weight: 700;
   letter-spacing: normal;
 }
 
@@ -304,7 +315,7 @@ a.msg-site:focus-visible {
 }
 
 .msg-markdown .markdown > :is(h2, h3, h4) + * {
-  margin-block-start: var(--space-2);
+  margin-block-start: var(--space-1);
 }
 
 .msg-markdown .markdown :is(ul, ol) {
@@ -312,7 +323,7 @@ a.msg-site:focus-visible {
 }
 
 .msg-markdown .markdown li + li {
-  margin-block-start: var(--space-2);
+  margin-block-start: 2px;
 }
 
 .msg-markdown .markdown li li + li,
@@ -465,33 +476,55 @@ a.msg-site:focus-visible {
   align-items: center;
   gap: 8px;
   inline-size: 100%;
-  min-block-size: 24px;
-  padding-inline: 2px;
+  min-block-size: 0;
 }
 
-.msg-user .msg-footer {
-  justify-content: flex-end;
-}
-
-.msg-meta {
+.msg-meta,
+.msg-delivery {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 7px;
+  gap: 3px 6px;
   color: var(--muted);
-  font-size: var(--type-caption-size);
+  font-size: 11px;
   line-height: var(--type-caption-leading);
 }
 
-.msg-user .msg-meta {
-  justify-content: flex-end;
+.msg-time {
+  white-space: nowrap;
 }
 
 .msg-actions {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-end: 16px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   min-inline-size: 0;
+  max-inline-size: calc(100% - 76px);
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.msg:hover .msg-actions,
+.msg:focus-within .msg-actions,
+.msg-actions:has(.msg-copy-feedback) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .msg-actions {
+    position: static;
+    margin-inline-start: auto;
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .msg-copy {
@@ -502,7 +535,7 @@ a.msg-site:focus-visible {
   block-size: 24px;
   padding: 4px;
   border: 1px solid transparent;
-  border-radius: var(--radius-control);
+  border-radius: 3px;
   background: transparent;
   color: var(--muted);
   transition:
@@ -576,6 +609,7 @@ a.msg-site:focus-visible {
 .thread-failed,
 .thread-stopped {
   align-self: flex-start;
+  margin-inline: 66px 20px;
   color: var(--muted);
   font-size: var(--type-caption-size);
   line-height: var(--type-caption-leading);
@@ -583,6 +617,25 @@ a.msg-site:focus-visible {
 
 .thread-failed {
   color: var(--danger);
+}
+
+@media (max-width: 760px) {
+  .msg {
+    padding-inline: 12px;
+  }
+
+  .msg-actions {
+    inset-inline-end: 8px;
+  }
+
+  .thread-quiet {
+    margin-inline: 12px;
+  }
+
+  .thread-failed,
+  .thread-stopped {
+    margin-inline: 58px 12px;
+  }
 }
 
 .chat-image {
