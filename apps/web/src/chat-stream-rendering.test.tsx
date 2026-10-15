@@ -138,14 +138,16 @@ test("thinking transitions to the live tool status and a reply without a working
   expect(reply.querySelector("details")).toBeNull();
   expect(reply.querySelector(".msg-bubble")).toBeNull();
 
-  // An empty text block is not a bubble yet; its first words are, and the line says it types.
+  // An open text block is the bot typing: the line says so, and not a word shows until it closes.
   store.apply([block({ kind: "text", id: "t1", text: "", status: "streaming" })]);
-  expect(within(reply).getByRole("status").textContent).toBe("Thinking");
+  expect(within(reply).getByRole("status").textContent).toBe("Typing");
   expect(reply.querySelector(".msg-bubble")).toBeNull();
   store.apply([delta("t1", "Your browser is open.")]);
-  expect(within(reply).getByRole("status").textContent).toBe("Typing");
+  expect(reply.querySelector(".msg-bubble")).toBeNull();
+  expect(screen.queryByText("Your browser is open.")).toBeNull();
+  store.apply([block({ kind: "text", id: "t1", text: "Your browser is open.", status: "done" })]);
   expect(screen.getByText("Your browser is open.")).toBeTruthy();
-  // The line sits under the words as they arrive.
+  // The line sits under the words that arrived while the run goes on.
   const order = [...(reply.querySelector(".msg-body")?.children ?? [])].map(
     (child) => child.className,
   );
@@ -187,7 +189,8 @@ test("a durable reply replaces live content before the terminal event without a 
     delta("t1", "The result"),
   ]);
   const reply = screen.getByRole("article", { name: "Scout's message" });
-  expect(reply.querySelectorAll(".msg-bubble")).toHaveLength(1);
+  // Nothing of the open block shows; its words arrive whole with the block that closes.
+  expect(reply.querySelectorAll(".msg-bubble")).toHaveLength(0);
   store.apply([
     block({ kind: "text", id: "t1", text: "The result is ready.", status: "done" }),
     event({
@@ -200,9 +203,9 @@ test("a durable reply replaces live content before the terminal event without a 
   expect(screen.getByRole("article", { name: "Scout's message" })).toBe(reply);
   expect(screen.queryByRole("article", { name: "Scout's response" })).toBeNull();
   expect(reply.querySelectorAll(".msg-bubble")).toHaveLength(1);
-  // Still running: the one line under the reply says it types, and leaves with the run.
+  // Still running: the one line under the reply says what comes next, at once, and leaves with the run.
   expect(reply.querySelectorAll(".chat-activity")).toHaveLength(1);
-  expect(within(reply).getByRole("status").textContent).toBe("Typing");
+  expect(within(reply).getByRole("status").textContent).toBe("Thinking");
   expect(screen.queryByText("Scout is working")).toBeNull();
   store.apply([event({ type: "run.completed", seq: 4, runId: "active-run" })]);
   expect(reply.querySelector(".chat-activity")).toBeNull();
@@ -298,11 +301,8 @@ test("the thinking line shows while the last block is a running tool", () => {
   ]);
   vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
   expect(within(reply).getByRole("status").textContent).toBe("Thinking");
-  store.apply([
-    block({ kind: "text", id: "t2", text: "", status: "streaming" }),
-    delta("t2", "Found it."),
-  ]);
-  // Its words arrive and the line says so, until the run ends.
+  store.apply([block({ kind: "text", id: "t2", text: "", status: "streaming" })]);
+  // It writes its answer and the line says so, until the run ends.
   expect(within(reply).getByRole("status").textContent).toBe("Typing");
   store.apply([event({ type: "run.completed", seq: 3, runId: "active-run" })]);
   expect(within(reply).queryByRole("status")).toBeNull();
@@ -315,25 +315,19 @@ test("a run reads Thinking, then its tool, then Typing, and words before a tool 
   const status = () => within(reply).getByRole("status").textContent;
   expect(status()).toBe("Thinking");
 
-  store.apply([
-    block({ kind: "text", id: "t1", text: "", status: "streaming" }),
-    delta("t1", "Let me check."),
-  ]);
+  store.apply([block({ kind: "text", id: "t1", text: "", status: "streaming" })]);
   expect(status()).toBe("Typing");
-  // Words that just closed still get their turn before what comes next.
+  // The words landed: the line says the next state at once, nothing of the old one lingers.
   store.apply([block({ kind: "text", id: "t1", text: "Let me check.", status: "done" })]);
-  expect(status()).toBe("Typing");
+  expect(status()).toBe("Thinking");
   store.apply([
     block({ kind: "tool", id: "k1", name: "pages_search", callId: "c1", status: "running" }),
   ]);
-  expect(status()).toBe("Typing");
-  vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
   expect(status()).toBe("Searching pages");
 
   store.apply([
     block({ kind: "tool", id: "k1", name: "pages_search", callId: "c1", status: "complete" }),
     block({ kind: "text", id: "t2", text: "", status: "streaming" }),
-    delta("t2", "Here is what I found."),
   ]);
   vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
   expect(status()).toBe("Typing");
@@ -341,12 +335,36 @@ test("a run reads Thinking, then its tool, then Typing, and words before a tool 
   expect(within(reply).queryByRole("status")).toBeNull();
 });
 
-test("words that closed while the run goes on read Thinking: nothing is being written", () => {
+test("a bubble that lands clears the labels still waiting their turn", () => {
   vi.useFakeTimers();
   const { store } = startRun([
-    block({ kind: "text", id: "t1", text: "", status: "streaming" }),
-    delta("t1", "Let me check."),
+    block({ kind: "tool", id: "k1", name: "spaces_list", callId: "c1", status: "running" }),
   ]);
+  const reply = screen.getByRole("article", { name: "Scout's message" });
+  const status = () => within(reply).getByRole("status").textContent;
+  const leaving = () => reply.querySelector(".activity-label[data-leaving]");
+  expect(status()).toBe("Reviewing spaces");
+
+  // The tool finishes and the words open inside one dwell: the line still reads the tool.
+  store.apply([
+    block({ kind: "tool", id: "k1", name: "spaces_list", callId: "c1", status: "complete" }),
+    block({ kind: "text", id: "t1", text: "", status: "streaming" }),
+  ]);
+  expect(status()).toBe("Reviewing spaces");
+  // The bubble lands before the dwell is up: the queued Typing is dropped with the rest.
+  store.apply([block({ kind: "text", id: "t1", text: "Done.", status: "done" })]);
+  expect(reply.querySelector(".msg-bubble")?.textContent).toBe("Done.");
+  expect(status()).toBe("Thinking");
+  expect(leaving()?.textContent).toBe("Reviewing spaces");
+  expect(leaving()?.getAttribute("aria-hidden")).toBe("true");
+  vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
+  expect(status()).toBe("Thinking");
+  expect(leaving()).toBeNull();
+});
+
+test("words that closed while the run goes on read Thinking: nothing is being written", () => {
+  vi.useFakeTimers();
+  const { store } = startRun([block({ kind: "text", id: "t1", text: "", status: "streaming" })]);
   const reply = screen.getByRole("article", { name: "Scout's message" });
   const status = () => within(reply).getByRole("status").textContent;
   expect(status()).toBe("Typing");
@@ -354,10 +372,7 @@ test("words that closed while the run goes on read Thinking: nothing is being wr
   store.apply([block({ kind: "text", id: "t1", text: "Let me check.", status: "done" })]);
   vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
   expect(status()).toBe("Thinking");
-  store.apply([
-    block({ kind: "text", id: "t2", text: "", status: "streaming" }),
-    delta("t2", "Found it."),
-  ]);
+  store.apply([block({ kind: "text", id: "t2", text: "", status: "streaming" })]);
   expect(status()).toBe("Typing");
 });
 
@@ -424,29 +439,26 @@ test("quick activities each get their turn, in order, rolling away as the next a
   expect(leaving()).toBeNull();
 });
 
-test("streaming text appears live and the final message keeps its paragraph nodes", () => {
+test("a reply's words arrive whole when their block closes, and the stored copy keeps their nodes", () => {
   const { store } = startRun([block({ kind: "text", id: "t1", text: "", status: "streaming" })]);
   const reply = screen.getByRole("article", { name: "Scout's message" });
   expect(reply.querySelector(".msg-bubble")).toBeNull();
-  store.apply([delta("t1", "First paragraph.")]);
-  const bubble = reply.querySelector(".msg-bubble");
-  expect(bubble?.querySelector(".markdown p")?.textContent).toBe("First paragraph.");
-  // A blank line closes the first paragraph: from here on it is never re-made.
-  store.apply([delta("t1", " More words."), delta("t1", "\n\nSecond")]);
-  const paragraphs = reply.querySelectorAll(".msg-bubble .markdown p");
-  expect(paragraphs).toHaveLength(2);
-  const first = paragraphs[0];
-  expect(first?.textContent).toBe("First paragraph. More words.");
-  expect(paragraphs[1]?.textContent).toBe("Second");
-  store.apply([delta("t1", " paragraph."), delta("t1", " And the end.")]);
-  expect(reply.querySelector(".msg-bubble")).toBe(bubble);
-  expect(reply.querySelectorAll(".msg-bubble .markdown p")[0]).toBe(first);
-  const second = reply.querySelectorAll(".msg-bubble .markdown p")[1];
-  expect(second?.textContent).toBe("Second paragraph. And the end.");
+  expect(within(reply).getByRole("status").textContent).toBe("Typing");
+  // Text as it is written, from an older server, shows nothing either.
+  store.apply([delta("t1", "First paragraph."), delta("t1", " More words.\n\nSecond")]);
+  expect(reply.querySelector(".msg-bubble")).toBeNull();
+  expect(work.markdown).not.toHaveBeenCalled();
 
   const text = "First paragraph. More words.\n\nSecond paragraph. And the end.";
+  store.apply([block({ kind: "text", id: "t1", text, status: "done" })]);
+  const bubble = reply.querySelector(".msg-bubble");
+  const paragraphs = reply.querySelectorAll(".msg-bubble .markdown p");
+  expect(paragraphs).toHaveLength(2);
+  const [first, second] = paragraphs;
+  expect(first?.textContent).toBe("First paragraph. More words.");
+  expect(second?.textContent).toBe("Second paragraph. And the end.");
+
   store.apply([
-    block({ kind: "text", id: "t1", text, status: "done" }),
     event({
       type: "message.updated",
       seq: 3,
@@ -455,6 +467,7 @@ test("streaming text appears live and the final message keeps its paragraph node
     event({ type: "run.completed", seq: 4, runId: "active-run" }),
   ]);
   expect(store.state.chats[BOT.id]?.live).toBeNull();
+  expect(reply.querySelector(".msg-bubble")).toBe(bubble);
   const final = reply.querySelectorAll(".msg-bubble .markdown p");
   expect(final).toHaveLength(2);
   expect(final[0]).toBe(first);
@@ -463,7 +476,7 @@ test("streaming text appears live and the final message keeps its paragraph node
   expect(work.markdown).not.toHaveBeenCalled();
 });
 
-test("a reply claimed before its run.started arrives still streams in place", () => {
+test("a reply claimed before its run.started arrives still fills in place", () => {
   // The executor writes the shell at claim and announces the run only afterwards.
   const store = createWorkspaceStore();
   store.apply([event({ type: "message.created", seq: 1, message: shell() })]);
@@ -476,23 +489,20 @@ test("a reply claimed before its run.started arrives still streams in place", ()
   expect(within(reply).getByRole("status").textContent).toBe("Thinking");
   expect(screen.queryByRole("article", { name: "Scout's response" })).toBeNull();
 
-  store.apply([
-    block({ kind: "text", id: "t1", text: "", status: "streaming" }),
-    delta("t1", "Opening.\n\nNext"),
-  ]);
+  store.apply([block({ kind: "text", id: "t1", text: "", status: "streaming" })]);
+  expect(within(reply).getByRole("status").textContent).toBe("Typing");
+  expect(reply.querySelector(".msg-bubble")).toBeNull();
+
+  const text = `Opening.\n\nNext${" word".repeat(5)}`;
+  store.apply([block({ kind: "text", id: "t1", text, status: "done" })]);
   const paragraph = reply.querySelector(".msg-bubble .markdown p");
   expect(paragraph?.textContent).toBe("Opening.");
-  expect(within(reply).getByRole("status").textContent).toBe("Typing");
-  for (let index = 0; index < 5; index += 1) store.apply([delta("t1", " word")]);
-  expect(reply.querySelector(".msg-bubble .markdown p")).toBe(paragraph);
   expect(reply.querySelectorAll(".msg-bubble .markdown p")[1]?.textContent).toBe(
     `Next${" word".repeat(5)}`,
   );
   expect(work.markdown).not.toHaveBeenCalled();
 
-  const text = `Opening.\n\nNext${" word".repeat(5)}`;
   store.apply([
-    block({ kind: "text", id: "t1", text, status: "done" }),
     event({
       type: "message.updated",
       seq: 3,
@@ -534,7 +544,7 @@ test("recorded steps and stored tool calls, finished or interrupted, never show 
   ]);
 });
 
-test("25 live deltas do bounded work with 480 stored messages and preserve existing content identity", () => {
+test("25 stray deltas do no work with 480 stored messages, and the closing block renders once", () => {
   const messages: Message[] = Array.from({ length: 240 }, (_, index) => [
     {
       id: `question-${index}`,
@@ -559,14 +569,13 @@ test("25 live deltas do bounded work with 480 stored messages and preserve exist
     event({ type: "run.started", seq: 481, runId: "active-run" }),
     event({ type: "message.created", seq: 482, message: { ...shell(), seq: 482 } }),
     block({ kind: "text", id: "t1", text: "", status: "streaming" }),
-    delta("t1", "Opening.\n\nNext"),
   ]);
   render(() => <ChatThread bot={BOT} chat={store.state.chats[BOT.id] as BotChat} />);
   const original = screen.getByText("Stored answer 0");
   const bubbles = [...document.querySelectorAll(".msg-bubble")];
-  expect(bubbles).toHaveLength(481);
-  const paragraph = document.querySelector("article:last-of-type .msg-bubble p");
-  expect(paragraph?.textContent).toBe("Opening.");
+  expect(bubbles).toHaveLength(480);
+  const last = () => document.querySelector("article:last-of-type .msg-bubble");
+  expect(last()).toBeNull();
   expect(work.markdown).toHaveBeenCalledTimes(240);
   expect(work.receipts).toHaveBeenCalledOnce();
   work.markdown.mockClear();
@@ -590,14 +599,23 @@ test("25 live deltas do bounded work with 480 stored messages and preserve exist
   expect(work.receipts).not.toHaveBeenCalled();
   expect(screen.getByText("Stored answer 0")).toBe(original);
   expect(sameNodes(document.querySelectorAll(".msg-bubble"), bubbles)).toBe(true);
-  expect(document.querySelector("article:last-of-type .msg-bubble p")).toBe(paragraph);
-  expect(document.querySelectorAll("article:last-of-type .msg-bubble p")[1]?.textContent).toBe(
-    `Next${" next".repeat(25)}`,
-  );
+  expect(last()).toBeNull();
 
+  // The closing block brings the whole reply at once; nothing stored is touched.
   const text = `Opening.\n\nNext${" next".repeat(25)}`;
+  store.apply([block({ kind: "text", id: "t1", text, status: "done" })]);
+  const arrived = last();
+  const paragraph = arrived?.querySelector("p");
+  expect(paragraph?.textContent).toBe("Opening.");
+  expect(arrived?.querySelectorAll("p")[1]?.textContent).toBe(`Next${" next".repeat(25)}`);
+  expect(work.markdown).not.toHaveBeenCalled();
+  expect(work.receipts).not.toHaveBeenCalled();
+  expect(screen.getByText("Stored answer 0")).toBe(original);
+  expect(
+    sameNodes(document.querySelectorAll(".msg-bubble"), [...bubbles, arrived as Element]),
+  ).toBe(true);
+
   store.apply([
-    block({ kind: "text", id: "t1", text, status: "done" }),
     event({
       type: "message.updated",
       seq: 483,
@@ -610,8 +628,8 @@ test("25 live deltas do bounded work with 480 stored messages and preserve exist
   expect(measureHeight).toHaveBeenCalledOnce();
   expect(writeScroll).toHaveBeenCalledExactlyOnceWith(12_000);
   expect(screen.getByText("Stored answer 0")).toBe(original);
-  expect(sameNodes(document.querySelectorAll(".msg-bubble"), bubbles)).toBe(true);
-  expect(document.querySelector("article:last-of-type .msg-bubble p")).toBe(paragraph);
+  expect(last()).toBe(arrived);
+  expect(arrived?.querySelector("p")).toBe(paragraph);
 });
 
 test("final text bubbles and standalone images preserve order, with recorded steps hidden", () => {
@@ -836,7 +854,6 @@ test("a research reply's card arrives with the run, grows in place as pages are 
       phases: [sitePhase, { ...WORKFLOW_BRIEF_PHASE, status: "running", steps: [] }],
     }),
     block({ kind: "text", id: "t1", text: "", status: "streaming" }),
-    delta("t1", "Let me write the brief."),
   ]);
   expect(reply.querySelector(".msg-bubble")).toBeNull();
   vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
@@ -868,7 +885,6 @@ test("a research reply's card arrives with the run, grows in place as pages are 
       durationMs: 3_000,
     }),
     block({ kind: "text", id: "t2", text: "", status: "streaming" }),
-    delta("t2", "The brief is ready."),
   ]);
   expect(reply.querySelector(".msg-bubble")).toBeNull();
   const message: Message = {

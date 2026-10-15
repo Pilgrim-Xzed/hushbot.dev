@@ -61,9 +61,15 @@ import {
 import { createTranslator } from "../lib/i18n";
 import { localComputerAllowed, subscribeLocalComputer } from "../lib/local-computer";
 import { localDeviceId, localDeviceLabel } from "../lib/local-device";
-import { checkCmoNotices, notifyEnabled, showSignInIdle } from "../lib/notify";
+import {
+  canNotifyNow,
+  checkCmoNotices,
+  notifyEnabled,
+  showBotNeedsYou,
+  showSignInIdle,
+} from "../lib/notify";
 import type { QuestionAnswer } from "../lib/question";
-import { answerMessage, messageText, openQuestion } from "../lib/question";
+import { answerMessage, awaitsAnswer, messageText, openQuestion } from "../lib/question";
 import { rpc } from "../lib/rpc";
 import { SIDEBAR_WIDTH_DEFAULT, storedSidebarWidth, storeSidebarWidth } from "../lib/sidebar-width";
 import {
@@ -481,6 +487,27 @@ export function Home(rawProps: HomeProps) {
 
   // Sidebar previews by bot id: the store's where it knows the chat, the seed otherwise.
   const previews = createMemo(() => derivePreviews(bots(), seeded(), store.state.chats));
+  // A bot that stopped to ask while Hush was in the background: one quiet
+  // notice per question, read from the store once the reply has settled, never
+  // from a frame still on its way in. What was already waiting when Hush
+  // opened is not news.
+  const needsYouNoticed = new Set<string>();
+  let needsYouSeeded = false;
+  createEffect(
+    on(previews, (current) => {
+      for (const [botId, preview] of Object.entries(current)) {
+        const messageId = preview.message?.id;
+        if (messageId === undefined || !awaitsAnswer(preview)) continue;
+        const key = `${botId}:${messageId}`;
+        if (needsYouNoticed.has(key)) continue;
+        needsYouNoticed.add(key);
+        if (!needsYouSeeded || !canNotifyNow()) continue;
+        const name = store.state.bots[botId]?.name ?? "A bot";
+        showBotNeedsYou(name, botId, () => openConversation(botId));
+      }
+      needsYouSeeded = true;
+    }),
+  );
 
   const botIds = createMemo(() => bots().map((bot) => bot.id));
   const { statuses, refresh: refreshStatus } = createBotStatuses(botIds);

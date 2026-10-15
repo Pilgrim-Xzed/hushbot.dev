@@ -12,6 +12,9 @@ import {
 import { speakLocally, startLocalDictation } from "./lib/local-speech";
 import { createModalDialog } from "./lib/solid";
 
+/** What the field says while a reply is on its way, in the composer and here. */
+export const WAITING_FOR_REPLY = "Waiting for reply…";
+
 type ComposerVoiceDialogProps = {
   botName: string;
   locked?: boolean;
@@ -229,7 +232,7 @@ export function ComposerVoiceDialog(rawProps: ComposerVoiceDialogProps) {
                   : busy()
                     ? "Sending…"
                     : props.running || awaitingReply()
-                      ? "Waiting for reply…"
+                      ? WAITING_FOR_REPLY
                       : speaking()
                         ? "Reading reply"
                         : draft()

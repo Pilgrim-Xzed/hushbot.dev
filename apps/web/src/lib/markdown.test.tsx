@@ -1,8 +1,8 @@
-import { PAGE_BODY_MAX_LENGTH } from "@hush/contracts";
+import { PAGE_BODY_MAX_LENGTH, splitStableMarkdown } from "@hush/contracts";
 import { render, screen, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { describe, expect, it } from "vitest";
-import { Markdown, MarkdownStream, safeHref, splitStableMarkdown } from "./markdown";
+import { Markdown, StableMarkdown, safeHref } from "./markdown";
 
 function show(source: string): HTMLElement {
   const { container } = render(() => <Markdown source={source} />);
@@ -249,25 +249,22 @@ describe("splitStableMarkdown", () => {
   });
 });
 
-describe("MarkdownStream", () => {
-  function stream(initial: string, live = true) {
+describe("StableMarkdown", () => {
+  function stable(initial: string) {
     const [source, setSource] = createSignal(initial);
-    const [isLive, setLive] = createSignal(live);
-    const { container } = render(() => <MarkdownStream source={source()} live={isLive()} />);
+    const { container } = render(() => <StableMarkdown source={source()} />);
     const root = container.firstElementChild as HTMLElement;
-    return { root, setSource, setLive };
+    return { root, setSource };
   }
 
-  it("renders the same DOM as Markdown, live or not", () => {
+  it("renders the same DOM as Markdown", () => {
     const source =
       "# Title\n\n- [ ] task\n- [x] done\n\n> quote\n\n```\ncode\n```\n\n1. one\n2. two";
-    const whole = show(source);
-    expect(stream(source).root.outerHTML).toBe(whole.outerHTML);
-    expect(stream(source, false).root.outerHTML).toBe(whole.outerHTML);
+    expect(stable(source).root.outerHTML).toBe(show(source).outerHTML);
   });
 
-  it("keeps an earlier paragraph's node while the text grows", () => {
-    const { root, setSource } = stream("First paragraph\n\nSecond");
+  it("keeps a block's node while its content stands, as later blocks change or arrive", () => {
+    const { root, setSource } = stable("First paragraph\n\nSecond");
     const first = root.querySelector("p");
     expect(first?.textContent).toBe("First paragraph");
 
@@ -281,7 +278,6 @@ describe("MarkdownStream", () => {
     expect(p2?.textContent).toBe("Second grows");
     expect(p3?.textContent).toBe("Third");
 
-    // A block whose content stopped changing keeps its node as later blocks arrive.
     setSource("First paragraph\n\nSecond grows\n\nThird and more\n\n- item");
     expect(root.querySelectorAll("p")[1]).toBe(p2);
     expect(root.querySelectorAll("p")[2]).not.toBe(p3);
@@ -293,21 +289,10 @@ describe("MarkdownStream", () => {
     ]);
   });
 
-  it("re-renders only the open tail, including an unfinished fence", () => {
-    const { root, setSource } = stream("Intro\n\n```\nline one");
-    const intro = root.querySelector("p");
-    const pre = root.querySelector("pre");
-    expect(pre?.textContent).toBe("line one");
-    setSource("Intro\n\n```\nline one\n\nline two");
-    expect(root.querySelector("p")).toBe(intro);
-    expect(root.querySelector("pre")).not.toBe(pre);
-    expect(root.querySelector("pre")?.textContent).toBe("line one\n\nline two");
-  });
-
-  it("settles without re-creating anything when the stream ends", () => {
-    const { root, setSource, setLive } = stream("First\n\nSecond\n\nThird");
+  it("re-creates nothing when an equal copy of the source takes over", () => {
+    const { root, setSource } = stable("First\n\nSecond\n\nThird");
     const nodes = [...root.children];
-    setLive(false);
+    setSource("First\n\nSecond\n\nThird");
     expect([...root.children]).toEqual(nodes);
     setSource("First\n\nSecond\n\nThird\n\nFourth");
     expect([...root.children].slice(0, 3)).toEqual(nodes);

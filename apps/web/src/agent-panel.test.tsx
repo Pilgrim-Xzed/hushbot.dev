@@ -2,6 +2,7 @@ import type { Bot, ComputerState, Message, Run } from "@hush/contracts";
 import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
 import { AgentPanel, LocalComputerDialog, WorkspaceConnectionDialog } from "./AgentPanel";
+import { ACTIVITY_DWELL_MS } from "./ChatThread";
 import { ChatTopbar } from "./ChatTopbar";
 import type { BotChat } from "./lib/workspace-store";
 import { emptyBotChat } from "./lib/workspace-store";
@@ -466,4 +467,97 @@ test("the topbar offers connections for a CMO and its task sessions, naming the 
 
   render(() => <ChatTopbar {...topbarProps(BOT, BOT)} onConnections={vi.fn()} />);
   expect(screen.queryByRole("button", { name: "Open connections" })).toBeNull();
+});
+
+test("the heading says what the bot is doing while it works, in the reply row's words, and only then", () => {
+  vi.useFakeTimers();
+  const working: BotChat = {
+    ...emptyChat(),
+    run: { id: "run-1", status: "running", createdAt: BOT.createdAt },
+    live: {
+      runId: "run-1",
+      message: {
+        id: "reply",
+        role: "bot",
+        seq: 2,
+        runId: "run-1",
+        createdAt: BOT.createdAt,
+        blocks: [{ kind: "tool", id: "k1", name: "shell", callId: "c1", status: "running" }],
+      },
+    },
+  };
+  const { setProps } = renderWithProps(ChatTopbar, { ...topbarProps(BOT, BOT), chat: working });
+  const status = () => document.querySelector(".agent-heading-status");
+  // The words now showing; a state rolling away is still in the DOM for a beat.
+  const now = () => status()?.querySelector(".activity-now")?.textContent;
+  expect(now()).toBe("Running a command");
+  // The reply row is the one live region for these words; the heading only shows them.
+  expect(status()?.querySelector("[role='status']")).toBeNull();
+  expect(status()?.querySelector("[aria-hidden='true']")).toBeTruthy();
+
+  // Writing: the heading says so until the words arrive.
+  setProps({
+    chat: {
+      ...working,
+      live: {
+        runId: "run-1",
+        message: {
+          ...working.live!.message,
+          blocks: [
+            ...working.live!.message.blocks,
+            { kind: "text", id: "t1", text: "", status: "streaming" },
+          ],
+        },
+      },
+    },
+  });
+  // Each state is shown long enough to read before the next takes its place.
+  vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
+  expect(now()).toBe("Typing");
+
+  // Settled: nothing under the name.
+  setProps({ chat: { ...working, run: { ...working.run!, status: "done" }, live: null } });
+  expect(status()).toBeNull();
+  vi.useRealTimers();
+});
+
+test("after the run ends on a question, the heading keeps Waiting for you, unannounced, until it is answered", () => {
+  const asked: Message = {
+    id: "reply-asking",
+    role: "bot",
+    seq: 2,
+    runId: "run-1",
+    createdAt: BOT.createdAt,
+    blocks: [
+      { kind: "text", id: "t1", text: "Which first?", status: "done" },
+      {
+        kind: "question",
+        id: "q1",
+        question: "Which first?",
+        options: [{ label: "Notes" }, { label: "Mail" }],
+      },
+    ],
+  };
+  const settled = (message: Message): BotChat => ({
+    ...emptyChat(),
+    messages: [message],
+    run: { id: "run-1", status: "done", createdAt: BOT.createdAt },
+  });
+  const { setProps } = renderWithProps(ChatTopbar, {
+    ...topbarProps(BOT, BOT),
+    chat: settled(asked),
+  });
+  const status = () => document.querySelector(".agent-heading-status");
+  expect(status()?.querySelector(".activity-now")?.textContent).toBe("Waiting for you");
+  expect(status()?.querySelector("[role='status']")).toBeNull();
+
+  // Answered: the word leaves with the wait.
+  const answered: Message = {
+    ...asked,
+    blocks: asked.blocks.map((block) =>
+      block.kind === "question" ? { ...block, answer: { selected: [0] } } : block,
+    ),
+  };
+  setProps({ chat: settled(answered) });
+  expect(status()).toBeNull();
 });

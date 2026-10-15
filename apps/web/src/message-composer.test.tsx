@@ -1,4 +1,5 @@
 import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
+import { ORPCError } from "@orpc/client";
 import { fireEvent, screen } from "@solidjs/testing-library";
 import type { ComponentProps } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
@@ -427,4 +428,33 @@ test("the row under the field offers the reply choices beside any status", async
   expect(status?.textContent).toBe("No model connected");
   expect(screen.queryByRole("button", { name: /^Effort:/ })).toBeNull();
   expect(screen.queryByRole("img", { name: /context/ })).toBeNull();
+});
+
+test("the line under the field says a reply is on its way, without announcing it, and clears after", () => {
+  const { setProps } = renderComposer({ running: true });
+  const status = () => document.getElementById("composer-status");
+  expect(status()?.textContent).toBe("Waiting for reply…");
+  expect(status()?.getAttribute("aria-live")).toBe("off");
+  setProps({ running: false });
+  expect(status()?.textContent).toBe("");
+  expect(status()?.getAttribute("aria-live")).toBe("polite");
+});
+
+test("a send refused because a reply was already on its way reads the same wait, not a failure", async () => {
+  const onSend = vi.fn(async () => {
+    throw new ORPCError("CONFLICT", { status: 409 });
+  });
+  const { input } = renderComposer({ onSend });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(onSend).toHaveBeenCalledOnce();
+  const status = () => document.getElementById("composer-status");
+  expect(status()?.textContent).toBe("Waiting for reply…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  // Any other failure still says so, aloud.
+  onSend.mockRejectedValueOnce(new Error("offline"));
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(status()?.textContent).toBe("Something went wrong.");
+  expect(status()?.getAttribute("aria-live")).toBe("polite");
 });

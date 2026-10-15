@@ -1,6 +1,6 @@
 import type { Bot, ChatPreview, Message, Run } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
-import { render, screen, within } from "@solidjs/testing-library";
+import { cleanup, render, screen, within } from "@solidjs/testing-library";
 import { expect, test } from "vitest";
 import { BotChatItem } from "./BotChatItem";
 
@@ -96,4 +96,44 @@ test("a parent describes background task activity", () => {
       description: /2 tasks working/,
     }),
   ).toBeTruthy();
+});
+
+test("a settled run that left a question reads Needs you where a receipt would go; the intro question does not", () => {
+  const asked: Message = {
+    ...reply,
+    id: "verify-asking",
+    blocks: [
+      { kind: "text", id: "t1", text: "Which first?", status: "done" },
+      { kind: "question", id: "q1", question: "Which first?", options: [{ label: "Notes" }] },
+    ],
+  };
+  const done: Run = { id: "run-done", status: "done", createdAt: todayNoon };
+  const view = renderRow({ unread: 0, preview: previewWith(asked, done) });
+  const row = () => screen.getByRole("button", { name: "Scout" });
+  expect(within(row()).getByText("Needs you")).toBeTruthy();
+  expect(within(row()).queryByRole("img", { name: /Sent|Read/ })).toBeNull();
+  expect(row().querySelector(".bot-chat-preview")?.getAttribute("data-needs-you")).toBe("true");
+  view.unmount();
+
+  // Still working on it: the row says so instead.
+  renderRow({ unread: 0, preview: previewWith(asked, runningRun) });
+  expect(within(row()).queryByText("Needs you")).toBeNull();
+  expect(within(row()).getByText("Working…")).toBeTruthy();
+  cleanup();
+
+  // A new bot's opening question invites; it needs nobody.
+  const intro: Message = {
+    ...asked,
+    blocks: [
+      { kind: "text", id: "intro", text: "Hi.", status: "done" },
+      {
+        kind: "question",
+        id: "intro-question",
+        question: "Help with?",
+        options: [{ label: "Notes" }],
+      },
+    ],
+  };
+  renderRow({ unread: 0, preview: previewWith(intro, done) });
+  expect(within(row()).queryByText("Needs you")).toBeNull();
 });

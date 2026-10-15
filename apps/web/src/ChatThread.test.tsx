@@ -372,10 +372,10 @@ test("assistant replies render safe markdown while user text stays literal", () 
   expect(within(assistant).getByText("A diagram")).toBeTruthy();
   expect(screen.getByText("Keep **this** exactly as written.")).toBeTruthy();
 
-  // A reply still streaming renders the same safe markdown as it arrives.
+  // A reply still being written shows nothing of its open block, only that it types.
   const shell: Message = { ...reply, blocks: [] };
-  setProps({
-    chat: chatWith({
+  const writing = (status: "streaming" | "done"): BotChat =>
+    chatWith({
       messages: [instruction, shell],
       run: { id: "sample-run", status: "running", createdAt: user.createdAt },
       live: {
@@ -386,20 +386,24 @@ test("assistant replies render safe markdown while user text stays literal", () 
             {
               kind: "text",
               id: "t1",
-              text: "A **clear** reply.\n\n```ts\nconst pending = 2;",
-              status: "streaming",
+              text: "A **clear** reply.\n\n```ts\nconst pending = 2;\n```",
+              status,
             },
           ],
         },
       },
-    }),
-  });
-  const streaming = screen.getByRole("article", { name: "Archive's message" });
+    });
+  setProps({ chat: writing("streaming") });
+  const live = screen.getByRole("article", { name: "Archive's message" });
   expect(screen.queryByRole("article", { name: "Archive's response" })).toBeNull();
-  expect(within(streaming).getByRole("status").textContent).toBe("Typing");
-  expect(streaming.querySelector(".msg-bubble .markdown strong")?.textContent).toBe("clear");
-  expect(streaming.querySelector("pre code")?.textContent).toBe("const pending = 2;");
-  expect(streaming.querySelector(".msg-bubble img")).toBeNull();
+  expect(within(live).getByRole("status").textContent).toBe("Typing");
+  expect(live.querySelector(".msg-bubble")).toBeNull();
+  expect(screen.queryByText("clear")).toBeNull();
+  // Closed, the block renders the same safe markdown, while the run goes on.
+  setProps({ chat: writing("done") });
+  expect(live.querySelector(".msg-bubble .markdown strong")?.textContent).toBe("clear");
+  expect(live.querySelector("pre code")?.textContent).toBe("const pending = 2;");
+  expect(live.querySelector(".msg-bubble img")).toBeNull();
 });
 
 test("queued and active work use only a compact accessible indicator until a reply arrives", () => {
@@ -1595,4 +1599,29 @@ test("a scheduled app request stays actionable across later work, while an ordin
   });
   expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   expect(screen.getByText("Earlier request")).toBeTruthy();
+});
+
+test("a reply that stopped to ask says Waiting for you once, out of sight, for readers who cannot see the card", () => {
+  const view = renderWithProps(ChatThread, {
+    bot,
+    chat: chatWith({ messages: [user, asking], run: { ...askingRun, status: "running" } }),
+  });
+  // Still settling: nothing is said yet.
+  expect(screen.queryByRole("status")).toBeNull();
+  view.setProps({ chat: chatWith({ messages: [user, asking], run: askingRun }) });
+  const status = screen.getByRole("status");
+  expect(status.textContent).toBe("Waiting for you");
+  expect(status.classList.contains("sr-only")).toBe(true);
+  // The card itself is unchanged: its question is the state on screen.
+  expect(screen.getByRole("radio", { name: "Deep dive" })).toBeTruthy();
+
+  // Answered, the wait is over.
+  const answered: Message = {
+    ...asking,
+    blocks: asking.blocks.map((block) =>
+      block.kind === "question" ? { ...block, answer: { selected: [1] } } : block,
+    ),
+  };
+  view.setProps({ chat: chatWith({ messages: [user, answered], run: askingRun }) });
+  expect(screen.queryByRole("status")).toBeNull();
 });

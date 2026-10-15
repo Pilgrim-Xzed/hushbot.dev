@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ChatDocuments, useChatDocumentItems, useChatDocuments } from "./ChatDocuments";
-import { Markdown, MarkdownStream } from "./lib/markdown";
+import { Markdown, StableMarkdown } from "./lib/markdown";
 import { MarketingReviewProvider } from "./MarketingReview";
 
 const pages = vi.hoisted(() => ({ all: vi.fn(), list: vi.fn(), get: vi.fn() }));
@@ -27,9 +27,8 @@ function Prose(props: { source: string; stream?: boolean }) {
   const renderInline = useChatDocuments();
   const renderListItem = useChatDocumentItems();
   return props.stream ? (
-    <MarkdownStream
+    <StableMarkdown
       source={props.source}
-      live
       renderInline={renderInline}
       renderListItem={renderListItem}
     />

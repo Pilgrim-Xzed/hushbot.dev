@@ -27,6 +27,7 @@ import {
   setNotifyEnabled,
   shouldNotify,
   showAutopilotNotice,
+  showBotNeedsYou,
   showNeedsYou,
   showSignInIdle,
 } from "./notify";
@@ -297,5 +298,33 @@ describe("a sign-in reminder", () => {
     expect(notification.close).toHaveBeenCalledOnce();
     vi.stubGlobal("Notification", { permission: "denied" });
     expect(showSignInIdle(onOpen)).toBeNull();
+  });
+});
+
+describe("a bot that needs you", () => {
+  it("carries the bot's name and a per-bot tag, nothing of what it asked", () => {
+    const shown: { title: string; options: NotificationOptions }[] = [];
+    class FakeNotification {
+      static permission = "granted";
+      onclick: (() => void) | null = null;
+      constructor(title: string, options: NotificationOptions) {
+        shown.push({ title, options });
+      }
+      close = vi.fn();
+    }
+    vi.stubGlobal("Notification", FakeNotification);
+    const onOpen = vi.fn();
+    const focus = vi.spyOn(window, "focus").mockImplementation(() => {});
+    focus.mockClear();
+    const notification = showBotNeedsYou("Scout", "bot-7", onOpen) as unknown as FakeNotification;
+    expect(shown).toEqual([
+      { title: "Hush", options: { body: "Scout needs you", tag: "hush-needs-you:bot-7" } },
+    ]);
+    notification.onclick?.();
+    expect(focus).toHaveBeenCalledOnce();
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(notification.close).toHaveBeenCalledOnce();
+    vi.stubGlobal("Notification", { permission: "denied" });
+    expect(showBotNeedsYou("Scout", "bot-7", onOpen)).toBeNull();
   });
 });

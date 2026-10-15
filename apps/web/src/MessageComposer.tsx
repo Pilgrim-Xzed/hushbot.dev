@@ -1,5 +1,6 @@
 import type { ModelOption } from "@hush/contracts";
 import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
+import { ORPCError } from "@orpc/client";
 import type { JSX } from "solid-js";
 import {
   createEffect,
@@ -16,7 +17,7 @@ import {
 import type { ComposerWorkflow } from "./ComposerAddMenu";
 import { ComposerAddMenu } from "./ComposerAddMenu";
 import { ComposerControls } from "./ComposerControls";
-import { ComposerVoiceDialog } from "./ComposerVoiceDialog";
+import { ComposerVoiceDialog, WAITING_FOR_REPLY } from "./ComposerVoiceDialog";
 import type { ComposerSettings } from "./lib/composer-settings";
 import { startLocalDictation } from "./lib/local-speech";
 
@@ -61,6 +62,18 @@ export function MessageComposer(rawProps: MessageComposerProps) {
   let composing = false;
   const [busy, setBusy] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
+  // The server refused the send because a reply was already on its way (a
+  // second window sent first): the same wait as a run of this window's own.
+  const [conflict, setConflict] = createSignal(false);
+  createEffect(
+    on(
+      () => props.running,
+      (running) => {
+        if (running) setConflict(false);
+      },
+    ),
+  );
+  const waiting = () => !props.locked && (props.running || conflict());
   const [notice, setNotice] = createSignal("");
   const [dictating, setDictating] = createSignal(false);
   const [checkingMic, setCheckingMic] = createSignal(false);
@@ -187,11 +200,13 @@ export function MessageComposer(rawProps: MessageComposerProps) {
     sending = true;
     setBusy(true);
     setFailed(false);
+    setConflict(false);
     try {
       await props.onSend();
-    } catch {
-      // The draft stays; only the failure line changes.
-      setFailed(true);
+    } catch (error) {
+      // The draft stays; only the line under the field changes.
+      if (error instanceof ORPCError && error.code === "CONFLICT") setConflict(true);
+      else setFailed(true);
     } finally {
       sending = false;
       setBusy(false);
@@ -361,22 +376,25 @@ export function MessageComposer(rawProps: MessageComposerProps) {
         Enter to send. Shift+Enter for a new line.
       </span>
       <div class="message-composer-note" data-controls={settings() ? "" : undefined}>
+        {/* The reply row already announces the wait; the line here only shows it. */}
         <span
           id="composer-status"
-          aria-live="polite"
+          aria-live={waiting() ? "off" : "polite"}
           class={
-            failed() && !props.locked
+            failed() && !waiting()
               ? "message-composer-status text-danger"
               : "message-composer-status"
           }
         >
           {props.locked
             ? "Subscribe to send messages."
-            : failed()
-              ? "Something went wrong."
-              : props.modelConnected
-                ? ""
-                : "No model connected"}
+            : waiting()
+              ? WAITING_FOR_REPLY
+              : failed()
+                ? "Something went wrong."
+                : props.modelConnected
+                  ? ""
+                  : "No model connected"}
         </span>
         <Show when={props.locked && props.onPlans}>
           <button

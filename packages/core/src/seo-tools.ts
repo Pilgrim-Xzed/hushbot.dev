@@ -62,7 +62,7 @@ export function seoToolDefs(options: { enabled: boolean; present: boolean }): Ag
           {
             name: PRESENT_SEO_TOOL,
             description:
-              "Show the native GitHub connection, SEO patch review or PR status card in chat. Use connect only when a concrete finding needs repository access, review with a saved changeId, or status for existing work. The sidebar opens on preview with files and checks available. This ends the reply; do not append prose or call more tools.",
+              "Show the native GitHub connection, SEO patch review or PR status card in chat. Use connect only when a concrete finding needs repository access, review with a saved changeId, or status for existing work. The sidebar opens on preview with files and checks available. Say the finding in one line first, then present; this ends the reply, nothing after.",
             inputSchema: PresentSeoInput,
             endsTurn: true,
           },

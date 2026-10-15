@@ -103,7 +103,7 @@ test("a streaming reply reads as working before the run reports it, and waits wh
     run: { id: "queued-run", status: "queued" as const, createdAt: BOT.createdAt },
   };
   const view = renderRow({ unread: 0, preview: queued });
-  expect(screen.getByRole("button", { name: "Scout", description: /Waiting…/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Scout", description: /Queued/ })).toBeTruthy();
   view.unmount();
   renderRow({
     unread: 0,
@@ -114,7 +114,7 @@ test("a streaming reply reads as working before the run reports it, and waits wh
     },
   });
   expect(screen.getByRole("button", { name: "Scout", description: /Working…/ })).toBeTruthy();
-  expect(screen.queryByText(/Waiting…/)).toBeNull();
+  expect(screen.queryByText(/Queued/)).toBeNull();
 });
 
 test("the menu pins without selecting the chat and returns focus to its trigger", () => {

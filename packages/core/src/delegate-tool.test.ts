@@ -69,7 +69,6 @@ async function setup(script: Script) {
     now,
     locks,
     secrets: ["super-secret-key-value"],
-    deltaFlushMs: 0,
     retryBaseMs: 0,
   });
   const deps = { repos, events, now, locks, liveRuns };

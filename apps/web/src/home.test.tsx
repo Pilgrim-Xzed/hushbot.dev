@@ -4329,7 +4329,7 @@ test("a background bot's run changes arrive on the stream and refresh the overvi
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
   const row = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
-  expect(await row.findByText("Waiting…")).toBeTruthy();
+  expect(await row.findByText("Queued")).toBeTruthy();
   // The open chat's own row fills from its snapshot; the overview knows every bot then.
   await within(navigation.getByRole("button", { name: EXISTING_BOT.name })).findByText("Say hello");
   fireEvent.click(screen.getByRole("button", { name: "Home" }));
