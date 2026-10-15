@@ -31,10 +31,10 @@
   inline-size: 32px;
   block-size: 32px;
   flex-shrink: 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--accent-line);
   border-radius: 5px;
-  background: var(--canvas);
-  color: var(--ink-muted);
+  background: var(--primary-soft);
+  color: var(--primary);
 }
 .dashboard-workspace-icon svg {
   inline-size: 18px;
@@ -142,7 +142,12 @@
   color: var(--ink-strong);
 }
 .dashboard-filter[aria-pressed="true"] {
-  border-block-end-color: var(--ink);
+  border-block-end-color: var(--primary);
+  color: var(--primary);
+}
+.dashboard-filter[aria-pressed="true"] span {
+  background: var(--primary-soft);
+  color: var(--primary);
 }
 .dashboard-filter:focus-visible {
   outline-offset: 2px;
@@ -268,7 +273,7 @@
 }
 .dashboard-bot[data-tone="active"] .dashboard-bot-status {
   background: var(--primary-soft);
-  color: var(--ink);
+  color: var(--primary);
 }
 .dashboard-bot[data-tone="attention"] .dashboard-bot-status {
   background: var(--warning-soft);

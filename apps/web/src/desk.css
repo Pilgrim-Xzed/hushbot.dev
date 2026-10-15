@@ -1,11 +1,11 @@
-/* The computer's sidebar is a desk of soft cards under the live screen. Each folds
-   from its title, and its meta stays readable while folded. */
+/* Computer choices and startup detail share the work surface's compact controls. */
 
-/* The computers the stage can show, as soft pills under its head. */
 .computer-tabs {
   display: flex;
   gap: 4px;
-  padding: 0 12px 8px;
+  padding: 8px 12px;
+  border-block-end: 1px solid var(--line);
+  background: var(--surface);
 }
 
 .computer-tab {
@@ -14,9 +14,10 @@
   gap: 6px;
   min-inline-size: 0;
   max-inline-size: 50%;
+  min-block-size: 32px;
   padding: 5px 10px 5px 8px;
-  border: 0;
-  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  border-radius: 6px;
   background: transparent;
   color: var(--ink-muted);
   font: inherit;
@@ -45,10 +46,15 @@
   stroke-linejoin: round;
 }
 
-.computer-tab:hover,
-.computer-tab[data-selected] {
+.computer-tab:hover {
   color: var(--ink);
-  background: var(--emphasis);
+  background: var(--surface-hover);
+}
+
+.computer-tab[data-selected] {
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-color: var(--accent-line);
 }
 
 .computer-tab:focus-visible {
@@ -59,8 +65,8 @@
 .desk-card {
   flex-shrink: 0;
   border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  background: transparent;
+  border-radius: 6px;
+  background: var(--surface);
 }
 
 .desk-card-head {
@@ -68,11 +74,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-block-size: 40px;
-  padding: 8px 12px;
+  min-block-size: 36px;
+  padding: 7px 10px;
   list-style: none;
   cursor: pointer;
-  border-radius: var(--radius-card);
+  border-radius: 6px;
   user-select: none;
 }
 
@@ -92,7 +98,7 @@
   color: var(--ink);
   font-size: var(--type-ui-size);
   line-height: var(--type-ui-leading);
-  font-weight: 500;
+  font-weight: 700;
 }
 
 .desk-card-title svg {
@@ -123,7 +129,7 @@
 .desk-card-body {
   display: grid;
   gap: 2px;
-  padding: 0 8px 10px;
+  padding: 0 10px 10px;
 }
 
 /* What the bot is doing right now; a soft pulse while it works. */
@@ -133,23 +139,13 @@
   gap: 6px;
 }
 
-.desk-now[data-live]::before {
-  content: "";
-  inline-size: 6px;
-  block-size: 6px;
-  border-radius: var(--radius-pill);
-  background: var(--accent);
-  animation: desk-pulse 1.6s var(--ease) infinite;
-}
-
 /* The bot's latest actions as ticks, newest at the end: taller for a click than a glide. */
 .desk-activity {
   display: grid;
   grid-template-columns: repeat(28, minmax(0, 1fr));
   align-items: end;
   gap: 2px;
-  block-size: 20px;
-  margin: 6px 4px 0;
+  block-size: 14px;
 }
 
 .desk-activity i {
@@ -189,26 +185,33 @@
   animation: desk-pulse 1.6s var(--ease) infinite;
 }
 
-/* The head reads the computer at a glance: its state, what the bot is doing, and
-   the ticks of its latest actions, beside the stage's own actions. */
+/* State and activity sit below the title; only active work draws action ticks. */
 .computer-side-status {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex: 1;
+  gap: 8px;
   min-inline-size: 0;
 }
 
 .computer-side-status .desk-now {
-  color: var(--ink);
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--ink-muted);
   font-size: var(--type-caption-size);
   line-height: var(--type-caption-leading);
   white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.computer-side-status .desk-now::before {
+  content: "";
+  block-size: 10px;
+  border-inline-start: 1px solid var(--line-strong);
 }
 
 .computer-side-status .desk-activity {
-  flex: 1;
-  max-inline-size: 168px;
+  flex: 0 1 72px;
+  min-inline-size: 0;
   margin: 0;
 }
 
@@ -217,10 +220,18 @@
   align-items: center;
   gap: 6px;
   min-inline-size: 0;
+  flex-shrink: 0;
   color: var(--ink-muted);
   font-size: var(--type-caption-size);
   line-height: var(--type-caption-leading);
   white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .computer-tab,
+  .desk-card-head {
+    min-block-size: 44px;
+  }
 }
 
 .computer-side-state i {
@@ -256,7 +267,6 @@
     transition: none;
   }
 
-  .desk-now[data-live]::before,
   .desk-activity[data-live] i[data-kind]:last-child,
   .computer-side-state[data-state="starting"] i {
     animation: none;

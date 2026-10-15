@@ -75,7 +75,7 @@
   flex-direction: column;
   min-block-size: 0;
   min-inline-size: 0;
-  background: var(--sidebar-surface);
+  background: var(--canvas);
   padding: 16px 8px 0;
 }
 .mailbox-inbox-top {

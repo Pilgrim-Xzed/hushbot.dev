@@ -458,6 +458,7 @@ test("a provider that reports no steps gets a moving bar and the state word alon
 
 test("normal and expanded screens keep only the toolbar and preserve the live canvas", async () => {
   const { container, setProps } = renderWithProps(ComputerSidePanel, {
+    id: "test-computer-panel",
     botId: "test-bot",
     botName: "Archive",
     state: "running",
@@ -471,6 +472,11 @@ test("normal and expanded screens keep only the toolbar and preserve the live ca
   const original = canvas();
   const header = container.querySelector<HTMLElement>(".computer-side-head");
   if (!header) throw new Error("Missing computer toolbar");
+  expect(screen.getByRole("complementary", { name: "Computer" }).id).toBe("test-computer-panel");
+  expect(within(header).getByRole("heading", { name: "Computer" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Take over" }).closest(".computer-controls"),
+  ).toBeTruthy();
   expect(within(header).queryByText("Archive")).toBeNull();
   expect(screen.queryByText("Live screen")).toBeNull();
   expect(header.querySelector("img")).toBeNull();
@@ -1396,16 +1402,18 @@ test("the Computer card names what the bot is doing and strips its latest action
     );
   expect(now()?.textContent).toBe("Working");
   expect(ticks()).toEqual([]);
+  expect(container.querySelector(".desk-activity")).toBeNull();
   setProps({ pointer: { x: 1, y: 1, kind: "move", seq: 1 } });
   setProps({ pointer: { x: 2, y: 2, kind: "click", seq: 2 } });
   expect(ticks()).toEqual(["move", "click"]);
   expect(now()?.textContent).toBe("Clicking");
   expect(now()?.hasAttribute("data-live")).toBe(true);
+  // The strip is decoration; the activity label says it in words.
+  expect(container.querySelector(".desk-activity")?.getAttribute("aria-hidden")).toBe("true");
   setProps({ runActive: false });
   expect(now()?.textContent).toBe("Idle");
   expect(now()?.hasAttribute("data-live")).toBe(false);
-  // The strip is decoration; the card's meta says it in words.
-  expect(container.querySelector(".desk-activity")?.getAttribute("aria-hidden")).toBe("true");
+  expect(container.querySelector(".desk-activity")).toBeNull();
 });
 
 test("the resize handle grows the computer with the keyboard and resets on double-click", () => {

@@ -171,6 +171,7 @@ function ComputerBarSpacer() {
 }
 
 type ComputerSidePanelProps = {
+  id?: string;
   botId: string;
   botName: string;
   /** Which computer the pane shows: the bot's own (default) or the owner's own machine. */
@@ -415,6 +416,7 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
 
   return (
     <aside
+      id={props.id}
       class="computer-side"
       data-open={props.open ? "true" : undefined}
       data-expanded={expanded() ? "true" : undefined}
@@ -425,22 +427,30 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
       <Show when={props.open}>
         <div class="computer-side-inner">
           <div class="computer-side-head">
-            {/* Unknown says nothing here: the screen's own pill says it is connecting. */}
-            <div class="computer-side-status">
-              <Show when={props.state}>
-                {(state) => (
-                  <span class="computer-side-state" data-state={state()}>
-                    <i aria-hidden="true" />
-                    {computerStateLabel(state())}
-                  </span>
-                )}
-              </Show>
-              <Show when={props.state === "running"}>
-                <span class="desk-now" data-live={working() || undefined}>
-                  {nowLabel()}
-                </span>
-                <ActivityStrip ticks={ticks()} live={working()} />
-              </Show>
+            <div class="computer-side-heading">
+              <ComputerGlyph />
+              <div class="computer-side-heading-copy">
+                <h2>Computer</h2>
+                {/* The screen itself announces an unknown connection state. */}
+                <div class="computer-side-status">
+                  <Show when={props.state}>
+                    {(state) => (
+                      <span class="computer-side-state" data-state={state()}>
+                        <i aria-hidden="true" />
+                        {computerStateLabel(state())}
+                      </span>
+                    )}
+                  </Show>
+                  <Show when={props.state === "running"}>
+                    <span class="desk-now" data-live={working() || undefined}>
+                      {nowLabel()}
+                    </span>
+                    <Show when={working() && ticks().length > 0}>
+                      <ActivityStrip ticks={ticks()} live={working()} />
+                    </Show>
+                  </Show>
+                </div>
+              </div>
             </div>
             <div class="computer-side-actions">
               <Show
@@ -635,108 +645,112 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                 </Show>
               </div>
             </div>
-            <Show when={props.control.signIn || props.state === "running" || props.state === null}>
+            <div class="computer-controls">
               <Show
-                when={props.control.signIn || props.state === "running"}
-                fallback={<ComputerBarSpacer />}
+                when={props.control.signIn || props.state === "running" || props.state === null}
               >
-                <div
-                  class="computer-bar"
-                  data-holder={props.control.holder}
-                  data-request={props.control.holder === "bot" && request() ? "true" : undefined}
+                <Show
+                  when={props.control.signIn || props.state === "running"}
+                  fallback={<ComputerBarSpacer />}
                 >
-                  <p class="computer-bar-text">
-                    <Show
-                      when={props.control.signIn}
-                      fallback={
-                        <Show when={props.control.holder !== "owner"} fallback="You have control">
-                          <Show
-                            when={request()?.kind !== "human-check"}
-                            fallback="This site wants a human check"
-                          >
-                            <strong>{props.botName}</strong>{" "}
-                            {request() ? "needs you" : "has control"}
+                  <div
+                    class="computer-bar"
+                    data-holder={props.control.holder}
+                    data-request={props.control.holder === "bot" && request() ? "true" : undefined}
+                  >
+                    <p class="computer-bar-text">
+                      <Show
+                        when={props.control.signIn}
+                        fallback={
+                          <Show when={props.control.holder !== "owner"} fallback="You have control">
+                            <Show
+                              when={request()?.kind !== "human-check"}
+                              fallback="This site wants a human check"
+                            >
+                              <strong>{props.botName}</strong>{" "}
+                              {request() ? "needs you" : "has control"}
+                            </Show>
                           </Show>
-                        </Show>
+                        }
+                      >
+                        {(signIn) => (
+                          <>
+                            <span class="computer-sign-in-app" aria-hidden="true">
+                              <AppGlyph appId={signIn().appId} />
+                            </span>
+                            <span>
+                              Private sign-in{" "}
+                              <span class="computer-sign-in-name">
+                                · {COMPUTER_APPS.find((app) => app.id === signIn().appId)?.name}
+                              </span>
+                            </span>
+                          </>
+                        )}
+                      </Show>
+                    </p>
+                    <Show when={!props.control.signIn && request()}>
+                      {(asked) => <p class="computer-bar-reason">{asked().reason}</p>}
+                    </Show>
+                    <Show when={noticeText()}>
+                      {(text) => <p class="computer-bar-reason">{text()}</p>}
+                    </Show>
+                    <button
+                      ref={controlButton}
+                      type="button"
+                      class="computer-bar-button"
+                      disabled={
+                        pending() !== null ||
+                        (!!props.control.signIn && !props.onFinishSignIn) ||
+                        (props.locked && props.control.holder !== "owner")
+                      }
+                      aria-busy={pending() !== null}
+                      aria-keyshortcuts={
+                        interactive() && !props.control.signIn ? "Shift+Escape" : undefined
+                      }
+                      onClick={() =>
+                        void (props.control.signIn
+                          ? handoff("bot", () => props.onFinishSignIn!(props.control.signIn!))
+                          : props.control.holder === "owner"
+                            ? returnControl()
+                            : handoff("owner", () => props.onTakeOver()))
                       }
                     >
-                      {(signIn) => (
-                        <>
-                          <span class="computer-sign-in-app" aria-hidden="true">
-                            <AppGlyph appId={signIn().appId} />
-                          </span>
-                          <span>
-                            Private sign-in{" "}
-                            <span class="computer-sign-in-name">
-                              · {COMPUTER_APPS.find((app) => app.id === signIn().appId)?.name}
-                            </span>
-                          </span>
-                        </>
-                      )}
-                    </Show>
-                  </p>
-                  <Show when={!props.control.signIn && request()}>
-                    {(asked) => <p class="computer-bar-reason">{asked().reason}</p>}
-                  </Show>
-                  <Show when={noticeText()}>
-                    {(text) => <p class="computer-bar-reason">{text()}</p>}
-                  </Show>
-                  <button
-                    ref={controlButton}
-                    type="button"
-                    class="computer-bar-button"
-                    disabled={
-                      pending() !== null ||
-                      (!!props.control.signIn && !props.onFinishSignIn) ||
-                      (props.locked && props.control.holder !== "owner")
-                    }
-                    aria-busy={pending() !== null}
-                    aria-keyshortcuts={
-                      interactive() && !props.control.signIn ? "Shift+Escape" : undefined
-                    }
-                    onClick={() =>
-                      void (props.control.signIn
-                        ? handoff("bot", () => props.onFinishSignIn!(props.control.signIn!))
+                      {props.control.signIn
+                        ? "Done"
                         : props.control.holder === "owner"
-                          ? returnControl()
-                          : handoff("owner", () => props.onTakeOver()))
+                          ? "Return control"
+                          : "Take over"}
+                    </button>
+                  </div>
+                </Show>
+              </Show>
+              <Show when={handoffFailed()}>
+                <p class="computer-side-notice" role="alert">
+                  {props.control.signIn
+                    ? "Couldn’t finish sign-in. Try again."
+                    : "Couldn’t confirm control. Try again."}
+                </p>
+              </Show>
+              <Show when={interactive()}>
+                <p class="computer-input-hint">
+                  <Show
+                    when={props.control.signIn}
+                    fallback={
+                      <>
+                        Click the screen to type or paste. <kbd>Shift Esc</kbd> to return control.
+                      </>
                     }
                   >
-                    {props.control.signIn
-                      ? "Done"
-                      : props.control.holder === "owner"
-                        ? "Return control"
-                        : "Take over"}
-                  </button>
-                </div>
+                    Only you can use this computer until you choose Done.
+                  </Show>
+                </p>
               </Show>
-            </Show>
-            <Show when={handoffFailed()}>
-              <p class="computer-side-notice" role="alert">
-                {props.control.signIn
-                  ? "Couldn’t finish sign-in. Try again."
-                  : "Couldn’t confirm control. Try again."}
-              </p>
-            </Show>
-            <Show when={interactive()}>
-              <p class="computer-input-hint">
-                <Show
-                  when={props.control.signIn}
-                  fallback={
-                    <>
-                      Click the screen to type or paste. <kbd>Shift Esc</kbd> to return control.
-                    </>
-                  }
-                >
-                  Only you can use this computer until you choose Done.
-                </Show>
-              </p>
-            </Show>
-            <Show when={props.state === "starting"}>
-              <DeskCard title="Startup" meta={bootMeta()} folded>
-                <ComputerBoot progress={props.progress} />
-              </DeskCard>
-            </Show>
+              <Show when={props.state === "starting"}>
+                <DeskCard title="Startup" meta={bootMeta()} folded>
+                  <ComputerBoot progress={props.progress} />
+                </DeskCard>
+              </Show>
+            </div>
           </div>
         </div>
       </Show>

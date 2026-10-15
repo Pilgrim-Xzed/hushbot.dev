@@ -1,4 +1,4 @@
-/* A neutral workspace, compact Lato controls, and clear conversation hierarchy.
+/* Espresso navigation, ivory reading surfaces, and compact Lato controls.
    All product colors, including status colors, stay in this semantic source. */
 :root {
   color-scheme: light;
@@ -32,31 +32,49 @@
   --workspace-gutter: 24px;
   --workspace-section-gap: 24px;
   --sidebar-inset: 12px;
-  --paper: #ffffff;
-  --chrome: #eaeaea;
-  --sidebar-surface: #f4f4f5;
-  --sidebar-selected: #dededf;
-  --sidebar-hover: #e9e9eb;
-  --surface: #ffffff;
-  --canvas: #f6f6f7;
+  --paper: #fcfaf7;
+  --chrome: #211c19;
+  --chrome-ink: #fff5e9;
+  --chrome-muted: #d4c2b3;
+  --chrome-hover: #493a31;
+  --chrome-selected: #634939;
+  --chrome-line: #514137;
+  --chrome-focus: #efc4a0;
+  --sidebar-surface: #2c2520;
+  --sidebar-selected: #74513d;
+  --sidebar-hover: #41342b;
+  --sidebar-ink: #f0e4d8;
+  --sidebar-muted: #dfcdbd;
+  --sidebar-strong: #fffaf3;
+  --sidebar-selected-ink: #fffaf3;
+  --sidebar-line: #574537;
+  --sidebar-focus: #efc4a0;
+  --sidebar-avatar-surface: #eee2d4;
+  --sidebar-accent: #f2c49e;
+  --sidebar-on-accent: #302219;
+  --sidebar-warning: #f5d49d;
+  --sidebar-warning-soft: #53412f;
+  --sidebar-danger: #ffb8bc;
+  --surface: #fcfaf7;
+  --canvas: #f3eee7;
   --ledger-paper: #eeeeee;
   --ledger-soft: #fafafa;
   --ledger-ink: #262626;
-  --ink: #1d1c1d;
-  --ink-strong: #1d1c1d;
-  --ink-muted: #616061;
+  --ink: #322b26;
+  --ink-strong: #241e19;
+  --ink-muted: #746559;
   --accent-violet: #6657ad;
   --accent-blue: #41699d;
-  --accent-bronze: #8a603d;
+  --accent-bronze: #9a512e;
   --accent-rose: #a24f70;
   --accent-neutral: #5e606b;
   --accent-mono: #171717;
-  --primary: var(--accent-mono);
-  --primary-strong: #080808;
-  --primary-soft: #eeeeee;
+  --primary: var(--accent-bronze);
+  --primary-strong: #7d3e22;
+  --primary-soft: #f9ede3;
   --on-primary: #ffffff;
-  --profile-surface: #e2e2e5;
-  --profile-ink: #555555;
+  --profile-surface: #f0e2d3;
+  --profile-ink: #7b5b42;
   --artwork-scrim: #080808;
   --artwork-ink: #ffffff;
   /* The product signature stays consistent across application themes. */
@@ -64,10 +82,10 @@
   --brand-icon-foreground: #ffffff;
   --app-logo-surface: #ffffff;
   --overlay: var(--artwork-scrim);
-  --emphasis: #dededf;
-  --line: #dedee1;
-  --line-strong: #b7b7b8;
-  --accent-line: #aaaaaa;
+  --emphasis: #eadccc;
+  --line: #e8dfd5;
+  --line-strong: #c8b9a8;
+  --accent-line: #c6916c;
   --success: #406ca1;
   --success-soft: #e9eff8;
   --warning: #8b601b;
@@ -111,35 +129,39 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --paper: #1a1d21;
-  --chrome: #202124;
-  --sidebar-surface: #17181b;
-  --sidebar-selected: #42454a;
-  --sidebar-hover: #282a2e;
-  --surface: #1a1d21;
-  --canvas: #222529;
+  --paper: #211e1b;
+  --chrome: #191512;
+  --chrome-hover: #3c2e26;
+  --chrome-selected: #583d2c;
+  --chrome-line: #403127;
+  --sidebar-surface: #261f1a;
+  --sidebar-selected: #6d4c37;
+  --sidebar-hover: #3a2e25;
+  --sidebar-line: #4c3a2d;
+  --surface: #211e1b;
+  --canvas: #2c2621;
   --ledger-paper: #17181b;
   --ledger-soft: #222529;
   --ledger-ink: #d1d2d3;
-  --ink: #d1d2d3;
-  --ink-strong: #f8f8f8;
-  --ink-muted: #9b9c9f;
+  --ink: #ede3d8;
+  --ink-strong: #fbf5ed;
+  --ink-muted: #bead9c;
   --accent-violet: #b9adea;
   --accent-blue: #9fbee8;
-  --accent-bronze: #d6b18e;
+  --accent-bronze: #e9b58f;
   --accent-rose: #dfa6be;
   --accent-neutral: #bebec9;
   --accent-mono: #f5f5f5;
-  --primary: var(--accent-mono);
-  --primary-strong: #ffffff;
-  --primary-soft: #282a2e;
-  --on-primary: #101010;
-  --profile-surface: #393c40;
-  --profile-ink: #dddddd;
-  --emphasis: #42454a;
-  --line: #35373b;
-  --line-strong: #56585c;
-  --accent-line: #666666;
+  --primary: var(--accent-bronze);
+  --primary-strong: #f4cbaa;
+  --primary-soft: #3c2c22;
+  --on-primary: #2e1b10;
+  --profile-surface: #443125;
+  --profile-ink: #edc8a6;
+  --emphasis: #4a3528;
+  --line: #41372e;
+  --line-strong: #6a5746;
+  --accent-line: #a97754;
   --success: #a3bfe6;
   --success-soft: #242d3e;
   --warning: #dec397;
@@ -150,8 +172,8 @@
   --shadow-panel: 0 3px 8px rgb(0 0 0 / 15%), 0 24px 60px rgb(0 0 0 / 35%);
 }
 
-/* Monochrome is the default. Device-selected accents retain their own paired
-   foregrounds and surfaces over the same neutral foundation. */
+/* Bronze is the default. Saved accents keep their own paired controls and fills;
+   the espresso navigation is independent of the selected content accent. */
 :root[data-accent="violet"] {
   --primary: var(--accent-violet);
   --primary-strong: #534692;
@@ -190,21 +212,21 @@
 }
 :root[data-accent="bronze"] {
   --primary: var(--accent-bronze);
-  --primary-strong: #704b2e;
-  --primary-soft: #f6eee6;
-  --profile-surface: #f1e5d8;
-  --profile-ink: #795b41;
-  --emphasis: #eee2d5;
-  --accent-line: #ceb59b;
+  --primary-strong: #7d3e22;
+  --primary-soft: #f9ede3;
+  --profile-surface: #f0e2d3;
+  --profile-ink: #7b5b42;
+  --emphasis: #eadccc;
+  --accent-line: #c6916c;
 }
 :root[data-theme="dark"][data-accent="bronze"] {
-  --primary-strong: #e9c6a4;
-  --primary-soft: #362c25;
-  --on-primary: #2c2119;
-  --profile-surface: #3d3027;
-  --profile-ink: #ead0b5;
-  --emphasis: #45362b;
-  --accent-line: #80644e;
+  --primary-strong: #f4cbaa;
+  --primary-soft: #3c2c22;
+  --on-primary: #2e1b10;
+  --profile-surface: #443125;
+  --profile-ink: #edc8a6;
+  --emphasis: #4a3528;
+  --accent-line: #a97754;
 }
 :root[data-accent="rose"] {
   --primary: var(--accent-rose);
@@ -241,6 +263,24 @@
   --profile-ink: #d6d6e0;
   --emphasis: #3c3c45;
   --accent-line: #656570;
+}
+:root[data-accent="mono"] {
+  --primary: var(--accent-mono);
+  --primary-strong: #080808;
+  --primary-soft: #eeeeee;
+  --profile-surface: #e2e2e5;
+  --profile-ink: #555555;
+  --emphasis: #dededf;
+  --accent-line: #aaaaaa;
+}
+:root[data-theme="dark"][data-accent="mono"] {
+  --primary-strong: #ffffff;
+  --primary-soft: #282a2e;
+  --on-primary: #101010;
+  --profile-surface: #393c40;
+  --profile-ink: #dddddd;
+  --emphasis: #42454a;
+  --accent-line: #666666;
 }
 
 /* Compatibility names used by Hush components, derived from the Hush palette. */

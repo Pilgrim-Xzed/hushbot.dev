@@ -4,6 +4,7 @@ import { createEffect, createMemo, createSignal, on, Show } from "solid-js";
 import { AgentPanel } from "./AgentPanel";
 import { BotSessionBreadcrumb } from "./BotSessions";
 import { ActivityTicker, activityLabelOf, bubbleKeyOf, WAITING } from "./ChatThread";
+import { ComputerGlyph } from "./icons";
 import { botArt } from "./lib/bot-identity";
 import { isRunActive } from "./lib/chat-state";
 import { lastSpoken } from "./lib/message-content";
@@ -19,6 +20,10 @@ type ChatTopbarProps = {
   system: SystemStatus | null;
   optionsOpen: boolean;
   optionsId: string;
+  computerOpen: boolean;
+  computerId: string;
+  computerButtonRef?: (element: HTMLButtonElement) => void;
+  onToggleComputer: (trigger: HTMLButtonElement) => void;
   hostAvailable: boolean;
   localLabel: string;
   locked: boolean;
@@ -135,6 +140,19 @@ export function ChatTopbar(props: ChatTopbarProps) {
       </div>
       <div class="bot-session-header-actions">
         <fieldset class="workspace-topbar-actions agent-menu-anchor" aria-label="Bot actions">
+          <button
+            ref={props.computerButtonRef}
+            type="button"
+            class="chat-computer-button"
+            aria-label="Computer"
+            title={props.computerOpen ? "Hide computer" : "Open computer"}
+            aria-expanded={props.computerOpen}
+            aria-controls={props.computerId}
+            onClick={(event) => props.onToggleComputer(event.currentTarget)}
+          >
+            <ComputerGlyph />
+            <span>Computer</span>
+          </button>
           <button
             type="button"
             class="icon-btn chat-options-button"

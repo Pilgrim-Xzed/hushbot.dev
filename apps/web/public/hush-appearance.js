@@ -50,7 +50,7 @@
     // The pet is a near-black pill over any desktop, whatever the app's theme.
     if (pet) theme = "dark";
     accent = read("hush-accent");
-    if (ACCENTS.indexOf(accent) === -1) accent = "mono";
+    if (ACCENTS.indexOf(accent) === -1) accent = "bronze";
     typography = read("hush-typography");
     if (TYPOGRAPHIES.indexOf(typography) === -1) typography = "hush";
     language = read("hush-language");

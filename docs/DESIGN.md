@@ -1,8 +1,9 @@
 # Hush desktop design
 
-The desktop uses compact Lato typography, neutral gray surfaces and flat conversation rows.
+The desktop uses compact Lato typography, espresso navigation, ivory reading surfaces and flat conversation rows.
 The sidebar keeps Hush's bots, task sessions and workspace destinations, with dense avatar
-rows and restrained selection fills. Monochrome is the default accent; other accents remain
+rows and warm selection fills. Bronze is the default accent, pairing copper controls in light mode
+with a softer peach in dark mode; other accents remain
 available in Appearance.
 `apps/web/src/tokens.css` is the authoritative source for the live product; Hush compatibility
 aliases resolve to its semantic values. The older material in `design/` remains a record of
@@ -10,29 +11,31 @@ the original HUSH system; it does not override the desktop direction here.
 
 ## Principles
 
-Neutral gray surfaces, readable type and restraint. Primary controls use the chosen
-accent; fine borders and quiet fills establish focus and selection. Sidebar hover and selection
-stay neutral across accent choices. Success uses muted
+Warm surfaces, readable type and restraint. Primary controls use the chosen
+accent; fine borders and quiet fills establish focus and selection. Espresso navigation has
+its own foreground, muted, focus and selected tokens, independent of content accents. Success uses muted
 blue, warning uses amber and danger uses rose; colors describe actual states. Product
 surfaces, profiles and statuses use no green or dark green. Light and dark share token
 names via `[data-theme]`. Violet, Blue, Bronze, Rose, Neutral and Monochrome share the
-neutral foundation. Monochrome uses a white accent in dark mode and a black accent in light mode. Status
+warm foundation. Monochrome uses a white accent in dark mode and a black accent in light mode. Status
 colors retain their meaning across every choice.
 Transitions use the 160ms fast-motion token and disappear under `prefers-reduced-motion`.
 
 The October 2026 desktop refresh adds local command search, pinned bots, an actionable
 workspace worklist, a permanent Hush assistant and transcript copy/latest controls. Lato,
 Geist Mono and Instrument Sans are bundled locally for interface/chat text, code/keys and
-the wordmark respectively. Neutral
+the wordmark respectively. Warm
 surfaces and dividers establish hierarchy. See [the desktop audit](research/grok-bot-desktop-audit.md)
 for observed competitor capabilities and remaining feature gaps.
 
 ## Tokens
 
 - Keep `apps/web/src/tokens.css` as the product's single semantic token source. `--paper`
-  is the app background, `--surface` the panel, and `--canvas` the neutral input or
-  question fill. Light surfaces pair white and gray; dark surfaces use distinct neutral grays.
-  `--sidebar-selected` and `--sidebar-hover` keep bot and task selection independent of the accent.
+  is the app background, `--surface` the panel, and `--canvas` the quiet input or
+  question fill. Light surfaces pair ivory and linen; dark surfaces use warm charcoal.
+  `--chrome-*` and `--sidebar-*` pair dark navigation surfaces with readable foregrounds in both themes.
+  `--sidebar-selected` and `--sidebar-hover` keep bot and task selection independent of the content accent.
+  Content, dialogs and popovers use content tokens, even when rendered inside the sidebar.
   `--primary`, `--on-primary`, `--primary-soft`,
   `--emphasis`, `--ink-muted` and the line tokens carry the interface. Existing `--accent` and `--accent-soft` names
   are compatibility aliases for the active `--primary` and `--primary-soft`. `--success` and
@@ -41,12 +44,13 @@ for observed competitor capabilities and remaining feature gaps.
 - Theme: `data-theme` on `<html>` — default follows `prefers-color-scheme`; appearance
   controls persist an explicit override in localStorage (wrapped in try/catch).
 - Accent: **Settings → Appearance → Accent color** offers Violet, Blue, Bronze,
-  Rose, Neutral and Monochrome (default) as a labeled radio group. Monochrome uses the stored value
+  Rose, Neutral and Monochrome as a labeled radio group. Bronze is the default. Monochrome uses the stored value
   `mono`.
   `data-accent` on `<html>` selects semantic
   token values for both light and dark. The choice applies immediately and is saved on
   this device, independently of the theme or account. Only the accent name is stored;
-  no preference is sent to the server. Unknown saved values fall back to Monochrome. If
+  no preference is sent to the server. Unknown saved values fall back to Bronze. Existing saved
+  choices, including Monochrome, are preserved and initialization does not write a preference. If
   storage is unavailable, the choice remains usable for the current session.
 - Map tokens through Tailwind `@theme inline` as today, keeping `--color-*: initial` so
   non-token color utilities cannot compile. Component recipes that are cleaner as plain CSS
@@ -69,14 +73,14 @@ navigation and behavior remain Hush's own.
 | --- | --- |
 | Type scale | Caption 12/18px, UI 13/20px, body/chat 15/22px, section 16/24px, title 24/32px; sidebar names 14px |
 | Radius scale | Shared tokens retain control 10px, small 12px, card 16px and panel 20px; compact bot rows use 6px, the shell and composer use 8px |
-| Navigation | 52px rail and 44px titlebar share chrome shading; the flat bot list has its own gray surface |
-| Bot list | Permanent Hush entry, command search, 30px single-line rows, 20px rounded-square portraits, neutral selection and inline status/unread indicators |
+| Navigation | 52px rail and 44px titlebar share deep espresso shading; the flat bot list uses a lighter espresso surface |
+| Bot list | Permanent Hush entry, command search, 30px single-line rows, 20px rounded-square portraits, warm selection and inline status/unread indicators |
 | Workspace overview | Compact 64px workspace header, 40px activity filters and flat 68px conversation rows with 36px square portraits |
 | Conversation header | One 56px row with bot identity, actual activity and a right-aligned Chat options menu; task sessions keep their parent breadcrumb |
 | Workspace pages | Flat section dividers and restrained controls; Teams uses one open canvas with an inline team selector |
 | Workspace frame | Flat sidebar and content with 8px outer content corners and an 8px end/bottom gutter; titlebar divider aligns with the chat edge |
 | Transcript | Full-width flat rows; 36px rounded-square portraits, author and stored time above 15/22px text; no wallpaper |
-| Composer | Solid neutral dock and rectangular 8px field; text above the add, dictation and Send/Stop controls |
+| Composer | Quiet dock and rectangular 8px field with an accent focus border; text above the add, dictation and Send/Stop controls |
 | Empty conversation | Suggestion chips directly above the compact composer; no central portrait, identity or heading |
 
 ## Assets (already vendored in `apps/web/public/assets/`)
@@ -237,7 +241,7 @@ focused on the current account, workspace, plan or bot choice.
     retains its expand/restore control.
   - A 52px rail holds Home, Teams, Schedule, Spaces, Mailbox and Settings, plus Feed for a
     selected CMO. It shares the titlebar's chrome shade. Schedule and Feed act on the selected
-    bot; Spaces opens the shared workspace library. The bot list has its own flat gray surface.
+    bot; Spaces opens the shared workspace library. The bot list has its own flat espresso surface.
     The titlebar divider before the folder
     follows the content edge as the sidebar resizes. The sidebar starts at 268px overall and resizes within 236–396px
     using its seam or arrow keys; double-click restores the default. Width is saved on the
@@ -249,7 +253,7 @@ focused on the current account, workspace, plan or bot choice.
     There is no separate bot-filter input. Collapsing the sidebar keeps the icon rail and
     exposes its Hush assistant entry.
   - Bot rows are single-line, 30px high, with 20px rounded-square portraits, 14px names,
-    6px corners and an 8px horizontal inset. Selected and unread names are bold. Neutral
+    6px corners and an 8px horizontal inset. Selected and unread names are bold. Warm
     `--sidebar-selected` and `--sidebar-hover` fills apply across accent choices; keyboard
     focus has a thin visible border. Previews and timestamps do not take a second line;
     the latest preview remains in the accessible description and hover tooltip. Working,
@@ -473,6 +477,10 @@ focused on the current account, workspace, plan or bot choice.
   instruction is never `Message sent`, since the owner sent nothing. Empty activity stays
   empty: `No activity yet.` (`Loading…` until the chat is read). Escape and outside-click
   dismiss it, and focus returns to the trigger.
+- A visible `Computer` button beside Chat options toggles the computer pane, with an active
+  copper treatment while open. It becomes icon-only in a narrow chat column and retains its
+  accessible name, expanded state, and panel association. It preserves the selected task,
+  computer surface, and unsent draft.
 - Call and Slack are presentational connection controls inside Chat options. Each opens a
   dismissible dialog
   showing `Not connected` and the corresponding short connection explanation. They do not
@@ -480,7 +488,9 @@ focused on the current account, workspace, plan or bot choice.
   Show neither a connected state nor a working integration until a real optional adapter
   exists. A modal keeps keyboard focus inside it and restores focus when dismissed.
 - Computer opens a right-hand split pane alongside the conversation, with chat and its
-  composer still usable. The pane is headed `**{bot}**’s computer` with one state word,
+  composer still usable. Its initial share is 44%, adjustable and remembered per device;
+  the chat keeps a 420px minimum width. A 56px `Computer` header aligns with the chat heading,
+  with one state word and actual activity underneath,
   shared by the computer icon's accessible status, the pane, and Chat options: `Not connected` /
   `Off` / `Starting…` / `Running` / `Something went wrong.` (the shared failure line).
   An off or errored computer offers `Start`; an unavailable one shows `No computer
@@ -494,9 +504,11 @@ focused on the current account, workspace, plan or bot choice.
   when its computer pane opens on an off or failed machine, when an app is opened for it,
   and on a run's first computer tool call; task sessions, plain visits and a pane left
   open never boot it.
-- The live screen is a streamed desktop in a rounded frame on `--canvas`. While the bot
+- The live screen fits a flexible `--canvas` stage with small gutters, preserving its aspect
+  ratio in split and expanded views. Controls use compact rectangular shapes with 6px corners.
+  While the bot
   works, a small cursor with an `--accent` halo shows where it last pointed; it never
-  shows what the bot typed. Under the frame, one control bar carries the whole handoff:
+  shows what the bot typed. A footer at the bottom of the pane carries the whole handoff:
   - `**{bot}** has control` + `Take over` — the bot holds the desktop.
   - `**{bot}** needs you` + the bot's reason + `Take over` — the bot asked for help
     (a sign-in, a code). The reason is the bot's own words, rendered as plain text.
@@ -509,9 +521,11 @@ focused on the current account, workspace, plan or bot choice.
 - The computer preview can expand into a full view (`Stop` beside its close control while
   a run is active). Closing that view returns to the split pane; closing the pane leaves
   the conversation in place, returns any control the owner still held, and lands keyboard
-  focus back on the computer control. Render only one live screen at a time, and never change who holds
+  focus back on the control that opened it. Private sign-in stays held until explicit Done.
+  Render only one live screen at a time, and never change who holds
   the desktop as a side effect of opening its UI. On narrow screens, the computer may
-  overlay the chat instead of shrinking it beyond usability.
+  overlay the chat instead of shrinking it beyond usability; keyboard focus moves into the
+  pane when its header trigger becomes hidden.
 
 ### Schedule
 

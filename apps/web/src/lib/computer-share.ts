@@ -1,6 +1,6 @@
 /** How much of the workspace the open computer takes, as a percentage. */
 
-export const COMPUTER_SHARE_DEFAULT = 32;
+export const COMPUTER_SHARE_DEFAULT = 44;
 export const COMPUTER_SHARE_MIN = 28;
 export const COMPUTER_SHARE_MAX = 75;
 /** One keyboard step of the resize handle. */
