@@ -1,5 +1,5 @@
 import type { MarkdownBlock, MarkdownInline, MarkdownList } from "@hush/contracts";
-import { parseMarkdown, parseMarkdownInline, safeHref, splitStableMarkdown } from "@hush/contracts";
+import { parseMarkdown, parseMarkdownInline, safeHref } from "@hush/contracts";
 import type { Accessor, JSX } from "solid-js";
 import { createMemo, For, Index } from "solid-js";
 
@@ -15,7 +15,7 @@ import { createMemo, For, Index } from "solid-js";
  * bot-written: everything here treats their text as data.
  */
 
-export { safeHref, splitStableMarkdown };
+export { safeHref };
 
 type Inline = MarkdownInline;
 type List = MarkdownList;
@@ -181,7 +181,7 @@ function blockKey(block: Block): string {
 }
 
 /** A block at a fixed position, re-created only when its content changes. */
-function StreamBlock(props: {
+function KeyedBlock(props: {
   block: Accessor<Block>;
   renderInline?: RenderInline | undefined;
   renderListItem?: RenderListItem | undefined;
@@ -191,28 +191,22 @@ function StreamBlock(props: {
 }
 
 /**
- * Markdown that is still arriving. While `live`, the leading blocks that can
- * no longer change are parsed once, and only the tail after the last block
- * boundary is parsed again as text grows; blocks are keyed by position and
- * kept as long as their content is unchanged, so earlier paragraphs are never
- * re-created. Once `live` ends everything is stable.
+ * Markdown whose source may be replaced by an equal copy, as a reply's live
+ * block is by its stored one when the run settles: blocks are keyed by
+ * position and kept as long as their content is unchanged, so the swap
+ * re-creates nothing and a block added after them leaves them be.
  */
-export function MarkdownStream(props: {
+export function StableMarkdown(props: {
   source: string;
-  live: boolean;
   renderInline?: RenderInline | undefined;
   renderListItem?: RenderListItem | undefined;
 }) {
-  const split = createMemo(() =>
-    props.live ? splitStableMarkdown(props.source) : { stable: props.source, tail: "" },
-  );
-  const stable = createMemo(() => parseMarkdown(split().stable));
-  const blocks = createMemo(() => [...stable(), ...parseMarkdown(split().tail)]);
+  const blocks = createMemo(() => parseMarkdown(props.source));
   return (
     <div class="markdown">
       <Index each={blocks()}>
         {(block) => (
-          <StreamBlock
+          <KeyedBlock
             block={block}
             renderInline={props.renderInline}
             renderListItem={props.renderListItem}

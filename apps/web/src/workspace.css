@@ -277,6 +277,29 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* What the bot is doing, under its name: plain words that roll as the
+   state changes, without the reply row's shimmer. */
+.agent-heading-status {
+  color: var(--muted);
+}
+.agent-heading-status .activity-ticker {
+  inline-size: 100%;
+}
+.agent-heading-status .activity-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: none;
+  -webkit-text-fill-color: currentColor;
+  animation: activity-appear 260ms var(--ease-out) backwards;
+}
+.agent-heading-status .activity-label[data-leaving] {
+  animation: activity-leave 220ms var(--ease-out) forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-heading-status .activity-label {
+    animation: none;
+  }
+}
 .workspace-topbar-actions {
   margin: 0;
   padding: 0;

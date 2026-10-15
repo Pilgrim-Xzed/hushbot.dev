@@ -1154,8 +1154,8 @@ describe("rpc", () => {
     expect(kinds.slice(0, 3)).toEqual(["message.created", "message.created", "run.started"]);
     expect(kinds.slice(3, -2).every((kind) => kind === "live")).toBe(true);
     expect(kinds.slice(-2)).toEqual(["message.updated", "run.completed"]);
-    // Every block as it opened and closed; deltas in between are best effort,
-    // batched and superseded by the closed block's full text.
+    // Every block as it opened and closed: a text block opens empty and its
+    // words go out whole when it closes, never a fragment in between.
     const live = own.flatMap((frame) => (frame.kind === "live" ? [frame.event] : []));
     expect(live.flatMap((event) => (event.type === "block.updated" ? [event.block] : []))).toEqual([
       { kind: "text", id: expect.any(String), text: "", status: "streaming" },
@@ -1165,16 +1165,7 @@ describe("rpc", () => {
       { kind: "text", id: expect.any(String), text: "", status: "streaming" },
       { kind: "text", id: expect.any(String), text: "Final reply", status: "done" },
     ]);
-    const deltas = live.flatMap((event) => (event.type === "block.delta" ? [event.delta] : []));
-    expect(deltas[0]).toBe("Partial ");
-    // Best effort: a delta still batched when its block closes is dropped, so
-    // they need not join up; each is real text of the reply, in order.
-    let at = 0;
-    for (const delta of deltas) {
-      const found = "Partial replyFinal reply".indexOf(delta, at);
-      expect(found).toBeGreaterThanOrEqual(at);
-      at = found + delta.length;
-    }
+    expect(live.some((event) => event.type === "block.delta")).toBe(false);
     const durable = own.flatMap((frame) => (frame.kind === "event" ? [frame.event] : []));
     expect(durable.map((event) => event.type)).toEqual([
       "message.created",

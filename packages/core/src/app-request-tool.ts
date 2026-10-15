@@ -10,7 +10,7 @@ export function appRequestToolDefs(options: { enabled: boolean }): AgentToolDef[
         {
           name: REQUEST_APP_TOOL,
           description:
-            "Ask your owner to open the exact browser app needed for the current task. Name why it is needed now. Opening does not prove sign-in or grant permission to publish, send, schedule or spend. Browser sessions are shared by all this owner's bots. Never ask for credentials or personal details. Presenting ends the reply; continue only after the owner's next message. If they skip, work from available facts and manual drafts.",
+            "Ask your owner to open the exact browser app needed for the current task. Name why it is needed now. Opening does not prove sign-in or grant permission to publish, send, schedule or spend. Browser sessions are shared by all this owner's bots. Never ask for credentials or personal details. Say in one line why before you present. Presenting ends the reply; continue only after the owner's next message. If they skip, work from available facts and manual drafts.",
           inputSchema: AppRequestInputSchema,
           endsTurn: true,
         },

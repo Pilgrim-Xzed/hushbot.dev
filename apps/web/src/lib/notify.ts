@@ -6,11 +6,12 @@ import { rpc } from "./rpc";
 import { effectiveTimeZone } from "./time-zone";
 
 /*
- * The Feed's opt-in notifications: how many posts wait on the owner, and
- * what autopilot needs from them (a pause, a run stopped on the computer, a
- * mandate about to end), in counts and fixed words only, never copy. At most
- * one per check, never between 21:00 and 08:00 in the owner's zone, and never
- * while Hush is the window in front. The switch, the day the count last
+ * The opt-in notifications: how many Feed posts wait on the owner, what
+ * autopilot needs from them (a pause, a run stopped on the computer, a
+ * mandate about to end), a sign-in left waiting, and a bot that stopped to
+ * ask them something. Counts, fixed words and a bot's own name only, never
+ * a message's words. At most one per check, never between 21:00 and 08:00 in
+ * the owner's zone, and never while Hush is the window in front. The switch, the day the count last
  * fired and the notices already shown are this device's conveniences:
  * storage that cannot be read simply reads as off, or as nothing seen.
  */
@@ -222,6 +223,33 @@ export function showAutopilotNotice(body: string, onOpen: () => void): Notificat
 /** The owner's private sign-in has waited 15 minutes; a click opens that bot's computer. */
 export function showSignInIdle(onOpen: () => void): Notification | null {
   return showNotice("Bots are waiting on your sign-in", "hush-sign-in", onOpen);
+}
+
+/**
+ * A bot stopped on a question, a request or a review for its owner while
+ * Hush was in the background; a click opens that conversation. The body
+ * carries the bot's name and nothing of what it asked.
+ */
+export function showBotNeedsYou(
+  botName: string,
+  botId: string,
+  onOpen: () => void,
+): Notification | null {
+  return showNotice(`${botName} needs you`, `hush-needs-you:${botId}`, onOpen);
+}
+
+/** Whether a per-event notice may go out now: on, allowed, Hush not in front, and daytime. */
+export function canNotifyNow(): boolean {
+  return (
+    notifyEnabled() &&
+    notifyPermission() === "granted" &&
+    mayNotify({
+      enabled: true,
+      focused: document.hasFocus(),
+      now: new Date(),
+      timeZone: effectiveTimeZone(),
+    })
+  );
 }
 
 function showNotice(body: string, tag: string, onOpen: () => void): Notification | null {

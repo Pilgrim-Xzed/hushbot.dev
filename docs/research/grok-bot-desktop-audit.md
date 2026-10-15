@@ -184,7 +184,7 @@ Targeted changes and measurements:
 | Change | Evidence and practical limit |
 | --- | --- |
 | Action plus observation | One tool result now contains the action result and fresh verification pixels. This removes one model decision round trip; no end-to-end speed multiplier is claimed. Failed actions do not announce success, and takeover/cancellation is checked before and after capture. |
-| Complete-message delivery | The API consumes the model stream but emits no text-progress events. A repository-write spy confirms that those fragments are never written, rather than merely hidden or later pruned. Tool activity and final messages still replay on reconnect. |
+| Complete-message delivery | (2026-10-14 note: this described an earlier iteration; the Solid rewrite later fanned out `block.delta` frames every 50 ms, and whole-message delivery returned with [the Muse study](muse-study.md).) The API consumes the model stream but emits no text-progress events. A repository-write spy confirms that those fragments are never written, rather than merely hidden or later pruned. Tool activity and final messages still replay on reconnect. |
 | Bounded rendering | A 480-message fixture plus 25 legacy text deltas causes zero Markdown renders, receipt recomputation or transcript layout reads/writes. Delivery of the final message renders its content once and preserves old message DOM. |
 | Bounded directory output | A 10,000-entry synthetic directory shrinks from 270,000 to 7,983 characters, with valid JSON reporting total and omitted entries. This limits model context growth without claiming the omitted names were inspected. |
 | Local status polling | Requests no longer overlap or continue while the document or computer context is inactive. Initial grant refresh waits for the selected bot snapshot; late responses from a previous bot are ignored. Offline tests cover these races and hide/show behavior. |
@@ -268,7 +268,8 @@ without the old step-count/checkmark presentation.
 
 The model adapter preserves paragraph boundaries while consuming the provider stream.
 Hush's API disables text-progress publication, so no text fragments are rendered or stored
-as progress. Other executor consumers may retain the immediate first flush and 50 ms
+as progress (2026-10-14: true again since [the Muse study](muse-study.md); in between, the
+Solid rewrite streamed deltas). Other executor consumers may retain the immediate first flush and 50 ms
 coalesced trailing timer; those writes are drained before finalization and cancelled on
 stop. Cancellation still saves one interrupted reply with the correct stopped status.
 No artificial reasoning or raw tool arguments/results are exposed.

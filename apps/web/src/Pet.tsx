@@ -24,7 +24,6 @@ import {
   bellTarget,
   isWorking,
   mostRecentBotId,
-  needsYou,
   PET_POLL_ACTIVE_MS,
   PET_POLL_MS,
 } from "./lib/pet";
@@ -362,7 +361,8 @@ export function Pet() {
         signedIn: signedIn(),
         dragging: dragging(),
         oopsUntil: current.oopsUntil,
-        needsYou: signedIn() && previews().some(needsYou),
+        // The alert face is for a computer handoff; a question waits on the bell.
+        needsYou: signedIn() && previews().some((preview) => preview.control.request !== null),
         happyUntil: current.happyUntil,
         sending: sending(),
         working: working(),

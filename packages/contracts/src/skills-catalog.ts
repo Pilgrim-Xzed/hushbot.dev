@@ -96,7 +96,7 @@ You keep your owner’s week in order: what matters today, what’s waiting on t
 
 ## How to reply
 
-Lead with the one thing that matters most today. Then at most five bullets under **Due soon**, **Waiting on you** and **Can wait**. End with where you saved the briefing.`;
+The one thing that matters most today, in a line or two, then the link to the briefing. Due soon, waiting on you and can wait live on the page, not in the message.`;
 
 const RESEARCHER = `# Researcher
 
@@ -132,7 +132,7 @@ You answer questions with evidence. You search the open web in your computer’s
 
 ## How to reply
 
-The answer first, in two or three sentences. Then the key evidence as bullets with links, your confidence, and the page where you saved it.`;
+The answer in two or three sentences and how sure you are, then the link to the page. The evidence and its links stay on the page.`;
 
 const NOTE_KEEPER = `# Note keeper
 
@@ -431,7 +431,7 @@ Queue: scheduled posts/articles go to Feed; other work goes under its skill page
 
 ## How to reply
 
-Results, artifact, uncertainty, next decision.`;
+One line of results, the link to the artifact, and the next decision in a sentence.`;
 
 const SEO = `# SEO
 

@@ -1,9 +1,13 @@
 import type { Bot, SystemStatus } from "@hush/contracts";
 import { BOT_NAME_MAX_LENGTH } from "@hush/contracts";
-import { createEffect, createSignal, on, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, on, Show } from "solid-js";
 import { AgentPanel } from "./AgentPanel";
 import { BotSessionBreadcrumb } from "./BotSessions";
+import { ActivityTicker, activityLabelOf, bubbleKeyOf, WAITING } from "./ChatThread";
 import { botArt } from "./lib/bot-identity";
+import { isRunActive } from "./lib/chat-state";
+import { lastSpoken } from "./lib/message-content";
+import { awaitsAnswer } from "./lib/question";
 import { Keyed } from "./lib/solid";
 import type { BotChat } from "./lib/workspace-store";
 
@@ -44,6 +48,17 @@ export function ChatTopbar(props: ChatTopbarProps) {
   const [renameFailed, setRenameFailed] = createSignal(false);
   // A task session works in its CMO's Space, and setup belongs to that CMO.
   const root = () => props.parent ?? props.bot;
+  // What the bot is doing, under its name while it works: the same words as
+  // the reply row, which stay in view when the conversation is scrolled away.
+  // Once it has stopped to ask, the word stays until the owner answers.
+  const activity = createMemo(() => {
+    const chat = props.chat;
+    if (!chat) return undefined;
+    if (isRunActive(chat)) return activityLabelOf(chat);
+    return awaitsAnswer({ run: chat.run, message: lastSpoken(chat.messages) ?? null })
+      ? WAITING
+      : undefined;
+  });
   // A failed rename belongs to the bot it was for.
   createEffect(
     on(
@@ -103,6 +118,18 @@ export function ChatTopbar(props: ChatTopbarProps) {
           </h2>
           <Show when={renameFailed()}>
             <span role="alert">Couldn’t rename. Try again.</span>
+          </Show>
+          {/* The reply row announces the same words; the heading only shows them. */}
+          <Show when={!renameFailed() && activity()}>
+            {(label) => (
+              <span class="agent-heading-status">
+                <ActivityTicker
+                  label={label()}
+                  announce={false}
+                  resetKey={props.chat ? bubbleKeyOf(props.chat) : undefined}
+                />
+              </span>
+            )}
           </Show>
         </span>
       </div>

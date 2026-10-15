@@ -404,6 +404,18 @@
 .bot-chat-item[data-unread] .bot-chat-snippet {
   font-weight: 500;
 }
+/* A bot that stopped to ask says so where a receipt would go: a soft badge, no border. */
+.bot-chat-needs-you {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--warning-soft);
+  color: var(--ink);
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+}
 .bot-chat-item button:focus-visible {
   outline: 1px solid var(--ink-muted);
   outline-offset: -1px;

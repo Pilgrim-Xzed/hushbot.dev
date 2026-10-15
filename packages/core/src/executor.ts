@@ -153,7 +153,6 @@ import { enabledSkills } from "./skills.js";
 import type { SpaceToolRun } from "./space-tools.js";
 import { executeSpaceTool, isSpaceToolName, spaceToolDefs } from "./space-tools.js";
 
-const DELTA_FLUSH_MS = 50;
 const MAX_SHARED_IMAGES_PER_RUN = 3;
 const STOP_WAIT_MS = 5_000;
 /** Model calls that failed before any output are retried this many times, backing off. */
@@ -222,8 +221,6 @@ export interface ExecutorDeps {
   locks: BotLocks;
   /** Values that must never appear in persisted errors (e.g. the API key). */
   secrets?: readonly string[];
-  /** How long streamed text is batched before it goes out live. */
-  deltaFlushMs?: number;
   /** The first retry's delay; test seam. */
   retryBaseMs?: number;
   /** Explicit owner-requested captures only; never the routine model observations. */
@@ -304,7 +301,6 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
   const finishedByRun = new Map<string, Promise<void>>();
   /** Sub tasks each run delegated and still waits on, by run id, so stops cascade. */
   const children = new Map<string, Set<string>>();
-  const flushMs = deps.deltaFlushMs ?? DELTA_FLUSH_MS;
   const retryBaseMs = deps.retryBaseMs ?? RETRY_BASE_MS;
 
   const start = (runId: string, options: RunStartOptions = {}): void => {
@@ -1333,10 +1329,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     };
 
     // The reply grows in `blocks`, shared by the stored message and the live
-    // copy: prose streams into an open text block, closed at the next tool
-    // call or step; tool calls are blocks of their own. The stored copy is
-    // written at those boundaries only; deltas go out live and are never
-    // written anywhere.
+    // copy: prose collects in an open text block and goes out whole when it
+    // closes at the next tool call or step, as a message from a person would;
+    // tool calls are blocks of their own. The stored copy is written at those
+    // boundaries only.
     const blocks = reply.blocks;
     live.message.blocks = blocks;
     const publishBlock = (block: MessageBlock): void => {
@@ -1406,60 +1402,34 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     };
 
     let current: (TextBlock & { id: string }) | null = null;
-    // Prose the model sent that nobody has seen yet. The live block holds only
-    // what was fanned out, so any snapshot of it plus the deltas published
-    // after it adds up to the block exactly, never to more.
-    let pendingDelta = "";
-    let lastFlush = 0;
-    let flushTimer: ReturnType<typeof setTimeout> | undefined;
-    const flushDelta = (): void => {
-      clearTimeout(flushTimer);
-      flushTimer = undefined;
-      if (!current || pendingDelta.length === 0) return;
-      const delta = pendingDelta;
-      pendingDelta = "";
-      lastFlush = Date.now();
-      current.text += delta;
-      deps.events.publishLive(botId, {
-        type: "block.delta",
-        runId: run.id,
-        messageId: reply.id,
-        blockId: current.id,
-        delta,
-      });
-    };
+    // Prose the model has written so far. None of it is fanned out as it
+    // arrives: a reply's words reach the owner whole, when the block closes.
+    // The open block is announced empty, so a client can say the bot is
+    // typing without seeing a word of it, in a snapshot or an update alike.
+    let pending = "";
     const appendText = (delta: string): void => {
-      pendingDelta += delta;
-      if (!current) {
-        // Opened on the first visible character: a newline before a tool
-        // call would otherwise leave an empty block that nothing closes.
-        if (pendingDelta.trim().length === 0) return;
-        pendingDelta = pendingDelta.trimStart();
-        current = { kind: "text", id: randomUUID(), text: "", status: "streaming" };
-        blocks.push(current);
-        publishBlock(current);
-      }
-      const elapsed = Date.now() - lastFlush;
-      if (lastFlush !== 0 && elapsed < flushMs) {
-        flushTimer ??= setTimeout(flushDelta, flushMs - elapsed);
-        return;
-      }
-      flushDelta();
+      pending += delta;
+      if (current) return;
+      // Opened on the first visible character: a newline before a tool
+      // call would otherwise leave an empty block that nothing closes.
+      if (pending.trim().length === 0) return;
+      pending = pending.trimStart();
+      current = { kind: "text", id: randomUUID(), text: "", status: "streaming" };
+      blocks.push(current);
+      publishBlock(current);
     };
     /**
-     * Finishes the open text block, folding in the delta never sent: the
-     * closing `block.updated` carries all of it. True when there was one;
-     * whitespace that opened nothing is dropped.
+     * Finishes the open text block with everything written into it: the
+     * closing `block.updated` is the first and only time its words go out.
+     * True when there was one; whitespace that opened nothing is dropped.
      */
     const closeText = (): boolean => {
-      clearTimeout(flushTimer);
-      flushTimer = undefined;
       const block = current;
-      const unsent = pendingDelta;
+      const text = pending;
       current = null;
-      pendingDelta = "";
+      pending = "";
       if (!block) return false;
-      block.text = (block.text + unsent).trim();
+      block.text = text.trim();
       block.status = "done";
       publishBlock(block);
       return true;
@@ -2016,7 +1986,6 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       }
       await finalize("failed", "", errorText(error));
     } finally {
-      clearTimeout(flushTimer);
       // Whatever finalize managed, nothing live outlives the run.
       deps.liveRuns.delete(botId);
       release?.();

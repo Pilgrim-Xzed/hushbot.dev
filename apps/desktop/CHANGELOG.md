@@ -5,6 +5,14 @@ turns it into `dist/changelog.json` for "What's new" and the release notes. A se
 the latest release names the next version; without one, a release is the next patch and says only
 "Fixes and improvements." (`.github/workflows/desktop-mac.yml`).
 
+## 0.9.0
+
+- A bot's words arrive whole, as a message does, instead of word by word; while it writes, the chat says Typing.
+- What the bot is doing now sits under its name at the top of the chat, and stays there when you scroll.
+- A bot that stopped to ask you something says Needs you in the sidebar and counts on the pet's bell; with Notify me on, Hush tells you when it happens in the background.
+- The message box says Waiting for reply… while a reply is on its way; a chat queued behind another reads Queued in the sidebar.
+- Bots write shorter messages, one thought each, and put long material on a Space page they link.
+
 ## 0.8.2
 
 - Your bots' model requests now ask for zero data retention: only providers that keep nothing after the reply, and never train on it, answer them.

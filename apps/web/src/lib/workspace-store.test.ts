@@ -28,7 +28,7 @@ const bot = (id: string, name = id): Bot => ({
   createdAt: "2026-01-01T00:00:00.000Z",
 });
 
-/** A reply streamed end to end: shell, a streaming text block, deltas, the finished block. */
+/** A reply under way: its run, its shell, and a text block the bot is still writing. */
 const streamedReply = (botId: string, runId: string, messageId: string, seq: number) => [
   event(botId, { type: "run.started", seq, runId }),
   event(botId, {
@@ -65,7 +65,7 @@ test("durable events move the cursor and a replay at or below it is dropped", ()
   expect(store.state.chats["bot-a"]?.messages).toHaveLength(1);
 });
 
-test("a reply streams into the live copy and settles into the durable message", () => {
+test("a reply's open block stays empty until it closes, then settles into the durable message", () => {
   const store = createWorkspaceStore();
   store.apply(streamedReply("bot-a", "run-1", "m1", 1));
   const chat = () => store.state.chats["bot-a"];
@@ -73,7 +73,7 @@ test("a reply streams into the live copy and settles into the durable message", 
   expect(chat()?.live?.message.blocks).toEqual([
     { kind: "text", id: "t1", text: "", status: "streaming" },
   ]);
-  // The durable shell stays empty: deltas only ever touch the live copy.
+  // The durable shell stays empty: live frames only ever touch the live copy.
   expect(chat()?.messages[0]?.blocks).toEqual([]);
 
   store.apply([
@@ -92,10 +92,11 @@ test("a reply streams into the live copy and settles into the durable message", 
       delta: "lo",
     }),
   ]);
+  // Text as it was written (an older server's deltas) never shows: the words arrive whole.
   const liveBlocks = chat()?.live?.message.blocks;
-  expect(liveBlocks?.[0]).toMatchObject({ text: "Hello", status: "streaming" });
+  expect(liveBlocks?.[0]).toMatchObject({ text: "", status: "streaming" });
 
-  // Closing the block replaces the streamed text; a tool block appends after it.
+  // Closing the block brings its words; a tool block appends after it.
   store.apply([
     live("bot-a", {
       type: "block.updated",
@@ -162,7 +163,7 @@ test("a terminal event's metering lands on the chat's run", () => {
   });
 });
 
-test("interleaved deltas for two bots and two messages never cross", () => {
+test("deltas for two bots and two messages change nothing, whatever their order", () => {
   const store = createWorkspaceStore();
   store.apply([
     ...streamedReply("bot-a", "run-a", "ma", 1),
@@ -206,8 +207,8 @@ test("interleaved deltas for two bots and two messages never cross", () => {
       delta: "B2",
     }),
   ]);
-  expect(store.state.chats["bot-a"]?.live?.message.blocks[0]).toMatchObject({ text: "A1A2" });
-  expect(store.state.chats["bot-b"]?.live?.message.blocks[0]).toMatchObject({ text: "B1B2" });
+  expect(store.state.chats["bot-a"]?.live?.message.blocks[0]).toMatchObject({ text: "" });
+  expect(store.state.chats["bot-b"]?.live?.message.blocks[0]).toMatchObject({ text: "" });
 });
 
 /** The settled reply the server writes before `run.completed`. */
@@ -225,11 +226,10 @@ test("a space change only moves the cursor: the chat itself is untouched", () =>
   store.apply([
     ...streamedReply("bot-a", "run-1", "m1", 1),
     live("bot-a", {
-      type: "block.delta",
+      type: "block.updated",
       runId: "run-1",
       messageId: "m1",
-      blockId: "t1",
-      delta: "Noting",
+      block: { kind: "text", id: "t1", text: "Noting", status: "done" },
     }),
   ]);
   const chat = store.state.chats["bot-a"];
@@ -392,14 +392,13 @@ test("run.live replaces the live reply even when its message is unknown", () => 
   const chat = store.state.chats["bot-a"];
   expect(chat?.messages).toEqual([]);
   expect(chat?.live?.message.id).toBe("m7");
-  // Deltas continue from the snapshot; a later snapshot for a newer run replaces it whole.
+  // Blocks continue from the snapshot; a later snapshot for a newer run replaces it whole.
   store.apply([
     live("bot-a", {
-      type: "block.delta",
+      type: "block.updated",
       runId: "run-7",
       messageId: "m7",
-      blockId: "t1",
-      delta: ".",
+      block: { kind: "text", id: "t1", text: "So far.", status: "done" },
     }),
   ]);
   expect(chat?.live?.message.blocks[0]).toMatchObject({ text: "So far." });
@@ -590,11 +589,10 @@ test("loadChat keeps what the stream added past the snapshot and the longer live
   store.apply([
     ...streamedReply("bot-a", "run-2", "b2", 11),
     live("bot-a", {
-      type: "block.delta",
+      type: "block.updated",
       runId: "run-2",
       messageId: "b2",
-      blockId: "t1",
-      delta: "Longer",
+      block: { kind: "text", id: "t1", text: "Longer", status: "done" },
     }),
   ]);
   const chat = store.state.chats["bot-a"];
@@ -774,11 +772,10 @@ test("loadChat with a fetched live for the same run keeps the longer copy", () =
   store.apply([
     ...streamedReply("bot-a", "run-1", "b1", 1),
     live("bot-a", {
-      type: "block.delta",
+      type: "block.updated",
       runId: "run-1",
       messageId: "b1",
-      blockId: "t1",
-      delta: "Hi",
+      block: { kind: "text", id: "t1", text: "Hi", status: "done" },
     }),
   ]);
   const chat = store.state.chats["bot-a"];
@@ -786,7 +783,7 @@ test("loadChat with a fetched live for the same run keeps the longer copy", () =
     runId: "run-1",
     message: {
       ...shell("b1", 2, "run-1"),
-      blocks: [{ kind: "text" as const, id: "t1", text: "Hi there", status: "streaming" as const }],
+      blocks: [{ kind: "text" as const, id: "t1", text: "Hi there", status: "done" as const }],
     },
   };
   store.loadChat("bot-a", {
@@ -796,17 +793,16 @@ test("loadChat with a fetched live for the same run keeps the longer copy", () =
     live: fetched,
   });
   expect(chat?.live?.message.blocks[0]).toMatchObject({ text: "Hi there" });
-  // Later deltas keep appending to the fetched copy.
+  // Later blocks keep landing on the fetched copy.
   store.apply([
     live("bot-a", {
-      type: "block.delta",
+      type: "block.updated",
       runId: "run-1",
       messageId: "b1",
-      blockId: "t1",
-      delta: "!",
+      block: { kind: "tool", id: "k1", name: "shell", callId: "c1", status: "running" },
     }),
   ]);
-  expect(chat?.live?.message.blocks[0]).toMatchObject({ text: "Hi there!" });
+  expect(chat?.live?.message.blocks[1]).toMatchObject({ kind: "tool", id: "k1" });
 });
 
 test("evict forgets the chat and the next event starts it afresh", () => {

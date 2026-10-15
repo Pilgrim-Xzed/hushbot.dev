@@ -1,6 +1,7 @@
 import type { Bot, ChatPreview, RunStatus } from "@hush/contracts";
 import { RUN_ACTIVE_STATUSES } from "@hush/contracts";
 import { unreadCount } from "./chat-seen";
+import { awaitsAnswer } from "./question";
 
 const ACTIVE_STATUSES: readonly RunStatus[] = RUN_ACTIVE_STATUSES;
 
@@ -49,9 +50,9 @@ export function mostRecentBotId(
   return best?.id;
 }
 
-/** The bot asked its owner to step in on its computer. */
+/** The bot asked its owner to step in on its computer, or stopped on a question for them. */
 export function needsYou(preview: ChatPreview): boolean {
-  return preview.control.request !== null;
+  return preview.control.request !== null || awaitsAnswer(preview);
 }
 
 /** Per bot, the seqs of the owner's own messages sent past its seen mark. */

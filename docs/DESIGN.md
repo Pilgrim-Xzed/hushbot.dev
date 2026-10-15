@@ -358,11 +358,12 @@ focused on the current account, workspace, plan or bot choice.
 
 ### Conversation
 
-- Keep the transcript within `--workspace-column` (720px), with body text at 15/24px and
-  metadata at 12/18px. Owner messages align to the inline end in neutral `--canvas` bubbles,
-  at most 85% wide, with 16px corners and 16px horizontal/10px vertical padding. Assistant
-  replies are unboxed, with no decorative avatar or repeated author label. Use 16px inner
-  spacing and 32px between completed turns. Wrap long text and preserve user line breaks;
+- Keep the transcript within `--workspace-column` (720px), with chat text at 14/21px (bot
+  prose at 24px leading) and metadata at 12/18px. Owner messages align to the inline end in
+  neutral `--canvas` bubbles, at most 85% wide, with 12px corners and 8px/12px padding. Bot
+  replies are `--primary-soft` bubbles with a hairline of `--accent-line`, 12px corners and
+  12px/16px padding, one bubble per text block, with no decorative avatar or repeated author
+  label; messages sit 12px apart. Wrap long text and preserve user line breaks;
   assistant text uses the safe Markdown renderer.
 - The transcript scrolls independently of the header and composer. New content follows
   only while the reader stays near the bottom, including pane reflow. Scrolling up preserves
@@ -373,7 +374,7 @@ focused on the current account, workspace, plan or bot choice.
   failure have visible, accessible feedback; unavailable or denied clipboard access offers
   text-selection guidance. No clipboard reads, content logs, persistence or network calls.
 - Group stored messages by their actual creation date. Show their local creation time below
-  each bubble. Do not invent timestamps for an unfinished streaming reply.
+  each bubble. Do not invent timestamps for a reply that is still being written.
 - Receipt marks report evidence, not elapsed time. A stored owner message earns `Sent`.
   `Read` requires a later, durable bot reply with content and the same non-null run id.
   A queued or running request, a connection flag, or a completed run without that reply
@@ -387,11 +388,17 @@ focused on the current account, workspace, plan or bot choice.
   accessible name is `Scheduled message`. In the sidebar its preview reads `Scheduled: …`
   instead of `You: …`, without a receipt tick. The reply raises the unread badge and the
   pet's `Notifications` bell as usual.
-- Stream real text into the current assistant response. An active run without visible text
-  uses a plain waiting/working label, without decorative typing dots or a blinking caret.
-  Actual tool steps remain available in a compact disclosure, open while working; do not
-  synthesize activity to fill empty space. Respect reduced motion. A failed run shows
-  `Something went wrong.`; a cancelled run shows `Response stopped.`.
+- A reply's words arrive whole, as a message from a person does: never token by token. The
+  server opens a text block empty when the model starts writing and sends the words once,
+  when the block closes at the next tool call or the step's end, so a reply that works
+  arrives as several short bubbles in order. While the run works, one status line under the
+  reply says what it is doing in plain words (`Thinking`, the tool at work such as
+  `Running a command`, `Typing` once a text block is open, `Waiting for you` once it
+  has asked); the same words sit under the bot's name in the chat heading, where they stay
+  in view when the transcript is scrolled away. No decorative typing dots, no blinking caret,
+  no synthesized activity. Respect reduced motion. A failed run shows
+  `Something went wrong.`; a cancelled run shows `Response stopped.`. See
+  [the Muse study](research/muse-study.md) for the evidence behind this.
 
 ### Composer and drafts
 

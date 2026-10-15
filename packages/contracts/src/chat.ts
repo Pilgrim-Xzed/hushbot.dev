@@ -34,7 +34,9 @@ export const BlockId = z.string().min(1).max(64);
  * A bot reply is an ordered list of blocks written as the model works: prose
  * and tool calls in the order they happened, then any shared screenshots.
  * A block's `status` is "streaming" only on the in-memory copy of a running
- * reply; the stored copy is written at block boundaries, finished.
+ * reply; the stored copy is written at block boundaries, finished. An open
+ * text block carries no words yet: a reply's prose goes out whole, when the
+ * block closes, so a reader sees that the bot is typing and not what.
  */
 export const BlockStatusSchema = z.enum(["streaming", "done"]);
 export type BlockStatus = z.infer<typeof BlockStatusSchema>;
@@ -641,7 +643,11 @@ export const LiveEventSchema = z.discriminatedUnion("type", [
     messageId: Id,
     block: MessageBlockSchema,
   }),
-  /** More text for a streaming block, to append in order. */
+  /**
+   * Legacy: text for an open block as it was written. No current server
+   * sends it and clients ignore it; it stays so an older server's stream
+   * still parses.
+   */
   z.object({
     type: z.literal("block.delta"),
     runId: Id,

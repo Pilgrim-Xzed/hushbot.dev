@@ -48,7 +48,9 @@ export function openQuestion(
  * question is an invitation, not a request: it never needs anyone. Nor does a
  * internal artifact the bot saved under the owner's autopilot setup.
  */
-export function awaitsAnswer(preview: ChatPreview | undefined): boolean {
+export function awaitsAnswer(
+  preview: ChatPreview | Pick<ChatPreview, "run" | "message"> | undefined,
+): boolean {
   if (!preview || isRunActive({ run: preview.run, live: null })) return false;
   const question = unansweredQuestion(preview.message);
   return (

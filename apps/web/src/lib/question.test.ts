@@ -121,6 +121,13 @@ test("a chat's question is open only while it is the last word and nothing runs"
   expect(openQuestion({ messages: [asking, ...quiet], run: done, live: null })).toBe(QUESTION);
 });
 
+test("a chat's run and latest message wait on the owner the same way a preview does", () => {
+  expect(awaitsAnswer({ run: done, message: asking })).toBe(true);
+  expect(awaitsAnswer({ run: running, message: asking })).toBe(false);
+  expect(awaitsAnswer({ run: null, message: null })).toBe(false);
+  expect(awaitsAnswer(undefined)).toBe(false);
+});
+
 test("a preview waits on its owner the same way", () => {
   const preview = (overrides: Partial<ChatPreview>): ChatPreview => ({
     botId: "bot-asking",

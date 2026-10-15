@@ -208,7 +208,6 @@ async function setup(
     ref?: ControlRef;
     boots?: (deps: { events: BotEvents; control: ComputerControl }) => ComputerBoots;
     localComputers?: ComputerProvider | null;
-    deltaFlushMs?: number;
     retryBaseMs?: number;
     images?: ChatImageStore;
     mailProvider?: AgentMailProvider | null;
@@ -243,7 +242,6 @@ async function setup(
     now,
     locks,
     secrets: ["super-secret-key-value"],
-    deltaFlushMs: options.deltaFlushMs ?? 0,
     retryBaseMs: options.retryBaseMs ?? 0,
     images: options.images,
     mailProvider: options.mailProvider,
@@ -384,18 +382,21 @@ describe("streaming blocks and explicit screenshots", () => {
     expect(stored[1]).toMatchObject({ message: { role: "bot", blocks: [] } });
     expect(stored.at(-2)).toMatchObject({ message: { id: reply?.id, blocks: reply?.blocks } });
     expect(fixture.liveRuns.get("bot-1")).toBeNull();
-    // Live: each block announced as it opens and closes, prose only as deltas.
+    // Live: each block announced as it opens and closes; prose only in the block that closes.
     const live = fixture.liveEvents();
-    expect(live.map((event) => (event.type === "block.delta" ? event.delta : event.type))).toEqual([
+    expect(
+      live.map((event) =>
+        event.type === "block.updated" && event.block.kind === "text"
+          ? `text:${event.block.status}:${event.block.text}`
+          : event.type,
+      ),
+    ).toEqual([
+      "text:streaming:",
+      "text:done:Looking first.",
       "block.updated",
-      "Looking ",
-      "first.",
       "block.updated",
-      "block.updated",
-      "block.updated",
-      "block.updated",
-      "Here it is.",
-      "block.updated",
+      "text:streaming:",
+      "text:done:Here it is.",
     ]);
     expect(live.every((event) => event.runId === runId)).toBe(true);
     expect(live.flatMap((event) => (event.type === "block.updated" ? [event.block] : []))).toEqual([
@@ -455,8 +456,7 @@ describe("streaming blocks and explicit screenshots", () => {
     });
   });
 
-  it("never writes a prose delta anywhere: live only, coalesced", async () => {
-    vi.useFakeTimers({ now: now() });
+  it("fans out no prose before its block closes: the open block is empty, the closed one whole", async () => {
     const ready = deferred();
     const finish = deferred();
     try {
@@ -470,40 +470,41 @@ describe("streaming blocks and explicit screenshots", () => {
           yield { type: "done", text: "ABC" };
         }),
         null,
-        { deltaFlushMs: 50 },
       );
       const runId = await startTestRun(fixture);
       await ready.promise;
-      const streamed = () =>
-        fixture
-          .liveEvents()
-          .flatMap((event) => (event.type === "block.delta" ? [event.delta] : []));
-      // The first delta goes out at once; the next ones wait for the window.
-      expect(streamed()).toEqual(["A"]);
-      await vi.advanceTimersByTimeAsync(49);
-      expect(streamed()).toEqual(["A"]);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(streamed()).toEqual(["A", "BC"]);
+      // Three deltas in: the block is announced open, and not a word of it has left.
+      expect(fixture.liveEvents()).toEqual([
+        {
+          type: "block.updated",
+          runId,
+          messageId: expect.any(String),
+          block: { kind: "text", id: expect.any(String), text: "", status: "streaming" },
+        },
+      ]);
       expect(fixture.liveRuns.get("bot-1")?.message.blocks).toEqual([
-        { kind: "text", id: expect.any(String), text: "ABC", status: "streaming" },
+        { kind: "text", id: expect.any(String), text: "", status: "streaming" },
       ]);
       finish.resolve();
       await fixture.executor.wait(runId);
-      expect(vi.getTimerCount()).toBe(0);
+      // The closing block is the first and only time the words go out.
+      expect(fixture.liveEvents().at(-1)).toEqual({
+        type: "block.updated",
+        runId,
+        messageId: expect.any(String),
+        block: textBlock("ABC"),
+      });
+      expect(fixture.liveEvents().some((event) => event.type === "block.delta")).toBe(false);
       expect(await latestReply(fixture.repos)).toEqual([textBlock("ABC")]);
       const persisted = JSON.stringify(await fixture.events.listSince("bot-1", 0));
       expect(persisted).not.toContain('"delta"');
       expect(persisted).not.toContain("block.delta");
-      const frameCount = fixture.frames.length;
-      await vi.advanceTimersByTimeAsync(6000);
-      expect(fixture.frames).toHaveLength(frameCount);
     } finally {
       finish.resolve();
-      vi.useRealTimers();
     }
   });
 
-  it("drops a pending delta when the run is stopped mid-window", async () => {
+  it("keeps the words written before a stop, sent once as the block closes", async () => {
     vi.useFakeTimers({ now: now() });
     const ready = deferred();
     const finish = deferred();
@@ -518,7 +519,6 @@ describe("streaming blocks and explicit screenshots", () => {
           yield { type: "done", text: "AB" };
         }),
         null,
-        { deltaFlushMs: 50 },
       );
       const runId = await startTestRun(fixture);
       await ready.promise;
@@ -527,13 +527,14 @@ describe("streaming blocks and explicit screenshots", () => {
       const frameCount = fixture.frames.length;
       await vi.advanceTimersByTimeAsync(6000);
       expect(fixture.frames).toHaveLength(frameCount);
-      // The finished block, carrying all the text, supersedes the delta never sent.
+      // The interrupted block closes with everything written into it.
       expect(fixture.liveEvents().at(-1)).toEqual({
         type: "block.updated",
         runId,
         messageId: expect.any(String),
         block: textBlock("AB"),
       });
+      expect(fixture.liveEvents().some((event) => event.type === "block.delta")).toBe(false);
       expect(await latestReply(fixture.repos)).toEqual([textBlock("AB")]);
       expect((await fixture.events.listSince("bot-1", 0)).at(-1)?.type).toBe("run.cancelled");
     } finally {
@@ -542,10 +543,10 @@ describe("streaming blocks and explicit screenshots", () => {
     }
   });
 
-  it("hands out a live copy that holds only the deltas already sent", async () => {
-    vi.useFakeTimers({ now: now() });
+  it("hands out a live copy whose open block holds no words yet", async () => {
     const ready = deferred();
     const more = deferred();
+    const wrote = deferred();
     const finish = deferred();
     try {
       const fixture = await setup(
@@ -555,41 +556,32 @@ describe("streaming blocks and explicit screenshots", () => {
           ready.resolve();
           await more.promise;
           yield { type: "text", delta: "C" };
+          wrote.resolve();
           await finish.promise;
           yield { type: "done", text: "ABC" };
         }),
         null,
-        { deltaFlushMs: 50 },
       );
       const runId = await startTestRun(fixture);
       await ready.promise;
-      const streamed = () =>
-        fixture
-          .liveEvents()
-          .flatMap((event) => (event.type === "block.delta" ? [event.delta] : []));
       const liveText = () => {
         const block = fixture.liveRuns.get("bot-1")?.message.blocks[0];
         return block?.kind === "text" ? block.text : null;
       };
-      // "B" waits for the window: a chat opened now must not already show it.
-      expect(streamed()).toEqual(["A"]);
-      const snapshot = liveText();
-      expect(snapshot).toBe("A");
-      const after = streamed().length;
-      await vi.advanceTimersByTimeAsync(50);
+      // A chat opened now learns that the bot is typing, and not a word of what.
+      expect(liveText()).toBe("");
       more.resolve();
-      await vi.advanceTimersByTimeAsync(50);
-      expect(streamed()).toEqual(["A", "B", "C"]);
-      expect(liveText()).toBe("ABC");
-      // What that client appends afterwards adds up to the block exactly.
-      expect(snapshot + streamed().slice(after).join("")).toBe("ABC");
+      await wrote.promise;
+      expect(liveText()).toBe("");
       finish.resolve();
       await fixture.executor.wait(runId);
       expect(await latestReply(fixture.repos)).toEqual([textBlock("ABC")]);
+      expect(fixture.liveEvents().filter((event) => event.type === "block.updated")).toHaveLength(
+        2,
+      );
     } finally {
       more.resolve();
       finish.resolve();
-      vi.useRealTimers();
     }
   });
 
@@ -624,16 +616,12 @@ describe("streaming blocks and explicit screenshots", () => {
                   ? `tool:${event.block.status}`
                   : event.block.kind,
             ]
-          : event.type === "block.delta"
-            ? [`delta:${event.delta}`]
-            : [],
+          : [],
       );
     expect(announced).toEqual([
       "tool:running",
       "tool:complete",
       "text:streaming:",
-      "delta:Done",
-      "delta:.",
       "text:done:Done.",
     ]);
   });
