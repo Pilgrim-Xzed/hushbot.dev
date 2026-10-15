@@ -106,7 +106,8 @@ beforeEach(() => {
   );
   rules.delete.mockResolvedValue({ ok: true });
   connections.list.mockResolvedValue({ connections: [], destinations: [] });
-  setThemePreference("system");
+  setThemePreference("light");
+  localStorage.removeItem("hush-theme");
   initTheme();
   setAccentPreference("violet");
   initAccent();
@@ -185,7 +186,7 @@ test("font choices are native radios that apply immediately without changing the
     expect(document.documentElement.dataset.typography).toBe(value);
     expect(localStorage.getItem("hush-typography")).toBe(value);
   }
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: "System" }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Light" }).checked).toBe(true);
   expect(screen.getByRole<HTMLInputElement>("radio", { name: "Violet" }).checked).toBe(true);
 });
 
@@ -234,7 +235,8 @@ test("theme choices persist immediately and keep other mounted toggles in sync",
   const system = screen.getByRole<HTMLInputElement>("radio", { name: "System" });
   const dark = screen.getByRole<HTMLInputElement>("radio", { name: "Dark" });
   const light = screen.getByRole<HTMLInputElement>("radio", { name: "Light" });
-  expect(system.checked).toBe(true);
+  expect(light.checked).toBe(true);
+  expect(system.checked).toBe(false);
   fireEvent.click(dark);
   expect(dark.checked).toBe(true);
   expect(document.documentElement.dataset.theme).toBe("dark");
@@ -244,7 +246,7 @@ test("theme choices persist immediately and keep other mounted toggles in sync",
   expect(document.documentElement.dataset.theme).toBe("light");
   fireEvent.click(system);
   expect(system.checked).toBe(true);
-  expect(localStorage.getItem("hush-theme")).toBeNull();
+  expect(localStorage.getItem("hush-theme")).toBe("system");
   setThemePreference("dark");
   expect(dark.checked).toBe(true);
 });
@@ -286,7 +288,7 @@ test("accent choices are named native radios grouped separately from the theme",
       label === "Monochrome" ? "mono" : label.toLowerCase(),
     );
   }
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: "System" }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Light" }).checked).toBe(true);
 });
 
 test("accent selection follows changes from another mounted control", () => {

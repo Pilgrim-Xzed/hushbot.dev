@@ -7,7 +7,6 @@ import {
   BrowserWindow,
   ipcMain,
   Menu,
-  nativeTheme,
   powerMonitor,
   screen,
   session,
@@ -194,7 +193,7 @@ function liveMain(): BrowserWindow | null {
 /**
  * The last session's appearance: its text size, kept for every window, its
  * switches (on until switched off), and, for the first paint, its theme, else
- * the OS scheme.
+ * the light default.
  */
 function startupAppearance(): Theme {
   const stored = parseStoredAppearance(
@@ -203,7 +202,7 @@ function startupAppearance(): Theme {
   textSize = stored.textSize ?? textSize;
   mascot = stored.mascot ?? mascot;
   autoUpdate = stored.autoUpdate ?? autoUpdate;
-  return stored.theme ?? (nativeTheme.shouldUseDarkColors ? "dark" : "light");
+  return stored.theme ?? "light";
 }
 
 function saveAppearance() {

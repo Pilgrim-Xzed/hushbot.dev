@@ -7,10 +7,10 @@ const listeners = new Set<() => void>();
 let sessionPreference: ThemePreference | undefined;
 let removeListeners: (() => void) | undefined;
 
-function storedTheme(): Theme | undefined {
+function storedTheme(): ThemePreference | undefined {
   try {
     const value = localStorage.getItem(STORAGE_KEY);
-    return value === "light" || value === "dark" ? value : undefined;
+    return value === "light" || value === "dark" || value === "system" ? value : undefined;
   } catch {
     return undefined;
   }
@@ -27,7 +27,7 @@ export function currentTheme(): Theme {
 }
 
 export function themePreference(): ThemePreference {
-  return sessionPreference ?? storedTheme() ?? "system";
+  return sessionPreference ?? storedTheme() ?? "light";
 }
 
 export function subscribeTheme(listener: () => void): () => void {
@@ -46,7 +46,7 @@ function applyPreference(): void {
 }
 
 /**
- * Follows the system scheme until an explicit preference is saved. A surface
+ * Starts light unless a preference is saved; System explicitly follows the device. A surface
  * with a fixed look (the desktop pet) passes its theme and never follows.
  * Reinitializing replaces listeners rather than accumulating them.
  */
@@ -80,8 +80,7 @@ export function initTheme(fixed?: Theme): void {
 export function setThemePreference(preference: ThemePreference): boolean {
   let saved = true;
   try {
-    if (preference === "system") localStorage.removeItem(STORAGE_KEY);
-    else localStorage.setItem(STORAGE_KEY, preference);
+    localStorage.setItem(STORAGE_KEY, preference);
     sessionPreference = undefined;
   } catch {
     sessionPreference = preference;
