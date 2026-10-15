@@ -136,6 +136,7 @@ export interface KeyLike {
   altKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
+  getModifierState?: (key: string) => boolean;
 }
 
 /** Shift+Escape is never forwarded: it always hands control back. */
@@ -155,12 +156,18 @@ function keyFromCode(code: string | undefined): string | null {
 /**
  * Printable keys become typed text; everything else becomes an X key chord.
  * The host's ⌘ maps to ctrl so the usual shortcuts land on the Linux desktop,
- * and Option chords use the physical key since macOS composes the character.
+ * Option-produced symbols and AltGraph characters are text, not Linux Alt shortcuts.
+ * Chords with ctrl/⌘ still use the physical key when Option composes a character.
  */
 export function keyEventToAction(event: KeyLike): ComputerActionInput | null {
   if (MODIFIER_KEYS.has(event.key) || isReleaseChord(event)) return null;
   const chorded = event.ctrlKey || event.altKey || event.metaKey;
-  if (!chorded && event.key.length === 1) {
+  const altGraph = event.getModifierState?.("AltGraph") === true;
+  // Keep symbols produced by Option (for example Option+3 → #). Plain
+  // Alt+letters/digits remain shortcuts, as do Alt+navigation keys.
+  const optionText =
+    event.altKey && !event.ctrlKey && !event.metaKey && !/^[A-Za-z0-9]$/.test(event.key);
+  if ((!chorded || optionText || (altGraph && !event.metaKey)) && event.key.length === 1) {
     return { type: "type", text: event.key };
   }
   let keysym = KEYSYMS[event.key];

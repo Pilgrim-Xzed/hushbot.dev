@@ -1244,6 +1244,17 @@ test.each([true, false])(
   },
 );
 
+test("Option+3 on an owner-held screen sends # as text", async () => {
+  vi.useFakeTimers();
+  const callbacks = handlers();
+  render(() => <Harness control={OWNER_CONTROL} callbacks={callbacks} />);
+  await sendFrame();
+  const desktop = screen.getByRole("application", { name: "Desktop" });
+  expect(fireEvent.keyDown(desktop, { key: "#", code: "Digit3", altKey: true })).toBe(false);
+  await settle();
+  expect(callbacks.onInput).toHaveBeenCalledExactlyOnceWith([{ type: "type", text: "#" }]);
+});
+
 test("pasting on an owner-held screen types the clipboard text; ⌘V itself is not forwarded", async () => {
   vi.useFakeTimers();
   const callbacks = handlers();

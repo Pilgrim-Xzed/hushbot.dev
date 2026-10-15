@@ -103,10 +103,45 @@ describe("keyEventToAction", () => {
     expect(key({ key: "=", ctrlKey: true })).toEqual({ type: "key", keys: "ctrl+equal" });
   });
 
-  it("recovers Option chords from the physical key when macOS composes the character", () => {
-    expect(key({ key: "å", altKey: true, code: "KeyA" })).toEqual({ type: "key", keys: "alt+a" });
-    expect(key({ key: "¡", altKey: true, code: "Digit1" })).toEqual({ type: "key", keys: "alt+1" });
-    expect(key({ key: "å", altKey: true, code: "Unknown" })).toBeNull();
+  it("types Option-produced symbols instead of forwarding Alt shortcuts", () => {
+    for (const [text, code] of [
+      ["#", "Digit3"],
+      ["å", "KeyA"],
+      ["¡", "Digit1"],
+      ["≠", "Equal"],
+      ["+", "Unknown"],
+    ]) {
+      expect(key({ key: text, altKey: true, code })).toEqual({ type: "type", text });
+    }
+    expect(key({ key: "#", shiftKey: true })).toEqual({ type: "type", text: "#" });
+  });
+
+  it("types AltGraph characters even when the browser reports Ctrl+Alt", () => {
+    for (const text of ["#", "@", "€", "{", "a"]) {
+      expect(
+        key({
+          key: text,
+          ctrlKey: true,
+          altKey: true,
+          getModifierState: (modifier) => modifier === "AltGraph",
+        }),
+      ).toEqual({ type: "type", text });
+    }
+  });
+
+  it("preserves Alt shortcuts and explicit Ctrl/Command+Option chords", () => {
+    expect(key({ key: "a", altKey: true })).toEqual({ type: "key", keys: "alt+a" });
+    expect(key({ key: "3", altKey: true })).toEqual({ type: "key", keys: "alt+3" });
+    expect(key({ key: "ArrowLeft", altKey: true })).toEqual({ type: "key", keys: "alt+Left" });
+    expect(key({ key: "å", altKey: true, metaKey: true, code: "KeyA" })).toEqual({
+      type: "key",
+      keys: "ctrl+alt+a",
+    });
+    expect(key({ key: "#", altKey: true, ctrlKey: true, code: "Digit3" })).toEqual({
+      type: "key",
+      keys: "ctrl+alt+3",
+    });
+    expect(key({ key: "å", altKey: true, ctrlKey: true, code: "Unknown" })).toBeNull();
   });
 
   it("ignores lone modifiers, unmappable keys, and the release chord", () => {
