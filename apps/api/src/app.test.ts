@@ -728,6 +728,44 @@ describe("rpc", () => {
     expect((await client.bots.list()).bots).toHaveLength(2);
   });
 
+  it("opens an owned reply thread once and preserves its source across app reconstruction", async () => {
+    const { app, client, repos } = createHarness();
+    const { accountNumber } = await signIn(client);
+    const { bot: parent } = await client.bots.create({ name: "Sample helper" });
+    await repos.messages.append(parent.id, (seq) => ({
+      id: "thread-source",
+      botId: parent.id,
+      seq,
+      role: "bot",
+      blocks: [{ kind: "text", text: "A fictional planning reply." }],
+      createdAt: new Date("2026-01-02T00:00:00.000Z"),
+    }));
+    const input = { botId: parent.id, sourceMessageId: "thread-source" };
+    const anonymous = connect(app).client;
+    await expect(anonymous.bots.createSession(input)).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+    await signIn(anonymous);
+    await expect(anonymous.bots.createSession(input)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const { bot: thread } = await client.bots.createSession(input);
+    expect(thread).toMatchObject({
+      parentBotId: parent.id,
+      threadSourceBotId: parent.id,
+      threadSourceMessageId: "thread-source",
+      name: "A fictional planning reply.",
+    });
+    expect(thread).not.toHaveProperty("userId");
+    expect((await client.chat.get({ botId: thread.id })).messages).toEqual([]);
+    expect(await client.bots.createSession(input)).toEqual({ bot: thread });
+    await expect(
+      client.bots.createSession({ ...input, sourceMessageId: "missing" }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const restarted = createHarness({ repos }).client;
+    await restarted.auth.login({ accountNumber });
+    expect(await restarted.bots.createSession(input)).toEqual({ bot: thread });
+    expect((await restarted.bots.list()).bots).toHaveLength(2);
+  });
+
   it("gates task session creation by authentication, parent ownership and subscription", async () => {
     const { app, client } = createHarness();
     const input = { botId: "missing", name: "Sample task", task: "Draft a fictional plan." };

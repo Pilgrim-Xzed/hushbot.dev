@@ -4,7 +4,7 @@ import { children, For, Show } from "solid-js";
 import { BotChatItem } from "./BotChatItem";
 import { BotSessionList, taskIsRunning } from "./BotSessions";
 import { ConnectAppsButton } from "./ConnectApps";
-import { unreadCount } from "./lib/chat-seen";
+import { formatUnread, unreadCount } from "./lib/chat-seen";
 import type { StageView } from "./lib/types";
 import { SidebarResizeHandle } from "./SidebarResizeHandle";
 import { WorkspaceAssistant } from "./WorkspaceAssistant";
@@ -25,6 +25,8 @@ type WorkspaceSidebarProps = {
   orderedBots: readonly Bot[];
   pins: ReadonlySet<string>;
   sessionsByParent: Readonly<Record<string, readonly Bot[]>>;
+  /** Reply threads have their own workspace destination. */
+  threads?: readonly Bot[];
   previews: Readonly<Record<string, ChatPreview>>;
   /** The reply streaming for a bot right now, if any. */
   liveOf: (botId: string) => LiveRun | null;
@@ -70,10 +72,12 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
   // The open chat is read by definition; the seen effect persists the mark
   // after paint, so never flash its badge.
   const unread = (botId: string) =>
-    botId === props.selectedId
+    props.area === "bots" && botId === props.selectedId
       ? 0
       : unreadCount(props.seen[botId], props.previews[botId]?.message?.seq);
   const sessionsSelectedId = () => (props.area === "bots" ? props.selectedId : undefined);
+  const unreadThreads = () =>
+    (props.threads ?? []).filter((thread) => unread(thread.id) > 0).length;
   // Pinning regroups the list, which moves the row under the focused control
   // and blurs it; keyboard focus stays where the owner left it.
   const togglePin = (botId: string) => {
@@ -138,6 +142,36 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
           <span>Search</span>
           <kbd>{navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl"}</kbd>
           <kbd>K</kbd>
+        </button>
+        <button
+          type="button"
+          class="side-threads"
+          aria-label="Threads"
+          aria-description={unreadThreads() > 0 ? `${unreadThreads()} unread threads` : undefined}
+          aria-current={props.area === "threads" ? "page" : undefined}
+          onClick={() => props.onArea("threads")}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 4h16v12H10l-6 4ZM8 8h8m-8 4h5" />
+          </svg>
+          <span class="side-threads-label">Threads</span>
+          <Show when={unreadThreads() > 0}>
+            <span class="side-threads-count" aria-hidden="true">
+              {formatUnread(unreadThreads())}
+            </span>
+          </Show>
+        </button>
+        <button
+          type="button"
+          class="side-threads"
+          aria-label="Gather"
+          aria-current={props.area === "gather" ? "page" : undefined}
+          onClick={() => props.onArea("gather")}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 13v-1a7 7 0 0 1 14 0v1M5 12H4a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h2v-6Zm14 0h1a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-2v-6ZM12 18v3m-3-2v2m6-2v2" />
+          </svg>
+          <span class="side-threads-label">Gather</span>
         </button>
         <div class="side-conversations">
           {channelContent()}

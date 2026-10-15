@@ -56,6 +56,8 @@ interface BotRow {
   description: string;
   character: Bot["character"];
   parentBotId: string | null;
+  threadSourceBotId?: string | null;
+  threadSourceMessageId?: string | null;
   task: string | null;
   templateId?: string | null;
   templateSpaceId?: string | null;
@@ -1136,6 +1138,27 @@ describe("createPrismaRepos", () => {
     expect(await repos.bots.findById(parent.id)).toEqual(parent);
     expect(await repos.bots.findById(session.id)).toEqual(session);
     expect(await repos.bots.listByUserId(parent.userId)).toEqual([parent, session]);
+  });
+
+  it("round-trips thread source pointers and preserves them across session retries", async () => {
+    const { prisma } = createStubPrisma();
+    const repos = createPrismaRepos(prisma);
+    const parent = createBot();
+    const thread = createBot({
+      id: "reply-thread",
+      parentBotId: parent.id,
+      threadSourceBotId: parent.id,
+      threadSourceMessageId: "source-reply",
+      name: "Preview planning",
+    });
+    await repos.bots.create(parent);
+    expect(await repos.bots.createTaskSession(thread)).toEqual(thread);
+    await repos.bots.rename(thread.id, "Renamed thread");
+    expect(await repos.bots.createTaskSession(thread)).toEqual({
+      ...thread,
+      name: "Renamed thread",
+    });
+    expect(await repos.bots.findById(parent.id)).not.toHaveProperty("threadSourceBotId");
   });
 
   it("atomically initializes only untouched sub tasks and never resets them on open retries", async () => {

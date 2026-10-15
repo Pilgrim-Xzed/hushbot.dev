@@ -1,0 +1,291 @@
+.gather {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  block-size: 100%;
+  background: var(--surface);
+}
+.gather-heading {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  min-block-size: 65px;
+  padding: 12px var(--workspace-gutter);
+  border-block-end: 1px solid var(--line);
+}
+.gather-heading h1 {
+  flex: 1;
+  margin: 0;
+  color: var(--ink-strong);
+  font-size: var(--type-section-size);
+  font-weight: 700;
+}
+.gather-selectors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-inline-size: 0;
+}
+.gather-selectors select,
+.gather-ask select {
+  max-inline-size: 220px;
+  min-block-size: 32px;
+  padding: 4px 24px 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--type-ui-size);
+}
+.gather-selectors select:disabled {
+  opacity: 0.7;
+}
+.gather-content {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 24px var(--workspace-gutter) 40px;
+}
+.gather-room,
+.gather-empty {
+  display: grid;
+  justify-items: center;
+  max-inline-size: var(--workspace-column);
+  margin: 0 auto;
+  padding: 36px 12px;
+  text-align: center;
+}
+.gather-room-mark {
+  display: grid;
+  place-items: center;
+  inline-size: 64px;
+  block-size: 64px;
+  margin-block-end: 20px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+.gather-room-mark svg {
+  inline-size: 32px;
+  block-size: 32px;
+  stroke-width: 1.5;
+}
+.gather-room h2,
+.gather-empty h2 {
+  margin: 0;
+  color: var(--ink-strong);
+  font-size: var(--type-title-size);
+  line-height: var(--type-title-leading);
+  font-weight: 600;
+}
+.gather-room-caption,
+.gather-empty p {
+  margin: 8px 0 0;
+  color: var(--ink-muted);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+}
+.gather-people {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 24px;
+  margin: 28px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.gather-person {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: 5px;
+  min-inline-size: 84px;
+  max-inline-size: 128px;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+.gather-person strong {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-weight: 600;
+}
+.gather-person-avatar {
+  display: grid;
+  place-items: center;
+  inline-size: 48px;
+  block-size: 48px;
+  margin-block-end: 4px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--canvas);
+  color: var(--ink-muted);
+  object-fit: contain;
+}
+.gather-person-avatar svg {
+  inline-size: 24px;
+  block-size: 24px;
+}
+.gather-person-bot .gather-person-avatar {
+  padding: 5px;
+  background: var(--profile-surface);
+  image-rendering: pixelated;
+}
+.gather-person[data-self] .gather-person-avatar {
+  border-color: var(--accent-line);
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+.gather-controls {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-block-start: 24px;
+}
+.gather-leave {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--danger);
+}
+.gather-leave:hover {
+  background: var(--danger-soft);
+}
+.gather-empty .btn {
+  margin-block-start: 24px;
+}
+.gather-state,
+.gather-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 auto;
+  padding-block: 16px;
+  color: var(--ink-muted);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+}
+.gather-error {
+  color: var(--danger);
+}
+.gather-ask,
+.gather-replies {
+  max-inline-size: 560px;
+  margin: 12px auto 0;
+}
+.gather-ask {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.gather-ask > label {
+  font-size: var(--type-ui-size);
+  font-weight: 600;
+}
+.gather-ask textarea {
+  grid-column: 1 / -1;
+  resize: vertical;
+  min-block-size: 64px;
+  max-block-size: 240px;
+  inline-size: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-leading);
+}
+.gather-ask textarea::placeholder {
+  color: var(--ink-muted);
+}
+.gather-ask-footer {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+.gather-ask-footer .btn {
+  flex-shrink: 0;
+}
+.gather-replies {
+  display: grid;
+  gap: 16px;
+  padding-block-start: 12px;
+}
+.gather-pending {
+  max-inline-size: 560px;
+  margin: 20px auto 0;
+  color: var(--ink-muted);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+}
+.gather-pending > p,
+.gather-shared-question {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-inline-start: 2px solid var(--line-strong);
+  color: var(--ink-muted);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.gather-reply {
+  padding-block: 16px;
+  border-block-start: 1px solid var(--line);
+}
+.gather-reply > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-block-end: 8px;
+  font-size: var(--type-ui-size);
+}
+.gather-reply > header .text-btn {
+  font-size: var(--type-caption-size);
+}
+@media (max-width: 520px) {
+  .gather-heading,
+  .gather-content {
+    padding-inline: 16px;
+  }
+  .gather-heading {
+    gap: 10px;
+  }
+  .gather-selectors {
+    flex: 1 1 100%;
+  }
+  .gather-selectors select {
+    flex: 1;
+    min-inline-size: 0;
+    max-inline-size: none;
+  }
+  .gather-room {
+    padding-inline: 0;
+  }
+  .gather-ask {
+    padding: 16px;
+  }
+}

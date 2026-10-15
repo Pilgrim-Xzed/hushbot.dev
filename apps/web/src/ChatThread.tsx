@@ -85,6 +85,9 @@ type ChatThreadProps = {
    * tells the card the send failed.
    */
   onRetryResearch?: (url: string) => void | Promise<void>;
+  onReplyInThread?: (messageId: string) => Promise<void>;
+  threadForMessage?: (messageId: string) => Bot | undefined;
+  focusMessageId?: string;
 };
 
 /** How long a bot just created types before its introduction arrives. */
@@ -164,6 +167,7 @@ export function ChatThread(props: ChatThreadProps) {
   let gestureAt = Number.NEGATIVE_INFINITY;
   const transcriptId = createUniqueId();
   const [awayFromLatest, setAwayFromLatest] = createSignal(false);
+  let focusedMessageKey: string | undefined;
 
   const pin = () => {
     scroller.scrollTop = scroller.scrollHeight;
@@ -203,6 +207,28 @@ export function ChatThread(props: ChatThreadProps) {
       if (stuck) pin();
     }),
   );
+
+  createEffect(() => {
+    const messageId = props.focusMessageId;
+    if (!messageId) {
+      focusedMessageKey = undefined;
+      return;
+    }
+    const key = `${props.bot.id}:${messageId}`;
+    if (key === focusedMessageKey || !props.chat.loaded) return;
+    // Reading the list also retries a jump after its snapshot arrives.
+    if (!props.chat.messages.some((message) => message.id === messageId)) return;
+    const row = [...scroller.querySelectorAll<HTMLElement>("[data-message-id]")].find(
+      (element) => element.dataset.messageId === messageId,
+    );
+    if (!row) return;
+    focusedMessageKey = key;
+    stuck = false;
+    gestureAt = Date.now();
+    row.scrollIntoView?.({ block: "center" });
+    row.focus({ preventScroll: true });
+    setAwayFromLatest(true);
+  });
 
   onMount(() => {
     // Streaming re-pins faster than the gate; only the reader's own input tells their scroll apart.
@@ -384,6 +410,8 @@ export function ChatThread(props: ChatThreadProps) {
                   onOpenApp={props.onOpenApp}
                   onAppResponse={props.onAppResponse}
                   onRetryResearch={props.onRetryResearch}
+                  onReplyInThread={props.onReplyInThread}
+                  hasThread={props.threadForMessage?.(message.id) !== undefined}
                   appState={appState}
                 />
               </Show>
@@ -551,8 +579,24 @@ function MessageRow(props: {
   onOpenApp: OpenRequestedApp | undefined;
   onAppResponse: RespondToAppRequest | undefined;
   onRetryResearch: ((url: string) => void | Promise<void>) | undefined;
+  onReplyInThread: ((messageId: string) => Promise<void>) | undefined;
+  hasThread: boolean;
   appState: (id: string) => AppRequestState;
 }) {
+  const [openingThread, setOpeningThread] = createSignal(false);
+  const [threadFailed, setThreadFailed] = createSignal(false);
+  const openThread = async () => {
+    if (openingThread() || !props.onReplyInThread) return;
+    setOpeningThread(true);
+    setThreadFailed(false);
+    try {
+      await props.onReplyInThread(props.message.id);
+    } catch {
+      setThreadFailed(true);
+    } finally {
+      setOpeningThread(false);
+    }
+  };
   // The running copy of this message, while its run writes it.
   const live = () => {
     const running = props.chat.live;
@@ -626,6 +670,8 @@ function MessageRow(props: {
       </Show>
       <article
         class={`msg msg-${props.message.role}`}
+        data-message-id={props.message.id}
+        tabindex={-1}
         data-scheduled={scheduled() || undefined}
         data-arriving={props.arriving || undefined}
         aria-label={
@@ -819,6 +865,37 @@ function MessageRow(props: {
               <ThinkingLine label={props.activityLabel} resetKey={bubbleKeyOf(props.chat)} />
             </Show>
             <div class="msg-footer">
+              <Show
+                when={
+                  props.onReplyInThread &&
+                  props.message.role === "bot" &&
+                  !props.active &&
+                  !live() &&
+                  text().trim()
+                }
+              >
+                <button
+                  type="button"
+                  class="msg-thread-reply"
+                  disabled={openingThread()}
+                  onClick={() => void openThread()}
+                >
+                  <svg viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="M4 3h12v9H9l-5 4V3Z" />
+                    <path d="M7 6h6M7 9h4" />
+                  </svg>
+                  {openingThread()
+                    ? "Opening…"
+                    : props.hasThread
+                      ? "Open thread"
+                      : "Reply in thread"}
+                </button>
+                <Show when={threadFailed()}>
+                  <span class="msg-thread-error" role="alert">
+                    Couldn’t open thread. Try again.
+                  </span>
+                </Show>
+              </Show>
               <Show when={text().trim()}>
                 <CopyMessage text={text()} response={props.message.role === "bot"} />
               </Show>

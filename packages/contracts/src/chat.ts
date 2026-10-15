@@ -274,6 +274,22 @@ export const MessageBlockSchema = z.discriminatedUnion("kind", [
   CodingBlockSchema,
 ]);
 export type MessageBlock = z.infer<typeof MessageBlockSchema>;
+
+/** Tools that hand a reply to the owner; the words before them remain its lead-in. */
+const INTERACTION_TOOLS = new Set([
+  "ask",
+  "present_marketing",
+  "request_app",
+  "present_seo",
+  "present_coding",
+]);
+
+/** Last working tool call: earlier prose is narration, later prose is the visible answer. */
+export function narrationBoundary(blocks: readonly MessageBlock[]): number {
+  return blocks.findLastIndex(
+    (block) => block.kind === "tool" && !INTERACTION_TOOLS.has(block.name),
+  );
+}
 export type TextBlock = z.infer<typeof TextBlockSchema>;
 export type ToolBlock = z.infer<typeof ToolBlockSchema>;
 

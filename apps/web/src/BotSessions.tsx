@@ -72,7 +72,7 @@ export function BotSessionBreadcrumb(props: { parent: Bot; session: Bot; onParen
           title={`Return to ${props.parent.name}`}
           aria-label={`Return to ${props.parent.name}`}
         >
-          Parent
+          {props.session.threadSourceMessageId ? props.parent.name : "Parent"}
         </button>
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <path d="m6 4 4 4-4 4" />

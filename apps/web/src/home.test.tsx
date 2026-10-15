@@ -3655,6 +3655,12 @@ test("Schedule, Spaces and Mailbox live in the rail, Search sits above the bot l
   const botList = screen.getByRole("navigation", { name: "Bots" });
   expect(viewNavigation.closest(".side-panel")).toBeNull();
   expect(screen.getByRole("button", { name: "Search workspace" }).nextElementSibling).toBe(
+    screen.getByRole("button", { name: "Threads" }),
+  );
+  expect(screen.getByRole("button", { name: "Threads" }).nextElementSibling).toBe(
+    screen.getByRole("button", { name: "Gather" }),
+  );
+  expect(screen.getByRole("button", { name: "Gather" }).nextElementSibling).toBe(
     botList.parentElement,
   );
   expect(botList.previousElementSibling).toBe(

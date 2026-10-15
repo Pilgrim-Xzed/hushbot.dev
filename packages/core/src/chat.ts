@@ -140,6 +140,8 @@ export function wireBot(bot: Bot): WireBot {
     ...(bot.templateSetup ? { templateSetup: bot.templateSetup } : {}),
     computerType: "cloud",
     ...(bot.parentBotId ? { parentBotId: bot.parentBotId } : {}),
+    ...(bot.threadSourceBotId ? { threadSourceBotId: bot.threadSourceBotId } : {}),
+    ...(bot.threadSourceMessageId ? { threadSourceMessageId: bot.threadSourceMessageId } : {}),
     ...(bot.task !== undefined ? { task: bot.task } : {}),
     createdAt: bot.createdAt.toISOString(),
     ...(isWorkspaceAssistant(bot) ? { isWorkspaceAssistant: true } : {}),
@@ -166,8 +168,8 @@ export function messageText(message: Pick<Message, "blocks">): string {
               : block.kind === "coding"
                 ? ["Repository coding task"]
                 : block.kind === "seo"
-                ? ["Repository SEO review"]
-                : [],
+                  ? ["Repository SEO review"]
+                  : [],
     )
     .join("\n\n")
     .trim();
@@ -191,12 +193,14 @@ export function historyText(message: Pick<Message, "blocks">): string {
               : block.kind === "app"
                 ? [appRequestText(block)]
                 : block.kind === "coding"
-                  ? [`Coding task ${block.taskId}. Read code_status for current progress and verified results; this card is not approval.`]
-                  : block.kind === "seo"
                   ? [
-                      `Repository SEO ${block.purpose}${block.changeId ? `: ${block.changeId}` : ""}. Read seo_get for current status; this card is not approval.`,
+                      `Coding task ${block.taskId}. Read code_status for current progress and verified results; this card is not approval.`,
                     ]
-                  : [],
+                  : block.kind === "seo"
+                    ? [
+                        `Repository SEO ${block.purpose}${block.changeId ? `: ${block.changeId}` : ""}. Read seo_get for current status; this card is not approval.`,
+                      ]
+                    : [],
     )
     .join("\n\n")
     .trim();
@@ -364,6 +368,7 @@ export async function sendMessage(
 async function initializeSessionFromMessage(deps: ChatDeps, bot: Bot, message: Message) {
   if (
     !bot.parentBotId ||
+    bot.threadSourceMessageId ||
     message.seq !== 1 ||
     message.scheduleId ||
     bot.name !== DEFAULT_TASK_SESSION_NAME ||

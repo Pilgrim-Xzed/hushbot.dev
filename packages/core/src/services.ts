@@ -4,14 +4,17 @@ import type {
   CreateBotSessionInput as BotSessionCreationInput,
 } from "@hush/contracts";
 import {
+  BOT_NAME_MAX_LENGTH,
   BOT_SESSION_LIMIT,
   CreateBotInput,
   CreateBotSessionInput,
   findBotTemplate,
+  narrationBoundary,
   RenameBotInput,
 } from "@hush/contracts";
 import { retryBotTemplateSetup, templateSpaceId } from "./bot-templates.js";
-import { BotNotFoundError, requireBot } from "./chat.js";
+import { readThreadSource } from "./bot-threads.js";
+import { BotNotFoundError, historyText, requireBot } from "./chat.js";
 import type { Bot, Session, User } from "./domain.js";
 import { requireEntitlement } from "./entitlements.js";
 import { LimitReachedError } from "./errors.js";
@@ -247,19 +250,38 @@ export async function createBotSession(
   const parsed = CreateBotSessionInput.safeParse(input);
   if (!parsed.success) throw new Error("Invalid task settings");
   return deps.locks.withLock(`user:${input.userId}`, async () => {
-    const parent = await requireBot(deps, input.userId, parsed.data.botId);
+    const thread = parsed.data.sourceMessageId
+      ? await readThreadSource(deps, input.userId, parsed.data.botId, parsed.data.sourceMessageId)
+      : undefined;
+    const parent = thread?.parent ?? (await requireBot(deps, input.userId, parsed.data.botId));
     if (parent.parentBotId) throw new BotNotFoundError();
     await requireEntitlement(deps, input.userId, { kind: "send" });
-    const id = parsed.data.clientNonce
+    const id = thread
       ? createHash("sha256")
           .update(
-            JSON.stringify(["hush-subtask", input.userId, parent.id, parsed.data.clientNonce]),
+            JSON.stringify([
+              "hush-reply-thread",
+              input.userId,
+              thread.source.id,
+              thread.message.id,
+            ]),
           )
           .digest("hex")
-      : randomUUID();
+      : parsed.data.clientNonce
+        ? createHash("sha256")
+            .update(
+              JSON.stringify(["hush-subtask", input.userId, parent.id, parsed.data.clientNonce]),
+            )
+            .digest("hex")
+        : randomUUID();
     const existing = await deps.repos.bots.findById(id);
     if (existing) {
-      if (existing.userId !== input.userId || existing.parentBotId !== parent.id)
+      if (
+        existing.userId !== input.userId ||
+        existing.parentBotId !== parent.id ||
+        existing.threadSourceBotId !== thread?.source.id ||
+        existing.threadSourceMessageId !== thread?.message.id
+      )
         throw new BotNotFoundError();
       return existing;
     }
@@ -271,8 +293,21 @@ export async function createBotSession(
       id,
       userId: parent.userId,
       parentBotId: parent.id,
-      name: parsed.data.name,
+      name: thread
+        ? historyText({
+            blocks: thread.message.blocks.slice(narrationBoundary(thread.message.blocks) + 1),
+          })
+            .split(/\r?\n/)
+            .find((line) => line.trim())
+            ?.replace(/[#*_`>[\]]/g, "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, BOT_NAME_MAX_LENGTH) || "Thread"
+        : parsed.data.name,
       task: parsed.data.task,
+      ...(thread
+        ? { threadSourceBotId: thread.source.id, threadSourceMessageId: thread.message.id }
+        : {}),
       description: parent.description,
       character: parent.character,
       ...(parent.templateId ? { templateId: parent.templateId } : {}),
@@ -281,7 +316,12 @@ export async function createBotSession(
       createdAt: deps.now(),
     };
     const saved = await deps.repos.bots.createTaskSession(session);
-    if (saved.userId !== input.userId || saved.parentBotId !== parent.id)
+    if (
+      saved.userId !== input.userId ||
+      saved.parentBotId !== parent.id ||
+      saved.threadSourceBotId !== thread?.source.id ||
+      saved.threadSourceMessageId !== thread?.message.id
+    )
       throw new BotNotFoundError();
     return saved;
   });

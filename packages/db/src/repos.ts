@@ -121,6 +121,8 @@ interface BotRow {
   templateSpaceId?: string | null;
   templateSetup?: string | null;
   parentBotId: string | null;
+  threadSourceBotId?: string | null;
+  threadSourceMessageId?: string | null;
   task: string | null;
   createdAt: Date;
 }
@@ -180,6 +182,8 @@ function toBot(row: BotRow): Bot {
       ? { templateSetup: row.templateSetup }
       : {}),
     ...(row.parentBotId ? { parentBotId: row.parentBotId } : {}),
+    ...(row.threadSourceBotId ? { threadSourceBotId: row.threadSourceBotId } : {}),
+    ...(row.threadSourceMessageId ? { threadSourceMessageId: row.threadSourceMessageId } : {}),
     ...(row.task !== null ? { task: row.task } : {}),
     createdAt: row.createdAt,
   };

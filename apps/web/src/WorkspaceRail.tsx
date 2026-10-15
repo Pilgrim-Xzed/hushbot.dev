@@ -3,7 +3,15 @@ import { botArt } from "./lib/bot-identity";
 import { createTranslator } from "./lib/i18n";
 import type { StageView } from "./lib/types";
 
-export type WorkspaceArea = "bots" | "channels" | "spaces" | "mailbox" | "team" | "settings";
+export type WorkspaceArea =
+  | "bots"
+  | "threads"
+  | "gather"
+  | "channels"
+  | "spaces"
+  | "mailbox"
+  | "team"
+  | "settings";
 
 type WorkspaceRailProps = {
   area: WorkspaceArea;

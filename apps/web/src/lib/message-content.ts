@@ -1,24 +1,7 @@
 import type { Message, MessageBlock } from "@hush/contracts";
+import { narrationBoundary } from "@hush/contracts";
 
-/** Tools that hand the reply to the owner: the bot's words before them are its lead-in, not narration. */
-const INTERACTION_TOOLS = new Set([
-  "ask",
-  "present_marketing",
-  "request_app",
-  "present_seo",
-  "present_coding",
-]);
-
-/**
- * Where the bot's narration ends: the index of its last working tool call.
- * Words before it told what it was doing; words after it are its answer.
- * -1 when it called no such tool, so every word is its answer.
- */
-export function narrationBoundary(blocks: readonly MessageBlock[]): number {
-  return blocks.findLastIndex(
-    (block) => block.kind === "tool" && !INTERACTION_TOOLS.has(block.name),
-  );
-}
+export { narrationBoundary };
 
 /** A message of a scheduled occurrence that had nothing to say: its instruction, or its wordless reply. */
 export function isSilent(message: Pick<Message, "outcome">): boolean {

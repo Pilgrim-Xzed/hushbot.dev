@@ -197,6 +197,8 @@ import { createAgentMailRouter } from "./agent-mail-router.js";
 import { createCodingRouter } from "./coding-router.js";
 import { browserLaunchCommand, computerAppCommand } from "./computer-apps.js";
 import { createConnectionsRouter } from "./connections-router.js";
+import { createGatherRouter } from "./gather-router.js";
+import type { GatherTurnConfig } from "./gather-turn.js";
 import type { RateLimiter } from "./rate-limit.js";
 import { createRateLimiter, LOGIN_LIMIT, ONBOARD_LIMIT } from "./rate-limit.js";
 import { createSeoRouter } from "./seo-router.js";
@@ -231,6 +233,7 @@ export interface SystemInfo {
 }
 
 export interface RouterDeps {
+  gatherTurn?: GatherTurnConfig | null;
   mailProvider?: AgentMailProvider | null;
   cardProvider?: AgentCardProvider | null;
   cardReturnUrl?: string | null;
@@ -486,6 +489,7 @@ export function createRouter({
   hub = null,
   codingRunner = null,
   fetch = null,
+  gatherTurn = null,
 }: RouterDeps): Router<typeof appContract, RequestContext> {
   const services = { repos, now };
   const limits: Record<"onboard" | "login", RateLimiter> = {
@@ -833,6 +837,7 @@ export function createRouter({
   });
   const hubRouter = createConnectionsRouter({ repos, now, locks, hub });
   return os.router({
+    gather: createGatherRouter({ repos, now, chat, executor, turn: gatherTurn }),
     agentMail: createAgentMailRouter({ repos, now, mailProvider }),
     agentCards: createAgentCardsRouter({ repos, now, cardProvider, returnUrl: cardReturnUrl }),
     connections: hubRouter.connections,

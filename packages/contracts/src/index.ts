@@ -13,6 +13,7 @@ export * from "./computer-apps.js";
 export * from "./computer-frame.js";
 export * from "./connections.js";
 export * from "./domain.js";
+export * from "./gather.js";
 export * from "./intro.js";
 export * from "./markdown.js";
 export * from "./marketing.js";
