@@ -79,6 +79,7 @@ import {
 } from "./cookies.js";
 import { createDesktopDownloadApp, DESKTOP_DOWNLOAD_PREFIX } from "./desktop-download.js";
 import { createDesktopUpdatesApp, DESKTOP_UPDATES_PREFIX } from "./desktop-updates.js";
+import type { GatherTurnConfig } from "./gather-turn.js";
 import type { TrustedProxy } from "./hosting.js";
 import { clientAddressBehind } from "./hosting.js";
 import { requestGuard, resolveWebOrigins } from "./request-guard.js";
@@ -103,6 +104,8 @@ export interface ConnectionsOptions {
 }
 
 export interface AppOptions {
+  /** Optional operator-owned relay. Its shared secret never enters core or browser responses. */
+  gatherTurn?: GatherTurnConfig | null;
   repos: Repos;
   mailProvider?: AgentMailProvider | null;
   cardProvider?: AgentCardProvider | null;
@@ -420,6 +423,7 @@ export function createApp(options: AppOptions): Hono {
   }
   const rpc = new RPCHandler(
     createRouter({
+      gatherTurn: options.gatherTurn ?? null,
       repos: options.repos,
       fetch: options.fetch ?? null,
       mailProvider: options.mailProvider,

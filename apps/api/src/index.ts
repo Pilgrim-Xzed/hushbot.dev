@@ -9,6 +9,7 @@ import { resolveAccessCode } from "./access.js";
 import { resolveAgentResources } from "./agent-resources.js";
 import { createApp } from "./app.js";
 import { resolveBillingProvider } from "./billing.js";
+import { resolveGatherTurn } from "./gather-turn.js";
 import {
   keepAliveBehind,
   resolveDesktopUpdatesUpstream,
@@ -48,6 +49,7 @@ const computers = resolveComputerProvider(process.env, {
 const host = resolveHostProvider(process.env);
 const computerIdleMs = resolveComputerIdleMs(process.env);
 const billing = resolveBillingProvider(process.env);
+const gatherTurn = resolveGatherTurn(process.env);
 const agentResources = resolveAgentResources(process.env);
 const now = () => new Date();
 // One set of bot locks for the app and its queue: a token refresh and a delivery never race.
@@ -61,8 +63,8 @@ const safeFetch = createSafeFetch();
 const connections = resolveConnections(credentials, { repos, now, safeFetch, psiApiKey });
 // The queue and the app share one hub, so deliveries and the router hold the same locks.
 const hub = connections.hub ? { repos, now, locks, ...connections.hub } : null;
-const codingRuntime = resolveCodingRuntime(process.env,{repos,now});
-const coding = {repos,now,locks,connections:hub,runner:codingRuntime.runner};
+const codingRuntime = resolveCodingRuntime(process.env, { repos, now });
+const coding = { repos, now, locks, connections: hub, runner: codingRuntime.runner };
 const jobs = await resolveJobQueue(process.env, {
   coding,
   repos,
@@ -75,9 +77,10 @@ const models = resolved
   ? await resolved.describeModels({ timeoutMs: MODEL_CATALOG_TIMEOUT_MS })
   : [];
 const app = createApp({
+  gatherTurn,
   repos,
-  codingRunner:codingRuntime.runner,
-  codingInference:codingRuntime.inference,
+  codingRunner: codingRuntime.runner,
+  codingInference: codingRuntime.inference,
   port,
   allowedOrigins: resolveWebOrigins(process.env),
   billing,

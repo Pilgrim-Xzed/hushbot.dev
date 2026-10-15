@@ -32,6 +32,7 @@ import { createStore, unwrap } from "solid-js/store";
 import { LocalComputerDialog, WorkspaceConnectionDialog } from "../AgentPanel";
 import { AgentResources } from "../AgentResources";
 import { BotStatusViewer } from "../BotStatusViewer";
+import { BotThreads } from "../BotThreads";
 import { ChannelSidebar } from "../ChannelSidebar";
 import { ChannelView } from "../ChannelView";
 import { ChatTopbar } from "../ChatTopbar";
@@ -39,6 +40,7 @@ import { cmoReady } from "../CmoSpaceEntry";
 import { CommandPalette } from "../CommandPalette";
 import { ComputerResizeHandle, ComputerSidePanel } from "../ComputerPanel";
 import { ConnectApps } from "../ConnectApps";
+import { Gather } from "../Gather";
 import { BOT_PINS_STORAGE_KEY, loadPinnedBots, storePinnedBots } from "../lib/bot-pins";
 import { createBotStatuses } from "../lib/bot-status";
 import type { StoryItem } from "../lib/bot-status-story";
@@ -173,12 +175,15 @@ export function Home(rawProps: HomeProps) {
   const sessionsByParent = createMemo(() => {
     const groups: Record<string, Bot[]> = {};
     for (const bot of bots()) {
-      if (!bot.parentBotId) continue;
+      if (!bot.parentBotId || bot.threadSourceMessageId) continue;
       groups[bot.parentBotId] ??= [];
       groups[bot.parentBotId]?.push(bot);
     }
     return groups;
   });
+  const replyThreads = createMemo(() => bots().filter((bot) => bot.threadSourceMessageId));
+  const [sourceTarget, setSourceTarget] = createSignal<{ botId: string; messageId: string }>();
+  const pendingThreads = new Map<string, Promise<Bot>>();
 
   // The bot whose status story is open full screen, if any.
   const [statusViewer, setStatusViewer] = createSignal<string | null>(null);
@@ -217,6 +222,15 @@ export function Home(rawProps: HomeProps) {
     setNavigationOpen,
     listed,
   } = nav;
+  // A source jump belongs only to that visit, not a later return through ordinary navigation.
+  createEffect(() => {
+    const target = sourceTarget();
+    if (
+      target &&
+      (area() !== "bots" || selectedId() !== target.botId || creating() || stageView() !== "chat")
+    )
+      setSourceTarget(undefined);
+  });
   createEffect(
     on(
       () => props.initialArea,
@@ -315,6 +329,7 @@ export function Home(rawProps: HomeProps) {
     ),
   );
   const [failed, setFailed] = createSignal(false);
+  const [listAttempt, setListAttempt] = createSignal(0);
   const [pinnedBots, setPinnedBots] = createSignal(loadPinnedBots());
   createEventListener(window, "storage", (event) => {
     if (event.key === BOT_PINS_STORAGE_KEY || event.key === null) setPinnedBots(loadPinnedBots());
@@ -760,34 +775,37 @@ export function Home(rawProps: HomeProps) {
     if (!props.active || !panelOpen() || area() !== "bots") session.returnHeldControl();
   });
 
-  onMount(() => {
-    let cancelled = false;
-    onCleanup(() => {
-      cancelled = true;
-    });
-    rpc.bots
-      .list()
-      .then((result) => {
-        if (cancelled) return;
-        batch(() => {
-          // Creation can finish while the initial list request is still in flight.
-          const current = Object.values(unwrap(store.state.bots));
-          store.setBots([
-            ...result.bots,
-            ...current.filter((bot) => !result.bots.some((saved) => saved.id === bot.id)),
-          ]);
-          nav.setListed(true);
-          const linked = nav.preferredBotId();
-          const preferred = result.bots.some((bot) => bot.id === linked) ? linked : undefined;
-          setSelectedId(
-            (current) => current ?? preferred ?? result.bots.find((bot) => !bot.parentBotId)?.id,
-          );
-        });
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
+  createEffect(
+    on(listAttempt, () => {
+      let cancelled = false;
+      setFailed(false);
+      onCleanup(() => {
+        cancelled = true;
       });
-  });
+      rpc.bots
+        .list()
+        .then((result) => {
+          if (cancelled) return;
+          batch(() => {
+            // Creation can finish while the initial list request is still in flight.
+            const current = Object.values(unwrap(store.state.bots));
+            store.setBots([
+              ...result.bots,
+              ...current.filter((bot) => !result.bots.some((saved) => saved.id === bot.id)),
+            ]);
+            nav.setListed(true);
+            const linked = nav.preferredBotId();
+            const preferred = result.bots.some((bot) => bot.id === linked) ? linked : undefined;
+            setSelectedId(
+              (current) => current ?? preferred ?? result.bots.find((bot) => !bot.parentBotId)?.id,
+            );
+          });
+        })
+        .catch(() => {
+          if (!cancelled) setFailed(true);
+        });
+    }),
+  );
 
   // One previews answer seeds the rows the stream has not spoken about yet.
   onMount(() => {
@@ -979,6 +997,7 @@ export function Home(rawProps: HomeProps) {
   };
   const openConversation = (botId: string) => {
     batch(() => {
+      setSourceTarget(undefined);
       setCreating(false);
       setArea("bots");
       retryIfFailed(botId);
@@ -988,6 +1007,49 @@ export function Home(rawProps: HomeProps) {
       setNavigationOpen(false);
       closeComputer();
     });
+  };
+  const openThreadSource = (botId: string, messageId: string) => {
+    openConversation(botId);
+    setSourceTarget({ botId, messageId });
+  };
+  const threadForMessage = (messageId: string) =>
+    replyThreads().find(
+      (thread) =>
+        thread.threadSourceBotId === selectedId() && thread.threadSourceMessageId === messageId,
+    );
+  const openReplyThread = async (messageId: string) => {
+    const source = selected();
+    if (!source) return;
+    const existing = threadForMessage(messageId);
+    if (existing) {
+      openConversation(existing.id);
+      return;
+    }
+    if (locked()) {
+      props.onPlans();
+      return;
+    }
+    const key = `${source.id}:${messageId}`;
+    let request = pendingThreads.get(key);
+    if (!request) {
+      request = rpc.bots
+        .createSession({ botId: source.id, sourceMessageId: messageId })
+        .then(({ bot }) => bot);
+      pendingThreads.set(key, request);
+    }
+    try {
+      const bot = await request;
+      store.apply([{ kind: "bot", bot }]);
+      if (props.active && !creating() && area() === "bots" && selectedId() === source.id) {
+        focusNewSession = { botId: bot.id, transcript: false };
+        openConversation(bot.id);
+      }
+    } catch (error) {
+      if (subscriptionRefusal(error)) props.onRefreshMe();
+      throw error;
+    } finally {
+      pendingThreads.delete(key);
+    }
   };
   /** A CMO's Feed, from its notification. */
   const openFeed = (botId: string) => {
@@ -1005,6 +1067,7 @@ export function Home(rawProps: HomeProps) {
   };
   const selectBot = (botId: string) => {
     batch(() => {
+      setSourceTarget(undefined);
       setCreating(false);
       setArea("bots");
       retryIfFailed(botId);
@@ -1807,17 +1870,21 @@ export function Home(rawProps: HomeProps) {
               : selected()?.name
         }
         contextLabel={
-          area() === "channels"
-            ? `${selectedChannel()?.visibility === "public" ? "# " : ""}${selectedChannel()?.name ?? "Channels"}`
-            : area() === "settings"
-              ? t("area.settings")
-              : area() === "team"
-                ? t("area.teams")
-                : area() === "spaces"
-                  ? t("area.spaces")
-                  : area() === "mailbox"
-                    ? t("area.mailbox")
-                    : undefined
+          area() === "threads"
+            ? "Threads"
+            : area() === "gather"
+              ? "Gather"
+              : area() === "channels"
+                ? `${selectedChannel()?.visibility === "public" ? "# " : ""}${selectedChannel()?.name ?? "Channels"}`
+                : area() === "settings"
+                  ? t("area.settings")
+                  : area() === "team"
+                    ? t("area.teams")
+                    : area() === "spaces"
+                      ? t("area.spaces")
+                      : area() === "mailbox"
+                        ? t("area.mailbox")
+                        : undefined
         }
         computerOpen={area() === "bots" && panelOpen()}
         computerExpanded={computerExpanded()}
@@ -1880,6 +1947,7 @@ export function Home(rawProps: HomeProps) {
         orderedBots={orderedBots()}
         pins={pins()}
         sessionsByParent={sessionsByParent()}
+        threads={replyThreads()}
         previews={previews()}
         liveOf={(botId) => store.state.chats[botId]?.live ?? null}
         draftOf={(botId) => drafts[botId]}
@@ -2244,6 +2312,22 @@ export function Home(rawProps: HomeProps) {
                 onStop={stop}
                 onSubTask={selectedParent() ? () => void createTask() : undefined}
                 subTaskBusy={sessionCreating()}
+                onReplyInThread={openReplyThread}
+                threadForMessage={threadForMessage}
+                focusMessageId={
+                  sourceTarget()?.botId === selectedId() ? sourceTarget()?.messageId : undefined
+                }
+                threadSource={
+                  selected()?.threadSourceBotId
+                    ? {
+                        name: selectedParent()?.name ?? "Bot",
+                        message: store.state.chats[selected()!.threadSourceBotId!]?.messages.find(
+                          (message) => message.id === selected()?.threadSourceMessageId,
+                        ),
+                      }
+                    : undefined
+                }
+                onThreadSource={openThreadSource}
                 onSkills={() => {
                   showView("skills");
                   setAgentPanelOpen(false);
@@ -2261,6 +2345,22 @@ export function Home(rawProps: HomeProps) {
               />
             </Show>
           </section>
+          <Show when={area() === "threads"}>
+            <BotThreads
+              bots={bots()}
+              threads={replyThreads()}
+              previews={previews()}
+              seen={seen()}
+              loading={!listed()}
+              failed={failed()}
+              onRetry={() => setListAttempt((value) => value + 1)}
+              onOpen={openConversation}
+              onBack={() => (selectedId() ? openConversation(selectedId()!) : openOverview())}
+            />
+          </Show>
+          <Show when={area() === "gather" && props.active}>
+            <Gather me={props.me} bots={bots()} onTeams={() => openArea("team")} />
+          </Show>
           <Show when={area() === "channels" ? selectedChannel() : null}>
             {(channel) => (
               <ChannelView

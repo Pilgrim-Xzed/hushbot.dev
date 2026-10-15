@@ -52,6 +52,7 @@ import {
   TeamNameInput,
   TeamSchema,
 } from "./domain.js";
+import { gatherContract } from "./gather.js";
 import {
   ApproveMarketingItemInput,
   DismissMarketingItemInput,
@@ -187,6 +188,7 @@ export const appContract = {
     confirmBackup: oc.output(ok),
   },
   channels: channelsContract,
+  gather: gatherContract,
   teams: {
     /** CONFLICT when the caller already has a team. */
     create: oc.input(z.object({ name: TeamNameInput })).output(z.object({ team: TeamSchema })),

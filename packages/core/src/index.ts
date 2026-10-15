@@ -35,6 +35,7 @@ export * from "./entitlements.js";
 export * from "./errors.js";
 export * from "./events.js";
 export * from "./executor.js";
+export * from "./gather.js";
 export * from "./identity.js";
 export * from "./instructions.js";
 export * from "./integrations/coding-repo-provider.js";

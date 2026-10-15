@@ -136,6 +136,9 @@ model Bot {
   templateSetup      String?
   /// Task sessions retain the parent bot's identity, with separate runs and history.
   parentBotId        String?
+  /// Opaque source pointers for reply threads; ownership is checked in core before every use.
+  threadSourceBotId  String?
+  threadSourceMessageId String?
   task               String?
   nextMessageSeq     Int                   @default(0)
   nextEventSeq       Int                   @default(0)

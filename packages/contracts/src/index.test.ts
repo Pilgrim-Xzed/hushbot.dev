@@ -214,6 +214,21 @@ describe("CreateBotInput", () => {
 });
 
 describe("CreateBotSessionInput", () => {
+  it("accepts an opaque reply source as its own retry key, without a task or title override", () => {
+    expect(
+      CreateBotSessionInput.parse({ botId: "source", sourceMessageId: "reply" }),
+    ).toMatchObject({ botId: "source", sourceMessageId: "reply" });
+    for (const override of [
+      { sourceMessageId: "" },
+      { task: "Do a thing" },
+      { name: "Chosen title" },
+      { clientNonce: "retry" },
+    ])
+      expect(
+        CreateBotSessionInput.safeParse({ botId: "source", sourceMessageId: "reply", ...override })
+          .success,
+      ).toBe(false);
+  });
   it("requires a parent and a bounded named assignment without accepting machine overrides", () => {
     expect(
       CreateBotSessionInput.parse({
@@ -1209,6 +1224,7 @@ describe("appContract", () => {
       "health",
       "auth",
       "channels",
+      "gather",
       "teams",
       "billing",
       "bots",

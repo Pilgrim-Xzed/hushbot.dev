@@ -1,23 +1,10 @@
 .channel-sidebar {
   padding: 8px 10px 6px;
 }
-.channel-workspace-select {
-  display: block;
-  inline-size: 100%;
-  min-block-size: 30px;
-  margin-block-end: 5px;
-  padding: 4px 8px;
-  border: 1px solid var(--sidebar-line);
-  border-radius: 5px;
-  background: var(--sidebar-surface);
-  color: var(--sidebar-strong);
-  color-scheme: dark;
-  font-size: 13px;
-  font-weight: 700;
-}
-.channel-workspace-select option {
-  background: var(--sidebar-surface);
-  color: var(--sidebar-ink);
+.channel-workspace-divider {
+  margin: 0 0 8px;
+  border: 0;
+  border-block-start: 1px solid var(--sidebar-line);
 }
 .channel-section-head {
   display: flex;
@@ -145,7 +132,6 @@
   color: var(--sidebar-muted);
   font-size: 13px;
 }
-.channel-workspace-select:focus-visible,
 .channel-section-toggle:focus-visible,
 .channel-section-head > .channel-icon-button:focus-visible,
 .channel-row:focus-visible,

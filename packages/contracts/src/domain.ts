@@ -51,6 +51,9 @@ export const BotSchema = z.object({
   computerType: z.literal("cloud").optional(),
   /** Task sessions retain separate conversations and runs beneath their parent bot. */
   parentBotId: Id.optional(),
+  /** A reply thread keeps its source as opaque ids, without copying message content. */
+  threadSourceBotId: Id.optional(),
+  threadSourceMessageId: Id.optional(),
   task: z.string().trim().min(1).max(BOT_TASK_MAX_LENGTH).optional(),
   createdAt: IsoDate,
   /** Set by the server only for the account's canonical workspace assistant. */
@@ -129,11 +132,19 @@ export type RenameBotInput = z.input<typeof RenameBotInput>;
 export const CreateBotSessionInput = z
   .object({
     botId: Id,
+    /** Open the one follow-up thread for this settled bot reply in botId's conversation. */
+    sourceMessageId: Id.optional(),
     name: z.string().trim().min(1).max(BOT_NAME_MAX_LENGTH).default(DEFAULT_TASK_SESSION_NAME),
     task: z.string().trim().min(1).max(BOT_TASK_MAX_LENGTH).optional(),
     /** Retry key for opening a blank conversation, never persisted as a credential. */
     clientNonce: z.string().min(1).max(64).optional(),
   })
+  .refine(
+    (input) =>
+      !input.sourceMessageId ||
+      (!input.clientNonce && !input.task && input.name === DEFAULT_TASK_SESSION_NAME),
+    { message: "Reply threads use their source message as the creation key" },
+  )
   .refine(
     (input) => !input.clientNonce || (!input.task && input.name === DEFAULT_TASK_SESSION_NAME),
     {

@@ -41,6 +41,7 @@ import type { AutopilotDeps } from "./autopilot-service.js";
 import { autopilotView, regateReturned } from "./autopilot-service.js";
 import type { BotTemplateContext } from "./bot-templates.js";
 import { botTemplateContext, isBriefUnset } from "./bot-templates.js";
+import { threadContext } from "./bot-threads.js";
 import { historyText, messageText, wireMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { CHAT_IMAGE_MAX_BYTES } from "./chat-images.js";
@@ -107,6 +108,7 @@ import type { Bot, Message, OwnerRule, Run } from "./domain.js";
 import type { DraftLintBrand } from "./draft-lint.js";
 import { requireEntitlement } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
+import { GATHER_TASK, isGatherSession } from "./gather-identity.js";
 import type { AutopilotOn } from "./instructions.js";
 import { agentInstructions, autopilotSummary } from "./instructions.js";
 import type { SiteSnapshotQueue } from "./item-tools.js";
@@ -249,6 +251,8 @@ export interface ExecutorDeps {
  * chose for the reply; only the sender knows.
  */
 export interface RunStartOptions {
+  /** Internal caller requests an isolated prompt; never inferred from client content. */
+  freshStart?: boolean;
   /**
    * It shows the bot's questions, so the bot may ask one. Off unless said:
    * a client from before questions would drop the question and leave the
@@ -421,16 +425,27 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         : null;
     // A fresh start still posts into the bot's one chat; the model just sees none of it.
     // A silent occurrence said nothing, so the model never reads one.
-    const turns: AgentHistoryMessage[] = options?.freshStart
+    const gatherSession = isGatherSession(bot);
+    const freshStart = gatherSession || started.freshStart === true || options?.freshStart === true;
+    const thread = freshStart
+      ? {
+          identity: gatherSession ? { ...bot, name: "Gather", task: GATHER_TASK } : bot,
+          history: [],
+        }
+      : await threadContext(deps, bot);
+    const turns: AgentHistoryMessage[] = freshStart
       ? []
-      : all
-          .slice(0, promptIndex >= 0 ? promptIndex : all.length)
-          .filter((message) => message.outcome === undefined)
-          .map((message) => ({
-            role: message.role === "user" ? ("user" as const) : ("assistant" as const),
-            text: historyText(message),
-          }))
-          .filter((m) => m.text.length > 0);
+      : [
+          ...thread.history,
+          ...all
+            .slice(0, promptIndex >= 0 ? promptIndex : all.length)
+            .filter((message) => message.outcome === undefined)
+            .map((message) => ({
+              role: message.role === "user" ? ("user" as const) : ("assistant" as const),
+              text: historyText(message),
+            }))
+            .filter((m) => m.text.length > 0),
+        ];
     // Some models refuse a conversation that opens on the bot, so whatever it
     // said before its owner's first word (a new bot's introduction) is told to
     // it as its opening, and the turns start with the owner.
@@ -1813,7 +1828,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       }
       const request = {
         runId: run.id,
-        system: agentInstructions(bot, {
+        system: agentInstructions(thread.identity, {
           computer: ownComputer !== null,
           local: localComputer !== null,
           skills,

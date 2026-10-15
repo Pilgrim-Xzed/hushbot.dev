@@ -69,6 +69,8 @@ export interface Bot {
   templateSpaceId?: string;
   templateSetup?: BotTemplateSetup;
   parentBotId?: string;
+  threadSourceBotId?: string;
+  threadSourceMessageId?: string;
   task?: string;
   createdAt: Date;
 }

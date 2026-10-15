@@ -4,6 +4,7 @@ import type {
   ConnectionProvider,
   MarketingItem,
   Me,
+  Message,
   SystemStatus,
 } from "@hush/contracts";
 import type { JSX } from "solid-js";
@@ -35,6 +36,7 @@ import { MarketingReviewProvider, MarketingTray } from "./MarketingReview";
 import { MessageComposer } from "./MessageComposer";
 import { ScheduleView } from "./ScheduleView";
 import { SkillsView } from "./SkillsView";
+import { ThreadOrigin } from "./ThreadOrigin";
 
 /** The selected bot's schedule and skill counts; null while unknown. */
 export type SelectionCounts = { botId: string } & ViewCounts;
@@ -116,6 +118,11 @@ type WorkspaceStageProps = {
   /** Opens a separate chat with the bot (or its parent). */
   onSubTask?: () => void;
   subTaskBusy?: boolean;
+  onReplyInThread?: (messageId: string) => Promise<void>;
+  threadForMessage?: (messageId: string) => Bot | undefined;
+  focusMessageId?: string;
+  threadSource?: { name: string; message?: Message };
+  onThreadSource?: (botId: string, messageId: string) => void;
   onOpenBot: (botId: string) => void;
   onCreateBot: () => void;
 };
@@ -243,6 +250,16 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
               </Match>
               <Match when={botView() === "chat"}>
                 <div class="stage-main">
+                  <Show when={bot().threadSourceMessageId ? props.threadSource : undefined}>
+                    {(source) => (
+                      <ThreadOrigin
+                        thread={bot()}
+                        sourceName={source().name}
+                        sourceMessage={source().message}
+                        onSource={(botId, messageId) => props.onThreadSource?.(botId, messageId)}
+                      />
+                    )}
+                  </Show>
                   <Switch>
                     <Match when={props.chatFailed}>
                       <div class="chat-load-error" role="alert">
@@ -263,7 +280,11 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                           onOpenPage={props.onOpenPage}
                         >
                           <ChatThread
-                            bot={bot()}
+                            bot={
+                              bot().threadSourceMessageId && props.parent
+                                ? { ...bot(), name: props.parent.name }
+                                : bot()
+                            }
                             chat={chat()}
                             // Without a model nothing could answer yet: the question waits.
                             onAnswer={
@@ -289,6 +310,9 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                             }
                             revealIntro={props.revealIntro === bot().id}
                             onIntroRevealed={() => props.onIntroRevealed()}
+                            onReplyInThread={props.onReplyInThread}
+                            threadForMessage={props.threadForMessage}
+                            focusMessageId={props.focusMessageId}
                           />
                         </ChatDocuments>
                       )}
@@ -365,6 +389,7 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                   <Show
                     when={
                       !props.chatFailed &&
+                      !bot().threadSourceMessageId &&
                       (props.chat ? !hasConversation(props.chat) : props.revealIntro !== bot().id)
                     }
                   >
@@ -395,10 +420,18 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                   <Keyed by={() => bot().id}>
                     {(botId) => (
                       <MessageComposer
-                        botName={bot().name}
+                        botName={
+                          bot().threadSourceMessageId
+                            ? (props.parent?.name ?? bot().name)
+                            : bot().name
+                        }
                         value={props.draftOf(botId) ?? ""}
                         onChange={(value) => props.onDraft(botId, value)}
-                        placeholder={props.composerPlaceholder}
+                        placeholder={
+                          bot().threadSourceMessageId
+                            ? "Reply in thread…"
+                            : props.composerPlaceholder
+                        }
                         modelConnected={props.system?.modelConnected ?? false}
                         running={props.chat ? isRunActive(props.chat) : false}
                         disabled={!props.chat || props.chatFailed}

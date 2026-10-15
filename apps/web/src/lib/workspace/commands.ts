@@ -15,6 +15,8 @@ export type CommandActions = {
 };
 
 const AREAS = [
+  ["threads", "Threads", "Follow up on bot replies"],
+  ["gather", "Gather", "Talk with your workspace"],
   ["spaces", "Spaces", "Pages and shared knowledge"],
   ["mailbox", "Mailbox", "Shared workspace inbox"],
   ["team", "Teams", "People and workspace access"],
@@ -55,7 +57,7 @@ export function workspaceCommands(
         id: `bot-${bot.id}`,
         label: bot.name,
         detail: bot.parentBotId
-          ? `${bots.find((parent) => parent.id === bot.parentBotId)?.name ?? "Bot"} · Task`
+          ? `${bots.find((parent) => parent.id === bot.parentBotId)?.name ?? "Bot"} · ${bot.threadSourceMessageId ? "Thread" : "Task"}`
           : bot.description || "Open conversation",
         keywords: `bot chat ${CHARACTER_LABELS[bot.character]}`,
         image: botArt(bot),

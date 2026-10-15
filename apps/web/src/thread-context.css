@@ -1,0 +1,68 @@
+.thread-origin {
+  align-self: stretch;
+  margin: 12px 20px 0;
+  padding: 12px 14px;
+  border-inline-start: 2px solid var(--primary);
+  border-radius: 0 var(--radius-small) var(--radius-small) 0;
+  background: var(--canvas);
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+}
+.thread-origin-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-end: 6px;
+}
+.thread-origin-heading > span {
+  font-weight: 600;
+  color: var(--ink);
+}
+.thread-origin blockquote {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+.msg-thread-reply {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 28px;
+  margin-block-start: 4px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--type-caption-size);
+}
+.msg-thread-reply:hover:not(:disabled) {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+.msg-thread-reply svg {
+  inline-size: 15px;
+  block-size: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.msg-thread-error {
+  color: var(--danger);
+  font-size: var(--type-caption-size);
+}
+.msg-footer:has(.msg-thread-reply) {
+  flex-wrap: wrap;
+}
+.msg[data-message-id]:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}

@@ -36,6 +36,8 @@ test("lists home, the assistant, every bot but the assistant, the areas and new 
     "bot-a",
     "bot-a-task",
     "bot-orphan",
+    "threads",
+    "gather",
     "spaces",
     "mailbox",
     "team",

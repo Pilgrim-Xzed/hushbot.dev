@@ -38,17 +38,6 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
   const [listAttempt, setListAttempt] = createSignal(0);
   const [creating, setCreating] = createSignal(false);
   const [expanded, setExpanded] = createSignal(true);
-  let teamSelect: HTMLSelectElement | undefined;
-
-  createEffect(
-    on(
-      teams,
-      () => {
-        if (teamSelect) teamSelect.value = untrack(teamId) ?? "";
-      },
-      { defer: true },
-    ),
-  );
 
   createEffect(
     on([() => props.me.userId, () => props.me.team?.id, () => props.refreshKey, attempt], () => {
@@ -63,8 +52,8 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
           setTeams(loaded);
           const previous = untrack(teamId);
           const next =
-            loaded.find((team) => team.id === previous)?.id ??
             loaded.find((team) => team.id === props.me.team?.id)?.id ??
+            loaded.find((team) => team.id === previous)?.id ??
             loaded[0]?.id ??
             null;
           setTeamId(next);
@@ -104,11 +93,6 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
     }),
   );
 
-  const chooseTeam = (next: string) => {
-    if (next === teamId()) return;
-    setTeamId(next);
-    props.onWorkspaceChange?.(next);
-  };
   const created = (channel: Channel) => {
     setData((current) =>
       current ? { ...current, channels: [...current.channels, channel] } : current,
@@ -120,17 +104,7 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
 
   return (
     <section class="channel-sidebar" aria-label="Workspace channels">
-      <Show when={teams() && teams()!.length > 0}>
-        <select
-          ref={teamSelect}
-          class="channel-workspace-select"
-          aria-label="Channel workspace"
-          value={teamId() ?? ""}
-          onChange={(event) => chooseTeam(event.currentTarget.value)}
-        >
-          <For each={teams() ?? []}>{(team) => <option value={team.id}>{team.name}</option>}</For>
-        </select>
-      </Show>
+      <hr class="channel-workspace-divider" />
       <div class="channel-section-head">
         <button
           type="button"

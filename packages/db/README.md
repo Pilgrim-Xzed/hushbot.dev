@@ -17,6 +17,12 @@ A schema change ships as a new reviewed migration: `pnpm --filter @hush/db exec 
 
 ## Upgrading an existing database
 
+Reply threads add two nullable source ids to `Bot`. Apply the reviewed
+`20261015020000_bot_reply_threads` migration, or for a legacy database without migration
+history, `prisma/upgrades/bot-reply-threads.sql` using the backup and stopped-writer procedure
+below. Existing bots, task sessions and messages are unchanged. The source ids never grant
+access: core checks the source conversation and its root against the owner before using them.
+
 The current schema adds `TeamMember` and `TeamInvite`, and moves `Space` and `Page` ownership
 from `botId` to `teamId`. The memory repository needs no database setup. Existing Postgres
 documents require the backfill below; **do not use an unreviewed migration or `db push` to

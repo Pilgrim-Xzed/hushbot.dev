@@ -36,6 +36,9 @@
 @import "./workspace-bar.css";
 @import "./bot-chat-list.css";
 @import "./bot-sessions.css";
+@import "./bot-threads.css";
+@import "./thread-context.css";
+@import "./gather.css";
 @import "./workspace-assistant.css";
 @import "./command-palette.css";
 @import "./connect-apps.css";

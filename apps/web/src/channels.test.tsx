@@ -100,7 +100,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test("channel sidebar selects only server-listed workspaces and channels", async () => {
+test("channel sidebar shows a divider and channels from a server-listed workspace", async () => {
   const onSelect = vi.fn();
   const onWorkspaceChange = vi.fn();
   render(() => (
@@ -119,28 +119,34 @@ test("channel sidebar selects only server-listed workspaces and channels", async
   ).toBe("page");
   fireEvent.click(general);
   expect(onSelect).toHaveBeenCalledWith(GENERAL);
-  fireEvent.change(screen.getByRole("combobox", { name: "Channel workspace" }), {
-    target: { value: JOINED.id },
-  });
-  await waitFor(() => expect(api.channels.list).toHaveBeenCalledWith({ teamId: JOINED.id }));
-  expect(screen.queryByRole("button", { name: "planning, private channel" })).toBeNull();
-  fireEvent.click(await screen.findByRole("button", { name: "general, public channel" }));
-  expect(onSelect).toHaveBeenLastCalledWith(JOINED_CHANNEL);
-  expect(onWorkspaceChange).toHaveBeenLastCalledWith(JOINED.id);
+  expect(screen.queryByRole("combobox", { name: "Channel workspace" })).toBeNull();
+  expect(
+    screen
+      .getByRole("separator")
+      .nextElementSibling?.contains(screen.getByRole("button", { name: "Channels" })),
+  ).toBe(true);
+  expect(onWorkspaceChange).toHaveBeenLastCalledWith(TEAM.id);
   expect(document.body.textContent).not.toContain(ME.userId);
 });
 
-test("a stale workspace response cannot restore private channels after switching", async () => {
+test("a stale workspace response cannot restore private channels after access changes", async () => {
   const old = deferred<ReturnType<typeof list>>();
   api.channels.list.mockImplementation(({ teamId }) =>
     teamId === TEAM.id ? old.promise : Promise.resolve(list(JOINED, [JOINED_CHANNEL])),
   );
-  render(() => <ChannelSidebar me={ME} onSelect={vi.fn()} onTeams={vi.fn()} />);
-  await screen.findByRole("combobox", { name: "Channel workspace" });
-  fireEvent.change(screen.getByRole("combobox", { name: "Channel workspace" }), {
-    target: { value: JOINED.id },
+  const onWorkspaceChange = vi.fn();
+  const view = renderWithProps(ChannelSidebar, {
+    me: ME,
+    onSelect: vi.fn(),
+    onTeams: vi.fn(),
+    onWorkspaceChange,
+    refreshKey: 0,
   });
+  await waitFor(() => expect(api.channels.list).toHaveBeenCalledWith({ teamId: TEAM.id }));
+  api.teams.list.mockResolvedValue({ teams: [JOINED] });
+  view.setProps({ refreshKey: 1 });
   await screen.findByRole("button", { name: "general, public channel" });
+  expect(onWorkspaceChange).toHaveBeenLastCalledWith(JOINED.id);
   old.resolve(list());
   await flush(4);
   expect(screen.queryByRole("button", { name: "planning, private channel" })).toBeNull();
@@ -164,25 +170,19 @@ test("channel failures are retryable and a missing workspace opens existing setu
   expect(screen.queryByRole("button", { name: "general, public channel" })).toBeNull();
 });
 
-test("refreshing workspace options preserves the selected joined workspace", async () => {
+test("refreshing workspaces selects the current workspace once it is available", async () => {
+  api.teams.list.mockResolvedValue({ teams: [JOINED] });
   const view = renderWithProps(ChannelSidebar, {
     me: ME,
     onSelect: vi.fn(),
     onTeams: vi.fn(),
     refreshKey: 0,
   });
-  await screen.findByRole("button", { name: "planning, private channel" });
-  fireEvent.change(screen.getByRole("combobox", { name: "Channel workspace" }), {
-    target: { value: JOINED.id },
-  });
-  await flush(4);
+  await screen.findByRole("button", { name: "general, public channel" });
   api.teams.list.mockResolvedValue({ teams: [{ ...TEAM }, { ...JOINED, name: "Renamed studio" }] });
   view.setProps({ refreshKey: 1 });
-  await screen.findByRole("option", { name: "Renamed studio" });
-  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Channel workspace" }).value).toBe(
-    JOINED.id,
-  );
-  expect(api.channels.list).toHaveBeenLastCalledWith({ teamId: JOINED.id });
+  await screen.findByRole("button", { name: "planning, private channel" });
+  expect(api.channels.list).toHaveBeenLastCalledWith({ teamId: TEAM.id });
 });
 
 test("creating a private channel sends selected workspace members and bots, with the creator implicit", async () => {
