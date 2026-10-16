@@ -1025,14 +1025,15 @@ test("a refused screen stream re-checks the computer status and the panel follow
 test("the owner takes over a running computer, operates it, and hands it back", async () => {
   bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
   computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  const sendFrame = framedScreens();
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   await openComputer();
   const frame = await screen.findByRole<HTMLCanvasElement>("img", { name: "Computer screen" });
-  // jsdom lays nothing out: give the screen a desktop-sized frame and a rendered box.
-  frame.width = 1280;
-  frame.height = 800;
+  // jsdom lays nothing out: give the canvas a rendered box, then a 1280x800
+  // desktop frame, which names the screen the owner's pointer maps to.
   frame.getBoundingClientRect = () => ({ left: 0, top: 0, width: 320, height: 200 }) as DOMRect;
+  await sendFrame();
 
   // View-only until the owner takes over: nothing is forwarding input yet.
   expect(

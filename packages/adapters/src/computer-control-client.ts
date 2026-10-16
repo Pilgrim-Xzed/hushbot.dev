@@ -9,9 +9,11 @@ import type {
   ComputerAction,
   ComputerActOptions,
   ComputerExecOptions,
-  ComputerFrame,
+  ComputerFrameAnswer,
+  ComputerObserveOptions,
   ComputerPage,
   ComputerPageOptions,
+  ComputerScreenshot,
   ComputerStream,
   EgressRoute,
   ScreenRef,
@@ -116,16 +118,46 @@ export const ShellResponseSchema = z.object({
   stdout: z.string(),
   stderr: z.string(),
 });
-export const ObserveResponseSchema = z.object({
-  pngBase64: z.string().min(1),
-  width: z.number().int().min(1),
-  height: z.number().int().min(1),
-  screen: z.object({ width: z.number().int().min(1), height: z.number().int().min(1) }),
-  /** The human check the screen's browser reports; older images send none. */
-  challenge: ComputerChallengeSchema.nullable().optional(),
-  /** Legacy site-gate marker; new runtimes omit it. */
-  handsOff: z.boolean().optional(),
-});
+export const ObserveResponseSchema = z
+  .object({
+    /** Images from before the format option carry a PNG under this name alone. */
+    pngBase64: z.string().min(1).optional(),
+    jpegBase64: z.string().min(1).optional(),
+    mediaType: z.enum(["image/png", "image/jpeg"]).optional(),
+    width: z.number().int().min(1),
+    height: z.number().int().min(1),
+    screen: z.object({ width: z.number().int().min(1), height: z.number().int().min(1) }),
+    /** The human check the screen's browser reports; older images send none. */
+    challenge: ComputerChallengeSchema.nullable().optional(),
+    /** Legacy site-gate marker; new runtimes omit it. */
+    handsOff: z.boolean().optional(),
+  })
+  .refine(
+    (shot) => shot.pngBase64 !== undefined || shot.jpegBase64 !== undefined,
+    "A screenshot carries an image",
+  );
+export type ObserveResponse = z.infer<typeof ObserveResponseSchema>;
+
+/** The control server's screenshot as the core sees it: one image and its type. */
+export function screenshotOf(response: ObserveResponse): ComputerScreenshot {
+  const { pngBase64, jpegBase64, mediaType: _declared, ...rest } = response;
+  return jpegBase64 !== undefined
+    ? { base64: jpegBase64, mediaType: "image/jpeg", ...rest }
+    : { base64: pngBase64 ?? "", mediaType: "image/png", ...rest };
+}
+
+/** The /v1/observe body for the options; a plain body is the PNG of the screen now. */
+export function observeRequestBody(options?: ComputerObserveOptions): Record<string, unknown> {
+  return {
+    ...(options?.maxWidth ? { maxWidth: options.maxWidth } : {}),
+    ...(options?.format === "jpeg" ? { format: "jpeg" } : {}),
+    ...(options?.settleMs ? { settleMs: options.settleMs } : {}),
+  };
+}
+
+/** A /v1/frame request's hold, in ms; the answer names the header when it was honoured. */
+export const FRAME_WAIT_HEADER = "x-hush-frame-wait";
+export const FRAME_WAITED_HEADER = "x-hush-frame-waited";
 /**
  * How the control server refuses the bot's /v1/act: while the screen shows a
  * human check, or under the retired site policy on an older runtime.
@@ -217,7 +249,7 @@ export interface ComputerControlClient {
   probeHealth(): Promise<boolean>;
   /** Live multipart stream; the caller's signal ends it. */
   stream(signal: AbortSignal): Promise<ComputerStream>;
-  frame(options: ComputerFrameRequest, signal: AbortSignal): Promise<ComputerFrame | null>;
+  frame(options: ComputerFrameRequest, signal: AbortSignal): Promise<ComputerFrameAnswer>;
   /**
    * The screen's page as text through POST /v1/page; a control server from
    * before the route throws ComputerPageUnsupportedError, and a human check
@@ -578,7 +610,7 @@ export function createComputerControlClient(
       }
     },
 
-    async frame(frameOptions, signal): Promise<ComputerFrame | null> {
+    async frame(frameOptions, signal): Promise<ComputerFrameAnswer> {
       const parsedOptions = ComputerFrameRequestSchema.safeParse(frameOptions);
       if (!parsedOptions.success) throw new Error("Invalid computer frame request.");
       signal.throwIfAborted();
@@ -589,12 +621,18 @@ export function createComputerControlClient(
         query.set("maxWidth", String(parsedOptions.data.maxWidth));
       }
       const suffix = query.size ? `?${query}` : "";
-      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      // The hold rides in a header: an image from before holds ignores it
+      // and answers at once, where an unknown query field would be refused.
+      const waitMs = parsedOptions.data.waitMs;
+      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS + (waitMs ?? 0));
       const requestSignal = AbortSignal.any([signal, timeout]);
       let response: Response;
       try {
         response = await fetchImpl(`${options.baseUrl}/v1/frame${suffix}`, {
-          headers: { authorization: `Bearer ${options.token}` },
+          headers: {
+            authorization: `Bearer ${options.token}`,
+            ...(waitMs !== undefined ? { [FRAME_WAIT_HEADER]: String(waitMs) } : {}),
+          },
           redirect: "error",
           signal: requestSignal,
         });
@@ -607,10 +645,11 @@ export function createComputerControlClient(
             : "Computer control /v1/frame is unreachable. Is the computer running?",
         );
       }
+      const waited = response.headers.get(FRAME_WAITED_HEADER) === "1";
       if (response.status === 404 || response.status === 204) {
         await response.body?.cancel();
         if (response.status === 404) throw new ComputerFrameUnsupportedError();
-        return null;
+        return { frame: null, waited };
       }
       if (!response.ok) {
         const message = await readBounded(response, MAX_RESPONSE_BYTES).catch(() => "");
@@ -638,7 +677,7 @@ export function createComputerControlClient(
       const bytes = await readBoundedBytes(response, COMPUTER_FRAME_MAX_BYTES);
       signal.throwIfAborted();
       if (!bytes.byteLength) throw new Error("Computer control /v1/frame returned an empty image.");
-      return { meta: meta.data, contentType, bytes };
+      return { frame: { meta: meta.data, contentType, bytes }, waited };
     },
 
     async stream(signal: AbortSignal): Promise<ComputerStream> {

@@ -499,12 +499,13 @@ export function createApp(options: AppOptions): Hono {
     c: Context,
     botId: string,
     surface: ComputerSurface,
-  ): Promise<{ computer: Computer; own: BotComputer | null } | Response> => {
+  ): Promise<{ computer: Computer; own: BotComputer | null; userId: string } | Response> => {
     c.header("cache-control", "no-store");
     const session = await sessionOf(c);
     if (!session) return c.json({ error: "unauthorized" }, 401);
     const bot = await options.repos.bots.findById(botId);
     if (!bot || bot.userId !== session.user.id) return c.json({ error: "not found" }, 404);
+    const userId = session.user.id;
     let computer: Computer | null;
     let own: BotComputer | null = null;
     if (surface === "local") {
@@ -515,7 +516,7 @@ export function createApp(options: AppOptions): Hono {
       computer = own?.computer ?? null;
     }
     if (!computer) return c.json({ error: "off" }, 404);
-    return { computer, own };
+    return { computer, own, userId };
   };
 
   const runningScreen = async (c: Context, botId: string, surface: ComputerSurface) => {
@@ -713,21 +714,31 @@ export function createApp(options: AppOptions): Hono {
     // proves reachability: no extra provider/CLI status round trip per frame.
     const screen = await ownedScreen(c, botId, surface);
     if (screen instanceof Response) return screen;
-    const { computer, own } = screen;
+    const { computer, own, userId } = screen;
     const after = c.req.query("after");
     const maxWidth = c.req.query("maxWidth");
+    const waitMs = c.req.query("waitMs");
     const request = ComputerFrameRequestSchema.safeParse({
       ...(after !== undefined ? { after } : {}),
       ...(maxWidth !== undefined ? { maxWidth: Number(maxWidth) } : {}),
+      ...(waitMs !== undefined ? { waitMs: Number(waitMs) } : {}),
     });
     if (!request.success) return c.json({ error: "invalid frame request" }, 400);
     if (!computer.frame) return c.json({ error: "unsupported" }, 501);
     try {
-      const frame = await computer.frame(request.data, c.req.raw.signal);
+      // A held request answers when the screen changes, so the session is
+      // checked again below, after the hold.
+      const { frame, waited } = await computer.frame(request.data, c.req.raw.signal);
+      const held: Record<string, string> = waited ? { "x-hush-frame-waited": "1" } : {};
       // A logout or grant revocation during capture must not release its pixels.
       const token = readSessionToken(c.req.header("cookie"), cookie.name);
       if (!token || !(await isSessionValid(services, token))) {
         return c.json({ error: "unauthorized" }, 401);
+      }
+      // Nor a bot deleted meanwhile; a hold can last seconds.
+      if (request.data.waitMs) {
+        const current = await options.repos.bots.findById(botId);
+        if (!current || current.userId !== userId) return c.json({ error: "not found" }, 404);
       }
       if (surface === "local") {
         const grant = await options.repos.localGrants.findByBot(botId).catch(() => null);
@@ -737,7 +748,7 @@ export function createApp(options: AppOptions): Hono {
       // Opening a view counts as use, passive frame polling must not defeat
       // the computer's idle shutdown policy.
       if (own && request.data.after === undefined) boots.touch(botId, own);
-      if (frame === null) return c.body(null, 204);
+      if (frame === null) return c.body(null, 204, held);
       const meta = ComputerFrameMetaSchema.safeParse(frame.meta);
       if (
         !meta.success ||
@@ -750,6 +761,7 @@ export function createApp(options: AppOptions): Hono {
       return c.body(new Uint8Array(frame.bytes), 200, {
         "content-type": frame.contentType,
         "x-hush-frame": JSON.stringify(meta.data),
+        ...held,
       });
     } catch (error) {
       if (error instanceof ComputerFrameUnsupportedError) {
@@ -763,9 +775,9 @@ export function createApp(options: AppOptions): Hono {
     if (screen instanceof Response) return screen;
     const { computer } = screen;
     try {
-      const { pngBase64 } = await computer.observe();
-      return c.body(new Uint8Array(Buffer.from(pngBase64, "base64")), 200, {
-        "content-type": "image/png",
+      const shot = await computer.observe();
+      return c.body(new Uint8Array(Buffer.from(shot.base64, "base64")), 200, {
+        "content-type": shot.mediaType,
       });
     } catch {
       return c.json({ error: "off" }, 404);

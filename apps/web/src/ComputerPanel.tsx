@@ -850,19 +850,25 @@ export function ComputerScreen(rawProps: ComputerScreenProps) {
   const measure = () => {
     const target = untrack(canvas);
     const point = untrack(() => props.pointer);
-    if (!target || !point) {
+    const natural = untrack(stream.screen);
+    if (!target || !point || !natural) {
       setCursor(null);
       return;
     }
-    setCursor(
-      desktopToPointer(
-        target.getBoundingClientRect(),
-        { width: target.width, height: target.height },
-        point.x,
-        point.y,
-      ),
-    );
+    setCursor(desktopToPointer(target.getBoundingClientRect(), natural, point.x, point.y));
   };
+
+  // The bot's own input lands before its event reaches us: ask for the
+  // frame at once rather than at the next poll.
+  createEffect(
+    on(
+      () => props.pointer?.seq,
+      (seq) => {
+        if (seq !== undefined) stream.refresh();
+      },
+      { defer: true },
+    ),
+  );
 
   createEffect(
     on(
@@ -871,9 +877,9 @@ export function ComputerScreen(rawProps: ComputerScreenProps) {
     ),
   );
 
-  // The first frame sizes the canvas: place the cursor on it.
+  // The first frame names the screen's size: place the cursor on it.
   createEffect(
-    on([status, () => props.botId], ([current, botId]) => {
+    on([status, () => props.botId, stream.screen], ([current, botId]) => {
       if (current !== "live") return;
       setSeenFor(botId);
       measure();
@@ -941,16 +947,12 @@ export function ComputerScreen(rawProps: ComputerScreenProps) {
     queueMicrotask(() => void flush());
   }
 
-  // A canvas with no frame yet is 0x0 and maps no point.
+  // Before the first frame the screen has no size and maps no point.
   const pointAt = (event: { clientX: number; clientY: number }) => {
     const target = canvas();
-    if (!target) return null;
-    return pointerToDesktop(
-      target.getBoundingClientRect(),
-      { width: target.width, height: target.height },
-      event.clientX,
-      event.clientY,
-    );
+    const natural = stream.screen();
+    if (!target || !natural) return null;
+    return pointerToDesktop(target.getBoundingClientRect(), natural, event.clientX, event.clientY);
   };
 
   // Wheel must be a non-passive listener to keep the page from scrolling.

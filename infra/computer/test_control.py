@@ -5,6 +5,7 @@ Uses synthetic pixels and intercepts every desktop action. Requires Pillow:
     python3 -m unittest discover -s infra/computer -p 'test_control.py'
 """
 
+import base64
 import importlib.util
 import io
 import itertools
@@ -12,15 +13,17 @@ import json
 import os
 import queue
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, JpegImagePlugin
 
 from egress import BASE_PORT, Egress
 
@@ -51,12 +54,13 @@ class InputLatencyTests(unittest.TestCase):
 
     def test_click_moves_and_clicks_in_one_process(self):
         control.run_action({"type": "click", "x": 32, "y": 48}, self.env)
-        self.inject.assert_called_once_with(["mousemove", "--", "32", "48", "click", "1"], self.env)
+        # xdotool would otherwise sleep 100 ms after the click.
+        self.inject.assert_called_once_with(["mousemove", "--", "32", "48", "click", "--delay", "0", "1"], self.env)
 
     def test_double_click_keeps_its_recognition_delay(self):
         control.run_action({"type": "click", "x": 32, "y": 48, "button": "right", "double": True}, self.env)
         self.inject.assert_called_once_with(
-            ["mousemove", "--", "32", "48", "click", "--repeat", "2", "--delay", "120", "3"],
+            ["mousemove", "--", "32", "48", "click", "--repeat", "2", "--delay", "60", "3"],
             self.env,
         )
 
@@ -89,7 +93,7 @@ class InputLatencyTests(unittest.TestCase):
     def test_long_typing_fits_batch_and_control_request_budgets(self):
         # 3,500 characters at the former 35ms delay exceeded the adapters'
         # 120s deadline while the batch guard accepted it. No real typing here.
-        screen = SimpleNamespace(id=None, input_lock=threading.Lock(), env=self.env, broadcast=Mock())
+        screen = SimpleNamespace(id=None, input_lock=threading.Lock(), env=self.env, broadcast=Mock(), frames=Mock())
         for length in (3500, control.MAX_TEXT_LEN):
             with self.subTest(length=length), patch.object(control, "screen_for", return_value=screen):
                 actions = [{"type": "type", "text": "x" * length}]
@@ -132,12 +136,13 @@ class InputLatencyTests(unittest.TestCase):
         self.inject.assert_not_called()
 
     def test_batch_wakes_capture_even_when_input_fails(self):
-        screen = SimpleNamespace(id=None, input_lock=threading.Lock(), env=self.env, broadcast=Mock())
+        screen = SimpleNamespace(id=None, input_lock=threading.Lock(), env=self.env, broadcast=Mock(), frames=Mock())
         self.inject.side_effect = RuntimeError("synthetic input failure")
         with patch.object(control, "screen_for", return_value=screen):
             with self.assertRaisesRegex(RuntimeError, "^action 0 failed$"):
                 control.handle_act({"actions": [{"type": "key", "keys": "Return"}]})
         screen.broadcast.wake.assert_called_once_with()
+        screen.frames.wake.assert_called_once_with()
 
 
 class ScreenStreamingTests(unittest.TestCase):
@@ -477,7 +482,7 @@ class ScreenFrameTests(unittest.TestCase):
 
     def test_request_clamps_quantizes_and_validates_all_fields(self):
         self.assertEqual(control.frame_request(""), (None, None, 1440))
-        for raw, expected in (("0", 640), ("320", 640), ("640", 640), ("641", 960), ("960", 960), ("961", 1440), ("99999999", 1440)):
+        for raw, expected in (("0", 640), ("320", 640), ("640", 640), ("641", 960), ("960", 960), ("961", 1440), ("1440", 1440), ("1441", 1920), ("99999999", 1920)):
             self.assertEqual(control.frame_request(f"maxWidth={raw}")[2], expected)
         self.assertEqual(control.frame_request("screen=bot-one&after=rev_2&maxWidth=900"), ("bot-one", "rev_2", 960))
         for query in ("screen=", "screen=../bad", "screen=one&screen=two", "after=", "after=" + "a" * 81, "after=bad%2Frev", "after=a&after=b", "maxWidth=1.2", "maxWidth=-1", "maxWidth=abc", "maxWidth=1&maxWidth=2", "extra=true"):
@@ -529,6 +534,298 @@ class ScreenFrameTests(unittest.TestCase):
             handler.do_GET()
         handler.send_response.assert_called_once_with(500)
         self.assertEqual(json.loads(handler.wfile.getvalue()), {"error": "internal error"})
+
+
+class FrameHoldTests(unittest.TestCase):
+    """A /v1/frame request may hold until the screen changes; an unchanged
+    screen is told from the raw grab; frames keep full chroma; the screen's
+    own width is a tier."""
+
+    def setUp(self):
+        self.image = Image.new("RGB", (1280, 800), (40, 50, 60))
+        self.frames = control.ScreenFrames(":99")
+        self.addCleanup(self.frames.reset)
+        self.capture = patch.object(control, "grab_screen", side_effect=lambda _display: self.image)
+        self.capture.start()
+        self.addCleanup(self.capture.stop)
+        self.base = self.frames.capture(None, 640)[2]["revision"]
+
+    def change(self):
+        image = self.image.copy()
+        ImageDraw.Draw(image).rectangle((100, 100, 300, 200), fill=(200, 20, 20))
+        self.image = image
+
+    def hold(self, wait_sec, after=None):
+        """A held request on its own thread; returns a getter for its answer and its duration."""
+        result = {}
+
+        def run():
+            result["value"] = self.frames.capture(after or self.base, 640, wait_sec)
+
+        thread = threading.Thread(target=run, daemon=True)
+        started = time.monotonic()
+        thread.start()
+
+        def answer(timeout=3.0):
+            thread.join(timeout)
+            self.assertFalse(thread.is_alive(), "the held request did not return")
+            return result["value"], time.monotonic() - started
+
+        return answer
+
+    def handler(self, query="", wait=None):
+        handler = object.__new__(control.Handler)
+        handler.path = "/v1/frame" + ("?" + query if query else "")
+        handler.headers = {"Authorization": "Bearer synthetic-control-test-token"}
+        if wait is not None:
+            handler.headers[control.FRAME_WAIT_HEADER] = wait
+        handler.wfile = io.BytesIO()
+        handler.send_response = Mock()
+        handler.send_header = Mock()
+        handler.end_headers = Mock()
+        return handler
+
+    def test_input_wakes_a_held_request_at_once(self):
+        # A minute's tick: only the wake can end this hold in time.
+        with patch.object(control, "FRAME_WAIT_TICKS_SEC", ((None, 60.0),)):
+            answer = self.hold(5.0)
+            time.sleep(0.05)
+            self.change()
+            self.frames.wake()
+            (status, _mime, metadata, _payload), elapsed = answer()
+        self.assertEqual(status, 200)
+        self.assertEqual(metadata["patch"]["base"], self.base)
+        self.assertLess(elapsed, 1.0)
+
+    def test_a_change_without_input_is_caught_at_the_tick(self):
+        answer = self.hold(5.0)
+        time.sleep(0.03)
+        self.change()
+        (status, _mime, _metadata, _payload), elapsed = answer()
+        self.assertEqual(status, 200)
+        self.assertLess(elapsed, 1.5)
+
+    def test_an_unchanged_screen_answers_204_at_the_deadline_and_keeps_its_base(self):
+        (status, mime, metadata, payload), elapsed = self.hold(0.1)()
+        self.assertEqual((status, mime, payload), (204, None, b""))
+        self.assertEqual(metadata["revision"], self.base)
+        self.assertGreaterEqual(elapsed, 0.1)
+        self.assertLess(elapsed, 1.0)
+        self.assertEqual(self.frames.capture(self.base, 640)[0], 204)
+
+    def test_waiting_never_holds_the_capture_lock(self):
+        answer = self.hold(1.0)
+        time.sleep(0.05)
+        started = time.monotonic()
+        self.assertEqual(self.frames.capture(None, 640)[0], 200)
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual(answer()[0][0], 204)
+
+    def test_a_reset_wakes_held_requests_into_a_full_frame(self):
+        with patch.object(control, "FRAME_WAIT_TICKS_SEC", ((None, 60.0),)):
+            answer = self.hold(5.0)
+            time.sleep(0.05)
+            self.frames.reset()
+            (status, _mime, metadata, _payload), elapsed = answer()
+        self.assertEqual(status, 200)
+        self.assertNotIn("patch", metadata)
+        self.assertLess(elapsed, 1.0)
+
+    def test_the_tick_slows_with_time_since_input_and_a_change_alone_never_speeds_it(self):
+        now = time.monotonic()
+        for quiet, tick in ((0.5, 1 / 24), (5.0, 1 / 8), (50.0, 1 / 4)):
+            with self.subTest(quiet=quiet):
+                self.frames._last_change = now - quiet
+                self.assertEqual(self.frames._tick(now), tick)
+        # A blinking caret is a change, not input: it leaves the tick alone.
+        self.frames._last_change = now - 50.0
+        self.change()
+        self.assertEqual(self.frames.capture(self.base, 640)[0], 200)
+        self.assertEqual(self.frames._tick(time.monotonic()), 1 / 4)
+
+    def test_two_viewers_and_every_tier_skip_the_resize_on_an_unchanged_screen(self):
+        other = self.frames.capture(None, 640)[2]["revision"]
+        wide = self.frames.capture(None, 1280)[2]["revision"]
+        with patch.object(Image.Image, "resize", autospec=True, side_effect=Image.Image.resize) as resize, \
+             patch.object(control.ImageChops, "difference", wraps=control.ImageChops.difference) as diff:
+            for _ in range(3):
+                for revision, width in ((self.base, 640), (other, 640), (wide, 1280)):
+                    self.assertEqual(self.frames.capture(revision, width)[0], 204)
+            resize.assert_not_called()
+            diff.assert_not_called()
+            # After a change each viewer gets its frame once, then shares the grab again.
+            self.change()
+            first = self.frames.capture(self.base, 640)[2]["revision"]
+            second = self.frames.capture(other, 640)[2]["revision"]
+            resize.reset_mock()
+            diff.reset_mock()
+            for revision in (first, second):
+                self.assertEqual(self.frames.capture(revision, 640)[0], 204)
+            resize.assert_not_called()
+            diff.assert_not_called()
+        raws = {id(entry["raw"]) for entry in self.frames._entries.values() if entry.get("raw") is not None}
+        self.assertEqual(len(raws), 1)
+
+    def test_holds_past_the_cap_answer_at_once_without_holding(self):
+        with patch.object(control, "MAX_FRAME_HOLDS", 1), \
+             patch.object(control, "FRAME_WAIT_TICKS_SEC", ((None, 60.0),)):
+            answer = self.hold(5.0)
+            time.sleep(0.05)
+            started = time.monotonic()
+            result, held = self.frames.capture_held(self.base, 640, 5.0)
+            self.assertLess(time.monotonic() - started, 0.5)
+            self.assertEqual((result[0], held), (204, False))
+            self.change()
+            self.frames.wake()
+            self.assertEqual(answer()[0][0], 200)
+        # The first hold has ended: the next one may hold again.
+        self.assertTrue(self.frames.capture_held(None, 640, 0.05)[1])
+
+    def test_a_hold_whose_client_has_gone_ends_at_the_next_read(self):
+        with patch.object(control, "FRAME_WAIT_TICKS_SEC", ((None, 0.02),)):
+            started = time.monotonic()
+            result, held = self.frames.capture_held(self.base, 640, 5.0, alive=lambda: False)
+        self.assertEqual((result[0], held), (204, True))
+        self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_a_closed_connection_reads_as_a_departed_client(self):
+        server, client = socket.socketpair()
+        self.addCleanup(server.close)
+        handler = object.__new__(control.Handler)
+        handler.connection = server
+        self.assertTrue(handler._client_present())
+        client.close()
+        self.assertFalse(handler._client_present())
+
+    def test_an_unchanged_screen_is_told_from_the_raw_grab_before_any_resize(self):
+        with patch.object(Image.Image, "resize", autospec=True, side_effect=Image.Image.resize) as resize:
+            status, _mime, metadata, _payload = self.frames.capture(self.base, 640)
+            self.assertEqual(status, 204)
+            self.assertEqual((metadata["width"], metadata["height"]), (640, 400))
+            resize.assert_not_called()
+            self.change()
+            status, _mime, metadata, _payload = self.frames.capture(self.base, 640)
+            self.assertEqual(status, 200)
+            self.assertEqual(resize.call_count, 1)
+            self.assertEqual(resize.call_args.args[2], Image.Resampling.LANCZOS)
+
+    def test_frames_keep_full_chroma(self):
+        payload = self.frames.capture(None, 640)[3]
+        with Image.open(io.BytesIO(payload)) as encoded:
+            self.assertEqual(encoded.format, "JPEG")
+            self.assertEqual(JpegImagePlugin.get_sampling(encoded), 0)
+
+    def test_the_screens_own_width_is_a_tier_that_skips_the_resize_and_fits_the_cache(self):
+        self.image = Image.new("RGB", (1920, 1200), (1, 2, 3))
+        with patch.object(Image.Image, "resize", autospec=True, side_effect=Image.Image.resize) as resize:
+            status, _mime, metadata, _payload = self.frames.capture(None, 1920)
+        self.assertEqual(status, 200)
+        self.assertEqual((metadata["width"], metadata["height"]), (1920, 1200))
+        resize.assert_not_called()
+        revisions = [metadata["revision"]] + [self.frames.capture(None, 1920)[2]["revision"] for _ in range(2)]
+        with patch.object(control.ImageChops, "difference", wraps=control.ImageChops.difference) as diff:
+            for revision in revisions:
+                self.assertEqual(self.frames.capture(revision, 1920)[0], 204)
+        diff.assert_not_called()
+
+    def test_frame_wait_is_bounded_and_absent_for_older_clients(self):
+        self.assertIsNone(control.frame_wait(None))
+        self.assertEqual(control.frame_wait("0"), 0.0)
+        self.assertEqual(control.frame_wait(str(control.FRAME_WAIT_MAX_MS)), control.FRAME_WAIT_MAX_MS / 1000)
+        for bad in ("", "abc", "-1", "1.5", str(control.FRAME_WAIT_MAX_MS + 1), "1" * 7):
+            with self.subTest(wait=bad), self.assertRaises(control.RequestError):
+                control.frame_wait(bad)
+
+    def test_endpoint_honours_a_bounded_hold_and_says_so(self):
+        with patch.object(control.SCREENS, "get", return_value=SimpleNamespace(frames=self.frames)):
+            first = self.handler("screen=bot-one&maxWidth=640", wait="10")
+            first.do_GET()
+            first.send_response.assert_called_once_with(200)
+            headers = dict(call.args for call in first.send_header.call_args_list)
+            self.assertEqual(headers[control.FRAME_WAITED_HEADER], "1")
+            revision = json.loads(headers["X-Hush-Frame"])["revision"]
+            # A zero hold is no hold: its 204 is not one to ask again at once.
+            zero = self.handler("screen=bot-one&maxWidth=640&after=" + revision, wait="0")
+            zero.do_GET()
+            zero.send_response.assert_called_once_with(204)
+            self.assertNotIn(control.FRAME_WAITED_HEADER, dict(call.args for call in zero.send_header.call_args_list))
+            started = time.monotonic()
+            held = self.handler("screen=bot-one&maxWidth=640&after=" + revision, wait="50")
+            held.do_GET()
+            self.assertGreaterEqual(time.monotonic() - started, 0.05)
+            held.send_response.assert_called_once_with(204)
+            self.assertEqual(dict(call.args for call in held.send_header.call_args_list)[control.FRAME_WAITED_HEADER], "1")
+            plain = self.handler("screen=bot-one&maxWidth=640&after=" + revision)
+            plain.do_GET()
+            plain.send_response.assert_called_once_with(204)
+            self.assertNotIn(control.FRAME_WAITED_HEADER, dict(call.args for call in plain.send_header.call_args_list))
+            for bad in ("abc", "-1", str(control.FRAME_WAIT_MAX_MS + 1)):
+                with self.subTest(wait=bad):
+                    refused = self.handler("screen=bot-one&maxWidth=640", wait=bad)
+                    refused.do_GET()
+                    refused.send_response.assert_called_once_with(400)
+
+
+class ObserveTests(unittest.TestCase):
+    """The bot's screenshot: PNG by default at the fast level, JPEG with full
+    chroma on request, and a settle wait against half-drawn pages."""
+
+    def setUp(self):
+        screen = SimpleNamespace(id="bot-one", display=":99")
+        for started in (patch.object(control, "screen_for", return_value=screen),
+                        patch.object(control.BRIDGE_SERVER, "challenge", return_value=None)):
+            started.start()
+            self.addCleanup(started.stop)
+
+    @staticmethod
+    def page(seed=0):
+        image = Image.new("RGB", (640, 400), (250, 250, 250))
+        ImageDraw.Draw(image).text((20 + seed, 20), "hush " * 20, fill=(20, 20, 220))
+        return image
+
+    def test_png_is_the_default_and_jpeg_keeps_full_chroma(self):
+        with patch.object(control, "grab_screen", return_value=self.page()):
+            png = control.handle_observe({"screen": "bot-one", "maxWidth": 320})
+            jpeg = control.handle_observe({"screen": "bot-one", "maxWidth": 320, "format": "jpeg"})
+        self.assertEqual(png["mediaType"], "image/png")
+        self.assertNotIn("jpegBase64", png)
+        with Image.open(io.BytesIO(base64.b64decode(png["pngBase64"]))) as decoded:
+            self.assertEqual((decoded.format, decoded.size), ("PNG", (320, 200)))
+        self.assertEqual(jpeg["mediaType"], "image/jpeg")
+        self.assertNotIn("pngBase64", jpeg)
+        with Image.open(io.BytesIO(base64.b64decode(jpeg["jpegBase64"]))) as decoded:
+            self.assertEqual((decoded.format, decoded.size), ("JPEG", (320, 200)))
+            self.assertEqual(JpegImagePlugin.get_sampling(decoded), 0)
+        self.assertEqual((jpeg["width"], jpeg["height"], jpeg["screen"]), (320, 200, {"width": 640, "height": 400}))
+
+    def test_a_settled_screenshot_waits_for_two_matching_reads_then_stops(self):
+        frames = [self.page(0), self.page(1), self.page(2), self.page(2), self.page(3)]
+        with patch.object(control, "grab_screen", side_effect=frames) as grab, \
+             patch.object(control.time, "sleep") as sleep:
+            result = control.handle_observe({"screen": "bot-one", "settleMs": 500})
+        self.assertEqual((grab.call_count, sleep.call_count), (4, 3))
+        with Image.open(io.BytesIO(base64.b64decode(result["pngBase64"]))) as decoded:
+            self.assertEqual(decoded.tobytes(), self.page(2).tobytes())
+
+    def test_a_screen_that_keeps_moving_is_shown_as_it_is_at_the_deadline(self):
+        counter = itertools.count()
+        with patch.object(control, "grab_screen", side_effect=lambda _display: self.page(next(counter))) as grab:
+            started = time.monotonic()
+            control.handle_observe({"screen": "bot-one", "settleMs": 100})
+            elapsed = time.monotonic() - started
+        self.assertGreaterEqual(elapsed, 0.1)
+        self.assertLess(elapsed, 1.0)
+        self.assertLessEqual(grab.call_count, 6)
+
+    def test_format_and_settle_are_validated_before_any_capture(self):
+        with patch.object(control, "grab_screen", return_value=self.page()) as grab:
+            for body in ({"format": "gif"}, {"format": 1}, {"settleMs": -1},
+                         {"settleMs": control.OBSERVE_SETTLE_MAX_MS + 1}, {"settleMs": True}, {"settleMs": "100"}):
+                with self.subTest(body=body), self.assertRaises(control.RequestError):
+                    control.handle_observe({"screen": "bot-one", **body})
+            grab.assert_not_called()
+            self.assertEqual(control.handle_observe({"screen": "bot-one", "settleMs": 0})["mediaType"], "image/png")
+            grab.assert_called_once()
 
 
 class ChallengeTests(unittest.TestCase):
@@ -1083,6 +1380,7 @@ class DesktopAccessTests(unittest.TestCase):
             input_lock=threading.Lock(),
             env={"DISPLAY": ":7", "HUSH_SCREEN": "bot-one"},
             broadcast=Mock(),
+            frames=Mock(),
         )
         self.challenge = None
         patches = {
@@ -1274,6 +1572,7 @@ class PageTests(unittest.TestCase):
             input_lock=threading.Lock(),
             env={"DISPLAY": ":7", "HUSH_SCREEN": "bot-one"},
             broadcast=Mock(),
+            frames=Mock(),
             open_browser=Mock(),
         )
         self.challenge = None
@@ -1337,6 +1636,7 @@ class PageTests(unittest.TestCase):
         self.page({"url": self.URL})
         self.open_call.assert_called_with("bot-one", self.URL, False)
         self.screen.broadcast.wake.assert_called()
+        self.screen.frames.wake.assert_called()
         self.screen.open_browser.assert_not_called()
         self.inject.assert_not_called()
 

@@ -152,7 +152,8 @@ function fakeComputer(log: { execs: string[]; actions: ComputerAction[][] }): Co
     async observe() {
       // Half-size screenshot: the executor scales actions back up by 2.
       return {
-        pngBase64: "aGVsbG8=",
+        base64: "aGVsbG8=",
+        mediaType: "image/png",
         width: 800,
         height: 500,
         screen: { width: 1600, height: 1000 },
@@ -322,7 +323,13 @@ function sharedComputer(): Computer {
   return {
     ...fakeComputer({ execs: [], actions: [] }),
     async observe() {
-      return { pngBase64: SHARED_PNG, width: 1, height: 1, screen: { width: 1, height: 1 } };
+      return {
+        base64: SHARED_PNG,
+        mediaType: "image/png",
+        width: 1,
+        height: 1,
+        screen: { width: 1, height: 1 },
+      };
     },
   };
 }
@@ -2885,7 +2892,8 @@ function fakeHost(log: { actions: ComputerAction[][] }): Computer {
     async observe() {
       // Half-size (756/1512): the executor scales local actions back up by 2.
       return {
-        pngBase64: "aGVsbG8=",
+        base64: "aGVsbG8=",
+        mediaType: "image/png",
         width: 756,
         height: 491,
         screen: { width: 1512, height: 982 },

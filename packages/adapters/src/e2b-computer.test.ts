@@ -428,6 +428,8 @@ async function startControlStub(fake: FakeE2b) {
       command?: string;
       timeoutMs?: number;
       maxWidth?: number;
+      format?: "png" | "jpeg";
+      settleMs?: number;
       actions?: ComputerAction[];
       path?: string;
       content?: string;
@@ -498,13 +500,19 @@ async function startControlStub(fake: FakeE2b) {
             await computer.exec(body.command ?? "", { timeoutMs: body.timeoutMs }),
           );
           return;
-        case "/v1/observe":
-          respondJson(
-            res,
-            200,
-            await computer.observe(body.maxWidth ? { maxWidth: body.maxWidth } : undefined),
+        case "/v1/observe": {
+          const shot = await computer.observe(
+            body.maxWidth ? { maxWidth: body.maxWidth } : undefined,
           );
+          respondJson(res, 200, {
+            [body.format === "jpeg" ? "jpegBase64" : "pngBase64"]: shot.base64,
+            mediaType: body.format === "jpeg" ? "image/jpeg" : "image/png",
+            width: shot.width,
+            height: shot.height,
+            screen: shot.screen,
+          });
           return;
+        }
         case "/v1/act":
           await computer.act(body.actions ?? []);
           respondJson(res, 200, {});
@@ -685,7 +693,7 @@ describe("e2b computer provider", () => {
       await computer.ensureRunning();
       expect(
         await computer.frame?.({ after: "r1", maxWidth: 960 }, new AbortController().signal),
-      ).toBeNull();
+      ).toEqual({ frame: null, waited: false });
       expect(harness.seen.at(-1)).toMatchObject({ pathname: "/v1/frame", screen: "frame-screen" });
       expect(harness.seen.at(-1)?.search).toBe("?screen=frame-screen&after=r1&maxWidth=960");
     } finally {

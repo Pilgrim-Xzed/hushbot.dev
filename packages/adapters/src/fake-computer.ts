@@ -1,7 +1,8 @@
-import type { ComputerState } from "@hush/contracts";
+import type { ComputerFrameRequest, ComputerState } from "@hush/contracts";
 import type {
   Computer,
   ComputerAction,
+  ComputerFrame,
   ComputerPage,
   ComputerProvider,
   FileEntry,
@@ -31,6 +32,25 @@ export interface FakeScreenInspection {
   currentUrl: string | null;
 }
 
+/** A screen's live view state, kept off its inspection record. */
+interface FakeScreenView {
+  /** Bumped by input: a frame request with an older `after` gets a frame. */
+  revision: number;
+  /** Held frame requests, woken by input on the screen. */
+  watchers: Set<() => void>;
+}
+
+const views = new WeakMap<FakeScreenInspection, FakeScreenView>();
+
+function viewOf(screen: FakeScreenInspection): FakeScreenView {
+  let view = views.get(screen);
+  if (!view) {
+    view = { revision: 0, watchers: new Set() };
+    views.set(screen, view);
+  }
+  return view;
+}
+
 export interface FakeComputerInspection extends FakeScreenInspection {
   state: ComputerState;
   /** The machine's one home, shared by every screen. */
@@ -56,6 +76,15 @@ const SCREEN = { width: 1600, height: 1000 };
 const STREAM_BOUNDARY = "hushframe";
 /** The control server resends an unchanged screen this often. */
 const STREAM_KEEPALIVE_MS = 2_000;
+
+/** The screen as one /v1/frame answer: the fake's PNG, named as a revision. */
+function fullFrame(revision: string): ComputerFrame {
+  return {
+    meta: { revision, width: 1, height: 1, screen: { ...SCREEN } },
+    contentType: "image/png",
+    bytes: new Uint8Array(Buffer.from(TINY_PNG_BASE64, "base64")),
+  };
+}
 
 /** One frame as a multipart part in the control server's framing. */
 function framePart(): Uint8Array {
@@ -187,8 +216,15 @@ function createFakeComputer(
       assertRunning();
       const width = Math.min(options?.maxWidth ?? SCREEN.width, SCREEN.width);
       const height = Math.round((width * SCREEN.height) / SCREEN.width);
-      // Match the current runtime's screenshot shape.
-      return { pngBase64: TINY_PNG_BASE64, width, height, screen: { ...SCREEN } };
+      // Match the current runtime's screenshot shape; the fake's one PNG
+      // stands in for either format.
+      return {
+        base64: TINY_PNG_BASE64,
+        mediaType: "image/png",
+        width,
+        height,
+        screen: { ...SCREEN },
+      };
     },
     async stream(signal) {
       assertRunning();
@@ -197,6 +233,33 @@ function createFakeComputer(
       return {
         contentType: `multipart/x-mixed-replace; boundary=${STREAM_BOUNDARY}`,
         body: liveStream(record, signal),
+      };
+    },
+    async frame(options: ComputerFrameRequest, signal) {
+      assertRunning();
+      const view = viewOf(screen);
+      // Like the control server: only a hold of some length is one.
+      const waited = (options.waitMs ?? 0) > 0;
+      const revision = () => `fake_${record.generation}_${view.revision}`;
+      if (options.after !== revision()) return { frame: fullFrame(revision()), waited };
+      if (!waited || signal.aborted) return { frame: null, waited };
+      // Hold like the control server: input on this screen, the deadline or
+      // the viewer going away ends it.
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", done);
+          view.watchers.delete(done);
+          resolve();
+        };
+        const timer = setTimeout(done, options.waitMs);
+        timer.unref?.();
+        signal.addEventListener("abort", done, { once: true });
+        view.watchers.add(done);
+      });
+      return {
+        frame: options.after === revision() || signal.aborted ? null : fullFrame(revision()),
+        waited,
       };
     },
     async act(actions) {
@@ -209,6 +272,10 @@ function createFakeComputer(
           screen.opens.push(action.url);
         }
       }
+      // The screen changed: a held frame request answers now.
+      const view = viewOf(screen);
+      view.revision += 1;
+      for (const wake of [...view.watchers]) wake();
     },
     async readPage(options) {
       assertRunning();

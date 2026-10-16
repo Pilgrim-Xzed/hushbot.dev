@@ -89,6 +89,30 @@ echo "$out" | grep -q '"screen":{"width":1920,"height":1200}'; report "observe s
 
 out=$(req /v1/observe '{"maxWidth":640}' 2>/dev/null)
 echo "$out" | grep -q '"width":640,"height":400,"screen":{"width":1920,"height":1200}'; report "observe maxWidth" $?
+echo "$out" | grep -q '"mediaType":"image/png"'; report "observe media type" $?
+
+# The bot's own look: a JPEG (its base64 always starts with /9j/) taken once
+# the screen has settled.
+out=$(req /v1/observe '{"maxWidth":640,"format":"jpeg","settleMs":200}' 2>/dev/null)
+echo "$out" | grep -q '"jpegBase64":"/9j/'; report "observe jpeg" $?
+echo "$out" | grep -q '"mediaType":"image/jpeg","width":640,"height":400'; report "observe jpeg size" $?
+
+# /v1/frame: a full frame names its revision and says when a hold was honoured;
+# a held request on an unchanged screen answers 204 only at its deadline; the
+# screen's own width is a tier.
+curl -fsS -D "$WORK/frame-head" -o "$WORK/frame-body" -H "Authorization: Bearer $TOKEN" \
+  -H "X-Hush-Frame-Wait: 100" "$BASE/v1/frame?maxWidth=640" 2>/dev/null
+grep -a -qi '^Content-Type: image/jpeg' "$WORK/frame-head"; report "frame" $?
+grep -a -qi '^X-Hush-Frame-Waited: 1' "$WORK/frame-head"; report "frame hold honoured" $?
+rev=$(grep -a -i '^X-Hush-Frame:' "$WORK/frame-head" | sed -E 's/.*"revision":"([^"]+)".*/\1/')
+code_time=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' -H "Authorization: Bearer $TOKEN" \
+  -H "X-Hush-Frame-Wait: 400" "$BASE/v1/frame?maxWidth=640&after=$rev" 2>/dev/null)
+[[ "${code_time%% *}" == "204" ]]; report "frame unchanged after hold" $?
+awk -v t="${code_time##* }" 'BEGIN { exit !(t >= 0.4) }'; report "frame hold waited" $?
+curl -fsS -D "$WORK/frame-head" -o "$WORK/frame-body" -H "Authorization: Bearer $TOKEN" \
+  "$BASE/v1/frame?maxWidth=1920" 2>/dev/null
+grep -a -q '"width":1920,"height":1200' "$WORK/frame-head"; report "frame own width" $?
+grep -a -qi '^X-Hush-Frame-Waited' "$WORK/frame-head"; [[ $? -ne 0 ]]; report "frame without hold says so" $?
 
 # The stream never ends on its own: read it for a bounded time, keep a prefix,
 # and ignore curl's timeout status.

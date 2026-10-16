@@ -42,8 +42,10 @@ import os
 import queue
 import secrets
 import re
+import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -143,6 +145,22 @@ PAGE_LOAD_POLL_SEC = 0.25
 STREAM_FPS = 24
 STREAM_KEEPALIVE_SEC = 2.0
 STREAM_JPEG_QUALITY = 80
+# Full chroma: a desktop is text and hairlines, the colour edges that the
+# encoder's default 4:2:0 smears into fringes, for a tenth more bytes.
+STREAM_JPEG_SUBSAMPLING = 0
+# The bot's screenshot: a JPEG at this quality reads the same to a model as
+# the PNG and is a third the bytes in a tenth the time; PNG stays for the
+# owner (shared screenshots, /screen.png), at the fastest compression level,
+# since the bytes hardly differ and the time does.
+OBSERVE_JPEG_QUALITY = 90
+OBSERVE_PNG_LEVEL = 1
+# A screenshot right after input shows a half-drawn page and costs the model
+# a whole turn: on request, the grab waits until two reads agree, this long
+# at most, re-reading at this tick.
+OBSERVE_SETTLE_MAX_MS = 1_000
+# About one and a half of Chromium's 60 Hz paints: a page still drawing
+# differs between two reads this far apart.
+OBSERVE_SETTLE_TICK_SEC = 0.025
 # Keep text entry responsive; human verification is handled by the owner.
 INPUT_KEY_DELAY_MS = 1
 INPUT_SCROLL_DELAY_MS = 1
@@ -152,10 +170,28 @@ INPUT_SCROLL_DELAY_MS = 1
 # to; observe stays full size for the bot.
 STREAM_MAX_WIDTH = 1440
 STREAM_BOUNDARY = b"hushframe"
-FRAME_WIDTHS = (640, 960, 1440)
+# /v1/frame tiers; the last is the screen's own width, for a view wider than
+# 1440 device pixels (the expanded pane on a retina display).
+FRAME_WIDTHS = (640, 960, 1440, 1920)
 FRAME_CACHE_REVISIONS = 3
-FRAME_CACHE_BYTES = 12 * 1024 * 1024
+# Three 1920x1200 revisions at four bytes a pixel. Revisions of the screen as
+# it is now share one raw grab (6.9 MB at most per screen, outside this
+# budget), which an unchanged screen matches before any resize.
+FRAME_CACHE_BYTES = 36 * 1024 * 1024
 FRAME_CACHE_TTL_SEC = 10
+# A viewer may ask /v1/frame to hold until the screen changes, this long at
+# most (Handler.timeout is 30 s). Input on the screen ends the hold at once;
+# between inputs the screen is re-read at a tick that slows the longer it
+# has been since input: a page loading after a click is caught quickly, a
+# quiet desktop (a blinking caret included) costs a few grabs a second.
+FRAME_WAIT_MAX_MS = 10_000
+FRAME_WAIT_HEADER = "X-Hush-Frame-Wait"
+FRAME_WAITED_HEADER = "X-Hush-Frame-Waited"
+FRAME_WAIT_TICKS_SEC = ((1.0, 1 / 24), (10.0, 1 / 8), (None, 1 / 4))
+# Held requests per screen: one per open view is the norm. Past this, a
+# request answers at once without the waited header, and its viewer backs
+# off as from an image without holds.
+MAX_FRAME_HOLDS = 4
 # Lossless encoding is useful for cursors and small text changes, but trying
 # PNG on a large browser/video region can cost more than the frame budget.
 FRAME_PNG_MAX_PIXELS = 16_384
@@ -717,6 +753,19 @@ def frame_request(query):
     return screen, after, width
 
 
+def frame_wait(value):
+    """The hold a /v1/frame request asks for, in seconds: None without the
+    header (a client from before holds), else a bounded number of ms."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,6}", value):
+        raise RequestError("invalid wait")
+    wait_ms = int(value)
+    if wait_ms > FRAME_WAIT_MAX_MS:
+        raise RequestError("invalid wait")
+    return wait_ms / 1000
+
+
 def _xdotool(argv, env, timeout=ACTION_TIMEOUT_SEC):
     result = subprocess.run([XDOTOOL, *argv], env=env, capture_output=True, timeout=timeout)
     if result.returncode:
@@ -781,7 +830,10 @@ def run_action(action, env, screen=None):
         double = action.get("double", False)
         if button not in BUTTONS or not isinstance(double, bool):
             raise RequestError("invalid click")
-        repeat = ["--repeat", "2", "--delay", "120"] if double else []
+        # xdotool sleeps its --delay after every click, the last included
+        # (100 ms by default): a single click needs none, a double click a
+        # gap well inside any toolkit's 400 ms recognition window.
+        repeat = ["--repeat", "2", "--delay", "60"] if double else ["--delay", "0"]
         # Both commands use validated coordinates/buttons, in one X connection.
         _xdotool(["mousemove", "--", x, y, "click", *repeat, BUTTONS[button]], env)
     elif kind == "move":
@@ -954,22 +1006,54 @@ def grab_screen(display):
         raise RuntimeError("screen capture failed") from error
 
 
+def grab_settled(display, settle_sec):
+    """The screen once two consecutive reads agree, or the latest read at
+    the deadline: a page that keeps moving is shown as it is."""
+    image = grab_screen(display)
+    if settle_sec <= 0:
+        return image
+    deadline = time.monotonic() + settle_sec
+    last = image.tobytes()
+    while time.monotonic() < deadline:
+        time.sleep(OBSERVE_SETTLE_TICK_SEC)
+        image = grab_screen(display)
+        pixels = image.tobytes()
+        if pixels == last:
+            return image
+        last = pixels
+    return image
+
+
 def handle_observe(body):
     max_width = body.get("maxWidth")
     if max_width is not None and (
         not _is_int(max_width) or not 0 < max_width <= MAX_OBSERVE_WIDTH
     ):
         raise RequestError("invalid maxWidth")
+    image_format = body.get("format", "png")
+    if image_format not in ("png", "jpeg"):
+        raise RequestError("invalid format")
+    settle_ms = body.get("settleMs", 0)
+    if not _is_int(settle_ms) or not 0 <= settle_ms <= OBSERVE_SETTLE_MAX_MS:
+        raise RequestError("invalid settleMs")
     screen = screen_for(body)
-    image = grab_screen(screen.display)
+    image = grab_settled(screen.display, settle_ms / 1000)
     screen_width, screen_height = image.size
     if max_width is not None and max_width < screen_width:
         height = max(1, round(screen_height * max_width / screen_width))
         image = image.resize((max_width, height), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
+    if image_format == "jpeg":
+        image.convert("RGB").save(
+            buffer, format="JPEG", quality=OBSERVE_JPEG_QUALITY, subsampling=STREAM_JPEG_SUBSAMPLING
+        )
+        field, media_type = "jpegBase64", "image/jpeg"
+    else:
+        image.save(buffer, format="PNG", compress_level=OBSERVE_PNG_LEVEL)
+        field, media_type = "pngBase64", "image/png"
     return {
-        "pngBase64": base64.b64encode(buffer.getvalue()).decode("ascii"),
+        field: base64.b64encode(buffer.getvalue()).decode("ascii"),
+        "mediaType": media_type,
         "width": image.width,
         "height": image.height,
         "screen": {"width": screen_width, "height": screen_height},
@@ -1079,7 +1163,7 @@ def encode_stream_frame(image):
         scaled = (STREAM_MAX_WIDTH, max(1, round(height * STREAM_MAX_WIDTH / width)))
         image = image.resize(scaled, Image.Resampling.BILINEAR)
     buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=STREAM_JPEG_QUALITY)
+    image.save(buffer, format="JPEG", quality=STREAM_JPEG_QUALITY, subsampling=STREAM_JPEG_SUBSAMPLING)
     jpeg = buffer.getvalue()
     head = (
         b"--%s\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\nX-Screen-Size: %dx%d\r\n\r\n"
@@ -1090,7 +1174,8 @@ def encode_stream_frame(image):
 
 def encode_frame_image(image, format):
     buffer = io.BytesIO()
-    image.save(buffer, format=format, **({"quality": STREAM_JPEG_QUALITY} if format == "JPEG" else {}))
+    options = {"quality": STREAM_JPEG_QUALITY, "subsampling": STREAM_JPEG_SUBSAMPLING} if format == "JPEG" else {}
+    image.save(buffer, format=format, **options)
     return buffer.getvalue()
 
 
@@ -1108,6 +1193,8 @@ class ScreenFrames:
 
     Each request captures current pixels. Revisions name only this cache instance;
     unknown, resized, expired or restarted bases get an independent full frame.
+    A request may hold until the screen changes: input on the screen wakes it
+    at once, and between inputs it re-reads the screen at a slowing tick.
     """
 
     def __init__(self, display):
@@ -1115,6 +1202,12 @@ class ScreenFrames:
         self._lock = threading.Lock()
         self._cleanup_timer = None
         self._cleanup_generation = 0
+        # Held requests wait here, outside _lock, for input or a changed read.
+        self._changed = threading.Condition()
+        self._wakes = 0
+        # When input last landed on the screen; it sets the re-read tick.
+        self._last_change = 0.0
+        self._holds = 0
         self.reset()
 
     def reset(self):
@@ -1127,6 +1220,61 @@ class ScreenFrames:
             self._counter = 0
             self._entries = OrderedDict()
             self._bytes = 0
+        # A held request's base is gone: it re-reads and gets a full frame.
+        self.wake()
+
+    def wake(self):
+        """Input landed on the screen: every held request re-reads it now."""
+        with self._changed:
+            self._wakes += 1
+            self._last_change = time.monotonic()
+            self._changed.notify_all()
+
+    def _tick(self, now):
+        quiet = now - self._last_change
+        for limit, tick in FRAME_WAIT_TICKS_SEC:
+            if limit is None or quiet < limit:
+                return tick
+        return FRAME_WAIT_TICKS_SEC[-1][1]
+
+    def capture(self, after, max_width, wait_sec=0.0):
+        """capture_held's answer, for a caller that need not know whether it held."""
+        return self.capture_held(after, max_width, wait_sec)[0]
+
+    def capture_held(self, after, max_width, wait_sec=0.0, alive=None):
+        """The screen now, or, with a wait, the screen once it differs from
+        `after`, else 204 at the deadline; and whether the request held.
+        Waiting never holds the lock, so other viewers and the bot's own
+        capture go on meanwhile. Past MAX_FRAME_HOLDS a request answers at
+        once, and a hold whose client has gone (`alive` false) ends early."""
+        held = False
+        if wait_sec > 0:
+            with self._changed:
+                if self._holds < MAX_FRAME_HOLDS:
+                    self._holds += 1
+                    held = True
+        if not held:
+            return self._capture_once(after, max_width), False
+        try:
+            deadline = time.monotonic() + wait_sec
+            with self._changed:
+                seen = self._wakes
+            while True:
+                result = self._capture_once(after, max_width)
+                if result[0] != 204:
+                    return result, True
+                now = time.monotonic()
+                remaining = deadline - now
+                if remaining <= 0 or (alive is not None and not alive()):
+                    return result, True
+                with self._changed:
+                    # A wake that landed during the read is not waited on again.
+                    if self._wakes == seen:
+                        self._changed.wait(min(remaining, self._tick(now)))
+                    seen = self._wakes
+        finally:
+            with self._changed:
+                self._holds -= 1
 
     def _prune(self, now):
         for revision, entry in list(self._entries.items()):
@@ -1156,7 +1304,7 @@ class ScreenFrames:
         self._cleanup_timer = timer
         timer.start()
 
-    def capture(self, after, max_width):
+    def _capture_once(self, after, max_width):
         # Only requests for this screen serialize. No caller can queue old frames.
         with self._lock:
             now = time.monotonic()
@@ -1164,10 +1312,19 @@ class ScreenFrames:
             image = grab_screen(self._display).convert("RGB")
             physical = {"width": image.width, "height": image.height}
             width = min(max_width, image.width)
-            if width < image.width:
-                image = image.resize((width, max(1, round(image.height * width / image.width))), Image.Resampling.BILINEAR)
-            metadata = {"width": image.width, "height": image.height, "screen": physical}
+            pixels = image.tobytes()
             base = self._entries.get(after)
+            # A revision of the screen as it is now keeps the raw grab: an
+            # unchanged screen is told from one byte compare, before any
+            # resize or diff, whichever viewer and tier asks.
+            if base and base.get("raw") is not None and base["screen"] == physical and base["image"].width == width:
+                if pixels == base["raw"]:
+                    base["time"] = now
+                    self._entries.move_to_end(after)
+                    return 204, None, {"revision": after, "width": base["image"].width, "height": base["image"].height, "screen": physical}, b""
+            if width < image.width:
+                image = image.resize((width, max(1, round(image.height * width / image.width))), Image.Resampling.LANCZOS)
+            metadata = {"width": image.width, "height": image.height, "screen": physical}
             if base and (base["image"].size != image.size or base["screen"] != physical):
                 base = None
             bbox = ImageChops.difference(base["image"], image).getbbox() if base else None
@@ -1198,7 +1355,16 @@ class ScreenFrames:
             # storage conservatively rather than only their three wire channels.
             size = image.width * image.height * 4
             if size <= FRAME_CACHE_BYTES:
-                self._entries[revision] = {"image": image, "screen": physical, "time": now, "bytes": size}
+                # Revisions of these same pixels (another viewer's, another
+                # tier's) share this grab; the rest show an older screen and
+                # drop theirs, so a screen holds one raw grab at most.
+                for entry in self._entries.values():
+                    if entry.get("raw") is not None:
+                        if entry["raw"] == pixels:
+                            entry["raw"] = pixels
+                        else:
+                            del entry["raw"]
+                self._entries[revision] = {"image": image, "screen": physical, "time": now, "bytes": size, "raw": pixels}
                 self._bytes += size
                 while len(self._entries) > FRAME_CACHE_REVISIONS or self._bytes > FRAME_CACHE_BYTES:
                     _, expired = self._entries.popitem(last=False)
@@ -1240,6 +1406,7 @@ def handle_act(body):
     finally:
         # Whoever watches sees the result of the input at once.
         screen.broadcast.wake()
+        screen.frames.wake()
     return {"ok": True}
 
 
@@ -1312,6 +1479,7 @@ def handle_page(body):
                 opened = open_page(screen, url, new_tab)
         finally:
             screen.broadcast.wake()
+            screen.frames.wake()
         started = not opened and await_browser(screen.id)
     args = {"offset": offset, "limit": limit, "links": links}
     answer = BRIDGE_SERVER.page(screen.id, args)
@@ -1578,9 +1746,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/v1/frame":
                 screen_id, after, width = frame_request(query)
+                wait = frame_wait(self.headers.get(FRAME_WAIT_HEADER))
                 screen = SCREENS.get(screen_id)
-                result = screen.frames.capture(after, width)
-                self._frame_reply(*result)
+                result, held = screen.frames.capture_held(after, width, wait or 0.0, alive=self._client_present)
+                self._frame_reply(*result, waited=held)
                 return
             screen = SCREENS.get(stream_screen_id(query))
         except RequestError as error:
@@ -1594,12 +1763,28 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._stream(screen)
 
-    def _frame_reply(self, status, content_type, metadata, payload):
+    def _client_present(self):
+        """Whether the client still waits for this answer. It sends nothing
+        after its request, so a socket with something to read has closed."""
+        connection = getattr(self, "connection", None)
+        if connection is None:
+            return True
+        try:
+            readable, _, _ = select.select([connection], [], [], 0)
+            return not readable or connection.recv(1, socket.MSG_PEEK) != b""
+        except (OSError, ValueError):
+            return False
+
+    def _frame_reply(self, status, content_type, metadata, payload, waited=False):
         try:
             self.send_response(status)
             if content_type:
                 self.send_header("Content-Type", content_type)
             self.send_header("X-Hush-Frame", json.dumps(metadata, separators=(",", ":")))
+            if waited:
+                # The hold was honoured: an unchanged answer is one to ask
+                # again at once, not to back off from as from an older image.
+                self.send_header(FRAME_WAITED_HEADER, "1")
             self.send_header("Cache-Control", "no-store")
             if status != 204:
                 self.send_header("Content-Length", str(len(payload)))

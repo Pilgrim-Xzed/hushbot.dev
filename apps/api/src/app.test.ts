@@ -2140,7 +2140,9 @@ describe("rpc", () => {
       contentType: "image/png",
       bytes: new Uint8Array([1, 2, 3]),
     };
-    const frame = vi.fn<NonNullable<Computer["frame"]>>().mockResolvedValue(pixels);
+    const frame = vi
+      .fn<NonNullable<Computer["frame"]>>()
+      .mockResolvedValue({ frame: pixels, waited: false });
     const status = vi.fn(async () => "running" as const);
     const provider: ComputerProvider = {
       kind: "fake",
@@ -2176,15 +2178,83 @@ describe("rpc", () => {
     expect(first.headers.get("x-hush-frame")).toBe(JSON.stringify(pixels.meta));
     expect(new Uint8Array(await first.arrayBuffer())).toEqual(pixels.bytes);
     expect(frame).toHaveBeenLastCalledWith({ maxWidth: 640 }, expect.any(AbortSignal));
-    frame.mockResolvedValueOnce(null);
+    frame.mockResolvedValueOnce({ frame: null, waited: false });
     const unchanged = await app.request(`${url}&after=test_1`, { headers });
     expect(unchanged.status).toBe(204);
+    expect(unchanged.headers.get("x-hush-frame-waited")).toBeNull();
     expect(await unchanged.text()).toBe("");
     expect(frame).toHaveBeenLastCalledWith(
       { after: "test_1", maxWidth: 640 },
       expect.any(AbortSignal),
     );
+    // A hold passes through, and the answer says when the computer honoured it.
+    expect((await app.request(`${url}&waitMs=10001`, { headers })).status).toBe(400);
+    frame.mockResolvedValueOnce({ frame: null, waited: true });
+    const held = await app.request(`${url}&after=test_1&waitMs=10000`, { headers });
+    expect(held.status).toBe(204);
+    expect(held.headers.get("x-hush-frame-waited")).toBe("1");
+    expect(frame).toHaveBeenLastCalledWith(
+      { after: "test_1", maxWidth: 640, waitMs: 10_000 },
+      expect.any(AbortSignal),
+    );
+    frame.mockResolvedValueOnce({ frame: pixels, waited: true });
+    const woken = await app.request(`${url}&after=test_0&waitMs=10000`, { headers });
+    expect(woken.status).toBe(200);
+    expect(woken.headers.get("x-hush-frame-waited")).toBe("1");
+    // The expanded view's tier is the screen's own width, and no wider.
+    const wide: ComputerFrame = {
+      meta: {
+        revision: "test_2",
+        width: 1920,
+        height: 1200,
+        screen: { width: 1920, height: 1200 },
+      },
+      contentType: "image/jpeg",
+      bytes: new Uint8Array([4, 5, 6]),
+    };
+    frame.mockResolvedValueOnce({ frame: wide, waited: true });
+    const full = await app.request(`/computers/${bot.id}/frame?maxWidth=1920&waitMs=10000`, {
+      headers,
+    });
+    expect(full.status).toBe(200);
+    expect(full.headers.get("x-hush-frame")).toBe(JSON.stringify(wide.meta));
+    expect(
+      (await app.request(`/computers/${bot.id}/frame?maxWidth=1921`, { headers })).status,
+    ).toBe(400);
     expect(status).not.toHaveBeenCalled();
+  });
+
+  it("re-reads the bot's owner after a hold, before any pixels leave", async () => {
+    const fake = createFakeComputerProvider();
+    const pixels: ComputerFrame = {
+      meta: { revision: "test_1", width: 640, height: 400, screen: { width: 1280, height: 800 } },
+      contentType: "image/png",
+      bytes: new Uint8Array([1, 2, 3]),
+    };
+    let during: () => void = () => {};
+    const frame = vi.fn<NonNullable<Computer["frame"]>>(async () => {
+      during();
+      return { frame: pixels, waited: true };
+    });
+    const provider: ComputerProvider = {
+      kind: "fake",
+      computer: (screen) => ({ ...fake.computer(screen), frame }),
+    };
+    const { app, client, jar, repos } = createHarness({ computers: provider, computerIdleMs: 0 });
+    await signIn(client);
+    const { bot } = await client.bots.create({ name: "Scout" });
+    const headers = { cookie: jar.cookie ?? "" };
+    // The bot is gone by the time the held request answers.
+    during = () => {
+      vi.spyOn(repos.bots, "findById").mockResolvedValueOnce(null);
+    };
+    const held = await app.request(`/computers/${bot.id}/frame?waitMs=10000`, { headers });
+    expect(held.status).toBe(404);
+    expect(held.headers.get("x-hush-frame")).toBeNull();
+    during = () => {};
+    expect((await app.request(`/computers/${bot.id}/frame?waitMs=10000`, { headers })).status).toBe(
+      200,
+    );
   });
 
   it("falls back for older frame providers and rejects invalid frame metadata", async () => {
@@ -2193,9 +2263,12 @@ describe("rpc", () => {
       .fn<NonNullable<Computer["frame"]>>()
       .mockRejectedValueOnce(new ComputerFrameUnsupportedError())
       .mockResolvedValueOnce({
-        meta: { revision: "test_1", width: 0, height: 400, screen: { width: 1280, height: 800 } },
-        contentType: "image/png",
-        bytes: new Uint8Array([1]),
+        frame: {
+          meta: { revision: "test_1", width: 0, height: 400, screen: { width: 1280, height: 800 } },
+          contentType: "image/png",
+          bytes: new Uint8Array([1]),
+        },
+        waited: false,
       });
     const provider: ComputerProvider = {
       kind: "fake",
@@ -2218,7 +2291,7 @@ describe("rpc", () => {
     let logout: () => Promise<unknown> = async () => {};
     const frame = vi.fn<NonNullable<Computer["frame"]>>(async () => {
       await logout();
-      return null;
+      return { frame: null, waited: false };
     });
     const provider: ComputerProvider = {
       kind: "fake",
@@ -2243,7 +2316,7 @@ describe("rpc", () => {
     let revoke: () => Promise<unknown> = async () => {};
     const frame = vi.fn<NonNullable<Computer["frame"]>>(async () => {
       await revoke();
-      return null;
+      return { frame: null, waited: false };
     });
     const provider: ComputerProvider = {
       kind: "host",
