@@ -256,6 +256,15 @@ export async function updateSchedule(
   return deps.locks.withLock(scheduleLock(bot.id), async () => {
     const current = await deps.repos.schedules.findById(bot.id, scheduleId);
     if (!current) throw new ScheduleNotFoundError();
+    // A browser slot's text is the owner's authority (its platforms) as the
+    // plan confirmation wrote it; it changes through a new plan, not here.
+    if (
+      instruction !== undefined &&
+      instruction !== current.instruction &&
+      current.slot &&
+      findCmoSlot(current.slot)?.browserExecution
+    )
+      throw new SlotScheduleError();
     const now = deps.now();
     // The slot, if any, stays: it is the template's, not the owner's to change.
     const { model: currentModel, ...rest } = current;

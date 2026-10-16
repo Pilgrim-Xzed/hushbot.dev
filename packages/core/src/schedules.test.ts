@@ -914,6 +914,42 @@ describe("fireDueSchedules", () => {
     ).toBeNull();
   });
 
+  it("refuses to edit a browser slot's instruction, and lets its time and effort change", async () => {
+    const { deps, repos } = await setup({ cmo: true });
+    const [growth] = (
+      await upsertCmoSlotSchedules(deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        enabledSkills: ["social_growth"],
+        timeZone: "UTC",
+        browserChannels: ["x"],
+      })
+    ).filter((schedule) => schedule.slot === "growth");
+    await expect(
+      updateSchedule(deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        scheduleId: growth!.id,
+        instruction: "Post everywhere.",
+      }),
+    ).rejects.toBeInstanceOf(SlotScheduleError);
+    const moved = await updateSchedule(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      scheduleId: growth!.id,
+      time: "11:30",
+      effort: "medium",
+    });
+    expect(moved).toMatchObject({
+      time: "11:30",
+      effort: "medium",
+      instruction: growth!.instruction,
+    });
+    expect((await repos.schedules.findById("bot-1", growth!.id))?.instruction).toBe(
+      growth!.instruction,
+    );
+  });
+
   it("upgrades a browser slot's prior wording for the same platforms, and leaves any other text alone", () => {
     const growth = findCmoSlot("growth")!;
     const prior = priorBrowserSlotInstruction(growth, ["x", "threads"]);
