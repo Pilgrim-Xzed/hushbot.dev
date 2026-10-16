@@ -335,7 +335,7 @@ describe("skill library", () => {
     expect(steps[5]).toContain("Discord");
     expect(steps[5]).toContain("moderate only within the scope there");
     expect(steps[6]).toContain("act only on sendAllowed true");
-    expect(steps[6]).toContain("checkpointPageId");
+    expect(steps[6]).toContain("Browser copy page");
     expect(steps[6]).toContain("Open the permalink to verify");
     expect(steps[6]).toContain("inspect, never resend");
     expect(steps[7]).toContain("**Campaign** ## Blocked with today's date");
@@ -374,13 +374,7 @@ describe("skill library", () => {
     const body = (title: string) => kit.pages.find((page) => page.title === title)!.body;
     const named: Record<string, readonly string[]> = {
       "Product brief": ["## Summary"],
-      Campaign: [
-        "## Checkpoint",
-        "## Next",
-        "## Blocked",
-        "## Goal and plan",
-        "## Drafts and review",
-      ],
+      Campaign: ["## Checkpoint", "## Next", "## Blocked", "## Goal and plan"],
       Communities: ["## Watchlist", "## Rules", "## Discord"],
       Social: ["## Instructions", "## Channels", "## Next actions", "## Learned"],
       Results: ["## Next experiment"],

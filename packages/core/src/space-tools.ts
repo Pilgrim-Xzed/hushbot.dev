@@ -13,7 +13,7 @@ import {
 } from "@hush/contracts";
 import * as z from "zod";
 import type { AgentToolDef, AgentToolResult } from "./agent.js";
-import { browserActivityPageId } from "./browser-activity.js";
+import { isBrowserActivityOwnedPage } from "./browser-activity.js";
 import type { ChatDeps } from "./chat.js";
 import { ensureCmoStructures, findRolePage } from "./cmo-space.js";
 import { cmoCanonicalTitle, cmoKeyOf, holdingRoleOf, isCmoSpace } from "./cmo-structure.js";
@@ -229,7 +229,7 @@ async function findScopedPage(
  * journal has its own tools, and a section holds pages, not text.
  */
 function rewriteRefusal(page: Page, tool: SpaceToolName): string | null {
-  if (page.id === browserActivityPageId(page.spaceId))
+  if (isBrowserActivityOwnedPage(page.spaceId, page.id))
     return `Use browser_activity_list, browser_activity_begin and browser_activity_record to maintain this journal. ${tool} cannot rewrite action history.`;
   const key = cmoKeyOf(page);
   return key && isCmoSectionKey(key) ? SECTION_WRITE : null;

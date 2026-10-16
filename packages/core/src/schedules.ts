@@ -12,9 +12,11 @@ import {
   CreateScheduleInput,
   findCmoSlot,
   isValidTimeZone,
+  priorBrowserSlotInstruction,
   SCHEDULE_DAYS,
   SCHEDULES_PER_BOT_MAX,
   slotInstruction,
+  slotInstructionChannels,
   slotTime,
   UpdateScheduleInput,
 } from "@hush/contracts";
@@ -428,9 +430,18 @@ export function refreshedSlotFields(
 ): Pick<Schedule, "instruction" | "effort"> | null {
   const slot = schedule.slot ? findCmoSlot(schedule.slot) : null;
   if (!slot) return null;
-  // These instructions carry the exact owner-selected platform scope. Never
-  // rewrite it from mutable Space content or enable publishing in an upgrade.
-  if (slot.browserExecution) return null;
+  // These instructions carry the exact owner-selected platform scope. The
+  // only rewrite is from the template's previous wording to its current one,
+  // for the same platforms; an owner's edit, or any other text, stays.
+  if (slot.browserExecution) {
+    const channels = slotInstructionChannels(schedule.instruction);
+    if (
+      channels.length === 0 ||
+      schedule.instruction !== priorBrowserSlotInstruction(slot, channels)
+    )
+      return null;
+    return { instruction: slotInstruction(slot, [], channels), effort: schedule.effort };
+  }
   let skills: SkillId[];
   if (slot.skills.length === 0) skills = [];
   else {

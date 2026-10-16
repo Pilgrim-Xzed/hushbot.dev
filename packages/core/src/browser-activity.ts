@@ -164,7 +164,7 @@ export function browserActivityToolDefs(): AgentToolDef[] {
     {
       name: "browser_activity_begin",
       description:
-        "Reserve one already owner-authorized browser action before submitting it. Act only on sendAllowed:true from this call. An existing reservation, uncertain action or confirmed action returns sendAllowed:false: inspect and reconcile it, never resubmit. Rewriting a reply does not allow another reply to the same target. A lost tool response is also uncertain; call list. Save original post copy and recovery context to a product checkpoint page first and provide checkpointPageId. Keeps a rolling bounded history of completed work for at most 30 days and retains every unresolved reservation. Use youtu.be or shorts links for YouTube. This does not authorize posting or bypass Feed approvals.",
+        "Reserve one already owner-authorized browser action before submitting it. Act only on sendAllowed:true from this call. An existing reservation, uncertain action or confirmed action returns sendAllowed:false: inspect and reconcile it, never resubmit. Rewriting a reply does not allow another reply to the same target. A lost tool response is also uncertain; call list. The exact text of a post, reply or comment is saved for you on the Browser copy page; pass checkpointPageId only for text you already saved on a product page. Under the campaign's schedule the platform's daily caps, spacing and quiet hours apply, and the copy is linted first. Keeps a rolling bounded history of completed work for at most 30 days and retains every unresolved reservation. Use youtu.be or shorts links for YouTube. This does not authorize posting or bypass Feed approvals.",
       inputSchema: SCHEMAS.browser_activity_begin,
     },
     {
@@ -296,6 +296,47 @@ function recoveryReference(
 
 export function browserActivityPageId(spaceId: string): string {
   return hash([FORMAT, spaceId]);
+}
+
+/**
+ * The page under Social where the journal keeps the exact text of every
+ * post, reply and comment it reserved, newest last, so a later run can read
+ * what was said (and the owner can too). Code-owned: the Space tools refuse
+ * to rewrite it, like the journal.
+ */
+export function browserCopyPageId(spaceId: string): string {
+  return hash([FORMAT, "copy", spaceId]);
+}
+
+/** Whether the journal owns this page: its JSON journal or its copy page. */
+export function isBrowserActivityOwnedPage(spaceId: string, pageId: string): boolean {
+  return pageId === browserActivityPageId(spaceId) || pageId === browserCopyPageId(spaceId);
+}
+
+const COPY_TITLE = "Browser copy";
+const COPY_HEADER =
+  "What the bot posted and replied from the browser, in its exact words, newest last. Kept by the journal; the Space tools do not rewrite it.\n";
+const COPY_ENTRY = "\n### ";
+
+/**
+ * The copy page's body with one more entry: a dated heading naming the
+ * platform, the action and the public place (never a handle), then the
+ * exact text. Oldest entries give way to the page's length limit.
+ */
+function appendCopy(
+  body: string | null,
+  entry: { at: Date; platform: string; action: string; place: string; content: string },
+): string {
+  const stamp = entry.at.toISOString().slice(0, 16).replace("T", " ");
+  const addition = `${COPY_ENTRY}${stamp} · ${entry.platform} · ${entry.action} · ${entry.place}\n\n${entry.content.trim()}\n`;
+  let entries = (body ?? COPY_HEADER).slice(COPY_HEADER.length).split(COPY_ENTRY).filter(Boolean);
+  entries.push(addition.slice(COPY_ENTRY.length));
+  let rendered = `${COPY_HEADER}${entries.map((part) => `${COPY_ENTRY}${part}`).join("")}`;
+  while (rendered.length > PAGE_BODY_MAX_LENGTH && entries.length > 1) {
+    entries = entries.slice(1);
+    rendered = `${COPY_HEADER}${entries.map((part) => `${COPY_ENTRY}${part}`).join("")}`;
+  }
+  return rendered;
 }
 
 export type BrowserActivityEntry = Entry;
@@ -674,7 +715,74 @@ export async function executeBrowserActivityTool(
           return failure(
             "The checkpoint must be a saved page in this product Space containing the exact proposed content. Read or save it before acting.",
           );
-        if ((data.action === "post" || !target) && !checkpointPage)
+        // The journal keeps the words itself: an original post, a reply or a
+        // comment without a checkpoint of the model's own lands on the copy
+        // page, which then is the reservation's checkpoint. Other actions
+        // without a public link still need the model's own page.
+        let copied: { pageId: string; revision: number } | undefined;
+        const writesCopy =
+          !checkpointPage &&
+          (data.action === "post" || data.action === "reply" || data.action === "comment");
+        if (writesCopy) {
+          const copyId = browserCopyPageId(spaceId);
+          const existing = await deps.repos.pages.findById(team.id, copyId);
+          if (
+            existing &&
+            (existing.spaceId !== spaceId ||
+              existing.teamId !== team.id ||
+              existing.parentId !== parentId)
+          )
+            return failure("The browser copy page changed location. Restore it before acting.");
+          const place =
+            data.action === "post"
+              ? "compose"
+              : (target?.url ?? `${data.platform} (no public link)`);
+          const body = appendCopy(existing?.body ?? null, {
+            at: now,
+            platform: data.platform,
+            action: data.action,
+            place,
+            content: data.content,
+          });
+          if (existing) {
+            const saved = await deps.repos.pages.update(
+              {
+                ...existing,
+                body,
+                revision: existing.revision + 1,
+                updatedBy: "bot",
+                updatedAt: now,
+              },
+              existing.revision,
+            );
+            if (!saved)
+              return failure(
+                "The browser copy page changed during the save. Read it again; do not send.",
+              );
+            copied = { pageId: copyId, revision: existing.revision + 1 };
+          } else {
+            if ((await deps.repos.pages.countBySpace(team.id, spaceId)) >= PAGES_PER_SPACE_MAX)
+              return failure("The product workspace is full. Do not send.");
+            const siblings = (await deps.repos.pages.listBySpace(team.id, spaceId)).filter(
+              (candidate) => candidate.parentId === parentId,
+            );
+            await deps.repos.pages.create({
+              id: copyId,
+              teamId: team.id,
+              spaceId,
+              parentId,
+              title: COPY_TITLE,
+              body,
+              position: Math.max(-1, ...siblings.map((candidate) => candidate.position)) + 1,
+              revision: 1,
+              updatedBy: "bot",
+              createdAt: now,
+              updatedAt: now,
+            });
+            copied = { pageId: copyId, revision: 1 };
+          }
+        }
+        if (!target && !checkpointPage && !copied)
           return failure(
             "Save the exact copy and destination recovery context to a product checkpoint page first, then provide checkpointPageId. Do not submit without a recoverable reservation.",
           );
@@ -702,7 +810,9 @@ export async function executeBrowserActivityTool(
           ...(target ? { target } : {}),
           ...(checkpointPage
             ? { checkpoint: { pageId: checkpointPage.id, revision: checkpointPage.revision } }
-            : {}),
+            : copied
+              ? { checkpoint: copied }
+              : {}),
           ...(openingHash ? { openingHash } : {}),
           status: "reserved",
           attempt: (previous?.attempt ?? 0) + 1,

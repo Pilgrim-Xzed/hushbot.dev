@@ -1,7 +1,7 @@
 import type { CmoBrowserChannel } from "@hush/contracts";
 import { CMO_DIGEST_HEADING, findSocialPlatform, localDateKey } from "@hush/contracts";
 import type { BrowserActivityEntry } from "./browser-activity.js";
-import { browserActivityEntries } from "./browser-activity.js";
+import { browserActivityEntries, browserCopyPageId } from "./browser-activity.js";
 import { findCmoPage } from "./cmo-space.js";
 import type { Bot } from "./domain.js";
 import { sectionLines } from "./draft-lint.js";
@@ -193,8 +193,14 @@ export async function growthDigest(deps: Deps, input: GrowthDigestInput): Promis
       entry !== null,
   );
   if (pages.length > 0) {
+    const campaignPage = pages.find((entry) => entry.role === "campaign")?.page;
+    const copy =
+      campaignPage &&
+      (await deps.repos.pages
+        .findById(campaignPage.teamId, browserCopyPageId(campaignPage.spaceId))
+        .catch(() => null));
     required.push(
-      `Pages: ${pages.map(({ role, page }) => `${PAGE_NAMES[role]} ${page.id}`).join(" · ")}`,
+      `Pages: ${pages.map(({ role, page }) => `${PAGE_NAMES[role]} ${page.id}`).join(" · ")}${copy ? ` · Browser copy ${copy.id}` : ""}`,
     );
   }
 

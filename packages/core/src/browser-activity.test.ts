@@ -7,6 +7,7 @@ import {
   BROWSER_ACTIVITY_RETENTION_MS,
   browserActivityPageId,
   browserActivityToolDefs,
+  browserCopyPageId,
   executeBrowserActivityTool,
   isBrowserActivityToolName,
 } from "./browser-activity.js";
@@ -179,10 +180,40 @@ describe("browser activity journal", () => {
     ).toBe(false);
   });
 
-  it("requires a scoped durable copy checkpoint before an original post", async () => {
+  it("keeps the exact words of posts and replies on its own copy page, newest last", async () => {
     const ctx = await setup();
     const post = { ...BEGIN, action: "post", targetUrl: "https://x.com/home" };
-    expect((await ctx.call("browser_activity_begin", post)).isError).toBe(true);
+    const first = data(await ctx.call("browser_activity_begin", post));
+    expect(first.sendAllowed).toBe(true);
+    const copyId = browserCopyPageId("space-a");
+    expect(first.entry.checkpoint).toEqual({ pageId: copyId, revision: 1 });
+    const copy = (await ctx.repos.pages.findById("team-a", copyId))!;
+    expect(copy.title).toBe("Browser copy");
+    expect(copy.parentId).toBe(cmoPageId("space-a", "social"));
+    expect(copy.body).toContain("· x · post · compose\n\nA useful fictional reply.");
+    expect(copy.body).toContain("### 2026-10-15 12:00");
+    ctx.setNow(new Date(NOW.getTime() + 60_000));
+    const reply = data(
+      await ctx.call("browser_activity_begin", {
+        ...BEGIN,
+        content: "A second fictional reply, in a thread.",
+      }),
+    );
+    expect(reply.entry.checkpoint).toEqual({ pageId: copyId, revision: 2 });
+    const again = (await ctx.repos.pages.findById("team-a", copyId))!;
+    expect(again.body.indexOf("A useful fictional reply.")).toBeLessThan(
+      again.body.indexOf("A second fictional reply, in a thread."),
+    );
+    // The reply names the public place, never the author's handle in the target.
+    expect(again.body).toContain("· x · reply · https://x.com/i/status/123\n\n");
+    expect(again.body).not.toContain("x.com/example/status");
+    // The journal itself still holds no words.
+    expect((await ctx.page())!.body).not.toContain("fictional reply");
+  });
+
+  it("takes the model's own checkpoint page when it gives one, and refuses one that lacks the words", async () => {
+    const ctx = await setup();
+    const post = { ...BEGIN, action: "post", targetUrl: "https://x.com/home" };
     await ctx.repos.pages.create({
       id: "draft-a",
       teamId: "team-a",
@@ -935,9 +966,10 @@ describe("browser activity journal", () => {
     update.mockRestore();
     const createCtx = await setup();
     const realCreate = createCtx.repos.pages.create;
-    vi.spyOn(createCtx.repos.pages, "create").mockImplementationOnce(async (page) => {
+    // The journal page's own create is the ambiguous one: it may have landed.
+    vi.spyOn(createCtx.repos.pages, "create").mockImplementation(async (page) => {
       await realCreate(page);
-      throw new Error("private provider content");
+      if (page.id === browserActivityPageId("space-a")) throw new Error("private provider content");
     });
     const result = await createCtx.call("browser_activity_begin", BEGIN);
     expect(result.isError).toBe(true);
