@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { CMO_BROWSER_CHANNELS } from "./cmo-slots.js";
+import { COMPUTER_APPS } from "./computer-apps.js";
 import {
+  BROWSER_DAILY_TOTAL,
   findSocialPlatform,
   isPrivateSocialUrl,
   SOCIAL_PLATFORMS,
@@ -15,12 +17,22 @@ describe("social platforms", () => {
       expect(platform.postMaxLength).toBeGreaterThanOrEqual(280);
       expect(platform.cadence.posts).toBeLessThanOrEqual(5);
       expect(platform.cadence.replies).toBeLessThanOrEqual(30);
-      expect(platform.cadence.follows).toBeLessThanOrEqual(5);
+      // Follows stay off until the owner raises them: mass follows get accounts limited.
+      expect(platform.cadence.follows).toBe(0);
       expect(platform.cadence.gapMinutes).toBeGreaterThanOrEqual(0);
+      expect(platform.hosts.length).toBeGreaterThan(0);
+      for (const host of platform.hosts) expect(host).toBe(host.toLowerCase());
+      // Every platform is a sign-in the owner can open: its id is a catalog app id.
+      expect(
+        COMPUTER_APPS.some((app) => app.id === platform.id),
+        platform.id,
+      ).toBe(true);
       expect(platform.sheet.length).toBeGreaterThan(0);
       expect(platform.sheet.join(" ")).not.toMatch(/password|verification code/i);
     }
-    expect(findSocialPlatform("reddit")?.cadence.follows).toBe(0);
+    expect(findSocialPlatform("reddit")?.cadence.perCommunity).toBe(1);
+    expect(findSocialPlatform("discord")?.cadence.channelGapMinutes).toBe(20);
+    expect(BROWSER_DAILY_TOTAL).toBe(40);
     expect(findSocialPlatform("mail")).toBeNull();
   });
 
@@ -51,8 +63,9 @@ describe("social platforms", () => {
     const sheet = socialSheet(["x", "discord"]);
     expect(sheet.startsWith("X: ")).toBe(true);
     expect(sheet).toContain("\nDiscord: ");
-    expect(sheet).not.toContain("Reddit");
-    for (const paragraph of sheet.split("\n"))
+    expect(sheet).not.toContain("\nReddit: ");
+    expect(sheet.split("\n").at(-1)).toContain("Everywhere: the caps are ceilings");
+    for (const paragraph of sheet.split("\n").slice(0, -1))
       expect(paragraph.length).toBeLessThanOrEqual(SOCIAL_SHEET_MAX_LENGTH + 12);
     expect(socialSheet([])).toBe("");
   });

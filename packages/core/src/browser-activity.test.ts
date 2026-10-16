@@ -352,8 +352,8 @@ describe("browser activity journal", () => {
   it("paces each platform by its caps, its gap between posts and the owner's quiet hours", async () => {
     const context = await setup();
     const run = { ...RUN, timeZone: "UTC", platforms: ["reddit", "x", "discord"] };
-    // Reddit allows four comments a day under the campaign; the fifth waits for tomorrow.
-    for (const n of [1, 2, 3, 4]) {
+    // Reddit allows three comments a day under the campaign; the fourth waits for tomorrow.
+    for (const n of [1, 2, 3]) {
       const begun = data(
         await context.call(
           "browser_activity_begin",
@@ -368,7 +368,7 @@ describe("browser activity journal", () => {
       );
       expect(begun.sendAllowed).toBe(true);
     }
-    const fifth = data(
+    const fourth = data(
       await context.call(
         "browser_activity_begin",
         {
@@ -380,9 +380,9 @@ describe("browser activity journal", () => {
         run,
       ),
     );
-    expect(fifth.sendAllowed).toBe(false);
-    expect(JSON.stringify(fifth)).toContain(
-      "Reddit allows 4 replies a day under this campaign; 4 are already reserved or sent today",
+    expect(fourth.sendAllowed).toBe(false);
+    expect(JSON.stringify(fourth)).toContain(
+      "Reddit allows 3 replies a day under this campaign; 3 are already reserved or sent today",
     );
     // No follows on Reddit at all.
     const follow = data(
@@ -415,7 +415,7 @@ describe("browser activity journal", () => {
         ),
       ).sendAllowed,
     ).toBe(true);
-    // Two X posts need 90 minutes between them; replies meanwhile are fine.
+    // Two X posts need 180 minutes between them; replies meanwhile are fine.
     const campaign = cmoPageId("space-a", "campaign");
     for (const n of [1, 2]) {
       await context.repos.pages.create({
@@ -447,9 +447,9 @@ describe("browser activity journal", () => {
     expect(data(await post(1)).sendAllowed).toBe(true);
     const tooSoon = data(await post(2));
     expect(tooSoon.sendAllowed).toBe(false);
-    expect(JSON.stringify(tooSoon)).toContain("Wait 90 min before another X post");
+    expect(JSON.stringify(tooSoon)).toContain("Wait 180 min before another X post");
     expect(data(await context.call("browser_activity_begin", BEGIN, run)).sendAllowed).toBe(true);
-    context.setNow(new Date(NOW.getTime() + 24 * 3_600_000 + 91 * 60_000));
+    context.setNow(new Date(NOW.getTime() + 24 * 3_600_000 + 181 * 60_000));
     expect(data(await post(2)).sendAllowed).toBe(true);
     // Quiet hours hold everything but moderation.
     const night = { ...run, quiet: { from: 21 * 60, to: 8 * 60 } };

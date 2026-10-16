@@ -109,6 +109,7 @@ describe("schedule outcomes", () => {
       "human_check",
       "needs_owner",
       "failed",
+      "runtime_outdated",
       "nothing_due",
       "paused",
       "changed",

@@ -25,7 +25,8 @@ export { isValidTimeZone, localDateKey, TimeZoneSchema } from "./time-zone.js";
  * "human_check" and "needs_owner" mean the run stopped on the computer: at a
  * human check, or at something only the owner can do. "failed" means the run
  * itself failed (a model or computer error), so "ran" never hides a lost
- * day. The silent outcomes mean it ran and had nothing to say, so the chat
+ * day. "runtime_outdated" means the bot's computer runs an image from before
+ * full browser access and refused its input, so the run stopped early. The silent outcomes mean it ran and had nothing to say, so the chat
  * shows no bubble. An older web shows no label for a code it doesn't know.
  */
 export const SCHEDULE_OUTCOMES = [
@@ -36,6 +37,7 @@ export const SCHEDULE_OUTCOMES = [
   "human_check",
   "needs_owner",
   "failed",
+  "runtime_outdated",
   ...SILENT_OUTCOMES,
 ] as const;
 export type ScheduleOutcome = (typeof SCHEDULE_OUTCOMES)[number];

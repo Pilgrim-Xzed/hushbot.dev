@@ -98,6 +98,8 @@ describe("growth digest", () => {
       `- Pages: Campaign ${cmoPageId("space-a", "campaign")} · Voice ${cmoPageId("space-a", "voice")} · Social ${cmoPageId("space-a", "social")} · Communities ${cmoPageId("space-a", "communities")} · Results ${cmoPageId("space-a", "results")}`,
     );
     expect(digest).toContain("- Checkpoint: none yet; write one under Campaign ## Checkpoint");
+    expect(digest).not.toContain("- Next:");
+    expect(digest).not.toContain("- Watch:");
     expect(digest).not.toContain("Reconcile first");
     expect(digest).not.toContain("Follow up");
     expect(digest).not.toContain("Journal:");
@@ -160,10 +162,12 @@ describe("growth digest", () => {
 
     const digest = await context.digest(["x", "threads"]);
     // X's gap is 90 min and its post was 3 h ago, so no pacing note; today's line carries the caps.
-    expect(digest).toContain("- x: since the last run 1 post; today 1/3 posts · 0/10 replies.");
+    expect(digest).toContain("- x: since the last run 1 post; today 1/2 posts · 0/8 replies.");
     expect(digest).toContain(
-      "- threads: since the last run 1 reply (1 unresolved); today 0/3 posts · 1/15 replies (1 unresolved).",
+      "- threads: since the last run 1 reply (1 unresolved); today 0/2 posts · 1/8 replies (1 unresolved).",
     );
+    // The kit's own purpose line under ## Next is not state.
+    expect(digest).not.toContain("- Next: Threads, comments and conversations to revisit");
     expect(digest).not.toContain("- reddit:");
     expect(digest).toContain("- Reconcile first: ");
     expect(digest).toContain("threads reply https://www.threads.com/t/abc123 (reserved 1 h ago)");

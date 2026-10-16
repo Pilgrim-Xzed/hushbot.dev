@@ -83,6 +83,7 @@ describe("outcome", () => {
     expect(outcomeLabel("human_check")).toBe("Stopped: a human check");
     expect(outcomeLabel("needs_owner")).toBe("Stopped: needs you on the computer");
     expect(outcomeLabel("failed")).toBe("Failed. It runs again at the next time.");
+    expect(outcomeLabel("runtime_outdated")).toContain("older runtime");
     expect(outcomeLabel("some_new_code" as ScheduleOutcome)).toBeNull();
   });
 

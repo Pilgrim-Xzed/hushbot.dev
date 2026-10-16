@@ -11,21 +11,31 @@ import { X_POST_WEIGHT_MAX } from "./x-thread.js";
  * screenshot. First-party text, never user content.
  */
 
-/** Browser actions a day on one platform, per owner day; the journal refuses the next. */
+/**
+ * Browser actions a day on one platform, per owner day; the journal refuses
+ * the next. Ceilings, not targets: a run posts when it has something to say.
+ */
 export interface SocialCadence {
   /** Original posts (on Discord, new messages that answer nobody). */
   posts: number;
   /** Replies and comments. */
   replies: number;
   reactions: number;
+  /** Follows; 0 everywhere until the owner raises it, since mass follows get accounts limited. */
   follows: number;
   /** The least time between two original posts on the platform. */
   gapMinutes: number;
+  /** Posts and comments a day in one community (a subreddit), when the platform has communities. */
+  perCommunity?: number;
+  /** The least time between two of the bot's messages in one channel (Discord). */
+  channelGapMinutes?: number;
 }
 
 export interface SocialPlatform {
   id: CmoBrowserChannel;
   name: string;
+  /** The hosts the platform's public addresses live on; the journal accepts no others. */
+  hosts: readonly string[];
   /** Characters in one post, reply or message; X by its own weighting. */
   postMaxLength: number;
   /** Hashtags that still read as a person wrote it. */
@@ -37,26 +47,30 @@ export interface SocialPlatform {
 
 /** The most the sheet lines of one platform add to a system prompt. */
 export const SOCIAL_SHEET_MAX_LENGTH = 1_400;
+/** Posts, replies and comments a day across every platform under one campaign. */
+export const BROWSER_DAILY_TOTAL = 40;
 
 const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
   x: {
     name: "X",
+    hosts: ["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"],
     postMaxLength: X_POST_WEIGHT_MAX,
     hashtagsMax: 1,
-    cadence: { posts: 3, replies: 10, reactions: 10, follows: 5, gapMinutes: 90 },
+    cadence: { posts: 2, replies: 8, reactions: 10, follows: 0, gapMinutes: 180 },
     sheet: [
       "Home https://x.com/home · compose https://x.com/compose/post · search https://x.com/search?q=<query>&f=live (Latest) · notifications https://x.com/notifications · a post https://x.com/i/status/<id>.",
       "280 weighted characters a post (a link counts 23); a thread is at most 6 posts; one hashtag at most; a link costs reach, so it goes in a reply or the last post of a thread.",
-      "Open a post's /status/ address to read the whole thread and its replies; Reply opens a box under the post; the Post button sits at the bottom right of the compose box.",
+      "Open a post's /status/ address to read the whole thread and its replies; Reply opens a box under the post, or compose one at https://x.com/intent/post?in_reply_to=<id>&text=<text> and send with ctrl+Return; the Post button sits at the bottom right of the compose box.",
       "Native: one concrete idea a post, plain words, a number or a specific beats an adjective; a reply adds an answer, a how or a counterexample, never praise alone.",
       "Near-identical posts are spam; no bulk follows or likes; verify a post by opening it from your profile and take its /status/ address.",
     ],
   },
   threads: {
     name: "Threads",
+    hosts: ["www.threads.com", "threads.com", "www.threads.net", "threads.net"],
     postMaxLength: 500,
     hashtagsMax: 1,
-    cadence: { posts: 3, replies: 15, reactions: 10, follows: 5, gapMinutes: 90 },
+    cadence: { posts: 2, replies: 8, reactions: 10, follows: 0, gapMinutes: 180 },
     sheet: [
       "Home https://www.threads.com/ · compose: the box at the top of the home feed, or https://www.threads.com/intent/post?text=<text> · search https://www.threads.com/search?q=<query>&serp_type=default · a post https://www.threads.com/@<user>/post/<id>, journaled as https://www.threads.com/t/<id>.",
       "500 characters a post, up to 10 in a thread, one link; search shows Top first and Recent when offered; Reply sits under each post.",
@@ -66,9 +80,10 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
   },
   reddit: {
     name: "Reddit",
+    hosts: ["www.reddit.com", "reddit.com", "old.reddit.com", "new.reddit.com"],
     postMaxLength: 10_000,
     hashtagsMax: 0,
-    cadence: { posts: 1, replies: 4, reactions: 5, follows: 0, gapMinutes: 360 },
+    cadence: { posts: 1, replies: 3, reactions: 5, follows: 0, gapMinutes: 360, perCommunity: 1 },
     sheet: [
       "A subreddit https://www.reddit.com/r/<name>/ · its rules https://www.reddit.com/r/<name>/about/rules/ · newest https://www.reddit.com/r/<name>/new/ · search https://www.reddit.com/r/<name>/search/?q=<query>&restrict_sr=1&sort=new · submit https://www.reddit.com/r/<name>/submit · a thread https://www.reddit.com/r/<name>/comments/<id>/.",
       "old.reddit.com shows the same thread with far less on screen; sort a thread by New to find unanswered questions; a thread older than three days is rarely read.",
@@ -79,9 +94,10 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
   },
   instagram: {
     name: "Instagram",
+    hosts: ["www.instagram.com", "instagram.com"],
     postMaxLength: 2_200,
     hashtagsMax: 5,
-    cadence: { posts: 1, replies: 15, reactions: 10, follows: 3, gapMinutes: 240 },
+    cadence: { posts: 1, replies: 6, reactions: 10, follows: 0, gapMinutes: 720 },
     sheet: [
       "Home https://www.instagram.com/ · Create: the + in the left rail (a feed post needs an image or video file from the computer's home; the file dialog takes a typed path) · search https://www.instagram.com/explore/search/keyword/?q=<query> · a tag https://www.instagram.com/explore/tags/<tag>/ · a post https://www.instagram.com/p/<code>/.",
       'Captions up to 2,200 characters; the first line shows before "more"; three to five relevant hashtags read best; add alt text.',
@@ -91,9 +107,17 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
   },
   discord: {
     name: "Discord",
+    hosts: ["discord.com", "www.discord.com"],
     postMaxLength: 2_000,
     hashtagsMax: 0,
-    cadence: { posts: 5, replies: 30, reactions: 20, follows: 0, gapMinutes: 0 },
+    cadence: {
+      posts: 5,
+      replies: 20,
+      reactions: 20,
+      follows: 0,
+      gapMinutes: 0,
+      channelGapMinutes: 20,
+    },
     sheet: [
       "App https://discord.com/app · a server https://discord.com/channels/<serverId> · a channel https://discord.com/channels/<serverId>/<channelId> · a message https://discord.com/channels/<serverId>/<channelId>/<messageId> (right-click a message → Copy Message Link).",
       "Messages up to 2,000 characters, markdown; Reply (hover a message → the arrow) notifies its author; Create Thread moves a long help exchange out of the channel.",
@@ -104,9 +128,10 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
   },
   linkedin: {
     name: "LinkedIn",
+    hosts: ["www.linkedin.com", "linkedin.com"],
     postMaxLength: LINKEDIN_POST_MAX_LENGTH,
     hashtagsMax: 3,
-    cadence: { posts: 1, replies: 5, reactions: 10, follows: 3, gapMinutes: 720 },
+    cadence: { posts: 1, replies: 3, reactions: 5, follows: 0, gapMinutes: 720 },
     sheet: [
       "Home https://www.linkedin.com/feed/ · compose: Start a post at the top of the feed · search https://www.linkedin.com/search/results/content/?keywords=<query>&sortBy=%22date_posted%22 · a post https://www.linkedin.com/feed/update/urn:li:activity:<id>/.",
       '3,000 characters; the first 210 show before "see more"; three hashtags at most; the page loads slowly, so verify a post under Recent activity before recording it.',
@@ -115,9 +140,10 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
   },
   facebook: {
     name: "Facebook",
+    hosts: ["www.facebook.com", "facebook.com", "m.facebook.com"],
     postMaxLength: 5_000,
     hashtagsMax: 3,
-    cadence: { posts: 1, replies: 10, reactions: 10, follows: 0, gapMinutes: 360 },
+    cadence: { posts: 1, replies: 3, reactions: 5, follows: 0, gapMinutes: 720 },
     sheet: [
       "Home https://www.facebook.com/ · a page https://www.facebook.com/<page>/ · a group https://www.facebook.com/groups/<id>/ · a post https://www.facebook.com/<page>/posts/<id>.",
       "Groups have their own rules and admins; read them first; a group post that reads as an ad is removed.",
@@ -125,9 +151,10 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
   },
   tiktok: {
     name: "TikTok",
+    hosts: ["www.tiktok.com", "tiktok.com"],
     postMaxLength: 2_200,
     hashtagsMax: 5,
-    cadence: { posts: 1, replies: 10, reactions: 10, follows: 3, gapMinutes: 720 },
+    cadence: { posts: 1, replies: 3, reactions: 5, follows: 0, gapMinutes: 720 },
     sheet: [
       "Home https://www.tiktok.com/ · a video https://www.tiktok.com/@<user>/video/<id> · comments open under a video.",
       "A post needs a video file; without one, comments and replies only.",
@@ -135,9 +162,10 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
   },
   youtube: {
     name: "YouTube",
+    hosts: ["www.youtube.com", "youtube.com", "m.youtube.com", "youtu.be"],
     postMaxLength: 10_000,
     hashtagsMax: 3,
-    cadence: { posts: 1, replies: 10, reactions: 10, follows: 3, gapMinutes: 0 },
+    cadence: { posts: 1, replies: 3, reactions: 5, follows: 0, gapMinutes: 720 },
     sheet: [
       "Home https://www.youtube.com/ · a video https://youtu.be/<id> · comments open under a video and sort by Newest.",
       "A post needs a video or a community post; without one, comments and replies only.",
@@ -154,14 +182,21 @@ export function findSocialPlatform(id: string): SocialPlatform | null {
   return SOCIAL_PLATFORMS.find((platform) => platform.id === id) ?? null;
 }
 
+/** What holds on every platform; appended once after the platform paragraphs. */
+const GENERAL_SHEET = [
+  "Everywhere: the caps are ceilings, not targets. One platform at a time; finish and record each action before the next. Two useful replies before one post. Read with computer_read first and take a screenshot only to click or type.",
+  "Record only the address you saw: X https://x.com/i/status/<id>, Reddit https://www.reddit.com/comments/<id>, Threads https://www.threads.com/t/<id>, Instagram https://www.instagram.com/p/<code>/, Discord https://discord.com/channels/<server>/<channel>/<message>, LinkedIn https://www.linkedin.com/feed/update/urn:li:activity:<id>/.",
+  "Never fetch a social site from the shell: it leaves from another address without your sign-in. A human check belongs to your owner: note the platform as blocked and continue elsewhere.",
+];
+
 /**
  * The mechanics sheet for the platforms a run covers, one paragraph per
- * platform, bounded per platform: stable per plan, so it sits in the
- * system prompt.
+ * platform, bounded per platform, then what holds everywhere: stable per
+ * plan, so it sits in the system prompt.
  */
 export function socialSheet(ids: readonly CmoBrowserChannel[]): string {
-  return SOCIAL_PLATFORMS.filter((platform) => ids.includes(platform.id))
-    .map((platform) => {
+  const platforms = SOCIAL_PLATFORMS.filter((platform) => ids.includes(platform.id)).map(
+    (platform) => {
       const lines = [`${platform.name}:`];
       let length = lines[0]?.length ?? 0;
       for (const line of platform.sheet) {
@@ -170,8 +205,9 @@ export function socialSheet(ids: readonly CmoBrowserChannel[]): string {
         length += line.length + 1;
       }
       return lines.join(" ");
-    })
-    .join("\n");
+    },
+  );
+  return platforms.length === 0 ? "" : [...platforms, GENERAL_SHEET.join(" ")].join("\n");
 }
 
 /** Paths that are someone's private messages, account settings or sign-in, on any site. */

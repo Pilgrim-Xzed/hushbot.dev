@@ -176,17 +176,12 @@ export function browserActivityToolDefs(): AgentToolDef[] {
   ];
 }
 
-const HOSTS: Record<Platform, readonly string[]> = {
-  x: ["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"],
-  linkedin: ["www.linkedin.com", "linkedin.com"],
-  reddit: ["www.reddit.com", "reddit.com", "old.reddit.com", "new.reddit.com"],
-  threads: ["www.threads.com", "threads.com", "www.threads.net", "threads.net"],
-  instagram: ["www.instagram.com", "instagram.com"],
-  discord: ["discord.com", "www.discord.com"],
-  facebook: ["www.facebook.com", "facebook.com", "m.facebook.com"],
-  tiktok: ["www.tiktok.com", "tiktok.com"],
-  youtube: ["www.youtube.com", "youtube.com", "m.youtube.com", "youtu.be"],
-};
+const HOSTS: Record<Platform, readonly string[]> = Object.fromEntries(
+  BROWSER_ACTIVITY_PLATFORMS.map((platform) => [
+    platform,
+    findSocialPlatform(platform)?.hosts ?? [],
+  ]),
+) as Record<Platform, readonly string[]>;
 
 /** Canonical input for hashing only; never displayed as a navigable link. */
 function targetKey(platform: Platform, value: string): string | null {

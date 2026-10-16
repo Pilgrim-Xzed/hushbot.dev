@@ -95,6 +95,8 @@ export function outcomeLabel(outcome: ScheduleOutcome | null): string | null {
   if (outcome === "human_check") return "Stopped: a human check";
   if (outcome === "needs_owner") return "Stopped: needs you on the computer";
   if (outcome === "failed") return "Failed. It runs again at the next time.";
+  if (outcome === "runtime_outdated")
+    return "Stopped: the bot's computer runs an older runtime. Reset it in Settings once the computer image is updated.";
   if (outcome === "nothing_due") return "Nothing due. No model or computer used.";
   if (outcome === "paused") return "Recurring work is paused. Nothing ran.";
   if (outcome === "changed") return "This task changed. No model or computer used.";

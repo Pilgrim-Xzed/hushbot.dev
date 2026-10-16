@@ -1,5 +1,11 @@
 import type { CmoBrowserChannel } from "@hush/contracts";
-import { CMO_DIGEST_HEADING, findSocialPlatform, localDateKey } from "@hush/contracts";
+import {
+  CMO_DIGEST_HEADING,
+  CMO_PAGE_TITLES,
+  findBotTemplate,
+  findSocialPlatform,
+  localDateKey,
+} from "@hush/contracts";
 import type { BrowserActivityEntry } from "./browser-activity.js";
 import { browserActivityEntries, browserCopyPageId } from "./browser-activity.js";
 import { findCmoPage } from "./cmo-space.js";
@@ -246,26 +252,34 @@ export async function growthDigest(deps: Deps, input: GrowthDigestInput): Promis
 
   // The campaign's own state, in the bot's words: what to revisit, what is
   // blocked today, the communities it watches and the Discord scope.
-  const stateLines = (body: string | undefined, heading: string): string[] =>
-    body
-      ? sectionLines(body, heading)
-          .slice(0, STATE_LINES_MAX)
-          .map((line) => clip(line, STATE_LINE_MAX_LENGTH))
-      : [];
-  const blocked = stateLines(campaign?.body, "## Blocked").filter((line) => {
-    const dated = DATE_IN_LINE.exec(line)?.[1];
-    if (!dated) return false;
-    const at = Date.parse(`${dated}T00:00:00Z`);
-    return Number.isFinite(at) && now - at <= BLOCKED_WINDOW_MS + 86_400_000;
-  });
+  // The kit's own one-line purpose under a heading is the template, not state.
+  const kit = findBotTemplate("cmo");
+  const kitLines = (title: string, heading: string): Set<string> =>
+    new Set(sectionLines(kit?.pages.find((page) => page.title === title)?.body ?? "", heading));
+  const stateLines = (body: string | undefined, title: string, heading: string): string[] => {
+    if (!body) return [];
+    const placeholders = kitLines(title, heading);
+    return sectionLines(body, heading)
+      .filter((line) => !placeholders.has(line))
+      .slice(0, STATE_LINES_MAX)
+      .map((line) => clip(line, STATE_LINE_MAX_LENGTH));
+  };
+  const blocked = stateLines(campaign?.body, CMO_PAGE_TITLES.campaign, "## Blocked").filter(
+    (line) => {
+      const dated = DATE_IN_LINE.exec(line)?.[1];
+      if (!dated) return false;
+      const at = Date.parse(`${dated}T00:00:00Z`);
+      return Number.isFinite(at) && now - at <= BLOCKED_WINDOW_MS + 86_400_000;
+    },
+  );
   if (blocked.length > 0) optional.splice(0, 0, `Blocked (skip today): ${blocked.join(" · ")}`);
-  const next = stateLines(campaign?.body, "## Next");
+  const next = stateLines(campaign?.body, CMO_PAGE_TITLES.campaign, "## Next");
   if (next.length > 0) optional.push(`Next: ${next.join(" · ")}`);
   const communities = pages.find((entry) => entry.role === "communities")?.page;
-  const watch = stateLines(communities?.body, "## Watchlist");
+  const watch = stateLines(communities?.body, CMO_PAGE_TITLES.communities, "## Watchlist");
   if (watch.length > 0) optional.push(`Watch: ${watch.join(" · ")}`);
   if ((input.platforms as readonly string[]).includes("discord")) {
-    const discord = stateLines(communities?.body, "## Discord");
+    const discord = stateLines(communities?.body, CMO_PAGE_TITLES.communities, "## Discord");
     if (discord.length > 0) optional.push(`Discord: ${discord.join(" · ")}`);
   }
   const social = pages.find((entry) => entry.role === "social")?.page;
