@@ -54,7 +54,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from PIL import Image, ImageChops, ImageGrab
 
-from browser import BRIDGE_SOCKET, OPEN_TIMEOUT_SEC, BridgeServer, BrowserError, CookieBridge
+from browser import (
+    BRIDGE_SOCKET,
+    OPEN_TIMEOUT_SEC,
+    BridgeServer,
+    BrowserError,
+    BrowserTimeout,
+    CookieBridge,
+)
 from egress import Egress, EgressError, parse_config, parse_route
 
 TOKEN = os.environ.pop("HUSH_CONTROL_TOKEN", "")
@@ -120,9 +127,17 @@ MAX_URL_LEN = 2_048
 MAX_PAGE_TEXT = 20_000
 DEFAULT_PAGE_TEXT = 12_000
 MAX_PAGE_LINKS = 120
+# A page's title and a link's words are a line each (page.js cuts them the
+# same); an address past MAX_URL_LEN is no address the bot could open.
+MAX_PAGE_TITLE = 300
+MAX_LINK_TEXT = 80
 # A page read that had to start a screen's first browser waits this long for
 # that browser's extension to connect before it asks.
 BROWSER_START_TIMEOUT_SEC = 10
+# That browser connects before its first page has committed or drawn: the
+# read is asked again for this long, until the page shows text.
+PAGE_LOAD_WAIT_SEC = 8
+PAGE_LOAD_POLL_SEC = 0.25
 # An active desktop gets a frame budget of ~42ms. Unchanged screens still
 # send only keepalives; each viewer keeps at most one waiting encoded frame.
 STREAM_FPS = 24
@@ -727,9 +742,13 @@ def open_page(screen, url, new_tab):
     picks the tab (browser.py open), or, when no browser on the screen
     answers (none yet, or one from before the op), by starting one at the
     address as the dock does. True when the extension did it; False when a
-    browser was started, which the caller may wait for."""
+    browser was started, which the caller may wait for. An extension that
+    took the call but did not answer in time is still loading the address:
+    a second browser would load it twice."""
     try:
         BRIDGE_SERVER.open(screen.id, url, new_tab)
+    except BrowserTimeout:
+        return True
     except BrowserError:
         screen.open_browser(url)
         return False
@@ -1238,16 +1257,28 @@ def page_answer(value):
         and _is_int(total) and total >= 0 and isinstance(text, str)
     ):
         return None
-    shaped = {"url": url, "title": title, "total": total, "text": text[:MAX_PAGE_TEXT]}
+    shaped = {
+        "url": url[:MAX_URL_LEN],
+        "title": title[:MAX_PAGE_TITLE],
+        "total": total,
+        "text": text[:MAX_PAGE_TEXT],
+    }
     links = page.get("links")
     if isinstance(links, list):
         shaped["links"] = [
-            {"text": link["text"], "href": link["href"]}
+            {"text": link["text"][:MAX_LINK_TEXT], "href": link["href"]}
             for link in links[:MAX_PAGE_LINKS]
             if isinstance(link, dict)
             and isinstance(link.get("text"), str) and isinstance(link.get("href"), str)
+            and len(link["href"]) <= MAX_URL_LEN
         ]
     return shaped
+
+
+def page_shown(value):
+    """Whether an extension answer is a page with some text yet."""
+    page = page_answer(value)
+    return page is not None and page["total"] > 0
 
 
 def handle_page(body):
@@ -1271,6 +1302,7 @@ def handle_page(body):
         raise RequestError("invalid newTab")
     url = parse_url(body["url"]) if body.get("url") is not None else None
     screen = screen_for(body)
+    started = False
     if url is not None:
         try:
             with screen.input_lock:
@@ -1280,9 +1312,15 @@ def handle_page(body):
                 opened = open_page(screen, url, new_tab)
         finally:
             screen.broadcast.wake()
-        if not opened:
-            await_browser(screen.id)
-    answer = BRIDGE_SERVER.page(screen.id, {"offset": offset, "limit": limit, "links": links})
+        started = not opened and await_browser(screen.id)
+    args = {"offset": offset, "limit": limit, "links": links}
+    answer = BRIDGE_SERVER.page(screen.id, args)
+    if started:
+        # The browser just started answers before its first page shows.
+        deadline = time.monotonic() + PAGE_LOAD_WAIT_SEC
+        while not page_shown(answer) and time.monotonic() < deadline:
+            time.sleep(PAGE_LOAD_POLL_SEC)
+            answer = BRIDGE_SERVER.page(screen.id, args)
     return {"page": page_answer(answer), "challenge": BRIDGE_SERVER.challenge(screen.id)}
 
 

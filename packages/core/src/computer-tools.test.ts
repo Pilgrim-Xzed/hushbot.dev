@@ -578,22 +578,25 @@ describe("computer tools: reading pages as text", () => {
 
   it("tells an older runtime apart when an open action is refused", async () => {
     const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+    let refusal = "unknown action type";
     const computer: Computer = {
       ...fakeComputer(log),
       async act() {
-        throw new Error("Computer control /v1/act failed (400): invalid action");
+        // As the adapter words a 400 from control.py (v0.0.8 knows no "open").
+        throw new Error(`Computer control /v1/act failed (400): {"error":"${refusal}"}`);
       },
     };
     const session = createComputerToolSession();
     session.observed = true;
-    const result = await executeComputerTool(
-      computer,
-      "computer_act",
-      { actions: [{ type: "open", url: "https://x.com/home" }] },
-      session,
-    );
+    const open = { actions: [{ type: "open", url: "https://x.com/home" }] };
+    const result = await executeComputerTool(computer, "computer_act", open, session);
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result)).toContain("cannot read pages as text or open addresses");
+    // A current runtime refusing the address itself is not an older runtime.
+    refusal = "invalid url";
+    await expect(executeComputerTool(computer, "computer_act", open, session)).rejects.toThrow(
+      "invalid url",
+    );
   });
 });
 

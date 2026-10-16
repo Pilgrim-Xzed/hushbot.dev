@@ -322,12 +322,16 @@ function pageText(page: ComputerPage, offset: number): string {
   return [...head, ...tail].join("\n");
 }
 
-/** Whether a batch tried the open action an older runtime does not know. */
+/**
+ * Whether a batch tried the open action an older runtime does not know: its
+ * 400 names the action type. Any other refusal (a current runtime's "invalid
+ * url") is the action's own and is not blamed on the runtime.
+ */
 function openRefused(actions: readonly ComputerAction[], error: unknown): boolean {
   return (
     actions.some((action) => action.type === "open") &&
     error instanceof Error &&
-    /\/v1\/act failed \(400\)/.test(error.message)
+    /\/v1\/act failed \(400\).*unknown action type/.test(error.message)
   );
 }
 

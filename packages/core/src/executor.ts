@@ -359,7 +359,10 @@ export interface RunExecutor {
    * bounded time for them to settle. Idempotent. `cause`: who stopped it, the
    * owner unless a parent did.
    */
-  stop(botId: string, cause?: Exclude<StopCause, "paused">): Promise<StopResult>;
+  stop(
+    botId: string,
+    cause?: Exclude<StopCause, "paused" | "runtime_outdated">,
+  ): Promise<StopResult>;
   /** Resolves when the given run has finished (for tests and shutdown). */
   wait(runId: string): Promise<void>;
 }
@@ -871,13 +874,18 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         : runtimeThrow?.error === error && toolThrow?.error !== error
           ? "provider"
           : "internal";
-    /** Ends the run from inside a tool: recurring work was paused or switched off. */
-    const abortPaused = (): void => {
+    /**
+     * Ends the run from inside a tool, with the harness's own cause: recurring
+     * work was paused or switched off, or the computer's runtime refused the
+     * slot's input. Never the owner's Stop, which the run did not get.
+     */
+    const abortWith = (cause: "paused" | "runtime_outdated"): void => {
       const entry = active.get(botId);
       if (!entry) return;
-      entry.cause ??= "paused";
+      entry.cause ??= cause;
       entry.controller.abort();
     };
+    const abortPaused = (): void => abortWith("paused");
     // What the critic said this run, by copy: each is judged once, and only a PASS vouches.
     const criticMemory = createCriticMemory();
     /** The lint and the critic over publish copy, the same for a card and a proposal. */
@@ -1020,21 +1028,20 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         abortPaused();
         return stopped();
       }
-      if (
-        ledger &&
-        scheduled &&
-        (await deps.repos.marketingAutopilot.find(bot.parentBotId ?? botId))?.workPausedAt
-      ) {
-        abortPaused();
-        return stopped();
-      }
       if (ledger && scheduled) {
+        const paused = await deps.repos.marketingAutopilot.find(bot.parentBotId ?? botId);
+        // Paused work stops every scheduled run; paused publishing stops a
+        // browser slot too, which publishes as it goes, not at its start only.
+        if (paused?.workPausedAt || (templateSlot?.browserExecution && paused?.pausedAt)) {
+          abortPaused();
+          return stopped();
+        }
         if (
           !(await scheduleScopeCurrent()) ||
           (templateSlot?.browserExecution &&
             !(await deps.repos.skills.find(bot.parentBotId ?? botId, "social_growth"))?.enabled)
         ) {
-          active.get(botId)?.controller.abort();
+          abortPaused();
           return stopped();
         }
       }
@@ -1623,7 +1630,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
             )
           ) {
             blocked = "runtime_outdated";
-            active.get(botId)?.controller.abort();
+            abortWith("runtime_outdated");
             return failure(
               "This computer runs an older runtime that blocks browser input; this run ends here. Your owner can update the computer.",
             );
@@ -2426,7 +2433,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       // Written once the run is over, so the "ran" its firing wrote never
       // hides it; a sub task writes on its root's schedule, whose id it
       // carries, and a human check one of them met outranks needing the owner.
-      const outcome = scheduleOutcomeOf(silent, blocked, failed);
+      // A sub task's own failure is its root's to report: the root heard it
+      // and may have finished the day's work anyway.
+      const outcome = scheduleOutcomeOf(silent, blocked, failed && !bot.parentBotId);
       if (outcome && scheduleId !== undefined) {
         await (async () => {
           const current = await deps.repos.schedules.findById(bot.parentBotId ?? botId, scheduleId);
@@ -2439,7 +2448,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
 
   const stop = async (
     botId: string,
-    cause: Exclude<StopCause, "paused"> = "owner_stop",
+    cause: Exclude<StopCause, "paused" | "runtime_outdated"> = "owner_stop",
   ): Promise<StopResult> => {
     // Decide under the lock so a claim in flight cannot resurrect the run.
     const aborted = await deps.locks.withLock(botId, async (): Promise<ActiveRun | StopResult> => {

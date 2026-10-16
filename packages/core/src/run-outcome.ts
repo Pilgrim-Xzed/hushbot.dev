@@ -9,8 +9,14 @@ export type RunInteraction =
   | "request_app"
   | "present_seo"
   | "code_task";
-/** Who ended a run that did not finish on its own; a restart is reconcile's to record, never a stop's. */
-export type StopCause = Extract<RunReason, "owner_stop" | "parent_stop" | "paused">;
+/**
+ * Who ended a run that did not finish on its own; a restart is reconcile's to
+ * record, never a stop's. "paused" and "runtime_outdated" are the harness's own.
+ */
+export type StopCause = Extract<
+  RunReason,
+  "owner_stop" | "parent_stop" | "paused" | "runtime_outdated"
+>;
 export type FailureClass = Extract<RunReason, "provider" | "tool" | "entitlement" | "internal">;
 
 /** What the server holds when a run settles; nothing here comes from the model's words. */
