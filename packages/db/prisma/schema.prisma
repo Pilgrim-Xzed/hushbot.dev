@@ -140,6 +140,8 @@ model Bot {
   threadSourceBotId  String?
   threadSourceMessageId String?
   task               String?
+  /// Set while a task session is shelved: closed to new runs, uncounted, restorable. History and id stay.
+  archivedAt         DateTime?
   nextMessageSeq     Int                   @default(0)
   nextEventSeq       Int                   @default(0)
   createdAt          DateTime
@@ -266,11 +268,16 @@ model Run {
   botId      String
   status     String
   error      String?
+  /// How the run concluded beside how it ended (contracts RunOutcome / RunReason, closed codes); null on older rows.
+  outcome    String?
+  reason     String?
   /// Metering, set when the run settles: tool calls plus model turns, and tokens used. Counts only.
   steps      Int?
   tokens     Int?
   createdAt  DateTime
   finishedAt DateTime?
+  /// When its owner asked it to stop: a moment only, set while the run settles, kept afterwards.
+  stopRequestedAt DateTime?
   bot        Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
 
   @@index([botId, status])

@@ -400,7 +400,7 @@ export function createApp(options: AppOptions): Hono {
     // fast, and the owner's site is never crawled for a reply nobody writes.
     fetch: runtime ? (options.fetch ?? null) : null,
   });
-  // Close out runs stranded by a previous process so bots accept sends again.
+  // Close out runs stranded by a previous process so bots accept sends again; requests wait for it.
   const reconciled = reconcileStaleRuns({ repos: options.repos, events, now, locks }).catch(
     () => {},
   );
@@ -807,6 +807,9 @@ export function createApp(options: AppOptions): Hono {
     }
   });
   app.use("/rpc/*", async (c, next) => {
+    // Reconcile closes every run still active when it reaches it: a run a replayed send or a
+    // recovered card started here first would read interrupted while this process drives it.
+    await reconciled;
     // Handlers queue cookie writes here; they are appended after the RPC
     // response exists so the handler owns the response envelope.
     const pending: string[] = [];

@@ -21,6 +21,8 @@ import type {
   PlanId,
   PlanTerm,
   RulePolicy,
+  RunOutcome,
+  RunReason,
   RunStatus,
   ScheduleDay,
   ScheduleEffort,
@@ -72,6 +74,8 @@ export interface Bot {
   threadSourceBotId?: string;
   threadSourceMessageId?: string;
   task?: string;
+  /** Set while a task session is shelved: closed to new runs, uncounted toward the active cap, restorable. */
+  archivedAt?: Date;
   createdAt: Date;
 }
 
@@ -101,11 +105,16 @@ export interface Run {
   status: RunStatus;
   /** Clamped and secret-sanitized before storage. */
   error?: string;
+  /** How the run concluded, beside how it ended; absent on runs from before outcomes (unknown, never achieved). */
+  outcome?: RunOutcome;
+  reason?: RunReason;
   /** Metering, written when the run settles: tool calls plus model turns, and tokens used. */
   steps?: number;
   tokens?: number;
   createdAt: Date;
   finishedAt?: Date;
+  /** When its owner asked it to stop: written by the executor while the run settles, kept afterwards. */
+  stopRequestedAt?: Date;
 }
 
 /**

@@ -11,7 +11,7 @@ import {
 } from "@hush/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pauseAutopilot, resumeAutopilot } from "./autopilot-service.js";
-import { BotNotFoundError, sendMessage } from "./chat.js";
+import { BotArchivedError, BotNotFoundError, sendMessage } from "./chat.js";
 import type { Schedule } from "./domain.js";
 import { SubscriptionRequiredError } from "./entitlements.js";
 import { LimitReachedError } from "./errors.js";
@@ -1219,6 +1219,88 @@ describe("fireDueSchedules", () => {
     await expect(fireDueSchedules(deps)).resolves.toBeUndefined();
     expect(started).toEqual([]);
     expect((await repos.schedules.findById("bot-gone", "orphan"))?.nextRunAt).toEqual(tomorrow);
+  });
+
+  describe("archived task sessions", () => {
+    /** A task session of bot-1 with a weekday schedule of its own. */
+    async function withTask() {
+      const fixture = await setup();
+      await fixture.repos.bots.create({
+        id: "task-1",
+        userId: "user-1",
+        parentBotId: "bot-1",
+        name: "Sample task",
+        description: "",
+        character: "hush",
+        createdAt: new Date(T0),
+      });
+      const schedule = await createSchedule(fixture.deps, { ...weekdays9am, botId: "task-1" });
+      const read = async () => (await fixture.repos.schedules.findById("task-1", schedule.id))!;
+      return { ...fixture, schedule, read };
+    }
+
+    it("advances an archived task's occurrences without firing, and fires again after restore", async () => {
+      const { repos, deps, started, at, schedule, read } = await withTask();
+      await repos.bots.archive("task-1", new Date(T0));
+      at(due);
+      await fireDueSchedules(deps);
+      expect(started).toEqual([]);
+      expect(await repos.messages.listByBot("task-1")).toEqual([]);
+      expect(await repos.runs.findLatestByBot("task-1")).toBeNull();
+      // Shelved like paused work: the occurrence moves on, and nothing says it ran.
+      expect(await read()).toEqual({ ...schedule, nextRunAt: tomorrow, updatedAt: new Date(due) });
+
+      await repos.bots.restore("task-1");
+      at(tomorrow.toISOString());
+      await fireDueSchedules(deps);
+      expect(started).toHaveLength(1);
+      expect(await repos.messages.listByBot("task-1")).toMatchObject([
+        { role: "user", scheduleId: schedule.id, runId: started[0] },
+      ]);
+      expect(await read()).toMatchObject({ lastRunAt: tomorrow, lastOutcome: "ran" });
+    });
+
+    it("Run now on an archived task is refused as archived and writes nothing", async () => {
+      const { repos, deps, started, schedule, read } = await withTask();
+      // A stray run that slipped in before the archive: the row still reads archived, not busy.
+      const stray = {
+        id: "stray",
+        botId: "task-1",
+        status: "queued" as const,
+        createdAt: new Date(T0),
+      };
+      await repos.runs.create(stray);
+      await repos.bots.archive("task-1", new Date(T0));
+      const before = await read();
+      await expect(
+        claimForRunNow(deps, { userId: "user-1", botId: "task-1", scheduleId: schedule.id }),
+      ).rejects.toBeInstanceOf(BotArchivedError);
+      expect(started).toEqual([]);
+      expect(await repos.messages.listByBot("task-1")).toEqual([]);
+      expect(await repos.runs.findLatestByBot("task-1")).toEqual(stray);
+      expect(await repos.events.listSince("task-1", 0)).toEqual([]);
+      expect(await read()).toEqual(before);
+    });
+
+    it("an archive that lands after the claim records paused, never ran", async () => {
+      const { repos, deps, started, at, read } = await withTask();
+      const claim = repos.schedules.claim.bind(repos.schedules);
+      vi.spyOn(repos.schedules, "claim").mockImplementationOnce(async (...args) => {
+        const won = await claim(...args);
+        await repos.bots.archive("task-1", new Date(due));
+        return won;
+      });
+      at(due);
+      await fireDueSchedules(deps);
+      expect(started).toEqual([]);
+      expect(await repos.messages.listByBot("task-1")).toEqual([]);
+      expect(await repos.runs.findLatestByBot("task-1")).toBeNull();
+      expect(await read()).toMatchObject({
+        nextRunAt: tomorrow,
+        lastRunAt: new Date(due),
+        lastOutcome: "paused",
+      });
+    });
   });
 
   it("handles at most `limit` due schedules per call", async () => {

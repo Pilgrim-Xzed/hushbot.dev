@@ -55,6 +55,8 @@ export const BotSchema = z.object({
   threadSourceBotId: Id.optional(),
   threadSourceMessageId: Id.optional(),
   task: z.string().trim().min(1).max(BOT_TASK_MAX_LENGTH).optional(),
+  /** Set while a task session is shelved: read-only until restored; its history and id stay. */
+  archivedAt: IsoDate.optional(),
   createdAt: IsoDate,
   /** Set by the server only for the account's canonical workspace assistant. */
   isWorkspaceAssistant: z.boolean().optional(),

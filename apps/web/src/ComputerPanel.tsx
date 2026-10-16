@@ -57,6 +57,7 @@ import {
 import { createComputerStream } from "./lib/computer-stream";
 import { createEventListener, Keyed, restartAnimation } from "./lib/solid";
 import { subscriptionRefusal } from "./lib/subscription";
+import type { StopPhase } from "./MessageComposer";
 import { textButton } from "./ui";
 
 /** A connecting screen says so only past this, so a fast connect never flashes it. */
@@ -210,6 +211,8 @@ type ComputerSidePanelProps = {
   /** A connection prerequisite failed before the computer could start. */
   connectionError?: string;
   onStop: () => void;
+  /** Where Stop stands for the run (see MessageComposer). */
+  stopPhase?: StopPhase;
   onTakeOver: () => Promise<void>;
   onReturnControl: () => Promise<void>;
   onFinishSignIn?: (signIn: ComputerSignInState) => Promise<void>;
@@ -467,8 +470,33 @@ export function ComputerSidePanel(rawProps: ComputerSidePanelProps) {
                 </button>
               </Show>
               <Show when={expanded() && props.runActive}>
-                <button type="button" class={textButton} onClick={() => props.onStop()}>
-                  Stop
+                {/* The chat, and the composer's line with it, is hidden while the computer fills
+                    the stage: Stop's own line says how a press went here. */}
+                <span
+                  id="computer-stop-status"
+                  aria-live="polite"
+                  class={
+                    props.stopPhase === "failed" ? "computer-stop-status text-danger" : "sr-only"
+                  }
+                >
+                  {props.stopPhase === "failed"
+                    ? "Couldn’t stop"
+                    : props.stopPhase
+                      ? "Stopping…"
+                      : ""}
+                </span>
+                <button
+                  type="button"
+                  class={textButton}
+                  aria-describedby={
+                    props.stopPhase === "failed" ? "computer-stop-status" : undefined
+                  }
+                  disabled={props.stopPhase === "requested"}
+                  onClick={() => props.onStop()}
+                >
+                  {props.stopPhase === "requested" || props.stopPhase === "stopping"
+                    ? "Stopping…"
+                    : "Stop"}
                 </button>
               </Show>
               <Show when={props.state !== "unavailable"}>

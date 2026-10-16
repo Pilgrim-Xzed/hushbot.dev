@@ -1,4 +1,5 @@
 import type {
+  AppRequestBlock,
   ChatPreview,
   MarketingBlock,
   Message,
@@ -22,6 +23,7 @@ import {
   messageSummary,
   messageText,
   openQuestion,
+  pendingCard,
   unansweredQuestion,
 } from "./question";
 
@@ -185,6 +187,85 @@ test("a new bot's opening question is an invitation: it never needs its owner", 
   expect(introducing(preview(asking))).toBe(false);
   expect(introducing(preview(null))).toBe(false);
   expect(introducing(undefined)).toBe(false);
+});
+
+const APP_REQUEST: AppRequestBlock = {
+  kind: "app",
+  id: "request-sample",
+  appId: "linkedin",
+  reason: "Read the sample campaign.",
+};
+
+test("a card still waits for its owner: a question, an app request or a review they decide", () => {
+  expect(pendingCard(asking)).toBe(true);
+  expect(pendingCard({ ...asking, blocks: [APP_REQUEST] })).toBe(true);
+  expect(
+    pendingCard({ ...asking, blocks: [{ ...APP_REQUEST, response: { action: "skip" } }] }),
+  ).toBe(false);
+  expect(pendingCard({ ...asking, blocks: [MARKETING_DRAFTS] })).toBe(true);
+  expect(
+    pendingCard({
+      ...asking,
+      blocks: [
+        {
+          ...MARKETING_BRIEF,
+          auto: {
+            by: "autopilot",
+            at: asking.createdAt,
+            page: { spaceId: "sample-space", pageId: "sample-brief", revision: 1 },
+          },
+        },
+      ],
+    }),
+  ).toBe(false);
+  // A new bot's opening question is an invitation.
+  expect(pendingCard(intro)).toBe(false);
+  expect(pendingCard({ ...asking, blocks: [{ kind: "text", text: "Read it all." }] })).toBe(false);
+  expect(pendingCard(answer)).toBe(false);
+  expect(pendingCard(null)).toBe(false);
+  expect(pendingCard(undefined)).toBe(false);
+});
+
+test("the run that wrote the message decides from its outcome; otherwise the card scan does", () => {
+  const said: Message = { ...asking, blocks: [{ kind: "text", text: "Solve the check for me." }] };
+  // A scheduled human check: the reply has no card, its run's outcome says it waits.
+  expect(
+    awaitsAnswer({
+      run: { ...done, outcome: "awaiting_input", reason: "human_check" },
+      message: said,
+    }),
+  ).toBe(true);
+  // A stopped run's open question no longer waits: the run says how it ended.
+  expect(
+    awaitsAnswer({ run: { ...done, outcome: "stopped", reason: "owner_stop" }, message: asking }),
+  ).toBe(false);
+  // A later run that has not spoken (a silent occurrence) leaves the card on screen to decide.
+  const later: Run = {
+    id: "run-later",
+    status: "done",
+    outcome: "achieved",
+    reason: "silent",
+    createdAt: answer.createdAt,
+  };
+  expect(awaitsAnswer({ run: later, message: asking })).toBe(true);
+  expect(awaitsAnswer({ run: later, message: { ...asking, blocks: [APP_REQUEST] } })).toBe(true);
+  // A run from before outcomes: the card scan decides.
+  expect(awaitsAnswer({ run: done, message: asking })).toBe(true);
+  // A coding card is judged by its own verdict, never as waiting.
+  expect(
+    awaitsAnswer({
+      run: { ...done, outcome: "incomplete", reason: "unverified" },
+      message: { ...asking, blocks: [{ kind: "coding", id: "coding-card", taskId: "sample" }] },
+    }),
+  ).toBe(false);
+  // Nothing waits while a run is under way, whatever the last one recorded.
+  expect(
+    awaitsAnswer({
+      run: { ...running, outcome: "awaiting_input", reason: "human_check" },
+      message: said,
+    }),
+  ).toBe(false);
+  expect(awaitsAnswer({ run: running, message: asking })).toBe(false);
 });
 
 test("a new bot's introduction sums up as its question, not its hello", () => {

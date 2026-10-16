@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-lib
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { reportUnauthorized } from "./lib/auth-events";
+import { PENDING_SENDS_KEY } from "./lib/pending-sends";
 import { FakeChannel } from "./test-support";
 
 const auth = vi.hoisted(() => ({
@@ -111,6 +112,7 @@ function settle(): Promise<void> {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  sessionStorage.clear();
   FakeChannel.open = [];
   vi.stubGlobal("BroadcastChannel", FakeChannel);
   vi.stubGlobal(
@@ -652,6 +654,39 @@ test("a refused session signs out once and says so", async () => {
   expect((await screen.findByRole("status")).textContent).toBe("You were signed out.");
   expect(screen.getByRole("button", { name: "New account" })).toBeTruthy();
   expect(screen.queryByRole("main", { name: "Test home" })).toBeNull();
+});
+
+test("an ended session keeps this tab's unsent words for its owner, and Sign out takes them away", async () => {
+  auth.me.mockResolvedValue(ENTITLED_ME);
+  const unsent = JSON.stringify({
+    userId: ENTITLED_ME.userId,
+    sends: {
+      "test-bot": {
+        nonce: "test-nonce",
+        text: "Unsent words",
+        options: {},
+        startedAt: 1,
+        afterSeq: 0,
+      },
+    },
+  });
+  sessionStorage.setItem(PENDING_SENDS_KEY, unsent);
+  render(() => <App />);
+  await screen.findByRole("main", { name: "Test home" });
+
+  // The server ended the session: the same owner signing in again finds them.
+  reportUnauthorized(["chat", "send"]);
+  expect(await screen.findByRole("button", { name: "I have a number" })).toBeTruthy();
+  expect(sessionStorage.getItem(PENDING_SENDS_KEY)).toBe(unsent);
+
+  fireEvent.click(screen.getByRole("button", { name: "I have a number" }));
+  await signIn();
+  const home = within(await screen.findByRole("main", { name: "Test home" }));
+  fireEvent.click(home.getByRole("button", { name: "Sign out" }));
+  await settle();
+  expect(auth.logout).toHaveBeenCalledOnce();
+  expect(await screen.findByRole("button", { name: "New account" })).toBeTruthy();
+  expect(sessionStorage.getItem(PENDING_SENDS_KEY)).toBeNull();
 });
 
 test("a sign-in or sign-out in another tab re-runs the boot here", async () => {

@@ -22,6 +22,8 @@ import {
   MARKETING_ITEM_KINDS,
   MARKETING_ITEMS_LIST_MAX,
   RUN_ACTIVE_STATUSES,
+  RunOutcomeSchema,
+  RunReasonSchema,
   SCHEDULE_DAYS,
   SCHEDULE_OPTION_DEFAULTS,
   ScheduleEffortSchema,
@@ -124,6 +126,8 @@ interface BotRow {
   threadSourceBotId?: string | null;
   threadSourceMessageId?: string | null;
   task: string | null;
+  /** Optional only for the stub-Prisma tests; the generated client always selects it. */
+  archivedAt?: Date | null;
   createdAt: Date;
 }
 
@@ -136,6 +140,10 @@ interface RunRow {
   tokens: number | null;
   createdAt: Date;
   finishedAt: Date | null;
+  /** Absent on rows read before the columns existed. */
+  outcome?: string | null;
+  reason?: string | null;
+  stopRequestedAt?: Date | null;
 }
 
 function toMessage(row: MessageRow): Message {
@@ -185,11 +193,15 @@ function toBot(row: BotRow): Bot {
     ...(row.threadSourceBotId ? { threadSourceBotId: row.threadSourceBotId } : {}),
     ...(row.threadSourceMessageId ? { threadSourceMessageId: row.threadSourceMessageId } : {}),
     ...(row.task !== null ? { task: row.task } : {}),
+    ...(row.archivedAt ? { archivedAt: row.archivedAt } : {}),
     createdAt: row.createdAt,
   };
 }
 
 function toRun(row: RunRow): Run {
+  // Unknown codes read as absent: outcome unknown, never achieved.
+  const outcome = RunOutcomeSchema.safeParse(row.outcome);
+  const reason = RunReasonSchema.safeParse(row.reason);
   return {
     id: row.id,
     botId: row.botId,
@@ -197,6 +209,9 @@ function toRun(row: RunRow): Run {
     error: row.error ?? undefined,
     ...(row.steps !== null ? { steps: row.steps } : {}),
     ...(row.tokens !== null ? { tokens: row.tokens } : {}),
+    ...(outcome.success ? { outcome: outcome.data } : {}),
+    ...(reason.success ? { reason: reason.data } : {}),
+    ...(row.stopRequestedAt ? { stopRequestedAt: row.stopRequestedAt } : {}),
     createdAt: row.createdAt,
     finishedAt: row.finishedAt ?? undefined,
   };
@@ -207,10 +222,13 @@ function runFields(run: Run) {
   return {
     status: run.status,
     error: run.error ?? null,
+    outcome: run.outcome ?? null,
+    reason: run.reason ?? null,
     // Metering arrives with the settling update; a write without it clears, as the memory repo does.
     steps: run.steps ?? null,
     tokens: run.tokens ?? null,
     finishedAt: run.finishedAt ?? null,
+    stopRequestedAt: run.stopRequestedAt ?? null,
   };
 }
 
@@ -1015,6 +1033,18 @@ export function createPrismaRepos(prisma: PrismaClient): Repos {
             OR: [{ task: null }, { task: "" }],
           },
           data: { name, task },
+        });
+      },
+      async archive(id, at) {
+        await prisma.bot.updateMany({
+          where: { id, parentBotId: { not: null }, archivedAt: null },
+          data: { archivedAt: at },
+        });
+      },
+      async restore(id) {
+        await prisma.bot.updateMany({
+          where: { id, parentBotId: { not: null }, archivedAt: { not: null } },
+          data: { archivedAt: null },
         });
       },
       async rename(id, name) {

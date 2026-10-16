@@ -30,6 +30,8 @@ import { INTRO_TYPING_MS } from "./ChatThread";
 import { BOT_STATUS_LINES } from "./lib/bot-status";
 import type { HushDesktop, UpdateState } from "./lib/desktop";
 import { setLocalComputerAllowed } from "./lib/local-computer";
+import type { PendingSend } from "./lib/pending-sends";
+import { PENDING_SENDS_KEY, SEND_ATTEMPT_TIMEOUT_MS } from "./lib/pending-sends";
 import { SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_STEP } from "./lib/sidebar-width";
 import type { ChatGetOutput } from "./lib/workspace-store";
 import { Home } from "./screens/Home";
@@ -262,6 +264,7 @@ function silentScreen(_input: RequestInfo | URL, init?: RequestInit): Promise<Re
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   // Nothing leaves the test: a mounted screen's stream stays connecting.
   vi.stubGlobal("fetch", vi.fn(silentScreen));
   bots.list.mockResolvedValue({ bots: [] });
@@ -316,6 +319,15 @@ afterEach(() => {
 
 /** Lets chained async work (list → snapshot → status) settle. */
 const settle = () => flush(10);
+
+/** This tab's pending sends as stored, by bot; null when nothing is kept. */
+function storedSends(): Record<string, PendingSend> | null {
+  const stored = sessionStorage.getItem(PENDING_SENDS_KEY);
+  if (stored === null) return null;
+  const parsed = JSON.parse(stored) as { userId: string; sends: Record<string, PendingSend> };
+  expect(parsed.userId).toBe(ENTITLED_ME.userId);
+  return parsed.sends;
+}
 
 /** Settle chained async effects (list → snapshot → status) under fake timers. */
 async function flushAsyncWork(rounds = 6) {
@@ -520,17 +532,20 @@ test("a bot created here types its introduction first, and a pick answers its qu
   fireEvent.click(question.getByRole("radio", { name: "Documents and notes" }));
   fireEvent.click(question.getByRole("radio", { name: "Email, calendar and messages" }));
   await flushAsyncWork();
-  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
-    botId: SAVED_BOT.id,
-    text: "Documents and notes",
-    clientNonce: expect.any(String),
-    answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [2] },
-    questions: true,
-    marketingCards: true,
-    appRequests: true,
-    effort: "medium",
-    autoApprove: false,
-  });
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+    {
+      botId: SAVED_BOT.id,
+      text: "Documents and notes",
+      clientNonce: expect.any(String),
+      answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [2] },
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+      effort: "medium",
+      autoApprove: false,
+    },
+    { signal: expect.any(AbortSignal) },
+  );
 });
 
 test("leaving a new bot before its introduction arrives spends the reveal: it is simply there after", async () => {
@@ -902,8 +917,8 @@ test("a draft typed during an in-flight send survives and a failed send restores
   let finishSend: (() => void) | undefined;
   chat.send.mockImplementationOnce(
     () =>
-      new Promise<void>((resolve) => {
-        finishSend = resolve;
+      new Promise<{ runId: string }>((resolve) => {
+        finishSend = () => resolve({ runId: "test-run" });
       }),
   );
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
@@ -921,27 +936,31 @@ test("a draft typed during an in-flight send survives and a failed send restores
   finishSend?.();
   await settle();
   expect(input.value).toBe("Typed while sending");
-  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
-    botId: EXISTING_BOT.id,
-    text: "First message",
-    clientNonce: expect.any(String),
-    questions: true,
-    marketingCards: true,
-    appRequests: true,
-    effort: "medium",
-    autoApprove: false,
-  });
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+    {
+      botId: EXISTING_BOT.id,
+      text: "First message",
+      clientNonce: expect.any(String),
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+      effort: "medium",
+      autoApprove: false,
+    },
+    { signal: expect.any(AbortSignal) },
+  );
 
-  // A failed send restores the sent text when nothing newer was typed. The
-  // button is new: it left with the empty draft and came back with the text.
-  chat.send.mockRejectedValueOnce(new Error("Offline test failure"));
+  // A send refused before anything was stored restores the sent text when nothing newer was
+  // typed. The button is new: it left with the empty draft and came back with the text.
+  chat.send.mockRejectedValueOnce(new ORPCError("BAD_REQUEST", { status: 400 }));
   const sendAgain = () => screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   await waitFor(() => expect(sendAgain().disabled).toBe(false));
   fireEvent.click(sendAgain());
   expect(await screen.findByText("Something went wrong.")).toBeTruthy();
   expect(input.value).toBe("Typed while sending");
 
-  // A failed send never overwrites a newer draft typed while it was in flight.
+  // A failed send never overwrites a newer draft typed while it was in flight, and never loses
+  // its own words either: they come back ahead of it.
   let failSend: ((error: Error) => void) | undefined;
   chat.send.mockImplementationOnce(
     () =>
@@ -952,9 +971,9 @@ test("a draft typed during an in-flight send survives and a failed send restores
   fireEvent.click(sendAgain());
   await waitFor(() => expect(input.value).toBe(""));
   fireEvent.input(input, { target: { value: "Newer draft" } });
-  failSend?.(new Error("Offline test failure"));
+  failSend?.(new ORPCError("BAD_REQUEST", { status: 400 }));
   await settle();
-  expect(input.value).toBe("Newer draft");
+  expect(input.value).toBe("Typed while sending\n\nNewer draft");
 });
 
 test("a refused screen stream re-checks the computer status and the panel follows it", async () => {
@@ -2492,7 +2511,13 @@ test("the sidebar previews each bot's last message with its time and receipt", a
       {
         botId: SAVED_BOT.id,
         message: failedMessage,
-        run: { id: "run-failed", status: "failed", createdAt: failedMessage.createdAt },
+        run: {
+          id: "run-failed",
+          status: "failed",
+          outcome: "failed",
+          reason: "provider",
+          createdAt: failedMessage.createdAt,
+        },
       },
     ],
   });
@@ -2500,13 +2525,162 @@ test("the sidebar previews each bot's last message with its time and receipt", a
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
 
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  expect(await navigation.findByText("You: Collect the notes.")).toBeTruthy();
-  expect(navigation.getByRole("img", { name: "Sent" })).toBeTruthy();
-  expect(navigation.getByText("You: Sort the archive.")).toBeTruthy();
-  expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  const sentRow = within(navigation.getByRole("button", { name: EXISTING_BOT.name }));
+  const failedRow = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
+  expect(await sentRow.findByText("You: Collect the notes.")).toBeTruthy();
+  expect(sentRow.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(sentRow.queryByText("Something went wrong")).toBeNull();
+  expect(failedRow.getByText("You: Sort the archive.")).toBeTruthy();
+  // The receipt says delivery only; how the run ended follows as words of its own.
+  expect(failedRow.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(failedRow.getByText("Something went wrong")).toBeTruthy();
+  expect(navigation.getByRole("button", { name: SAVED_BOT.name }).getAttribute("title")).toContain(
+    "Latest: Sent Something went wrong You: Sort the archive.",
+  );
+  for (const receipt of navigation.getAllByRole("img", { name: /^(Sent|Read)/ })) {
+    expect(receipt.getAttribute("aria-label")).not.toContain("·");
+  }
   const nav = screen.getByRole("navigation", { name: "Bots" });
   expect(nav.querySelector(`time[datetime="${sentMessage.createdAt}"]`)).toBeTruthy();
   expect(nav.querySelector(`time[datetime="${failedMessage.createdAt}"]`)).toBeTruthy();
+});
+
+test("a run that fell short after the owner's message reads Sent, then Not verified, never Done", async () => {
+  const asked: Message = {
+    id: "preview-asked",
+    seq: 3,
+    role: "user",
+    blocks: [{ kind: "text", text: "Sort the archive." }],
+    runId: "run-short",
+    createdAt: "2026-01-04T09:00:00.000Z",
+  };
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  chat.previews.mockResolvedValue({
+    previews: [
+      {
+        botId: SAVED_BOT.id,
+        message: asked,
+        run: {
+          id: "run-short",
+          status: "done",
+          outcome: "incomplete",
+          reason: "unverified",
+          createdAt: asked.createdAt,
+        },
+      },
+    ],
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  const row = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
+  expect(await row.findByText("You: Sort the archive.")).toBeTruthy();
+  // The receipt says delivery only; the run's own words follow it.
+  expect(row.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(row.getByText("Not verified")).toBeTruthy();
+  expect(row.queryByText("Done")).toBeNull();
+  expect(navigation.getByRole("button", { name: SAVED_BOT.name }).getAttribute("title")).toContain(
+    "Latest: Sent Not verified You: Sort the archive.",
+  );
+});
+
+test("a reply that said nothing shows how its run ended in the row", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  chat.previews.mockResolvedValue({
+    previews: [
+      { botId: EXISTING_BOT.id, message: null, run: null, control: BOT_CONTROL },
+      { botId: SAVED_BOT.id, message: null, run: null, control: BOT_CONTROL },
+    ],
+  });
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  const row = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
+  expect(await row.findByText("Say hello")).toBeTruthy();
+
+  await emit({ type: "run.started", seq: 1, runId: "run-empty" }, SAVED_BOT.id);
+  await emit(
+    {
+      type: "message.created",
+      seq: 2,
+      message: {
+        id: "empty-reply",
+        seq: 2,
+        role: "bot",
+        blocks: [],
+        runId: "run-empty",
+        createdAt: "2026-10-05T10:01:00.000Z",
+      },
+    },
+    SAVED_BOT.id,
+  );
+  await emit(
+    {
+      type: "run.completed",
+      seq: 3,
+      runId: "run-empty",
+      outcome: "incomplete",
+      reason: "empty_answer",
+    },
+    SAVED_BOT.id,
+  );
+  expect(row.getByText("Ended without a reply")).toBeTruthy();
+  expect(row.queryByText("Computer activity")).toBeNull();
+  // A reply carries no receipt, and the run's words appear once.
+  expect(row.queryByRole("img", { name: /^(Sent|Read)$/ })).toBeNull();
+  expect(row.getAllByText("Ended without a reply")).toHaveLength(1);
+});
+
+test("a reply with only tool calls shows how its run ended, and a wait only once", async () => {
+  const toolOnly = (id: string, runId: string): Message => ({
+    id,
+    seq: 2,
+    role: "bot",
+    blocks: [
+      { kind: "tool", id: `${id}-tool`, name: "page_read", callId: "c1", status: "stopped" },
+    ],
+    runId,
+    createdAt: "2026-10-05T10:01:00.000Z",
+  });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  chat.previews.mockResolvedValue({
+    previews: [
+      {
+        botId: EXISTING_BOT.id,
+        message: toolOnly("tool-failed", "run-tool-failed"),
+        run: {
+          id: "run-tool-failed",
+          status: "failed",
+          outcome: "failed",
+          reason: "provider",
+          createdAt: "2026-10-05T10:00:00.000Z",
+        },
+        control: BOT_CONTROL,
+      },
+      {
+        botId: SAVED_BOT.id,
+        message: toolOnly("tool-check", "run-tool-check"),
+        run: {
+          id: "run-tool-check",
+          status: "done",
+          outcome: "awaiting_input",
+          reason: "human_check",
+          createdAt: "2026-10-05T10:00:00.000Z",
+        },
+        control: BOT_CONTROL,
+      },
+    ],
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  const failed = within(navigation.getByRole("button", { name: EXISTING_BOT.name }));
+  expect(await failed.findByText("Something went wrong")).toBeTruthy();
+  expect(failed.queryByText("Computer activity")).toBeNull();
+
+  // A run that waits on its owner says so in the chip alone.
+  const waiting = navigation.getByRole("button", { name: SAVED_BOT.name });
+  expect(within(waiting).getAllByText("Needs you")).toHaveLength(1);
+  expect(within(waiting).queryByText("Waiting for you")).toBeNull();
+  expect(waiting.getAttribute("title")).not.toContain("Waiting for you");
 });
 
 test("the open chat keeps its sidebar preview fresh as events stream", async () => {
@@ -2575,7 +2749,8 @@ test("a stale previews snapshot never overwrites the open chat's fresher state",
   });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  expect(await navigation.findByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(await navigation.findByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Something went wrong")).toBeTruthy();
 
   finishPreviews?.({
     previews: [
@@ -2590,7 +2765,8 @@ test("a stale previews snapshot never overwrites the open chat's fresher state",
   await settle();
 
   expect(navigation.queryByText("Working…")).toBeNull();
-  expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(navigation.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Something went wrong")).toBeTruthy();
 });
 
 test("switching to a still-loading bot never borrows the previous bot's preview", async () => {
@@ -2701,17 +2877,20 @@ test("picking an option answers the open question with its label, keeping the dr
 
   fireEvent.click(deepDive);
   await settle();
-  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
-    botId: EXISTING_BOT.id,
-    text: "Deep dive",
-    clientNonce: expect.any(String),
-    answering: { blockId: ASKED.id, selected: [1] },
-    questions: true,
-    marketingCards: true,
-    appRequests: true,
-    effort: "medium",
-    autoApprove: false,
-  });
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+    {
+      botId: EXISTING_BOT.id,
+      text: "Deep dive",
+      clientNonce: expect.any(String),
+      answering: { blockId: ASKED.id, selected: [1] },
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+      effort: "medium",
+      autoApprove: false,
+    },
+    { signal: expect.any(AbortSignal) },
+  );
   expect(input.value).toBe("A thought for later.");
 
   // The server marks it answered before the owner's message arrives.
@@ -2769,17 +2948,20 @@ test("while a question is open, words sent from the composer answer it in the ow
   fireEvent.input(input, { target: { value: "Neither, just the steps." } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await settle();
-  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
-    botId: EXISTING_BOT.id,
-    text: "Neither, just the steps.",
-    clientNonce: expect.any(String),
-    answering: { blockId: ASKED.id, selected: [] },
-    questions: true,
-    marketingCards: true,
-    appRequests: true,
-    effort: "medium",
-    autoApprove: false,
-  });
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+    {
+      botId: EXISTING_BOT.id,
+      text: "Neither, just the steps.",
+      clientNonce: expect.any(String),
+      answering: { blockId: ASKED.id, selected: [] },
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+      effort: "medium",
+      autoApprove: false,
+    },
+    { signal: expect.any(AbortSignal) },
+  );
 });
 
 test("an answer or request typed in the card is the owner's message, and the draft stays", async () => {
@@ -2810,17 +2992,20 @@ test("an answer or request typed in the card is the owner's message, and the dra
   fireEvent.input(own, { target: { value: "  Book a table for Friday  " } });
   fireEvent.keyDown(own, { key: "Enter" });
   await settle();
-  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
-    botId: EXISTING_BOT.id,
-    text: "Book a table for Friday",
-    clientNonce: expect.any(String),
-    answering: { blockId: ASKED.id, selected: [] },
-    questions: true,
-    marketingCards: true,
-    appRequests: true,
-    effort: "medium",
-    autoApprove: false,
-  });
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+    {
+      botId: EXISTING_BOT.id,
+      text: "Book a table for Friday",
+      clientNonce: expect.any(String),
+      answering: { blockId: ASKED.id, selected: [] },
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+      effort: "medium",
+      autoApprove: false,
+    },
+    { signal: expect.any(AbortSignal) },
+  );
   expect(input.value).toBe("A thought for later.");
 });
 
@@ -3144,7 +3329,8 @@ test("a live frame for a run the snapshot already settled never resurrects it", 
   });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  expect(await navigation.findByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(await navigation.findByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Something went wrong")).toBeTruthy();
 
   // A reply still streaming when the run failed lands late, as a live frame.
   await delivered(
@@ -3167,7 +3353,8 @@ test("a live frame for a run the snapshot already settled never resurrects it", 
   );
   expect(navigation.queryByText("Working…")).toBeNull();
   expect(screen.queryByText("Still going.")).toBeNull();
-  expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(navigation.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Something went wrong")).toBeTruthy();
 });
 
 test("previews are read once, even on a hidden tab, and the stream keeps the rows fresh", async () => {
@@ -3533,7 +3720,7 @@ test("a send refused for the plan locks every bot before the account is re-read"
   expect(screen.getByText("Subscribe to send messages.")).toBeTruthy();
 });
 
-test("a send refused for the plan locks the composer, keeps the draft, and re-reads the account", async () => {
+test("a send refused for the plan locks the composer, keeps the send, and sends it once the plan is back", async () => {
   const onRefreshMe = vi.fn();
   system.status.mockResolvedValue({
     modelConnected: true,
@@ -3554,15 +3741,18 @@ test("a send refused for the plan locks the composer, keeps the draft, and re-re
   fireEvent.click(send);
   await settle();
 
+  // The server may hold the message already: the send keeps its words and its nonce.
   expect(onRefreshMe).toHaveBeenCalledOnce();
-  expect(input.value).toBe("Still here?");
+  expect(input.value).toBe("");
   expect(screen.getByText("Subscribe to send messages.")).toBeTruthy();
   expect(screen.queryByText("Something went wrong.")).toBeNull();
-  // The restored draft brings a new send button with it.
-  const sendNow = () => screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
-  expect(sendNow().disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  const first = chat.send.mock.calls[0]?.[0];
+  expect(storedSends()).toEqual({
+    [EXISTING_BOT.id]: expect.objectContaining({ nonce: first.clientNonce, text: "Still here?" }),
+  });
 
-  // The fresh answer says the plan lapsed: still locked.
+  // The fresh answer says the plan lapsed: still locked, and nothing goes out.
   view.setProps({
     me: {
       ...ENTITLED_ME,
@@ -3574,13 +3764,19 @@ test("a send refused for the plan locks the composer, keeps the draft, and re-re
       },
     },
   });
+  await settle();
   expect(screen.getByText("Subscribe to send messages.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Connect apps" })).toBeTruthy();
+  expect(chat.send).toHaveBeenCalledOnce();
 
-  // Renewed elsewhere: sending opens again.
+  // Renewed elsewhere: the kept send goes out once, under the same nonce, and settles.
   view.setProps({ me: { ...ENTITLED_ME } });
+  await settle();
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  expect(chat.send.mock.calls[1]?.[0]).toEqual(first);
   expect(screen.queryByText("Subscribe to send messages.")).toBeNull();
-  expect(sendNow().disabled).toBe(false);
+  expect(screen.queryByText("Sending…")).toBeNull();
+  expect(sessionStorage.getItem(PENDING_SENDS_KEY)).toBeNull();
 });
 
 test("a new bot refused for the plan re-reads the account and shows the limit", async () => {
@@ -3994,6 +4190,46 @@ test("a schedule's instruction previews as Scheduled, without the owner's receip
   const saved = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
   expect(await saved.findByText("Scheduled: Summarize the sample inbox.")).toBeTruthy();
   expect(saved.queryByText(/^You:/)).toBeNull();
+  expect(saved.queryByRole("img")).toBeNull();
+});
+
+test("a schedule's instruction whose run ended short says how, beside the instruction", async () => {
+  const instruction: Message = {
+    id: "preview-scheduled",
+    seq: 2,
+    role: "user",
+    blocks: [{ kind: "text", text: "Summarize the sample inbox." }],
+    runId: "run-scheduled",
+    scheduleId: SAMPLE_SCHEDULE.id,
+    createdAt: "2026-01-03T09:00:00.000Z",
+  };
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  chat.previews.mockResolvedValue({
+    previews: [
+      { botId: EXISTING_BOT.id, message: null, run: null },
+      {
+        botId: SAVED_BOT.id,
+        message: instruction,
+        run: {
+          id: "run-scheduled",
+          status: "cancelled",
+          outcome: "incomplete",
+          reason: "process_restart",
+          createdAt: instruction.createdAt,
+        },
+      },
+    ],
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  const button = navigation.getByRole("button", { name: SAVED_BOT.name });
+  const saved = within(button);
+  expect(await saved.findByText("Scheduled: Summarize the sample inbox.")).toBeTruthy();
+  expect(saved.getByText("Interrupted by a restart")).toBeTruthy();
+  expect(button.getAttribute("title")).toContain(
+    "Latest: Interrupted by a restart Scheduled: Summarize the sample inbox.",
+  );
   expect(saved.queryByRole("img")).toBeNull();
 });
 
@@ -4522,11 +4758,20 @@ test("a background bot's run changes arrive on the stream and refresh the overvi
   expect(screen.getByRole("button", { name: "Working bots (1)" })).toBeTruthy();
 
   await emit(
-    { type: "run.failed", seq: 5, runId: "background-run", error: "Model unavailable" },
+    {
+      type: "run.failed",
+      seq: 5,
+      runId: "background-run",
+      error: "Model unavailable",
+      outcome: "failed",
+      reason: "provider",
+    },
     SAVED_BOT.id,
   );
   expect(row.queryByText("Working…")).toBeNull();
-  expect(row.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(row.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(row.getByText("Something went wrong")).toBeTruthy();
+  expect(row.queryByText("Model unavailable")).toBeNull();
   expect(screen.getByRole("button", { name: "Working bots (0)" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Needs attention (1)" })).toBeTruthy();
   expect(row.queryByLabelText(/unread/)).toBeNull();
@@ -4552,17 +4797,336 @@ test("a replayed frame below the cursor never rewinds a chat's run, while newer 
   });
   render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
   const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
-  expect(await navigation.findByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(await navigation.findByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Something went wrong")).toBeTruthy();
 
   // Leaving the chat changes nothing about what its row trusts.
   fireEvent.click(screen.getByRole("button", { name: "Home" }));
   await emit({ type: "run.started", seq: 2, runId: "departing-run" });
   expect(navigation.queryByText("Working…")).toBeNull();
-  expect(navigation.getByRole("img", { name: "Sent · reply failed" })).toBeTruthy();
+  expect(navigation.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Something went wrong")).toBeTruthy();
 
   // A newer frame for the background bot still moves its row.
   await emit({ type: "run.cancelled", seq: 4, runId: "departing-run" });
-  expect(navigation.getByRole("img", { name: "Sent · response stopped" })).toBeTruthy();
+  expect(navigation.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(navigation.getByText("Stopped")).toBeTruthy();
+  expect(navigation.queryByText("Something went wrong")).toBeNull();
+});
+
+type StopAnswer = { ok: true; state: "idle" | "stopping" | "stopped"; runId?: string };
+
+/** A chat.stop call the test answers by hand. */
+function heldStop() {
+  const held: { resolve: (answer: StopAnswer) => void; reject: (error: unknown) => void } = {
+    resolve: () => {},
+    reject: () => {},
+  };
+  chat.stop.mockImplementationOnce(
+    () =>
+      new Promise<StopAnswer>((resolve, reject) => {
+        held.resolve = resolve;
+        held.reject = reject;
+      }),
+  );
+  return held;
+}
+
+const composerStatus = () => document.getElementById("composer-status")?.textContent;
+const composerStop = () => screen.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+
+/** The owner's request to EXISTING_BOT, answered by run-1, which is now under way. */
+async function openRunningChat() {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await emit({ type: "run.started", seq: 1, runId: "run-1" });
+  await emit({
+    type: "message.created",
+    seq: 2,
+    message: {
+      id: "run-1-request",
+      seq: 2,
+      role: "user",
+      blocks: [{ kind: "text", text: "Sort the sample notes." }],
+      runId: "run-1",
+      createdAt: "2026-10-05T09:00:00.000Z",
+    },
+  });
+  return emit;
+}
+
+test("Stop waits for the server: a refused stop says so and stays pressable, and the run's end clears it", async () => {
+  computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  const emit = await openRunningChat();
+  expect(composerStatus()).toBe("Waiting for reply…");
+
+  const first = heldStop();
+  fireEvent.click(composerStop());
+  await settle();
+  expect(composerStop().disabled).toBe(true);
+  expect(composerStatus()).toBe("Stopping…");
+  // A second press while the first waits sends nothing more.
+  fireEvent.click(composerStop());
+  expect(chat.stop).toHaveBeenCalledOnce();
+
+  // The computer's own Stop reads the same press.
+  await openComputer();
+  fireEvent.click(await screen.findByRole("button", { name: "Expand computer" }));
+  const panelStop = within(
+    screen.getByRole("complementary", { name: "Computer" }),
+  ).getByRole<HTMLButtonElement>("button", { name: "Stopping…" });
+  expect(panelStop.disabled).toBe(true);
+  fireEvent.keyDown(document, { key: "Escape" });
+  await settle();
+
+  first.reject(new ORPCError("INTERNAL_SERVER_ERROR", { status: 500 }));
+  await settle();
+  expect(composerStatus()).toBe("Couldn’t stop");
+  expect(document.getElementById("composer-status")?.classList.contains("text-danger")).toBe(true);
+  expect(composerStop().disabled).toBe(false);
+
+  chat.stop.mockResolvedValueOnce({ ok: true, state: "stopped", runId: "run-1" });
+  fireEvent.click(composerStop());
+  await settle();
+  expect(chat.stop).toHaveBeenCalledTimes(2);
+  expect(chat.stop).toHaveBeenLastCalledWith(
+    { botId: EXISTING_BOT.id },
+    { signal: expect.any(AbortSignal) },
+  );
+  // Nothing left to wait for: the press is over and the chat is read again.
+  await waitFor(() => expect(chat.get).toHaveBeenCalledTimes(2));
+  expect(composerStatus()).not.toBe("Couldn’t stop");
+  expect(composerStatus()).not.toBe("Stopping…");
+
+  await emit({
+    type: "run.cancelled",
+    seq: 3,
+    runId: "run-1",
+    outcome: "stopped",
+    reason: "owner_stop",
+  });
+  const thread = within(screen.getByRole("region", { name: "Agent chat" }));
+  expect(await thread.findByText("Stopped")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(composerStatus()).toBe("");
+});
+
+test("a stop the server marked outranks a lost reply, keeps Stop pressable, and a reloaded chat shows it", async () => {
+  const emit = await openRunningChat();
+
+  const held = heldStop();
+  fireEvent.click(composerStop());
+  await settle();
+  // The server marks the run while this window's reply is still on its way.
+  await emit({ type: "run.stopping", seq: 3, runId: "run-1" });
+  expect(composerStatus()).toBe("Stopping…");
+  expect(composerStop().disabled).toBe(true);
+
+  held.reject(new TypeError("Failed to fetch"));
+  await settle();
+  // The reply was lost, but the server holds the request: no failure, and Stop stays pressable.
+  expect(composerStatus()).toBe("Stopping…");
+  expect(screen.queryByText("Couldn’t stop")).toBeNull();
+  expect(composerStop().disabled).toBe(false);
+  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+  expect(navigation.getByText("Stopping…")).toBeTruthy();
+  cleanup();
+
+  // A reload brings the server's mark before any frame does.
+  vi.clearAllMocks();
+  events.subscribe.mockImplementation(async () => createTestStream());
+  chat.get.mockResolvedValue({
+    messages: [],
+    cursor: 3,
+    run: {
+      id: "run-1",
+      status: "running",
+      stopRequestedAt: "2026-10-05T09:00:05.000Z",
+      createdAt: "2026-10-05T09:00:00.000Z",
+    },
+    live: null,
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  await waitFor(() => expect(composerStatus()).toBe("Stopping…"));
+  expect(composerStop().disabled).toBe(false);
+  expect(
+    within(screen.getByRole("navigation", { name: "Bots" })).getByText("Stopping…"),
+  ).toBeTruthy();
+
+  // Pressed again, the server finds nothing left to stop: the chat is read again.
+  chat.stop.mockResolvedValueOnce({ ok: true, state: "idle" });
+  fireEvent.click(composerStop());
+  await settle();
+  expect(chat.stop).toHaveBeenCalledExactlyOnceWith(
+    { botId: EXISTING_BOT.id },
+    { signal: expect.any(AbortSignal) },
+  );
+  await waitFor(() => expect(chat.get).toHaveBeenCalledTimes(2));
+});
+
+test("a late Stop rejection is never blamed on the next run", async () => {
+  const emit = await openRunningChat();
+
+  const held = heldStop();
+  fireEvent.click(composerStop());
+  await settle();
+  expect(composerStatus()).toBe("Stopping…");
+  expect(composerStop().disabled).toBe(true);
+
+  // The asked run ends and the next one starts before the reply comes back.
+  await emit({
+    type: "run.cancelled",
+    seq: 3,
+    runId: "run-1",
+    outcome: "stopped",
+    reason: "owner_stop",
+  });
+  await emit({ type: "run.started", seq: 4, runId: "run-2" });
+  expect(composerStatus()).toBe("Waiting for reply…");
+  expect(composerStop().disabled).toBe(false);
+
+  held.reject(new TypeError("Failed to fetch"));
+  await settle();
+  expect(composerStatus()).toBe("Waiting for reply…");
+  expect(screen.queryByText("Couldn’t stop")).toBeNull();
+  expect(composerStop().disabled).toBe(false);
+});
+
+test("the asked run's own run.started keeps the press, so a refused stop still says so", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  // The run is claimed (running, its reply shell written) before its run.started streams.
+  chat.get.mockResolvedValue({
+    messages: [
+      {
+        id: "run-1-request",
+        seq: 1,
+        role: "user",
+        blocks: [{ kind: "text", text: "Sort the sample notes." }],
+        runId: "run-1",
+        createdAt: "2026-10-05T09:00:00.000Z",
+      },
+    ],
+    cursor: 2,
+    run: { id: "run-1", status: "running", createdAt: "2026-10-05T09:00:00.000Z" },
+    live: null,
+  });
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await waitFor(() => expect(composerStatus()).toBe("Waiting for reply…"));
+
+  const held = heldStop();
+  fireEvent.click(composerStop());
+  await settle();
+  await emit({ type: "run.started", seq: 3, runId: "run-1" });
+  // The same run getting under way is no new run: the press still waits.
+  expect(composerStatus()).toBe("Stopping…");
+  expect(composerStop().disabled).toBe(true);
+  fireEvent.click(composerStop());
+  expect(chat.stop).toHaveBeenCalledOnce();
+
+  held.reject(new ORPCError("INTERNAL_SERVER_ERROR", { status: 500 }));
+  await settle();
+  expect(composerStatus()).toBe("Couldn’t stop");
+  expect(composerStop().disabled).toBe(false);
+});
+
+test("with the computer expanded, a refused stop says so beside the computer's Stop", async () => {
+  computer.status.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  await openRunningChat();
+  await openComputer();
+  fireEvent.click(await screen.findByRole("button", { name: "Expand computer" }));
+  const panel = within(screen.getByRole("complementary", { name: "Computer" }));
+  const status = () => document.getElementById("computer-stop-status");
+  // The chat, composer line included, is out of sight while the computer fills the stage.
+  expect(screen.queryByRole("textbox", { name: `Message ${EXISTING_BOT.name}` })).toBeNull();
+
+  const held = heldStop();
+  fireEvent.click(panel.getByRole("button", { name: "Stop" }));
+  await settle();
+  expect(panel.getByRole<HTMLButtonElement>("button", { name: "Stopping…" }).disabled).toBe(true);
+  // Announced here, since the composer's line is hidden; the button already shows it.
+  expect(status()?.textContent).toBe("Stopping…");
+  expect(status()?.getAttribute("aria-live")).toBe("polite");
+  expect(status()?.classList.contains("sr-only")).toBe(true);
+
+  held.reject(new TypeError("Failed to fetch"));
+  await settle();
+  const stop = panel.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+  expect(stop.disabled).toBe(false);
+  expect(panel.getByText("Couldn’t stop")).toBe(status());
+  expect(status()?.classList.contains("text-danger")).toBe(true);
+  expect(status()?.classList.contains("sr-only")).toBe(false);
+  expect(stop.getAttribute("aria-describedby")).toBe("computer-stop-status");
+
+  // Pressed again from the panel, the stop goes through and the line clears.
+  chat.stop.mockResolvedValueOnce({ ok: true, state: "stopping", runId: "run-1" });
+  fireEvent.click(stop);
+  await settle();
+  expect(chat.stop).toHaveBeenCalledTimes(2);
+  expect(panel.queryByText("Couldn’t stop")).toBeNull();
+  expect(panel.getByRole("button", { name: "Stopping…" })).toBeTruthy();
+});
+
+test("no Resume or Continue is offered on a stopped reply", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  const request: Message = {
+    id: "stopped-request",
+    seq: 1,
+    role: "user",
+    blocks: [{ kind: "text", text: "Sort the sample notes." }],
+    runId: "stopped-run",
+    createdAt: "2026-10-05T09:00:00.000Z",
+  };
+  const reply: Message = {
+    id: "stopped-reply",
+    seq: 2,
+    role: "bot",
+    blocks: [
+      { kind: "text", text: "Sorting the sample notes." },
+      { kind: "tool", id: "tool-1", name: "shell", callId: "call-1", status: "complete" },
+      { kind: "tool", id: "tool-2", name: "shell", callId: "call-2", status: "stopped" },
+    ],
+    runId: "stopped-run",
+    createdAt: "2026-10-05T09:00:05.000Z",
+  };
+  chat.get.mockResolvedValue({
+    messages: [request, reply],
+    cursor: 3,
+    run: {
+      id: "stopped-run",
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+      stopRequestedAt: "2026-10-05T09:00:06.000Z",
+      createdAt: request.createdAt,
+    },
+    live: null,
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const thread = within(await screen.findByRole("region", { name: "Agent chat" }));
+  expect(await thread.findByText("Stopped · 1 finished, 1 interrupted")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /resume|continue/i })).toBeNull();
+  expect(thread.queryByText(/resume|continue/i)).toBeNull();
+  // Settled: nothing is stopping, and Stop is gone.
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(screen.queryByText(/Stopping/)).toBeNull();
+  expect(chat.stop).not.toHaveBeenCalled();
 });
 
 test("a bot frame adds a bot to the sidebar and renames it without another list call", async () => {
@@ -5280,17 +5844,20 @@ test("the row under the composer sets each send's approval, model and effort, re
   await waitFor(() => expect(send.disabled).toBe(false));
   fireEvent.click(send);
   await waitFor(() =>
-    expect(chat.send).toHaveBeenCalledExactlyOnceWith({
-      botId: EXISTING_BOT.id,
-      text: "Plan the launch",
-      clientNonce: expect.any(String),
-      questions: true,
-      marketingCards: true,
-      appRequests: true,
-      model: "test/other-model",
-      effort: "high",
-      autoApprove: true,
-    }),
+    expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+      {
+        botId: EXISTING_BOT.id,
+        text: "Plan the launch",
+        clientNonce: expect.any(String),
+        questions: true,
+        marketingCards: true,
+        appRequests: true,
+        model: "test/other-model",
+        effort: "high",
+        autoApprove: true,
+      },
+      { signal: expect.any(AbortSignal) },
+    ),
   );
   unmount();
 
@@ -5684,9 +6251,85 @@ test("a first send waits for initialization and never starts the computer itself
   await waitFor(() => expect(chat.send).toHaveBeenCalledOnce());
   expect(chat.send).toHaveBeenCalledWith(
     expect.objectContaining({ questions: true, text: "Open the project notes." }),
+    { signal: expect.any(AbortSignal) },
   );
   expect(computer.initializeEgress).toHaveBeenCalledOnce();
   expect(computer.start).not.toHaveBeenCalled();
+});
+
+test("a send kept across a reload waits for initialization before it goes again", async () => {
+  installEgressDesktop();
+  offerEgress();
+  storePending(ENTITLED_ME.userId);
+  let finish: (result: { ok: true }) => void = () => {};
+  computer.initializeEgress.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const emit = streamEvents();
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  await waitFor(() => expect(events.subscribe).toHaveBeenCalled());
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await settle();
+  expect(computer.initializeEgress).toHaveBeenCalledOnce();
+  expect(chat.send).not.toHaveBeenCalled();
+  expect(composerStatus()).toBe("Sending…");
+  finish({ ok: true });
+  await waitFor(() => expect(chat.send).toHaveBeenCalledOnce());
+  expect(chat.send).toHaveBeenCalledWith(
+    expect.objectContaining({ clientNonce: "test-kept-nonce", text: "Kept across the reload" }),
+    { signal: expect.any(AbortSignal) },
+  );
+  expect(computer.initializeEgress).toHaveBeenCalledOnce();
+  expect(computer.start).not.toHaveBeenCalled();
+});
+
+test("a card's answer waits behind a composer send that is waiting for initialization", async () => {
+  installEgressDesktop();
+  offerEgress();
+  chat.get.mockResolvedValue({
+    messages: [structuredClone(ASKING)],
+    cursor: 2,
+    run: null,
+    live: null,
+  });
+  let finish: (result: { ok: true }) => void = () => {};
+  computer.initializeEgress.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: `Message ${EXISTING_BOT.name}`,
+  });
+  await waitFor(() => expect(input.disabled).toBe(false));
+  fireEvent.input(input, { target: { value: "Neither, just the steps." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await settle();
+  expect(chat.send).not.toHaveBeenCalled();
+  expect(composerStatus()).toBe("Sending…");
+
+  const log = within(screen.getByRole("log"));
+  const own = log.getByRole<HTMLTextAreaElement>("textbox", { name: "Your own answer or request" });
+  await waitFor(() => expect(own.disabled).toBe(false));
+  fireEvent.input(own, { target: { value: "Book a table for Friday" } });
+  fireEvent.keyDown(own, { key: "Enter" });
+  await settle();
+  expect(log.getByRole("alert").textContent).toBe("Sending…");
+  expect(own.value).toBe("Book a table for Friday");
+
+  // Only the composer's send goes, once the decision is made.
+  finish({ ok: true });
+  await waitFor(() => expect(chat.send).toHaveBeenCalledOnce());
+  await settle();
+  expect(chat.send).toHaveBeenCalledOnce();
+  expect(chat.send.mock.calls[0]?.[0]).toMatchObject({ text: "Neither, just the steps." });
+  expect(storedSends()).toBeNull();
 });
 
 test("workspace assistant provisioning also waits for the default connection", async () => {
@@ -5975,17 +6618,20 @@ test("“I'll describe it instead” is the owner's answer, sent as a pick", asy
   const log = await meetNewCmo();
   fireEvent.click(within(log).getByRole("radio", { name: "I'll describe it instead" }));
   await flushAsyncWork();
-  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
-    botId: CMO.id,
-    text: "I'll describe it instead",
-    clientNonce: expect.any(String),
-    answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [0] },
-    questions: true,
-    marketingCards: true,
-    appRequests: true,
-    effort: "medium",
-    autoApprove: false,
-  });
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+    {
+      botId: CMO.id,
+      text: "I'll describe it instead",
+      clientNonce: expect.any(String),
+      answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [0] },
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+      effort: "medium",
+      autoApprove: false,
+    },
+    { signal: expect.any(AbortSignal) },
+  );
   expect(chat.send.mock.calls[0]?.[0].clientNonce).not.toMatch(/^cmo-site:/);
 });
 
@@ -6003,6 +6649,7 @@ test("while the site question waits, an address typed into the composer goes out
       site: SITE_URL,
       answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [] },
     }),
+    { signal: expect.any(AbortSignal) },
   );
   expect(chat.send.mock.calls[0]?.[0].clientNonce).not.toMatch(/^cmo-site:/);
   expect(composer.value).toBe("");
@@ -6015,6 +6662,7 @@ test("while the site question waits, an address typed into the composer goes out
       text: "A tool for sales teams.",
       answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [] },
     }),
+    { signal: expect.any(AbortSignal) },
   );
   expect(chat.send.mock.calls[1]?.[0]).not.toHaveProperty("site");
 });
@@ -6079,6 +6727,7 @@ test("after “I'll describe it instead”, the composer invites the description
   await flushAsyncWork();
   expect(chat.send).toHaveBeenLastCalledWith(
     expect.objectContaining({ text: "A CRM for sales teams." }),
+    { signal: expect.any(AbortSignal) },
   );
   expect(chat.send.mock.calls.at(-1)?.[0]).not.toHaveProperty("site");
   await emit(
@@ -6102,6 +6751,7 @@ test("words that start with an address are the owner's own, never a site the par
       text: "acme.example/ a CRM for sales teams",
       answering: { blockId: INTRO_QUESTION_BLOCK_ID, selected: [] },
     }),
+    { signal: expect.any(AbortSignal) },
   );
   expect(chat.send.mock.calls[0]?.[0]).not.toHaveProperty("site");
 });
@@ -6222,18 +6872,33 @@ test("Try again on a research run that stopped short hands the site over once mo
   const retry = await screen.findByRole<HTMLButtonElement>("button", { name: "Try again" });
   fireEvent.click(retry);
   await settle();
-  expect(chat.send).toHaveBeenCalledExactlyOnceWith({
-    botId: CMO.id,
-    text: SITE_URL,
-    site: SITE_URL,
-    clientNonce: expect.any(String),
-    questions: true,
-    marketingCards: true,
-    appRequests: true,
-    effort: "medium",
-    autoApprove: false,
-  });
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+    {
+      botId: CMO.id,
+      text: SITE_URL,
+      site: SITE_URL,
+      clientNonce: expect.any(String),
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+      effort: "medium",
+      autoApprove: false,
+    },
+    { signal: expect.any(AbortSignal) },
+  );
   expect(chat.send.mock.calls[0]?.[0].clientNonce).not.toMatch(/^cmo-site:/);
+});
+
+test("Try again whose answer is lost leaves the card quiet while the site waits to go again", async () => {
+  stoppedResearchChat();
+  chat.send.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  await settle();
+  expect(chat.send).toHaveBeenCalledOnce();
+  expect(screen.queryByText("Couldn’t send. Try again.")).toBeNull();
+  expect(composerStatus()).toBe("Sending…");
+  expect(retryButton()).toBeTruthy();
 });
 
 test("Try again belongs to the latest research card: once the bot has asked since, the old card offers none", async () => {
@@ -6457,4 +7122,665 @@ test("chat publishing setup returns to the same bot with its native controls reo
   fireEvent.click(navigation.getByRole("button", { name: "CMO" }));
   await settle();
   expect(screen.queryByRole("dialog", { name: "Work controls" })).toBeNull();
+});
+
+/** A chat with a model, ready to send from its composer, on a stream the test drives. */
+async function openSendable(overrides: Partial<Parameters<typeof Home>[0]> = {}) {
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  const emit = streamEvents();
+  const subscribed = events.subscribe.mock.calls.length;
+  const view = renderWithProps(Home, { ...HOME_PROPS, onSignOut: () => {}, ...overrides });
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: `Message ${EXISTING_BOT.name}`,
+  });
+  await waitFor(() => expect(input.disabled).toBe(false));
+  await waitFor(() => expect(events.subscribe.mock.calls.length).toBeGreaterThan(subscribed));
+  return { emit, view, input };
+}
+
+/** Types the words and sends them from the composer. */
+async function sendFromComposer(input: HTMLTextAreaElement, text: string) {
+  fireEvent.input(input, { target: { value: text } });
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await settle();
+}
+
+const retryButton = () => screen.queryByRole<HTMLButtonElement>("button", { name: "Retry" });
+
+/** Stores a pending send for the open bot as an earlier visit of this tab left it. */
+function storePending(userId: string, record: Partial<PendingSend> = {}) {
+  sessionStorage.setItem(
+    PENDING_SENDS_KEY,
+    JSON.stringify({
+      userId,
+      sends: {
+        [EXISTING_BOT.id]: {
+          nonce: "test-kept-nonce",
+          text: "Kept across the reload",
+          options: {},
+          startedAt: 1,
+          afterSeq: 0,
+          ...record,
+        },
+      },
+    }),
+  );
+}
+
+test("an unknown outcome keeps the send under its nonce and replays it on the next connected frame", async () => {
+  const { emit, input } = await openSendable();
+  chat.send.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await sendFromComposer(input, "Draft the launch plan");
+  expect(chat.send).toHaveBeenCalledOnce();
+  const first = chat.send.mock.calls[0]?.[0];
+  // The words wait in the pending send, not the field, and nothing reads as a failure.
+  expect(input.value).toBe("");
+  expect(composerStatus()).toBe("Sending…");
+  expect(screen.queryByText("Something went wrong.")).toBeNull();
+  expect(retryButton()).toBeTruthy();
+  expect(storedSends()).toEqual({
+    [EXISTING_BOT.id]: expect.objectContaining({
+      nonce: first.clientNonce,
+      text: "Draft the launch plan",
+    }),
+  });
+  // Nothing else goes out from the composer meanwhile.
+  fireEvent.input(input, { target: { value: "A thought for later." } });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
+    true,
+  );
+  fireEvent.keyDown(input, { key: "Enter" });
+  await settle();
+  expect(chat.send).toHaveBeenCalledOnce();
+
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await settle();
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  expect(chat.send).toHaveBeenLastCalledWith(first, { signal: expect.any(AbortSignal) });
+  expect(composerStatus()).toBe("");
+  expect(retryButton()).toBeNull();
+  expect(storedSends()).toBeNull();
+  expect(input.value).toBe("A thought for later.");
+});
+
+test("Retry repeats the send under the same nonce", async () => {
+  const { input } = await openSendable();
+  chat.send.mockRejectedValueOnce(new ORPCError("INTERNAL_SERVER_ERROR", { status: 500 }));
+  await sendFromComposer(input, "Draft the launch plan");
+  const first = chat.send.mock.calls[0]?.[0];
+  let accept!: (value: { runId: string }) => void;
+  chat.send.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        accept = resolve;
+      }),
+  );
+  fireEvent.click(retryButton() as HTMLButtonElement);
+  await settle();
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  expect(chat.send.mock.calls[1]?.[0]).toEqual(first);
+  // On its way again: it says so, and offers no second Retry.
+  expect(composerStatus()).toBe("Sending…");
+  expect(retryButton()).toBeNull();
+  accept({ runId: "test-run" });
+  await settle();
+  expect(composerStatus()).toBe("");
+  expect(storedSends()).toBeNull();
+});
+
+test("a refused send drops its nonce and gives the words back", async () => {
+  const { emit, input } = await openSendable();
+  chat.send.mockRejectedValueOnce(new ORPCError("BAD_REQUEST", { status: 400 }));
+  await sendFromComposer(input, "Draft the launch plan");
+  const first = chat.send.mock.calls[0]?.[0];
+  expect(input.value).toBe("Draft the launch plan");
+  expect(composerStatus()).toBe("Something went wrong.");
+  expect(retryButton()).toBeNull();
+  expect(storedSends()).toBeNull();
+  // Nothing is kept to go again.
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await settle();
+  expect(chat.send).toHaveBeenCalledOnce();
+  // Sent again, it is a new message under a new nonce.
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await settle();
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  expect(chat.send.mock.calls[1]?.[0]).toMatchObject({ text: "Draft the launch plan" });
+  expect(chat.send.mock.calls[1]?.[0].clientNonce).not.toBe(first.clientNonce);
+});
+
+test("a pending send survives a reload and replays after the first connected frame with its stored model and effort", async () => {
+  storePending(ENTITLED_ME.userId, {
+    options: { model: "test/other-model", effort: "high", autoApprove: true },
+  });
+  const { emit, input } = await openSendable();
+  // Back as it was left: waiting to go again, and nothing sent before the stream is up.
+  expect(composerStatus()).toBe("Sending…");
+  expect(retryButton()).toBeTruthy();
+  expect(input.value).toBe("");
+  expect(chat.send).not.toHaveBeenCalled();
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await settle();
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+    {
+      botId: EXISTING_BOT.id,
+      text: "Kept across the reload",
+      clientNonce: "test-kept-nonce",
+      questions: true,
+      marketingCards: true,
+      appRequests: true,
+      model: "test/other-model",
+      effort: "high",
+      autoApprove: true,
+    },
+    { signal: expect.any(AbortSignal) },
+  );
+  expect(composerStatus()).toBe("");
+  expect(storedSends()).toBeNull();
+});
+
+test("the stream's own copy of a pending send settles it without a retry, and nothing else does", async () => {
+  const { emit, input } = await openSendable();
+  const copy = (id: string, seq: number, patch: Partial<Message> = {}): BotEvent => ({
+    type: "message.created",
+    seq,
+    message: {
+      id,
+      seq,
+      role: "user",
+      blocks: [{ kind: "text", text: "Draft the launch plan" }],
+      runId: "test-run",
+      createdAt: "2026-10-05T09:00:00.000Z",
+      ...patch,
+    },
+  });
+  await delivered(emit.stream.push({ kind: "connected" }));
+  // The same words, said before this send.
+  await emit(copy("test-earlier", 2));
+  chat.send.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await sendFromComposer(input, "Draft the launch plan");
+  expect(composerStatus()).toBe("Sending…");
+
+  // A reply in the same words, other words, or the earlier message again are not its copy.
+  await emit(copy("test-bot-echo", 3, { role: "bot" }));
+  await emit(copy("test-other-words", 4, { blocks: [{ kind: "text", text: "Something else" }] }));
+  await emit(copy("test-earlier", 2));
+  expect(composerStatus()).toBe("Sending…");
+  expect(storedSends()?.[EXISTING_BOT.id]).toBeTruthy();
+
+  // Its own copy: the server took it, though the answer was lost.
+  await emit(copy("test-accepted", 5));
+  expect(composerStatus()).toBe("");
+  expect(retryButton()).toBeNull();
+  expect(storedSends()).toBeNull();
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await settle();
+  expect(chat.send).toHaveBeenCalledOnce();
+});
+
+test("a stream copy of a send its answer already accepted never settles the next identical send", async () => {
+  const { emit, input } = await openSendable();
+  chat.send.mockResolvedValueOnce({
+    runId: "test-run-1",
+    messageId: "test-message-1",
+    replayed: false,
+  });
+  await sendFromComposer(input, "Same words");
+  expect(composerStatus()).toBe("");
+  let accept!: (value: { runId: string; messageId: string }) => void;
+  chat.send.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        accept = resolve;
+      }),
+  );
+  await sendFromComposer(input, "Same words");
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  expect(composerStatus()).toBe("Sending…");
+
+  // The first send's copy arrives late: it belongs to the first send.
+  await emit({
+    type: "message.created",
+    seq: 1,
+    message: {
+      id: "test-message-1",
+      seq: 1,
+      role: "user",
+      blocks: [{ kind: "text", text: "Same words" }],
+      runId: "test-run-1",
+      createdAt: "2026-10-05T09:00:00.000Z",
+    },
+  });
+  expect(composerStatus()).toBe("Sending…");
+  expect(storedSends()?.[EXISTING_BOT.id]?.nonce).toBe(chat.send.mock.calls[1]?.[0].clientNonce);
+  accept({ runId: "test-run-2", messageId: "test-message-2" });
+  await settle();
+  expect(composerStatus()).toBe("");
+  expect(storedSends()).toBeNull();
+});
+
+test("a deliberate repeat after a settled send is a new message under a new nonce", async () => {
+  const { input } = await openSendable();
+  await sendFromComposer(input, "Check the inbox");
+  await sendFromComposer(input, "Check the inbox");
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  const [first, second] = chat.send.mock.calls.map(([sent]) => sent);
+  expect(second).toEqual({ ...first, clientNonce: expect.any(String) });
+  expect(second.clientNonce).not.toBe(first.clientNonce);
+});
+
+test("an attempt past its bound waits to retry, and a stale one is cut short and repeated when the stream comes back", async () => {
+  vi.useFakeTimers();
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  const emit = streamEvents();
+  // Every attempt hangs, as on a dead connection, until its signal ends it.
+  chat.send.mockImplementation(
+    (_input: unknown, options: { signal: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        options.signal.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+      }),
+  );
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await flushAsyncWork();
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: `Message ${EXISTING_BOT.name}`,
+  });
+  fireEvent.input(input, { target: { value: "Plan the week" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenCalledOnce();
+  const [first, { signal }] = chat.send.mock.calls[0] as [unknown, { signal: AbortSignal }];
+  expect(composerStatus()).toBe("Sending…");
+  expect(retryButton()).toBeNull();
+
+  await vi.advanceTimersByTimeAsync(SEND_ATTEMPT_TIMEOUT_MS - 1);
+  expect(signal.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  await flushAsyncWork();
+  expect(signal.aborted).toBe(true);
+  expect(composerStatus()).toBe("Sending…");
+  expect(input.value).toBe("");
+
+  // Retried, it hangs again, and the clock jumps past its bound (a machine that slept) before
+  // its timer can fire: the stream's return cuts it short and sends again at once.
+  fireEvent.click(retryButton() as HTMLButtonElement);
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  const retried = (chat.send.mock.calls[1] as [unknown, { signal: AbortSignal }])[1].signal;
+  // The stream's return leaves an attempt within its bound alone.
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await flushAsyncWork();
+  expect(retried.aborted).toBe(false);
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  vi.setSystemTime(Date.now() + SEND_ATTEMPT_TIMEOUT_MS);
+  expect(retried.aborted).toBe(false);
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await flushAsyncWork();
+  expect(retried.aborted).toBe(true);
+  expect(chat.send).toHaveBeenCalledTimes(3);
+  expect(chat.send.mock.calls[1]?.[0]).toEqual(first);
+  expect(chat.send.mock.calls[2]?.[0]).toEqual(first);
+  expect(composerStatus()).toBe("Sending…");
+  expect(retryButton()).toBeNull();
+});
+
+test("a lapsed plan keeps the send's nonce, and it goes out once the plan is back", async () => {
+  storePending(ENTITLED_ME.userId, {
+    text: "Kept while the plan lapsed",
+    options: { effort: "low" },
+  });
+  const { emit, view } = await openSendable({ me: UNPLANNED_ME });
+  // Locked, the lock speaks; there is no Retry, and the stream's return sends nothing.
+  expect(composerStatus()).toBe("Subscribe to send messages.");
+  expect(retryButton()).toBeNull();
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await settle();
+  expect(chat.send).not.toHaveBeenCalled();
+  expect(storedSends()?.[EXISTING_BOT.id]?.nonce).toBe("test-kept-nonce");
+
+  view.setProps({ me: { ...ENTITLED_ME } });
+  await settle();
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      clientNonce: "test-kept-nonce",
+      text: "Kept while the plan lapsed",
+      effort: "low",
+    }),
+    { signal: expect.any(AbortSignal) },
+  );
+  expect(composerStatus()).toBe("");
+  expect(storedSends()).toBeNull();
+});
+
+test("a retry refused for good gives the words back ahead of a newer draft and says why", async () => {
+  const { input } = await openSendable();
+  chat.send.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await sendFromComposer(input, "Draft the launch plan");
+  fireEvent.input(input, { target: { value: "A newer draft" } });
+
+  // The bot was busy with another window's message (the API's own typed refusal): the words
+  // come back first, and it waits.
+  chat.send.mockRejectedValueOnce(
+    new ORPCError("RUN_ACTIVE", { status: 409, message: "A run is active", defined: true }),
+  );
+  fireEvent.click(retryButton() as HTMLButtonElement);
+  await settle();
+  expect(input.value).toBe("Draft the launch plan\n\nA newer draft");
+  expect(composerStatus()).toBe("Waiting for reply…");
+  expect(retryButton()).toBeNull();
+  expect(storedSends()).toBeNull();
+  // Editing the field ends that line: the words are the owner's again.
+  fireEvent.input(input, { target: { value: "Draft the launch plan" } });
+  expect(composerStatus()).toBe("");
+
+  // Any other refusal says something went wrong, with the words back in the field.
+  chat.send.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await settle();
+  expect(input.value).toBe("");
+  chat.send.mockRejectedValueOnce(new ORPCError("SEND_MISMATCH", { status: 409, defined: true }));
+  fireEvent.click(retryButton() as HTMLButtonElement);
+  await settle();
+  expect(input.value).toBe("Draft the launch plan");
+  expect(composerStatus()).toBe("Something went wrong.");
+  expect(document.getElementById("composer-status")?.classList.contains("text-danger")).toBe(true);
+  expect(storedSends()).toBeNull();
+});
+
+test("a retry turned away by anything but the server's own refusal keeps the send under its nonce", async () => {
+  const { emit, input } = await openSendable();
+  chat.send.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await sendFromComposer(input, "Draft the launch plan");
+  const first = chat.send.mock.calls[0]?.[0];
+  // A proxy's 429 says nothing of the first try, which the server may have kept.
+  chat.send.mockRejectedValueOnce(new ORPCError("TOO_MANY_REQUESTS", { status: 429 }));
+  fireEvent.click(retryButton() as HTMLButtonElement);
+  await settle();
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  expect(input.value).toBe("");
+  expect(composerStatus()).toBe("Sending…");
+  expect(retryButton()).toBeTruthy();
+  expect(storedSends()?.[EXISTING_BOT.id]?.nonce).toBe(first.clientNonce);
+  // Nor does a front end's own 404 page, which oRPC reads as the common NOT_FOUND.
+  chat.send.mockRejectedValueOnce(
+    new ORPCError("NOT_FOUND", {
+      status: 404,
+      data: { status: 404, headers: {}, body: "<html>Not found</html>" },
+    }),
+  );
+  fireEvent.click(retryButton() as HTMLButtonElement);
+  await settle();
+  expect(chat.send).toHaveBeenCalledTimes(3);
+  expect(input.value).toBe("");
+  expect(composerStatus()).toBe("Sending…");
+  expect(storedSends()?.[EXISTING_BOT.id]?.nonce).toBe(first.clientNonce);
+
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await settle();
+  expect(chat.send).toHaveBeenCalledTimes(4);
+  expect(chat.send.mock.calls[3]?.[0]).toEqual(first);
+  expect(composerStatus()).toBe("");
+  expect(storedSends()).toBeNull();
+});
+
+test("a send the stream showed accepted never comes back to the field when its answer is a refusal", async () => {
+  const { emit, input } = await openSendable();
+  await delivered(emit.stream.push({ kind: "connected" }));
+  let refuse!: (error: unknown) => void;
+  chat.send.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        refuse = reject;
+      }),
+  );
+  await sendFromComposer(input, "Draft the launch plan");
+  expect(composerStatus()).toBe("Sending…");
+  await emit({
+    type: "message.created",
+    seq: 1,
+    message: {
+      id: "test-accepted",
+      seq: 1,
+      role: "user",
+      blocks: [{ kind: "text", text: "Draft the launch plan" }],
+      runId: "test-run",
+      createdAt: "2026-10-05T09:00:00.000Z",
+    },
+  });
+  expect(composerStatus()).toBe("");
+  expect(storedSends()).toBeNull();
+
+  // The server has the words: a late refusal of the same send hands nothing back.
+  refuse(new ORPCError("RUN_ACTIVE", { status: 409, message: "A run is active" }));
+  await settle();
+  expect(input.value).toBe("");
+  expect(composerStatus()).toBe("");
+  expect(retryButton()).toBeNull();
+  expect(storedSends()).toBeNull();
+  expect(chat.send).toHaveBeenCalledOnce();
+});
+
+test("a send refused for good is never stored, so no later visit sends it on its own", async () => {
+  system.status.mockResolvedValue({
+    modelConnected: true,
+    model: "test/model",
+    computers: NO_COMPUTERS,
+  });
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  streamEvents();
+  const view = render(() => (
+    <Home {...HOME_PROPS} initialBotId={EXISTING_BOT.id} onSignOut={() => {}} />
+  ));
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: `Message ${EXISTING_BOT.name}`,
+  });
+  await waitFor(() => expect(input.disabled).toBe(false));
+  chat.send.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await sendFromComposer(input, "Draft the launch plan");
+  const refused = chat.send.mock.calls[0]?.[0].clientNonce;
+  chat.send.mockRejectedValueOnce(
+    new ORPCError("RUN_ACTIVE", { status: 409, message: "A run is active", defined: true }),
+  );
+  fireEvent.click(retryButton() as HTMLButtonElement);
+  await settle();
+  expect(input.value).toBe("Draft the launch plan");
+  expect(composerStatus()).toBe("Waiting for reply…");
+  expect(storedSends()).toBeNull();
+
+  // Another bot's send stores what is pending: the refused words stay in their own field.
+  const navigation = within(screen.getByRole("navigation", { name: "Bots" }));
+  fireEvent.click(navigation.getByRole("button", { name: SAVED_BOT.name }));
+  const other = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: `Message ${SAVED_BOT.name}`,
+  });
+  await waitFor(() => expect(other.disabled).toBe(false));
+  chat.send.mockImplementationOnce(() => new Promise(() => {}));
+  await sendFromComposer(other, "Check the inbox");
+  expect(chat.send).toHaveBeenCalledTimes(3);
+  expect(Object.keys(storedSends() ?? {})).toEqual([SAVED_BOT.id]);
+
+  // After a reload, only that send goes again.
+  view.unmount();
+  const subscribed = events.subscribe.mock.calls.length;
+  const again = streamEvents();
+  render(() => <Home {...HOME_PROPS} initialBotId={EXISTING_BOT.id} onSignOut={() => {}} />);
+  await screen.findByRole("textbox", { name: `Message ${EXISTING_BOT.name}` });
+  await waitFor(() => expect(events.subscribe.mock.calls.length).toBeGreaterThan(subscribed));
+  await delivered(again.stream.push({ kind: "connected" }));
+  await settle();
+  const resent = chat.send.mock.calls.slice(3).map(([sent]) => sent);
+  expect(resent.map((sent) => sent.botId)).toEqual([SAVED_BOT.id]);
+  expect(resent.map((sent) => sent.clientNonce)).not.toContain(refused);
+});
+
+test("a session that ended mid-retry keeps the send for the same owner, who sends it on signing in again", async () => {
+  const first = await openSendable();
+  chat.send.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await sendFromComposer(first.input, "Draft the launch plan");
+  const sent = chat.send.mock.calls[0]?.[0];
+  chat.send.mockRejectedValueOnce(new ORPCError("UNAUTHORIZED", { status: 401 }));
+  await delivered(first.emit.stream.push({ kind: "connected" }));
+  await settle();
+  expect(chat.send).toHaveBeenCalledTimes(2);
+  expect(chat.send.mock.calls[1]?.[0]).toEqual(sent);
+  expect(storedSends()?.[EXISTING_BOT.id]?.nonce).toBe(sent.clientNonce);
+  const kept = sessionStorage.getItem(PENDING_SENDS_KEY);
+
+  // Home goes with the session; the record stays in this tab for the same owner.
+  first.view.unmount();
+  expect(sessionStorage.getItem(PENDING_SENDS_KEY)).toBe(kept);
+
+  const again = await openSendable();
+  expect(composerStatus()).toBe("Sending…");
+  await delivered(again.emit.stream.push({ kind: "connected" }));
+  await settle();
+  expect(chat.send).toHaveBeenCalledTimes(3);
+  expect(chat.send.mock.calls[2]?.[0]).toEqual(sent);
+  expect(storedSends()).toBeNull();
+});
+
+test("another account never loads the pending sends left in this tab", async () => {
+  storePending("test-previous-owner", { text: "Their unsent words" });
+  const { emit, input } = await openSendable();
+  expect(sessionStorage.getItem(PENDING_SENDS_KEY)).toBeNull();
+  expect(composerStatus()).toBe("");
+  expect(retryButton()).toBeNull();
+  expect(input.value).toBe("");
+  await delivered(emit.stream.push({ kind: "connected" }));
+  await settle();
+  expect(chat.send).not.toHaveBeenCalled();
+  expect(screen.queryByText("Their unsent words")).toBeNull();
+});
+
+test("a send that settles after Home is gone writes nothing back", async () => {
+  const { view, input } = await openSendable();
+  let accept!: (value: { runId: string }) => void;
+  chat.send.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        accept = resolve;
+      }),
+  );
+  await sendFromComposer(input, "Draft the launch plan");
+  const kept = sessionStorage.getItem(PENDING_SENDS_KEY);
+  expect(kept).not.toBeNull();
+  const { signal } = (chat.send.mock.calls[0] as [unknown, { signal: AbortSignal }])[1];
+  view.unmount();
+  // Its attempt is let go; an answer that lands anyway changes nothing stored.
+  expect(signal.aborted).toBe(true);
+  accept({ runId: "test-run" });
+  await settle();
+  expect(sessionStorage.getItem(PENDING_SENDS_KEY)).toBe(kept);
+});
+
+test("an answer from a card waits while the composer's send is pending, and says so", async () => {
+  chat.get.mockResolvedValue({
+    messages: [structuredClone(ASKING)],
+    cursor: 2,
+    run: null,
+    live: null,
+  });
+  const { input } = await openSendable();
+  chat.send.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await sendFromComposer(input, "Neither, just the steps.");
+  const log = within(screen.getByRole("log"));
+  const own = log.getByRole<HTMLTextAreaElement>("textbox", { name: "Your own answer or request" });
+  await waitFor(() => expect(own.disabled).toBe(false));
+  fireEvent.input(own, { target: { value: "Book a table for Friday" } });
+  fireEvent.keyDown(own, { key: "Enter" });
+  await settle();
+  expect(chat.send).toHaveBeenCalledOnce();
+  expect(log.getByRole("alert").textContent).toBe("Sending…");
+  expect(own.value).toBe("Book a table for Friday");
+});
+
+test("a website card waits while the composer's address is on its way, so one answer is one message", async () => {
+  const log = await meetNewCmo();
+  // The composer's address went out and its answer was lost: it waits to retry, card still open.
+  chat.send.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  fireEvent.input(cmoComposer(), { target: { value: "acme.example" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenCalledOnce();
+  expect(chat.send.mock.calls[0]?.[0]).toMatchObject({ site: SITE_URL });
+
+  // The card's own nonce would be a second message and a second research run.
+  const field = siteField(log);
+  fireEvent.input(field, { target: { value: SITE_URL } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenCalledOnce();
+  expect(within(log).getByRole("alert").textContent).toBe("Sending…");
+});
+
+test("a website card the server already answered with another address reads the chat again and keeps its usual words", async () => {
+  chat.send.mockRejectedValueOnce(
+    new ORPCError("SEND_MISMATCH", {
+      status: 409,
+      message: "That retry doesn't match the message it repeats",
+    }),
+  );
+  const log = await meetNewCmo();
+  const reads = chat.get.mock.calls.length;
+  let reread!: (snapshot: ChatGetOutput) => void;
+  chat.get.mockImplementationOnce(
+    () =>
+      new Promise<ChatGetOutput>((resolve) => {
+        reread = resolve;
+      }),
+  );
+  const field = siteField(log);
+  fireEvent.input(field, { target: { value: SITE_URL } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenCalledOnce();
+  expect(chat.send.mock.calls[0]?.[0].clientNonce).toBe(`cmo-site:${CMO_INTRO.id}`);
+  expect(chat.get).toHaveBeenCalledTimes(reads + 1);
+  expect(chat.get).toHaveBeenLastCalledWith({
+    botId: CMO.id,
+    questions: true,
+    marketingCards: true,
+    appRequests: true,
+  });
+  // No new words: the card's usual failure line, until the chat as stored arrives.
+  expect(within(log).getByRole("alert").textContent).toBe("Couldn’t send. Try again.");
+
+  const stored = "https://earlier.example/";
+  const [hello, question] = CMO_INTRO.blocks as [Message["blocks"][number], QuestionBlock];
+  reread({
+    messages: [
+      structuredClone({ ...CMO_INTRO, blocks: [hello, { ...question, answer: { selected: [] } }] }),
+      {
+        id: "test-earlier-site",
+        seq: 2,
+        role: "user",
+        blocks: [{ kind: "site", id: "site", url: stored }],
+        runId: "test-run",
+        createdAt: "2026-01-02T00:01:00.000Z",
+      },
+    ],
+    cursor: 2,
+    run: null,
+    live: null,
+  });
+  await flushAsyncWork();
+  expect(within(log).queryByRole("alert")).toBeNull();
+  expect(within(log).queryByRole("textbox")).toBeNull();
+  expect(log.querySelector(".question-own-words")?.textContent).toBe(stored);
 });

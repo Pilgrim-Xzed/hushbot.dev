@@ -1,15 +1,23 @@
 import { BOT_SESSION_LIMIT, DEFAULT_TASK_SESSION_NAME } from "@hush/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime } from "./agent.js";
-import { BotNotFoundError, getChat, sendMessage } from "./chat.js";
+import {
+  BotArchivedError,
+  BotNotFoundError,
+  getChat,
+  RunActiveError,
+  SendMismatchError,
+  sendMessage,
+} from "./chat.js";
 import { createComputerBoots } from "./computer-boot.js";
 import { createComputerControl } from "./computer-control.js";
 import { createBotEvents } from "./events.js";
 import { createRunExecutor } from "./executor.js";
+import { gatherSessionNonce } from "./gather-identity.js";
 import { createLiveRuns } from "./live-runs.js";
 import { createBotLocks } from "./locks.js";
 import { createMemoryRepos } from "./memory.js";
-import { createBot, createBotSession } from "./services.js";
+import { archiveBotSession, createBot, createBotSession, restoreBotSession } from "./services.js";
 import { executeSkillTool } from "./skill-tools.js";
 import { addSkill, enabledSkills, listSkills, setSkillEnabled } from "./skills.js";
 import { seedEntitlement } from "./test-support.js";
@@ -221,7 +229,12 @@ describe("bot task sessions", () => {
     expect((await repos.runs.findById(runB!.runId))?.status).toBe("running");
     releases.get(runB!.runId)!();
     await executor.wait(runB!.runId);
-    expect((await repos.runs.findById(runB!.runId))?.status).toBe("done");
+    // The model's own "Facebook complete." with its own end of turn: achieved.
+    expect(await repos.runs.findById(runB!.runId)).toMatchObject({
+      status: "done",
+      outcome: "achieved",
+      reason: "reply",
+    });
     const chat = await getChat(chatDeps, { userId: "owner", botId: second.id });
     expect(chat.messages.map((message) => message.blocks)).toEqual([
       [{ kind: "text", text: "Facebook" }],
@@ -294,11 +307,21 @@ describe("blank sub task conversations", () => {
     });
     const run = (await repos.runs.findById(first.runId))!;
     await repos.runs.update({ ...run, status: "done", finishedAt: now() });
+    // A retry under the first nonce with other words is refused, never a retitle.
+    await expect(
+      sendMessage(chat, {
+        userId: "owner",
+        botId: child.id,
+        clientNonce: "one",
+        text: "Different retry text",
+      }),
+    ).rejects.toBeInstanceOf(SendMismatchError);
+    expect(await repos.bots.findById(child.id)).toEqual(first.bot);
     const replay = await sendMessage(chat, {
       userId: "owner",
       botId: child.id,
       clientNonce: "one",
-      text: "Different retry text",
+      text: "Plan a week of posts for my Instagram account",
     });
     expect(replay.replayed).toBe(true);
     expect(replay.bot).toEqual(first.bot);
@@ -389,7 +412,13 @@ describe("blank sub task conversations", () => {
       text: "Original first message",
     };
     await expect(sendMessage(chat, input)).rejects.toThrow("Offline");
-    const healed = await sendMessage(chat, { ...input, text: "Changed retry text" });
+    // A retry with other words heals nothing: the nonce names the stored message.
+    await expect(
+      sendMessage(chat, { ...input, text: "Changed retry text" }),
+    ).rejects.toBeInstanceOf(SendMismatchError);
+    expect(await repos.bots.findById(child.id)).toEqual(child);
+    const healed = await sendMessage(chat, input);
+    expect(healed.replayed).toBe(false);
     expect(healed.bot).toMatchObject({
       name: "Original first message",
       task: "Original first message",
@@ -417,5 +446,351 @@ describe("blank sub task conversations", () => {
     expect(bot.name.length).toBeLessThanOrEqual(56);
     expect(bot.name).not.toBe("Later title");
     expect(bot.task).toHaveLength(4000);
+  });
+});
+
+describe("archive and restore", () => {
+  function deferred() {
+    let resolve = () => {};
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  /** Fills the parent's open slots with plain tasks named Task 0, Task 1, … */
+  async function fill(create: (name: string) => Promise<unknown>, count: number) {
+    for (let index = 0; index < count; index += 1) await create(`Task ${index}`);
+  }
+
+  it("an idle task archives to free a slot, keeping its id, history and listing, and closes to sends", async () => {
+    const { deps, repos, parent, create } = await setup();
+    const chat = { ...deps, events: createBotEvents(repos.events), liveRuns: createLiveRuns() };
+    const finished = await create("Finished work");
+    await fill(create, BOT_SESSION_LIMIT - 1);
+    await expect(create("One too many")).rejects.toMatchObject({ limit: "sessions" });
+    // The owner finishes the task's work, then archives it.
+    const sent = await sendMessage(chat, {
+      userId: "owner",
+      botId: finished.id,
+      text: "Draft the plan.",
+      clientNonce: "finish",
+    });
+    const run = (await repos.runs.findById(sent.runId))!;
+    await repos.runs.update({ ...run, status: "done", finishedAt: now() });
+    const history = await repos.messages.listByBot(finished.id);
+
+    const archived = await archiveBotSession(deps, { userId: "owner", botId: finished.id });
+    expect(archived).toEqual({ ...finished, archivedAt: now() });
+    expect(await repos.bots.findById(finished.id)).toEqual(archived);
+    // New work fits in the slot it freed.
+    const next = await create("New work");
+    expect(next.parentBotId).toBe(parent.id);
+    await expect(create("Still capped")).rejects.toMatchObject({ limit: "sessions" });
+    // The archived task keeps its id, its history and its place in the listing.
+    const listed = await repos.bots.listByUserId("owner");
+    expect(listed).toHaveLength(BOT_SESSION_LIMIT + 2);
+    expect(listed.find((bot) => bot.id === finished.id)).toEqual(archived);
+    expect(
+      (await getChat(chat, { userId: "owner", botId: finished.id })).messages.map(
+        (message) => message.id,
+      ),
+    ).toEqual(history.map((message) => message.id));
+    // It reads only: a send is refused and stores nothing.
+    await expect(
+      sendMessage(chat, {
+        userId: "owner",
+        botId: finished.id,
+        text: "One more thing.",
+        clientNonce: "after-archive",
+      }),
+    ).rejects.toBeInstanceOf(BotArchivedError);
+    expect(await repos.messages.listByBot(finished.id)).toEqual(history);
+    expect(await repos.runs.findActiveByBot(finished.id)).toBeNull();
+  });
+
+  it("a working task is refused RUN_ACTIVE without being stopped, then archives once its run ends", async () => {
+    const { deps, repos, create } = await setup();
+    const task = await create("Working");
+    const events = createBotEvents(repos.events);
+    const control = createComputerControl({ events });
+    const boots = createComputerBoots({ events, control });
+    const entered = deferred();
+    const release = deferred();
+    const prompts: string[] = [];
+    const runtime: AgentRuntime = {
+      inference: "standard",
+      async *run(request) {
+        prompts.push(request.prompt);
+        entered.resolve();
+        await release.promise;
+        yield { type: "done", text: "Drafted the plan." };
+      },
+    };
+    const liveRuns = createLiveRuns();
+    const executor = createRunExecutor({
+      ...deps,
+      events,
+      liveRuns,
+      control,
+      boots,
+      runtime,
+      computers: null,
+      localComputers: null,
+    });
+    const chat = { ...deps, events, liveRuns };
+    // Queued: the owner stops first; nothing is stopped for them.
+    const { runId } = await sendMessage(chat, {
+      userId: "owner",
+      botId: task.id,
+      text: "Draft the plan.",
+      clientNonce: "work",
+    });
+    await expect(
+      archiveBotSession(deps, { userId: "owner", botId: task.id }),
+    ).rejects.toBeInstanceOf(RunActiveError);
+    expect(await repos.runs.findById(runId)).toMatchObject({ status: "queued" });
+    // Running: still refused, still running, never marked.
+    executor.start(runId);
+    await entered.promise;
+    await expect(
+      archiveBotSession(deps, { userId: "owner", botId: task.id }),
+    ).rejects.toBeInstanceOf(RunActiveError);
+    const running = await repos.runs.findById(runId);
+    expect(running).toMatchObject({ status: "running" });
+    expect(running).not.toHaveProperty("stopRequestedAt");
+    expect(await repos.bots.findById(task.id)).toEqual(task);
+    release.resolve();
+    await executor.wait(runId);
+    expect(await repos.runs.findById(runId)).toMatchObject({ status: "done", outcome: "achieved" });
+
+    const archived = await archiveBotSession(deps, { userId: "owner", botId: task.id });
+    expect(archived.archivedAt).toEqual(now());
+    // No hidden execution: nothing more reaches the model once it is shelved.
+    await expect(
+      sendMessage(chat, {
+        userId: "owner",
+        botId: task.id,
+        text: "Keep going.",
+        clientNonce: "later",
+      }),
+    ).rejects.toBeInstanceOf(BotArchivedError);
+    expect(prompts).toEqual(["Draft the plan."]);
+    expect(await repos.runs.findActiveByBot(task.id)).toBeNull();
+  });
+
+  it("waits for a send already inside the bot lock, so its run never lands on a shelved task", async () => {
+    const { deps, repos, create } = await setup();
+    const task = await create("In flight");
+    const chat = { ...deps, events: createBotEvents(repos.events), liveRuns: createLiveRuns() };
+    // The send has passed its archive check and is held inside the bot lock.
+    const reached = deferred();
+    const held = deferred();
+    const findByClientNonce = repos.messages.findByClientNonce.bind(repos.messages);
+    vi.spyOn(repos.messages, "findByClientNonce").mockImplementationOnce(async (...args) => {
+      reached.resolve();
+      await held.promise;
+      return findByClientNonce(...args);
+    });
+    const send = sendMessage(chat, {
+      userId: "owner",
+      botId: task.id,
+      text: "Draft the plan.",
+      clientNonce: "in-flight",
+    });
+    await reached.promise;
+    const archive = archiveBotSession(deps, { userId: "owner", botId: task.id }).catch(
+      (error: unknown) => error,
+    );
+    // Everything the archive could do without the bot lock has run by now.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    held.resolve();
+    const { runId } = await send;
+    expect(await archive).toBeInstanceOf(RunActiveError);
+    expect(await repos.bots.findById(task.id)).toEqual(task);
+    expect(await repos.runs.findActiveByBot(task.id)).toMatchObject({
+      id: runId,
+      status: "queued",
+    });
+  });
+
+  it("restore is idempotent and checks the open-sessions cap and the plan again", async () => {
+    const { deps, repos, create } = await setup();
+    const first = await create("First");
+    const second = await create("Second");
+    // Restoring an open task returns it as it is.
+    expect(await restoreBotSession(deps, { userId: "owner", botId: first.id })).toEqual(first);
+    await archiveBotSession(deps, { userId: "owner", botId: first.id });
+    await fill(create, BOT_SESSION_LIMIT - 1);
+    // Every open slot is taken: the shelved task waits for one.
+    await expect(
+      restoreBotSession(deps, { userId: "owner", botId: first.id }),
+    ).rejects.toMatchObject({ limit: "sessions" });
+    expect((await repos.bots.findById(first.id))?.archivedAt).toEqual(now());
+    await archiveBotSession(deps, { userId: "owner", botId: second.id });
+    const restored = await restoreBotSession(deps, { userId: "owner", botId: first.id });
+    expect(restored).toEqual(first);
+    expect(restored).not.toHaveProperty("archivedAt");
+    expect(await restoreBotSession(deps, { userId: "owner", botId: first.id })).toEqual(first);
+    // Without a plan, a shelved task stays shelved.
+    const subscription = (await repos.subscriptions.findByTeamId("team-owner"))!;
+    await repos.subscriptions.save({ ...subscription, currentPeriodEnd: now() });
+    await expect(
+      restoreBotSession(deps, { userId: "owner", botId: second.id }),
+    ).rejects.toMatchObject({ reason: "expired" });
+    expect((await repos.bots.findById(second.id))?.archivedAt).toEqual(now());
+  });
+
+  it("archives without a plan", async () => {
+    const { deps, repos, create } = await setup();
+    const task = await create("Lapsed");
+    const subscription = (await repos.subscriptions.findByTeamId("team-owner"))!;
+    await repos.subscriptions.save({ ...subscription, currentPeriodEnd: now() });
+    expect(await archiveBotSession(deps, { userId: "owner", botId: task.id })).toEqual({
+      ...task,
+      archivedAt: now(),
+    });
+  });
+
+  it("roots, missing bots and another owner's tasks read as missing", async () => {
+    const { deps, repos, parent, create } = await setup();
+    const task = await create("Owned");
+    await seedEntitlement(repos, "other");
+    for (const [userId, botId] of [
+      ["owner", parent.id],
+      ["owner", "missing"],
+      ["other", task.id],
+    ] as const) {
+      await expect(archiveBotSession(deps, { userId, botId })).rejects.toBeInstanceOf(
+        BotNotFoundError,
+      );
+      await expect(restoreBotSession(deps, { userId, botId })).rejects.toBeInstanceOf(
+        BotNotFoundError,
+      );
+    }
+    await archiveBotSession(deps, { userId: "owner", botId: task.id });
+    await expect(
+      restoreBotSession(deps, { userId: "other", botId: task.id }),
+    ).rejects.toBeInstanceOf(BotNotFoundError);
+    expect(await repos.bots.findById(parent.id)).toEqual(parent);
+    expect((await repos.bots.findById(task.id))?.archivedAt).toEqual(now());
+  });
+
+  it("nested work stays one level deep: a thread on a sub task's reply is shelved as the root's own task, and no task parents another", async () => {
+    const { deps, repos, parent, create } = await setup();
+    const task = await create("Source");
+    await repos.messages.append(task.id, (seq) => ({
+      id: "nested-source",
+      botId: task.id,
+      seq,
+      role: "bot",
+      blocks: [{ kind: "text", text: "A fictional sub task reply." }],
+      createdAt: now(),
+    }));
+    const threadInput = { userId: "owner", botId: task.id, sourceMessageId: "nested-source" };
+    const thread = await createBotSession(deps, threadInput);
+    expect(thread).toMatchObject({ parentBotId: parent.id, threadSourceBotId: task.id });
+    // Archive shelves the thread alone: its source task stays open.
+    const archived = await archiveBotSession(deps, { userId: "owner", botId: thread.id });
+    expect(archived).toEqual({ ...thread, archivedAt: now() });
+    expect(await repos.bots.findById(task.id)).toEqual(task);
+    expect(await createBotSession(deps, threadInput)).toEqual(archived);
+    // It counts under the root, not under its source: the root's full cap holds its restore.
+    await fill(create, BOT_SESSION_LIMIT - 1);
+    await expect(
+      restoreBotSession(deps, { userId: "owner", botId: thread.id }),
+    ).rejects.toMatchObject({ limit: "sessions" });
+    // Shelving the source frees a root slot and leaves the shelved thread as it was.
+    await archiveBotSession(deps, { userId: "owner", botId: task.id });
+    expect(await repos.bots.findById(thread.id)).toEqual(archived);
+    expect(await restoreBotSession(deps, { userId: "owner", botId: thread.id })).toEqual(thread);
+    // No task parents another, open or shelved: nesting reads as missing and creates nothing.
+    const before = await repos.bots.listAll();
+    for (const botId of [task.id, thread.id]) {
+      await expect(
+        createBotSession(deps, { userId: "owner", botId, name: "Nested", task: "Draft ideas." }),
+      ).rejects.toBeInstanceOf(BotNotFoundError);
+    }
+    expect(await repos.bots.listAll()).toEqual(before);
+  });
+
+  it("archive and restore are compare-and-sets: repeats and races change nothing", async () => {
+    const { deps, repos, parent, create } = await setup();
+    const task = await create("Twice");
+    const [one, two] = await Promise.all([
+      archiveBotSession(deps, { userId: "owner", botId: task.id }),
+      archiveBotSession(
+        { ...deps, now: () => new Date("2026-01-03T00:00:00.000Z") },
+        {
+          userId: "owner",
+          botId: task.id,
+        },
+      ),
+    ]);
+    expect(one).toEqual({ ...task, archivedAt: now() });
+    expect(two).toEqual(one);
+    // A later archive keeps the first moment; the repository never shelves a root.
+    await repos.bots.archive(task.id, new Date("2026-01-04T00:00:00.000Z"));
+    await repos.bots.archive(parent.id, now());
+    expect((await repos.bots.findById(task.id))?.archivedAt).toEqual(now());
+    expect(await repos.bots.findById(parent.id)).toEqual(parent);
+    const [first, second] = await Promise.all([
+      restoreBotSession(deps, { userId: "owner", botId: task.id }),
+      restoreBotSession(deps, { userId: "owner", botId: task.id }),
+    ]);
+    expect(first).toEqual(task);
+    expect(second).toEqual(task);
+    await repos.bots.restore(task.id);
+    expect(await repos.bots.findById(task.id)).toEqual(task);
+  });
+
+  it("reply threads and the Gather session count while open and stop counting once archived", async () => {
+    const { deps, repos, parent, create } = await setup();
+    await repos.messages.append(parent.id, (seq) => ({
+      id: "thread-source",
+      botId: parent.id,
+      seq,
+      role: "bot",
+      blocks: [{ kind: "text", text: "A fictional planning reply." }],
+      createdAt: now(),
+    }));
+    const threadInput = { userId: "owner", botId: parent.id, sourceMessageId: "thread-source" };
+    const thread = await createBotSession(deps, threadInput);
+    const gather = await createBotSession(deps, {
+      userId: "owner",
+      botId: parent.id,
+      clientNonce: gatherSessionNonce("owner", parent.id),
+    });
+    await fill(create, BOT_SESSION_LIMIT - 2);
+    await expect(create("Over")).rejects.toMatchObject({ limit: "sessions" });
+
+    await archiveBotSession(deps, { userId: "owner", botId: thread.id });
+    const freedByThread = await create("Freed by the thread");
+    await expect(create("Over again")).rejects.toMatchObject({ limit: "sessions" });
+    // Opening the thread again from its message finds the shelved row, even at the cap.
+    expect(await createBotSession(deps, threadInput)).toEqual({ ...thread, archivedAt: now() });
+
+    await archiveBotSession(deps, { userId: "owner", botId: gather.id });
+    await create("Freed by Gather");
+    await expect(create("Over once more")).rejects.toMatchObject({ limit: "sessions" });
+    // The shelved Gather session is the one its room finds again, not a second one.
+    expect(
+      await createBotSession(deps, {
+        userId: "owner",
+        botId: parent.id,
+        clientNonce: gatherSessionNonce("owner", parent.id),
+      }),
+    ).toEqual({ ...gather, archivedAt: now() });
+    // Back open, the thread counts again.
+    await archiveBotSession(deps, { userId: "owner", botId: freedByThread.id });
+    await restoreBotSession(deps, { userId: "owner", botId: thread.id });
+    await expect(create("Over at last")).rejects.toMatchObject({ limit: "sessions" });
+    const children = (await repos.bots.listByUserId("owner")).filter(
+      (bot) => bot.parentBotId === parent.id,
+    );
+    expect(children.filter((bot) => !bot.archivedAt)).toHaveLength(BOT_SESSION_LIMIT);
+    expect(children.filter((bot) => bot.archivedAt).map((bot) => bot.id)).toEqual(
+      expect.arrayContaining([gather.id, freedByThread.id]),
+    );
   });
 });

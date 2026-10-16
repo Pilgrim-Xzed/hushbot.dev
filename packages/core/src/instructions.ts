@@ -263,8 +263,8 @@ export function agentInstructions(
   if (options.delegate) {
     parts.push(
       options.scheduled
-        ? "You can hand a self-contained task to a sub task with delegate and wait for its result. It runs unattended like you, on a share of your remaining steps, so give it a brief it can finish in a few steps; two sub tasks at most."
-        : "You can hand a self-contained task to a sub task with delegate and wait for its result.",
+        ? 'You can hand a self-contained task to a sub task with delegate and wait for its result. Its result says how it ended: only state="achieved" means it finished; say what any other state left open. It runs unattended like you, on a share of your remaining steps, so give it a brief it can finish in a few steps; two sub tasks at most.'
+        : 'You can hand a self-contained task to a sub task with delegate and wait for its result. Its result says how it ended: only state="achieved" means it finished; say what any other state left open.',
     );
   }
   if (options.drafts && options.drafts.length > 0) {

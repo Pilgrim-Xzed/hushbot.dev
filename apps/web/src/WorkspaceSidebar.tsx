@@ -2,7 +2,7 @@ import type { Bot, ChatPreview, ComputerState, LiveRun } from "@hush/contracts";
 import type { JSX } from "solid-js";
 import { children, For, Show } from "solid-js";
 import { BotChatItem } from "./BotChatItem";
-import { BotSessionList, taskIsRunning } from "./BotSessions";
+import { ArchivedSessions, BotSessionList, taskIsRunning } from "./BotSessions";
 import { ConnectAppsButton } from "./ConnectApps";
 import { formatUnread, unreadCount } from "./lib/chat-seen";
 import type { StageView } from "./lib/types";
@@ -25,6 +25,10 @@ type WorkspaceSidebarProps = {
   orderedBots: readonly Bot[];
   pins: ReadonlySet<string>;
   sessionsByParent: Readonly<Record<string, readonly Bot[]>>;
+  /** Each parent's archived tasks, reply threads included, behind its Archived toggle. */
+  archivedByParent: Readonly<Record<string, readonly Bot[]>>;
+  onArchiveTask: (botId: string) => Promise<void>;
+  onRestoreTask: (botId: string) => Promise<void>;
   /** Reply threads have their own workspace destination. */
   threads?: readonly Bot[];
   previews: Readonly<Record<string, ChatPreview>>;
@@ -91,8 +95,30 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
       focused.focus();
     }
   };
+  let sidebar!: HTMLElement;
+  /** The element of a kind whose data attribute names this id. */
+  const marked = (selector: string, key: string, id: string) =>
+    [...sidebar.querySelectorAll<HTMLElement>(selector)].find(
+      (element) => element.dataset[key] === id,
+    );
+  // Archive and Restore move the task out from under the pressed button, which drops focus to
+  // the page: it lands on the restored row, else on the parent's Archived toggle.
+  const shelveTask = async (parentId: string, botId: string, restore: boolean) => {
+    const pressed = document.activeElement;
+    await (restore ? props.onRestoreTask(botId) : props.onArchiveTask(botId));
+    const active = document.activeElement;
+    if (!(pressed instanceof HTMLElement) || pressed === document.body || pressed.isConnected)
+      return;
+    if (active && active !== document.body) return;
+    const row = restore
+      ? marked(".bot-session-item", "task", botId)?.querySelector<HTMLElement>(".bot-session-row")
+      : undefined;
+    (row ?? marked(".bot-session-archived-toggle", "parent", parentId))?.focus({
+      preventScroll: true,
+    });
+  };
   return (
-    <aside class="sidebar" data-open={props.navigationOpen || undefined}>
+    <aside ref={sidebar} class="sidebar" data-open={props.navigationOpen || undefined}>
       <WorkspaceRail
         area={props.area}
         view={props.selected ? props.stageView : undefined}
@@ -118,13 +144,24 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
         />
         <Show when={props.assistant}>
           {(assistant) => (
-            <BotSessionList
-              parent={assistant()}
-              sessions={props.sessionsByParent[assistant().id] ?? []}
-              selectedId={sessionsSelectedId()}
-              previews={props.previews}
-              onSelect={(botId) => props.onOpenConversation(botId)}
-            />
+            <>
+              <BotSessionList
+                parent={assistant()}
+                sessions={props.sessionsByParent[assistant().id] ?? []}
+                selectedId={sessionsSelectedId()}
+                previews={props.previews}
+                onSelect={(botId) => props.onOpenConversation(botId)}
+                onArchive={(botId) => void shelveTask(assistant().id, botId, false)}
+              />
+              <ArchivedSessions
+                parent={assistant()}
+                sessions={props.archivedByParent[assistant().id] ?? []}
+                selectedId={sessionsSelectedId()}
+                previews={props.previews}
+                onSelect={(botId) => props.onOpenConversation(botId)}
+                onRestore={(botId) => void shelveTask(assistant().id, botId, true)}
+              />
+            </>
           )}
         </Show>
         <button
@@ -213,6 +250,15 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                         selectedId={sessionsSelectedId()}
                         previews={props.previews}
                         onSelect={(botId) => props.onOpenConversation(botId)}
+                        onArchive={(botId) => void shelveTask(bot.id, botId, false)}
+                      />
+                      <ArchivedSessions
+                        parent={bot}
+                        sessions={props.archivedByParent[bot.id] ?? []}
+                        selectedId={sessionsSelectedId()}
+                        previews={props.previews}
+                        onSelect={(botId) => props.onOpenConversation(botId)}
+                        onRestore={(botId) => void shelveTask(bot.id, botId, true)}
                       />
                     </>
                   )}

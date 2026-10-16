@@ -1,7 +1,7 @@
 import type { Bot, BotEvent, ChatPreview, Message } from "@hush/contracts";
 import { BOT_CONTROL } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { cleanup, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { dateLabel } from "./lib/autopilot";
 import { noteNeedsYou } from "./lib/notify";
@@ -82,6 +82,7 @@ const instances: FakeNotification[] = [];
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   shown.length = 0;
   instances.length = 0;
   window.history.replaceState(null, "", "/");
@@ -426,6 +427,91 @@ test("a bot that stops to ask notifies once in the background and opens its chat
   instances[0]?.onclick?.();
   expect(await screen.findByRole("heading", { name: SCOUT.name })).toBeTruthy();
   expect(instances[0]?.close).toHaveBeenCalledOnce();
+});
+
+test("a scheduled human check notifies like a question", async () => {
+  localStorage.setItem("hush.feed.notify", "1");
+  await mount(false);
+  // The reply has words and no card: its own run says it waits on the owner.
+  await emit(SCOUT.id, {
+    type: "message.created",
+    seq: 1,
+    message: {
+      ...askedForHelp(1),
+      blocks: [{ kind: "text", id: "t1", text: "A check is on screen.", status: "done" }],
+    },
+  });
+  await emit(SCOUT.id, {
+    type: "run.completed",
+    seq: 2,
+    runId: "run-1",
+    outcome: "awaiting_input",
+    reason: "human_check",
+  });
+  await flush(10);
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toMatchObject({
+    title: "Hush",
+    options: { body: `${SCOUT.name} needs you`, tag: `hush-needs-you:${SCOUT.id}` },
+  });
+});
+
+test("a card a stopped run left on screen is no news when a silent occurrence follows", async () => {
+  localStorage.setItem("hush.feed.notify", "1");
+  await mount(false);
+  // The owner stopped the run as its question arrived: the card stays, but nothing waited.
+  await emit(SCOUT.id, { type: "run.started", seq: 1, runId: "run-2" });
+  await emit(SCOUT.id, { type: "message.created", seq: 2, message: askedForHelp(2) });
+  await emit(SCOUT.id, {
+    type: "run.cancelled",
+    seq: 3,
+    runId: "run-2",
+    outcome: "stopped",
+    reason: "owner_stop",
+  });
+  await flush(10);
+  expect(shown).toHaveLength(0);
+
+  // A scheduled occurrence with nothing to say, long after: the card scan finds the old card.
+  const silent = {
+    runId: "run-silent",
+    outcome: "nothing_due" as const,
+    createdAt: "2026-10-12T11:55:00.000Z",
+  };
+  await emit(SCOUT.id, {
+    type: "message.created",
+    seq: 4,
+    message: {
+      ...silent,
+      id: "silent-prompt",
+      seq: 4,
+      role: "user",
+      scheduleId: "schedule-sample",
+      blocks: [{ kind: "text", text: "Check the sample notes." }],
+    },
+  });
+  await emit(SCOUT.id, {
+    type: "message.created",
+    seq: 5,
+    message: { ...silent, id: "silent-reply", seq: 5, role: "bot", blocks: [] },
+  });
+  await emit(SCOUT.id, {
+    type: "run.completed",
+    seq: 6,
+    runId: "run-silent",
+    outcome: "achieved",
+    reason: "silent",
+  });
+  // Anything that reads the rows again later (here a new bot) finds the old card on screen.
+  await delivered(
+    stream.push({ kind: "bot", bot: { ...SCOUT, id: "test-newcomer", name: "Newcomer" } }),
+  );
+  await flush(10);
+  const row = within(screen.getByRole("navigation", { name: "Bots" })).getByRole("button", {
+    name: SCOUT.name,
+  });
+  expect(row.textContent).toContain("Needs you");
+  expect(shown).toHaveLength(0);
 });
 
 test("a bot that stops to ask says nothing while Hush is focused, with the switch off, or at night", async () => {

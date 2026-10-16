@@ -52,13 +52,31 @@ type WorkflowPanelProps = {
 /** What the card and the panel say when Try again could not send. */
 export const WORKFLOW_SEND_FAILED = "Couldn’t send. Try again.";
 
+/** Where the work stands once its run's conclusion is heard. */
+export type WorkflowStatus = WorkflowBlock["status"] | "incomplete";
+
+/**
+ * The work's status as its run concluded: phases that ran to their end for a run that ended
+ * short (no brief presented, the step limit reached) read incomplete, never done.
+ */
+export function workflowStatus(
+  block: Pick<WorkflowBlock, "status">,
+  run: Run | null,
+  runId: string | undefined,
+): WorkflowStatus {
+  return block.status === "done" && run !== null && run.id === runId && run.outcome === "incomplete"
+    ? "incomplete"
+    : block.status;
+}
+
 /** The run in a word, as the panel's first tile says it. */
 const STATUS_WORDS = {
   running: "Running",
   done: "Done",
+  incomplete: "Incomplete",
   failed: "Failed",
   stopped: "Stopped",
-} as const satisfies Record<WorkflowBlock["status"], string>;
+} as const satisfies Record<WorkflowStatus, string>;
 
 /** Why a run produced nothing, as its result says it; there is never a reason more precise. */
 const ENDED_WORDS = {
@@ -181,7 +199,9 @@ export function WorkflowPanel(props: WorkflowPanelProps) {
           <div class="workflow-stat" data-stat="status">
             <dt>Status</dt>
             <dd>
-              <span role="status">{STATUS_WORDS[props.block.status]}</span>
+              <span role="status">
+                {STATUS_WORDS[workflowStatus(props.block, props.run, props.runId)]}
+              </span>
             </dd>
           </div>
           <Show when={props.elapsed}>

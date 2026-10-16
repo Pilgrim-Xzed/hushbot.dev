@@ -11,9 +11,11 @@ import type {
   ScheduleEffort,
   ScheduleOutcome,
   SeoBlock,
+  SeoCheck,
   SilentOutcome,
   SiteBlock,
   Skill,
+  StopState,
   TextBlock,
   ToolBlock,
   WorkflowBlock,
@@ -35,7 +37,13 @@ import {
   WORKFLOW_STEPS_MAX,
   WorkflowBlockSchema,
 } from "@hush/contracts";
-import type { AgentHistoryMessage, AgentRuntime, AgentToolResult } from "./agent.js";
+import type {
+  AgentHistoryMessage,
+  AgentRuntime,
+  AgentRuntimeEvent,
+  AgentToolResult,
+  DoneReason,
+} from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
 import { appRequestTask, pendingAppRequestForSchedule, storedAppAnswer } from "./app-answer.js";
 import { appRequestToolDefs, normalizeAppRequest, REQUEST_APP_TOOL } from "./app-request-tool.js";
@@ -50,7 +58,7 @@ import {
   executeBrowserActivityTool,
   isBrowserActivityToolName,
 } from "./browser-activity.js";
-import { messageText, modelHistoryText, wireMessage } from "./chat.js";
+import { closeStrandedRun, messageText, modelHistoryText, wireMessage } from "./chat.js";
 import type { ChatImageStore } from "./chat-images.js";
 import { CHAT_IMAGE_MAX_BYTES } from "./chat-images.js";
 import { cmoAutopilotSetup, savedSetupPage } from "./cmo-autopilot-setup.js";
@@ -116,7 +124,7 @@ import {
 } from "./delegate-tool.js";
 import type { Bot, Message, OwnerRule, Run } from "./domain.js";
 import type { DraftLintBrand } from "./draft-lint.js";
-import { requireEntitlement } from "./entitlements.js";
+import { requireEntitlement, SubscriptionRequiredError } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
 import { GATHER_TASK, isGatherSession } from "./gather-identity.js";
 import { growthDigest } from "./growth-digest.js";
@@ -150,6 +158,13 @@ import {
   sanitizeWorkflow,
   settleWorkflow,
 } from "./research.js";
+import type {
+  FailureClass,
+  RunConclusionEvidence,
+  RunInteraction,
+  StopCause,
+} from "./run-outcome.js";
+import { deriveOutcome } from "./run-outcome.js";
 import type { SafeFetch } from "./safe-fetch.js";
 import { MISSED_GRACE_MS, previousOccurrence } from "./schedules.js";
 import { seoScheduleId } from "./seo-schedule.js";
@@ -173,6 +188,14 @@ const RETRY_BASE_MS = 1_000;
 const RETRY_JITTER = 0.25;
 /** No model holds two billion tokens: a count past this is nonsense, never stored. */
 const CONTEXT_TOKENS_MAX = 2 ** 31 - 1;
+/** The SEO checks the server runs before a change is presented: scope, size, and syntax or metadata. */
+const SEO_STRUCTURAL_CHECKS: ReadonlySet<SeoCheck["id"]> = new Set([
+  "scope",
+  "size",
+  "json",
+  "html",
+  "xml",
+]);
 
 /**
  * Leads a scheduled run's prompt. Volatile, so it sits in the prompt rather
@@ -317,19 +340,40 @@ export interface RunStartOptions {
   scheduleScope?: ScheduledRunScope;
 }
 
+/**
+ * What a stop found. "stopped": the run and every sub task it delegated
+ * settled within the wait, and the run's row is closed. "stopping": the abort
+ * is delivered and durable, but a tool call (the run's or a sub task's) is
+ * still settling; `run.cancelled` follows once it returns. "idle": nothing was active.
+ */
+export interface StopResult {
+  state: StopState;
+  runId?: string;
+}
+
 export interface RunExecutor {
   /** Fire-and-forget; failures end up on the run record, never thrown. */
   start(runId: string, options?: RunStartOptions): void;
-  /** Aborts the bot's active run and the sub tasks it delegated. True when there was one. */
-  stop(botId: string): Promise<boolean>;
+  /**
+   * Aborts the bot's active run and the sub tasks it delegated, waiting a
+   * bounded time for them to settle. Idempotent. `cause`: who stopped it, the
+   * owner unless a parent did.
+   */
+  stop(botId: string, cause?: Exclude<StopCause, "paused">): Promise<StopResult>;
   /** Resolves when the given run has finished (for tests and shutdown). */
   wait(runId: string): Promise<void>;
 }
 
 interface ActiveRun {
   runId: string;
+  /** The claimed row, the same object the driver writes, so a stop request and the terminal write land on one record. */
+  run: Run;
   controller: AbortController;
   finished: Promise<void>;
+  /** The stop request's write (stopRequestedAt, run.stopping); never rejects. Finalize lets it land before its own writes. */
+  stopping?: Promise<void>;
+  /** Why it was aborted, set before the abort; absent means the owner stopped it. */
+  cause?: StopCause;
 }
 
 export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
@@ -344,6 +388,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
   const retryBaseMs = deps.retryBaseMs ?? RETRY_BASE_MS;
 
   const start = (runId: string, options: RunStartOptions = {}): void => {
+    // One driver per run: a second start (a replayed send, a boot replay, a recovered
+    // chat) must not replace the promise stop() and wait() track.
+    if (finishedByRun.has(runId)) return;
     const finished = execute(runId, options).catch(() => {
       // execute() already recorded the failure on the run.
     });
@@ -362,7 +409,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       const run = await deps.repos.runs.findById(runId);
       if (run?.status !== "queued" || active.has(run.botId)) return null;
       const bot = await deps.repos.bots.findById(run.botId);
-      if (!bot) return null;
+      // A shelved task runs nothing; a stray queued run stays visible until stopped or reconciled.
+      if (!bot || bot.archivedAt) return null;
       run.status = "running";
       await deps.repos.runs.update(run);
       // A scheduled run uses its schedule's model (the owner set it there, not
@@ -399,6 +447,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       const controller = new AbortController();
       const entry: ActiveRun = {
         runId,
+        run,
         controller,
         finished: finishedByRun.get(runId) ?? Promise.resolve(),
       };
@@ -410,24 +459,53 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       await drive(claimed, claimed.controller.signal, options);
     } finally {
       if (active.get(claimed.run.botId) === claimed.entry) active.delete(claimed.run.botId);
+      // A driver a stop ended without its terminal write (a repo failure in finalize, or a throw
+      // before its try) leaves the row active with nobody to drive it: closed out as the stop's,
+      // whenever the driver ends, inside a Stop's wait or long after it.
+      const cause = claimed.entry.cause;
+      if (cause) await closeOutStopped(claimed.run.botId, runId, cause).catch(() => {});
     }
   };
 
-  /** Stops every sub task `runId` still waits on; each stop is idempotent. */
-  const stopChildren = async (runId: string): Promise<void> => {
+  /** Closes out a stopped run whose driver has ended, if its row is still active. */
+  const closeOutStopped = (botId: string, runId: string, cause: StopCause): Promise<void> =>
+    deps.locks.withLock(botId, async () => {
+      if (active.get(botId)?.runId === runId) return;
+      const row = await deps.repos.runs.findById(runId);
+      if (row?.status === "queued" || row?.status === "running")
+        await closeStrandedRun(deps, row, cause);
+    });
+
+  /**
+   * Stops every sub task `runId` still waits on; each stop is idempotent. Returns the runs still
+   * settling when their stops answered: a child's run id, or null for a stop that failed.
+   */
+  const stopChildren = async (runId: string): Promise<(string | null)[]> => {
+    const settling: (string | null)[] = [];
     for (const childBotId of [...(children.get(runId) ?? [])]) {
-      await stop(childBotId).catch(() => {});
+      const result = await stop(childBotId, "parent_stop").catch(
+        (): StopResult => ({ state: "stopping" }),
+      );
+      if (result.state === "stopping") settling.push(result.runId ?? null);
     }
+    return settling;
   };
 
   const appendEvent = deps.events.append.bind(deps.events);
 
   const drive = async (
-    claimed: { run: Run; bot: Bot; runtime: AgentRuntime; reply: Message; live: LiveRun },
+    claimed: {
+      run: Run;
+      bot: Bot;
+      runtime: AgentRuntime;
+      reply: Message;
+      live: LiveRun;
+      entry: ActiveRun;
+    },
     signal: AbortSignal,
     started: RunStartOptions,
   ): Promise<void> => {
-    const { run, bot, runtime, reply, live } = claimed;
+    const { run, bot, runtime, reply, live, entry } = claimed;
     const botId = bot.id;
 
     const all = await deps.repos.messages.listByBot(botId).catch(() => [] as Message[]);
@@ -606,13 +684,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     const templateSlot = slotSchedule?.slot ? findCmoSlot(slotSchedule.slot) : null;
     const feedPreparation = Boolean(templateSlot && !templateSlot.browserExecution);
     // A question or marketing card is the one terminal interaction for this reply.
-    let interaction:
-      | "ask"
-      | "present_marketing"
-      | "request_app"
-      | "present_seo"
-      | "code_task"
-      | null = null;
+    let interaction: RunInteraction | null = null;
 
     // Concurrent tool calls share one boot of the bot's own machine, and join a
     // boot another bot on it began. A failed boot is retried once per run;
@@ -778,6 +850,34 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     let failed = false;
     // Why a scheduled run had nothing to say; recorded, never spoken.
     let silent: SilentOutcome | null = null;
+    // Why the runtime said it was done; null until it does.
+    let doneReason: DoneReason | null = null;
+    // What the card the run ended on vouches for (present_seo: its change's structural checks).
+    let verdict: "check" | null = null;
+    // A scheduled run's computer call was refused for a sign-in (one the site requires, or the
+    // owner's private one in progress) and no call has been let through since: only the owner
+    // can clear it. Unlike `blocked` (the schedule row's word), a plain ask_owner refusal, an app
+    // request or an SEO connect card never sets it.
+    let signInBlocked = false;
+    // A sub task this run delegated settled short of achieved: the run's own words cannot vouch for it.
+    let delegateShort = false;
+    // The error the runtime itself threw, so the failure says so.
+    let runtimeThrow: { error: unknown } | null = null;
+    // An error one of this run's own tool handlers threw: a runtime that passes it on did not cause it.
+    let toolThrow: { error: unknown } | null = null;
+    const failureClass = (error: unknown): FailureClass =>
+      error instanceof SubscriptionRequiredError
+        ? "entitlement"
+        : runtimeThrow?.error === error && toolThrow?.error !== error
+          ? "provider"
+          : "internal";
+    /** Ends the run from inside a tool: recurring work was paused or switched off. */
+    const abortPaused = (): void => {
+      const entry = active.get(botId);
+      if (!entry) return;
+      entry.cause ??= "paused";
+      entry.controller.abort();
+    };
     // What the critic said this run, by copy: each is judged once, and only a PASS vouches.
     const criticMemory = createCriticMemory();
     /** The lint and the critic over publish copy, the same for a card and a proposal. */
@@ -805,6 +905,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         // other bots' tasks run alongside; a private sign-in drains them all.
         return await computerTurns.withLock(botId, () =>
           withComputerAccess(deps, bot.userId, async () => {
+            // No sign-in holds the computer now: an earlier refusal no longer waits on the owner.
+            // A hold begins only once this shared side drains, so a later refusal sets it again.
+            signInBlocked = false;
             // A private hold may have begun and ended in other API processes
             // between tools. Its persisted event invalidates old screenshots even
             // after the live hold row is gone; read only the new event suffix.
@@ -844,7 +947,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           sharedImageCount = Math.max(0, sharedImageCount - 1);
           await deps.images?.delete(botId, image.imageId).catch(() => {});
         }
-        if (error instanceof ComputerSignInRequiredError && scheduled) blocked = "needs_owner";
+        if (error instanceof ComputerSignInRequiredError && scheduled) {
+          blocked = "needs_owner";
+          signInBlocked = true;
+        }
         return failure(errorText(error));
       }
     };
@@ -911,7 +1017,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         (!(await deps.repos.seo.binding(bot.parentBotId ?? botId))?.data.autopilot.enabled ||
           !(await deps.repos.schedules.findById(bot.parentBotId ?? botId, scheduleId))?.enabled)
       ) {
-        active.get(botId)?.controller.abort();
+        abortPaused();
         return stopped();
       }
       if (
@@ -919,7 +1025,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         scheduled &&
         (await deps.repos.marketingAutopilot.find(bot.parentBotId ?? botId))?.workPausedAt
       ) {
-        active.get(botId)?.controller.abort();
+        abortPaused();
         return stopped();
       }
       if (ledger && scheduled) {
@@ -1087,10 +1193,30 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
             "Choose connect, review with a saved changeId, or status. Never supply approval or repository settings.",
           );
         interaction = "present_seo";
-        if (parsed.data.changeId && !(await deps.repos.seo.change(botId, parsed.data.changeId))) {
+        const change = parsed.data.changeId
+          ? await deps.repos.seo.change(botId, parsed.data.changeId)
+          : null;
+        if (parsed.data.changeId && !change) {
           interaction = null;
           return failure("Read seo_get and choose a saved change from this product.");
         }
+        // The card's own verdict: a saved change whose structural checks all passed, none of whose
+        // checks failed, and that is neither stale nor blocked is the server's check. Build and CI
+        // are still pending when a change is presented (validateChanges in seo.ts adds them as
+        // not_run/pending), so they never decide it; a connect card (whatever change it names)
+        // or a status card without a change vouches for nothing.
+        const structural =
+          change?.data.checks.filter((check) => SEO_STRUCTURAL_CHECKS.has(check.id)) ?? [];
+        verdict =
+          parsed.data.purpose !== "connect" &&
+          change !== null &&
+          structural.length > 0 &&
+          structural.every((check) => check.status === "passed") &&
+          !change.data.checks.some((check) => check.status === "failed") &&
+          change.data.status !== "stale" &&
+          change.data.status !== "blocked"
+            ? "check"
+            : null;
         // Scheduled research reuses the existing access card until the owner connects.
         const alreadyRequested =
           scheduled &&
@@ -1211,7 +1337,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
             competitors: template?.competitors ?? [],
           },
         );
-        return signal.aborted ? stopped() : result;
+        // Returned as it happened, even after a stop: the ledger moved, and the block records that.
+        return result;
       }
       if (isDelegateToolName(name)) {
         if (!delegation) return failure(`Unknown tool: ${name}`);
@@ -1245,6 +1372,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
             onChildDone: (childBotId) => {
               children.get(run.id)?.delete(childBotId);
             },
+            onChildOutcome: (outcome) => {
+              // A sub task that fell short leaves this run unverified, whatever the run then says.
+              if (outcome !== "achieved") delegateShort = true;
+            },
           },
           input,
         );
@@ -1257,7 +1388,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           name,
           input,
         );
-        return signal.aborted ? stopped() : result;
+        // Returned as it happened, even after a stop: the ledger moved, and the block records that.
+        return result;
       }
       if (isQuestionToolName(name)) {
         if (!asking) return failure(`Unknown tool: ${name}`);
@@ -1397,7 +1529,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         name === "computer_observe" || name === "computer_act" ? computerToolTarget(input) : "own";
 
       if ((await effectiveComputerControl(deps, { userId: bot.userId, botId, surface })).signIn) {
-        if (scheduled) blocked = "needs_owner";
+        if (scheduled) {
+          blocked = "needs_owner";
+          signInBlocked = true;
+        }
         return failure(PRIVATE_SIGN_IN_NOTICE);
       }
       if (surface === "local") {
@@ -1631,10 +1766,18 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     // Single-shot: a repo failure during one finalize path must never let the
     // catch run a second one (duplicate terminals or contradictory messages).
     let finalized = false;
-    const finalize = async (status: Run["status"], doneText = "", error?: string) => {
+    const finalize = async (
+      status: Run["status"],
+      doneText = "",
+      error?: string,
+      failure: FailureClass = "internal",
+    ) => {
       if (finalized) return;
       finalized = true;
+      // A stop that landed first: its mark and run.stopping precede every write below.
+      if (entry.stopping) await entry.stopping;
       closeText();
+      // A call that never returned is interrupted; one that returned after the stop kept its result above.
       for (const block of toolBlocks()) {
         if (block.status !== "running") continue;
         block.status = "stopped";
@@ -1665,9 +1808,22 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           block.kind === "coding",
       );
       if (review >= 0) blocks.push(...blocks.splice(review, 1));
-      if (status === "done" && blocks.length === 0 && reply.outcome === undefined) {
-        blocks.push({ kind: "text", id: randomUUID(), text: "Done.", status: "done" });
-      }
+      // What the run concluded, from what the server holds; the model's words never decide it.
+      const concluded = deriveOutcome({
+        status: status === "queued" || status === "running" ? "failed" : status,
+        silent: reply.outcome !== undefined,
+        interaction,
+        verdict,
+        // Decided as the run settles: a check a later look found gone, or a sign-in that has
+        // since let a computer call through, no longer waits on the owner.
+        ownerBlocked: signInBlocked || (scheduled && sessions.own.challenge !== null),
+        subTask: bot.parentBotId !== undefined,
+        delegateShort,
+        doneReason,
+        blocks,
+        cancel: entry.cause ?? "owner_stop",
+        failure,
+      } satisfies RunConclusionEvidence);
       // A sub task still working for a run that is over has nobody to report to.
       await stopChildren(run.id);
       children.delete(run.id);
@@ -1680,25 +1836,35 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         seq,
         message: wireMessage(reply),
       }));
+      // A stop that landed while finalize was mid-way wrote the mark on this same object;
+      // its write settles here, so the terminal write below never races it.
+      if (entry.stopping) await entry.stopping;
       run.status = status;
       run.finishedAt = deps.now();
+      run.outcome = concluded.outcome;
+      run.reason = concluded.reason;
       if (error) run.error = error;
       // A runtime that streams no step events still made one call to reply.
       run.steps = toolCalls + Math.max(modelTurns, reachedModel ? 1 : 0);
       run.tokens = tokens;
       await deps.repos.runs.update(run);
-      const metering = { steps: run.steps, tokens: run.tokens };
+      const settled = {
+        steps: run.steps,
+        tokens: run.tokens,
+        outcome: concluded.outcome,
+        reason: concluded.reason,
+      };
       await appendEvent(botId, (seq) =>
         status === "done"
-          ? { type: "run.completed", seq, runId: run.id, ...metering }
+          ? { type: "run.completed", seq, runId: run.id, ...settled }
           : status === "cancelled"
-            ? { type: "run.cancelled", seq, runId: run.id, ...metering }
+            ? { type: "run.cancelled", seq, runId: run.id, ...settled }
             : {
                 type: "run.failed",
                 seq,
                 runId: run.id,
                 error: error ?? "Something went wrong.",
-                ...metering,
+                ...settled,
               },
       );
     };
@@ -2103,7 +2269,15 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         ],
         ...(budget !== undefined ? { maxSteps: budget } : {}),
         ...(effort ? { reasoning: effort } : {}),
-        executeTool,
+        // A handler's throw is noted on its way out, so a runtime that passes it on is not blamed.
+        async executeTool(name: string, input: unknown): Promise<AgentToolResult> {
+          try {
+            return await executeTool(name, input);
+          } catch (error) {
+            toolThrow = { error };
+            throw error;
+          }
+        },
         signal,
       };
       let doneText = "";
@@ -2112,12 +2286,34 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       // that failed mid-reply is not, its partial blocks stay.
       while (!signal.aborted) {
         let retry = false;
-        for await (const event of runtime.run(request)) {
-          if (signal.aborted) break;
+        for await (const event of observed(runtime.run(request), (error) => {
+          runtimeThrow = { error };
+        })) {
+          // After the stop the runtime is read to its end, never closed early: a model adapter
+          // reports every call of the step still running before it ends, and closing it would
+          // end the run while they run. Only the calls still land: one that starts gets its
+          // block, and a result settles its block as complete (it happened), as does an error
+          // the call returned before the stop and that is only read after it. An error after the
+          // stop (the stop's own refusal, or a call cut short) is skipped, so its block stays
+          // running and finalize marks it interrupted. Anything else after the abort is dropped.
+          if (
+            signal.aborted &&
+            event.type !== "tool.called" &&
+            !(
+              event.type === "tool.completed" &&
+              (event.outcome === "ok" || event.beforeAbort === true)
+            )
+          )
+            continue;
           reachedModel = true;
           // A runtime must stop at a terminal interaction even if it ignores endsTurn.
           // Accept its completion event only; never stream trailing model prose.
-          if (interaction && (event.type !== "tool.completed" || event.name !== interaction)) break;
+          if (
+            interaction &&
+            !signal.aborted &&
+            (event.type !== "tool.completed" || event.name !== interaction)
+          )
+            break;
           switch (event.type) {
             case "text":
               appendText(event.delta);
@@ -2191,8 +2387,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
               break;
             case "done":
               doneText = event.text;
+              doneReason = event.reason ?? "end_turn";
               break;
-            case "error":
+            case "error": {
               // The workflow block is the server's, not output: it never bars a retry.
               if (
                 event.retryable &&
@@ -2202,9 +2399,13 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
                 retry = true;
                 break;
               }
-              throw new Error(event.message);
+              const exhausted = new Error(event.message);
+              runtimeThrow = { error: exhausted };
+              throw exhausted;
+            }
           }
-          if (retry || interaction) break;
+          // After the stop the runtime ends on its own, once its calls have.
+          if (retry || (interaction && !signal.aborted)) break;
         }
         if (!retry) break;
         attempt += 1;
@@ -2217,7 +2418,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         return;
       }
       failed = true;
-      await finalize("failed", "", errorText(error));
+      await finalize("failed", "", errorText(error), failureClass(error));
     } finally {
       // Whatever finalize managed, nothing live outlives the run.
       deps.liveRuns.delete(botId);
@@ -2236,37 +2437,64 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     }
   };
 
-  const stop = async (botId: string): Promise<boolean> => {
+  const stop = async (
+    botId: string,
+    cause: Exclude<StopCause, "paused"> = "owner_stop",
+  ): Promise<StopResult> => {
     // Decide under the lock so a claim in flight cannot resurrect the run.
-    const aborted = await deps.locks.withLock(botId, async (): Promise<ActiveRun | boolean> => {
+    const aborted = await deps.locks.withLock(botId, async (): Promise<ActiveRun | StopResult> => {
       const entry = active.get(botId);
       if (entry) {
+        // The first cause wins: a later press never rewrites who stopped it.
+        entry.cause ??= cause;
         entry.controller.abort();
+        // The request is durable at once, so a reload mid-tool says "Stopping…". Written
+        // once, on the driver's own run object; a failed write is not a failed stop.
+        if (!entry.stopping && entry.run.status === "running") {
+          entry.stopping = (async () => {
+            entry.run.stopRequestedAt = deps.now();
+            await deps.repos.runs.update(entry.run);
+            await deps.events.append(botId, (seq) => ({
+              type: "run.stopping",
+              seq,
+              runId: entry.runId,
+            }));
+          })().catch(() => {
+            // The abort already landed; the next press writes the mark again.
+            entry.stopping = undefined;
+          });
+          await entry.stopping;
+        }
         return entry;
       }
-      // An active run with no live driver (e.g. after a restart) closes out.
+      // An active run with no live driver here (a queued run never claimed, or one from a
+      // process that died): somebody chose to end it, so stopped/<cause>, never a restart.
       const run = await deps.repos.runs.findActiveByBot(botId);
-      if (!run) return false;
-      await deps.events.pruneTransient(botId, run.id);
-      run.status = "cancelled";
-      run.finishedAt = deps.now();
-      await deps.repos.runs.update(run);
-      await deps.events.append(botId, (seq) => ({
-        type: "run.cancelled",
-        seq,
-        runId: run.id,
-      }));
-      return true;
+      if (!run) return { state: "idle" };
+      await closeStrandedRun(deps, run, cause);
+      return { state: "stopped", runId: run.id };
     });
-    if (typeof aborted === "boolean") return aborted;
-    await stopChildren(aborted.runId);
-    // Bounded: an in-flight tool call can take a while to notice the abort;
-    // the run still finalizes as cancelled once it returns.
-    await Promise.race([
-      finishedByRun.get(aborted.runId) ?? aborted.finished,
-      new Promise((resolve) => setTimeout(resolve, STOP_WAIT_MS)),
-    ]);
-    return true;
+    if (!("controller" in aborted)) return aborted;
+    const settling = await stopChildren(aborted.runId);
+    // Bounded: an in-flight tool call can take a while to notice the abort; the run
+    // still finalizes as cancelled once it returns, and reads "stopping" until then.
+    const finished = finishedByRun.get(aborted.runId) ?? aborted.finished;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settled = await Promise.race([
+      finished.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), STOP_WAIT_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    // The driver closes out a row it left active as it ends; a close-out that failed there is
+    // tried again here, and its failure is this stop's.
+    if (settled) await closeOutStopped(botId, aborted.runId, aborted.cause ?? cause);
+    // Read again after the run's own wait: a sub task that settled meanwhile no longer holds it
+    // up, and one whose stop failed is never vouched for.
+    const childrenSettled = settling.every((childRunId) =>
+      childRunId === null ? false : !finishedByRun.has(childRunId),
+    );
+    return { state: settled && childrenSettled ? "stopped" : "stopping", runId: aborted.runId };
   };
 
   const wait = async (runId: string): Promise<void> => {
@@ -2295,5 +2523,18 @@ function actionEvent(action: ComputerAction): ActionEvent | null {
     // A navigation points nowhere; the live view sees the page change itself.
     case "open":
       return null;
+  }
+}
+
+/** The runtime's events, with an error the runtime itself throws noted on its way out. */
+async function* observed(
+  source: AsyncIterable<AgentRuntimeEvent>,
+  note: (error: unknown) => void,
+): AsyncGenerator<AgentRuntimeEvent> {
+  try {
+    yield* source;
+  } catch (error) {
+    note(error);
+    throw error;
   }
 }

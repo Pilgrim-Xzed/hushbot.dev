@@ -4,6 +4,7 @@ import type {
   AgentRuntimeEvent,
   AgentToolResult,
   AgentToolResultPart,
+  DoneReason,
 } from "@hush/core";
 import { CRITIC_SYSTEM } from "@hush/core";
 
@@ -11,7 +12,8 @@ import { CRITIC_SYSTEM } from "@hush/core";
 export type ScriptedTurn =
   | { kind: "text"; delta: string }
   | { kind: "tool"; name: string; input?: unknown }
-  | { kind: "done"; text: string };
+  /** Why the run ended; end_turn unless the script says otherwise. */
+  | { kind: "done"; text: string; reason?: DoneReason };
 
 export interface ScriptedRuntimeOptions {
   /** Replayed verbatim; omitted for the default tool-exercising run. */
@@ -55,14 +57,14 @@ async function* replay(
         const result = yield* callTool(request, turn.name, turn.input ?? {});
         if (endsTurn(request, turn.name) && !result.isError) {
           yield { type: "step.finished" };
-          yield { type: "done", text: text.trim() };
+          yield { type: "done", text: text.trim(), reason: "end_turn" };
           return;
         }
         break;
       }
       case "done":
         yield { type: "step.finished" };
-        yield { type: "done", text: turn.text };
+        yield { type: "done", text: turn.text, reason: turn.reason ?? "end_turn" };
         return;
     }
   }
@@ -239,7 +241,7 @@ async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntim
     // The copy critic: offline, every draft passes.
     yield { type: "text", delta: "PASS" };
     yield { type: "step.finished" };
-    yield { type: "done", text: "PASS" };
+    yield { type: "done", text: "PASS", reason: "end_turn" };
     return;
   }
   if (hasTool("browser_activity_begin") && /\bSlot (?:Growth|Follow-up)\./.test(request.prompt)) {
@@ -260,7 +262,7 @@ async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntim
       : "I proposed one post for X.";
     yield { type: "text", delta: text };
     yield { type: "step.finished" };
-    yield { type: "done", text };
+    yield { type: "done", text, reason: "end_turn" };
     return;
   }
   if (hasTool("ask") && /ask me/i.test(request.prompt)) {
@@ -278,7 +280,7 @@ async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntim
     });
     if (request.signal.aborted) return;
     yield { type: "step.finished" };
-    yield { type: "done", text: "Happy to help." };
+    yield { type: "done", text: "Happy to help.", reason: "end_turn" };
     return;
   }
   // Every bot has its Spaces; only a bot with a computer has the shell.
@@ -295,7 +297,7 @@ async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntim
       : "No computer is attached, so there is nothing to run.";
     yield { type: "text", delta: note };
     yield { type: "step.finished" };
-    yield { type: "done", text: `Hello. ${note}` };
+    yield { type: "done", text: `Hello. ${note}`, reason: "end_turn" };
     return;
   }
   yield { type: "text", delta: "Checking the computer." };
@@ -312,7 +314,7 @@ async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntim
   const summary = `Ran a shell check (exit code ${exitCode}) and took a look at the screen.`;
   yield { type: "text", delta: summary };
   yield { type: "step.finished" };
-  yield { type: "done", text: summary };
+  yield { type: "done", text: summary, reason: "end_turn" };
 }
 
 async function* callTool(

@@ -18,6 +18,7 @@ import {
   MessageSchema,
   RunSchema,
   SendMessageInput,
+  StopStateSchema,
   StreamCursorsInput,
   StreamFrameSchema,
   SystemStatusSchema,
@@ -161,6 +162,25 @@ export const limitErrors = {
   },
 };
 
+/** Typed refusal while the bot is already at work (a send, an archive): clients wait as for a run of their own. */
+export const runActiveErrors = {
+  RUN_ACTIVE: { status: 409, message: "A run is active" },
+};
+
+/**
+ * Typed errors for `chat.send`: the bot is working, or a retried nonce arrived
+ * with another payload. Neither message repeats what was sent.
+ */
+export const sendErrors = {
+  ...runActiveErrors,
+  SEND_MISMATCH: { status: 409, message: "That retry doesn't match the message it repeats" },
+};
+
+/** Typed refusal for new work on an archived task session. */
+export const archivedErrors = {
+  ARCHIVED: { status: 409, message: "Task archived" },
+};
+
 export const CheckoutResultSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("complete") }),
   z.object({ status: z.literal("redirect"), url: z.string().url() }),
@@ -249,6 +269,20 @@ export const appContract = {
       })
       .input(CreateBotSessionInput)
       .output(z.object({ bot: BotSchema })),
+    /** Shelves an idle task session; RUN_ACTIVE while a run is queued or running. */
+    archive: oc
+      .errors({ ...runActiveErrors, NOT_FOUND: { status: 404, message: "Bot not found" } })
+      .input(botTarget)
+      .output(z.object({ bot: BotSchema })),
+    /** Reinstates an archived task session, gated like createSession. */
+    restore: oc
+      .errors({
+        ...subscriptionErrors,
+        ...limitErrors,
+        NOT_FOUND: { status: 404, message: "Bot not found" },
+      })
+      .input(botTarget)
+      .output(z.object({ bot: BotSchema })),
     rename: oc
       .errors({ NOT_FOUND: { status: 404, message: "Bot not found" } })
       .input(RenameBotInput)
@@ -277,11 +311,27 @@ export const appContract = {
           live: LiveRunSchema.nullable(),
         }),
       ),
+    /**
+     * A retried send (same clientNonce) answers with the first send's run and
+     * message, `replayed: true`; a nonce reused with another payload is
+     * SEND_MISMATCH. `messageId` and `replayed` are absent from an older server.
+     */
     send: oc
-      .errors(subscriptionErrors)
+      .errors({ ...subscriptionErrors, ...sendErrors, ...archivedErrors })
       .input(SendMessageInput)
-      .output(z.object({ runId: Id, bot: BotSchema.optional() })),
-    stop: oc.input(botTarget).output(ok),
+      .output(
+        z.object({
+          runId: Id,
+          messageId: Id.optional(),
+          replayed: z.boolean().optional(),
+          bot: BotSchema.optional(),
+        }),
+      ),
+    /** `ok` stays for older clients; `state` says whether the reply settled within the wait or something is still settling. */
+    stop: oc
+      .errors({ NOT_FOUND: { status: 404, message: "Bot not found" } })
+      .input(botTarget)
+      .output(ok.extend({ state: StopStateSchema, runId: Id.optional() })),
   },
   events: {
     /**
@@ -443,7 +493,7 @@ export const appContract = {
     delete: oc.input(scheduleTarget).output(ok),
     /** Fires the schedule now, claimed like a due one; `runId` is null while the bot is busy. */
     runNow: oc
-      .errors(subscriptionErrors)
+      .errors({ ...subscriptionErrors, ...archivedErrors })
       .input(scheduleTarget)
       .output(z.object({ runId: Id.nullable() })),
   },

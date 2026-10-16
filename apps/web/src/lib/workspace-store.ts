@@ -189,20 +189,20 @@ export function createWorkspaceStore(): WorkspaceStore {
     runId: string,
     status: RunStatus,
     error?: string,
-    metering: { steps?: number; tokens?: number } = {},
+    settled: Pick<Run, "steps" | "tokens" | "outcome" | "reason"> = {},
   ) => {
     const run = state.chats[botId]?.run;
     if (run && run.id === runId) {
-      setState("chats", botId, "run", { status, error, ...metering });
+      setState("chats", botId, "run", { status, error, ...settled });
       return;
     }
-    setState("chats", botId, "run", {
-      id: runId,
-      status,
-      error,
-      ...metering,
-      createdAt: new Date().toISOString(),
-    });
+    // A new run starts clean: a path write would merge the previous run's outcome into it.
+    setState(
+      "chats",
+      botId,
+      "run",
+      reconcile({ id: runId, status, error, ...settled, createdAt: new Date().toISOString() }),
+    );
   };
 
   const upsertMessage = (botId: string, message: Message) => {
@@ -269,6 +269,16 @@ export function createWorkspaceStore(): WorkspaceStore {
           setState("chats", botId, "retry", null);
         }
         break;
+      case "run.stopping":
+        // The server marks only a running driver, so a chat that never heard its run start (it was
+        // under way when this window loaded) takes it as running; otherwise only the run this chat
+        // knows as still active. The time is this device's, as setRun dates an unknown run:
+        // readers check only that it is set; a reload brings the server's.
+        if (chat.run === null) setRun(botId, event.runId, "running");
+        if (chat.run?.id === event.runId && ACTIVE_STATUSES.includes(chat.run.status)) {
+          setState("chats", botId, "run", "stopRequestedAt", new Date().toISOString());
+        }
+        break;
       case "message.created":
       case "message.updated": {
         upsertMessage(botId, event.message);
@@ -288,6 +298,8 @@ export function createWorkspaceStore(): WorkspaceStore {
           {
             ...(event.steps === undefined ? {} : { steps: event.steps }),
             ...(event.tokens === undefined ? {} : { tokens: event.tokens }),
+            ...(event.outcome === undefined ? {} : { outcome: event.outcome }),
+            ...(event.reason === undefined ? {} : { reason: event.reason }),
           },
         );
         setState("chats", botId, "live", null);

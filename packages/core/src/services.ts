@@ -14,7 +14,7 @@ import {
 } from "@hush/contracts";
 import { retryBotTemplateSetup, templateSpaceId } from "./bot-templates.js";
 import { readThreadSource } from "./bot-threads.js";
-import { BotNotFoundError, historyText, requireBot } from "./chat.js";
+import { BotNotFoundError, historyText, RunActiveError, requireBot } from "./chat.js";
 import type { Bot, Session, User } from "./domain.js";
 import { requireEntitlement } from "./entitlements.js";
 import { LimitReachedError } from "./errors.js";
@@ -242,6 +242,11 @@ export async function renameBot(
   return { ...bot, name: parsed.data.name };
 }
 
+/** A parent's open sub tasks (reply threads and the Gather session included): the active cap counts these alone. */
+function openSessions(bots: readonly Bot[], parentId: string): number {
+  return bots.filter((bot) => bot.parentBotId === parentId && !bot.archivedAt).length;
+}
+
 /** A task session is independently runnable, while inheriting its parent bot's settings. */
 export async function createBotSession(
   deps: ServiceDeps & { locks: BotLocks },
@@ -286,9 +291,7 @@ export async function createBotSession(
       return existing;
     }
     const bots = await deps.repos.bots.listByUserId(input.userId);
-    if (bots.filter((bot) => bot.parentBotId === parent.id).length >= BOT_SESSION_LIMIT) {
-      throw new LimitReachedError("sessions");
-    }
+    if (openSessions(bots, parent.id) >= BOT_SESSION_LIMIT) throw new LimitReachedError("sessions");
     const session: Bot = {
       id,
       userId: parent.userId,
@@ -324,5 +327,50 @@ export async function createBotSession(
     )
       throw new BotNotFoundError();
     return saved;
+  });
+}
+
+/**
+ * Shelves a task session: closed to sends, runs and schedules, no longer
+ * counted toward BOT_SESSION_LIMIT; its id and history stay. Refused with
+ * RunActiveError while a run is queued or running (the owner stops first;
+ * nothing is stopped here). Idempotent. Root bots read as missing.
+ */
+export async function archiveBotSession(
+  deps: ServiceDeps & { locks: BotLocks },
+  input: { userId: string; botId: string },
+): Promise<Bot> {
+  return deps.locks.withLock(`user:${input.userId}`, async () => {
+    const bot = await requireBot(deps, input.userId, input.botId);
+    if (!bot.parentBotId) throw new BotNotFoundError();
+    if (bot.archivedAt) return bot;
+    // The bot lock: a send or a claim in flight cannot land a run on a shelved task.
+    return deps.locks.withLock(bot.id, async () => {
+      if (await deps.repos.runs.findActiveByBot(bot.id)) throw new RunActiveError();
+      await deps.repos.bots.archive(bot.id, deps.now());
+      const archived = await deps.repos.bots.findById(bot.id);
+      if (!archived) throw new BotNotFoundError();
+      return archived;
+    });
+  });
+}
+
+/** Reinstates an archived task session, checked like a new one: the plan and the active cap. Idempotent. */
+export async function restoreBotSession(
+  deps: ServiceDeps & { locks: BotLocks },
+  input: { userId: string; botId: string },
+): Promise<Bot> {
+  return deps.locks.withLock(`user:${input.userId}`, async () => {
+    const bot = await requireBot(deps, input.userId, input.botId);
+    if (!bot.parentBotId) throw new BotNotFoundError();
+    if (!bot.archivedAt) return bot;
+    await requireEntitlement(deps, input.userId, { kind: "send" });
+    const bots = await deps.repos.bots.listByUserId(input.userId);
+    if (openSessions(bots, bot.parentBotId) >= BOT_SESSION_LIMIT)
+      throw new LimitReachedError("sessions");
+    await deps.repos.bots.restore(bot.id);
+    const restored = await deps.repos.bots.findById(bot.id);
+    if (!restored) throw new BotNotFoundError();
+    return restored;
   });
 }

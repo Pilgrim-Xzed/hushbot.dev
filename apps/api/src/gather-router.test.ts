@@ -1,10 +1,18 @@
-import { createChannel, createMemoryRepos, hashSessionToken } from "@hush/core";
+import {
+  archiveBotSession,
+  createBotEvents,
+  createBotLocks,
+  createChannel,
+  createMemoryRepos,
+  hashSessionToken,
+} from "@hush/core";
 import { createRouterClient } from "@orpc/server";
 import { describe, expect, it, vi } from "vitest";
 import { createGatherRouter } from "./gather-router.js";
 import type { GatherTurnConfig } from "./gather-turn.js";
 
-async function fixture(turn: GatherTurnConfig | null = null) {
+/** `bots`: the owner's plan, one of their bots in the channel, and asks that reach its chat. */
+async function fixture(turn: GatherTurnConfig | null = null, bots = false) {
   const repos = createMemoryRepos();
   const now = () => new Date("2026-01-02T00:00:00Z");
   for (const userId of ["sample-owner", "sample-member", "sample-outsider"]) {
@@ -37,6 +45,25 @@ async function fixture(turn: GatherTurnConfig | null = null) {
     revokedAt: null,
   });
   await repos.teams.acceptInvite("fake-invite-hash", "sample-member", "sample-membership", now());
+  if (bots) {
+    await repos.subscriptions.save({
+      teamId: "sample-team",
+      planId: "top_secret",
+      term: "month",
+      provider: "local",
+      currentPeriodEnd: new Date("2026-02-01T00:00:00Z"),
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    await repos.bots.create({
+      id: "sample-bot",
+      userId: "sample-owner",
+      name: "Sample helper",
+      description: "",
+      character: "hush",
+      createdAt: now(),
+    });
+  }
   const channel = await createChannel(
     { repos, now },
     {
@@ -45,9 +72,17 @@ async function fixture(turn: GatherTurnConfig | null = null) {
       name: "sample-gather",
       visibility: "private",
       memberIds: ["sample-membership"],
+      ...(bots ? { botIds: ["sample-bot"] } : {}),
     },
   );
-  const router = createGatherRouter({ repos, now, turn });
+  const chat = {
+    repos,
+    now,
+    events: createBotEvents(repos.events, repos.bots),
+    locks: createBotLocks(),
+  };
+  const executor = { start: vi.fn() };
+  const router = createGatherRouter({ repos, now, turn, ...(bots ? { chat, executor } : {}) });
   function client(userId?: string) {
     const cookies = {
       token: userId ? `fake-token-${userId}` : undefined,
@@ -61,6 +96,8 @@ async function fixture(turn: GatherTurnConfig | null = null) {
   }
   return {
     repos,
+    chat,
+    executor,
     channel,
     owner: client("sample-owner").api,
     member: client("sample-member").api,
@@ -194,5 +231,36 @@ describe("Gather API", () => {
       .catch((error: unknown) => error);
     expect(error).toMatchObject({ code: "PRECONDITION_FAILED" });
     expect(JSON.stringify(error)).not.toContain("private transport");
+  });
+
+  it("maps an archived session to PRECONDITION_FAILED without details", async () => {
+    const f = await fixture(null, true);
+    const joined = await f.owner.join({ channelId: f.channel.id, clientNonce: "sample-join" });
+    const target = {
+      channelId: f.channel.id,
+      roomId: joined.room.id,
+      participantId: joined.participantId,
+      botId: "sample-bot",
+    };
+    await f.owner.ask({ ...target, text: "First sample question", clientNonce: "sample-first" });
+    const session = (await f.repos.bots.listByUserId("sample-owner")).find(
+      (bot) => bot.parentBotId === "sample-bot",
+    )!;
+    const run = (await f.repos.runs.findLatestByBot(session.id))!;
+    await f.repos.runs.update({ ...run, status: "done", finishedAt: f.chat.now() });
+    await archiveBotSession(f.chat, { userId: "sample-owner", botId: session.id });
+
+    const error: unknown = await f.owner
+      .ask({ ...target, text: "Private sample question", clientNonce: "sample-second" })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: "PRECONDITION_FAILED",
+      message: "The bot is unavailable.",
+    });
+    const wire = JSON.stringify(error);
+    for (const detail of ["Private sample question", session.id, "sample-owner", "archived"])
+      expect(wire).not.toContain(detail);
+    expect(f.executor.start).toHaveBeenCalledOnce();
+    await f.owner.leave(target);
   });
 });

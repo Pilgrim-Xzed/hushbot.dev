@@ -110,7 +110,10 @@ describe("app request chat RPC", () => {
     expect(f.requests[0]?.tools.some((tool) => tool.name === "request_app")).toBe(true);
     expect((await f.client.computer.status({ botId: f.bot.id })).control.holder).toBe("bot");
     await f.client.computer.takeOver({ botId: f.bot.id });
-    expect(await f.client.chat.send(f.input)).toEqual({ runId: result.runId });
+    expect(await f.client.chat.send(f.input)).toMatchObject({
+      runId: result.runId,
+      replayed: true,
+    });
     expect((await f.client.computer.status({ botId: f.bot.id })).control.holder).toBe("owner");
     expect(f.requests).toHaveLength(1);
   });

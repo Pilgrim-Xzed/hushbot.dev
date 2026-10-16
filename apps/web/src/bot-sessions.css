@@ -92,6 +92,74 @@
   outline: 2px solid var(--sidebar-focus);
   outline-offset: 2px;
 }
+.bot-session-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.bot-session-item .bot-session-row {
+  flex: 1;
+}
+/* Scoped like the rows, so the bot list's general button sizing never reaches the actions. */
+.bot-session-list .bot-session-action {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 22px;
+  block-size: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sidebar-muted);
+  cursor: pointer;
+}
+.bot-session-action svg {
+  inline-size: 13px;
+  block-size: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+.bot-session-list .bot-session-action:hover {
+  background: var(--sidebar-hover);
+  color: var(--sidebar-ink);
+}
+.bot-session-action:focus-visible {
+  outline: 2px solid var(--sidebar-focus);
+  outline-offset: 2px;
+}
+.bot-session-archived {
+  margin: 0 8px 5px 24px;
+}
+.bot-session-archived .bot-session-archived-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  inline-size: auto;
+  margin: 0;
+  padding: 2px 6px 2px 11px;
+  border: 0;
+  background: transparent;
+  color: var(--sidebar-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.bot-session-archived .bot-session-archived-toggle:hover {
+  background: transparent;
+  color: var(--sidebar-ink);
+}
+.bot-session-archived-toggle:focus-visible {
+  outline: 2px solid var(--sidebar-focus);
+  outline-offset: 2px;
+}
+.bot-session-archived .bot-session-list {
+  margin: 1px 0 0;
+}
 .bot-session-header-actions {
   display: flex;
   align-items: center;

@@ -235,6 +235,12 @@ describe("repository SEO in chat", () => {
       messages.flatMap((message) => message.blocks).filter((block) => block.kind === "seo"),
     ).toHaveLength(1);
     expect(JSON.stringify(messages)).not.toContain("fictional-local-only-token");
+    // A connect card vouches for no change, and is not the owner's to answer in chat.
+    expect(await f.repos.runs.findLatestByBot(f.bot.id)).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "unverified",
+    });
   });
   it("a model cannot supply owner approval or enable autopilot", async () => {
     const errors: boolean[] = [];
@@ -362,6 +368,23 @@ describe("repository SEO in chat", () => {
     await f.settle();
     expect(runs).toBe(1);
     expect(f.repo.inspect().pullRequests).toHaveLength(1);
+    // The occurrence presented a real prepared change whose structural checks passed, while its
+    // build had not run and CI was pending: the server's check, not the model's word.
+    const change = (await f.repos.seo.changes(f.bot.id, 1))[0]?.data;
+    expect(change?.checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "scope", status: "passed" }),
+        expect.objectContaining({ id: "size", status: "passed" }),
+        expect.objectContaining({ id: "html", status: "passed" }),
+        expect.objectContaining({ id: "build", status: "not_run" }),
+        expect.objectContaining({ id: "ci", status: "pending" }),
+      ]),
+    );
+    expect(await f.repos.runs.findLatestByBot(f.bot.id)).toMatchObject({
+      status: "done",
+      outcome: "achieved",
+      reason: "check",
+    });
     expect(
       (await f.repos.messages.listByBot(f.bot.id))
         .flatMap((message) => message.blocks)
@@ -375,5 +398,40 @@ describe("repository SEO in chat", () => {
     });
     expect(await f.owner.schedules.runNow(target)).toEqual({ runId: null });
     expect(runs).toBe(1);
+  });
+  it("records an occurrence whose SEO autopilot was turned off mid run as paused", async () => {
+    const refused: boolean[] = [];
+    const between: { turnOff?: () => Promise<unknown> } = {};
+    const f = await fixture(async (request) => {
+      refused.push((await request.executeTool("seo_get", {})).isError === true);
+      await between.turnOff?.();
+      refused.push((await request.executeTool("seo_get", {})).isError === true);
+    });
+    const { binding } = await f.bind();
+    const enabled = await f.owner.seo.configureAutopilot({
+      botId: f.bot.id,
+      expectedVersion: binding.version,
+      enabled: true,
+      weeklyPrCap: 1,
+    });
+    between.turnOff = () =>
+      f.owner.seo.configureAutopilot({
+        botId: f.bot.id,
+        expectedVersion: enabled.binding.version,
+        enabled: false,
+        weeklyPrCap: 1,
+      });
+    const workspace = await f.owner.seo.get({ botId: f.bot.id });
+    const target = { botId: f.bot.id, scheduleId: workspace.schedule?.id ?? "missing" };
+    expect((await f.owner.schedules.runNow(target)).runId).not.toBeNull();
+    await f.settle();
+    expect(refused).toEqual([false, true]);
+    // The owner switched the work off; nobody pressed Stop.
+    const run = await f.repos.runs.findLatestByBot(f.bot.id);
+    expect(run).toMatchObject({ status: "cancelled", outcome: "stopped", reason: "paused" });
+    const events = await f.repos.events.listSince(f.bot.id, 0);
+    expect(events.filter((event) => event.type === "run.cancelled")).toEqual([
+      expect.objectContaining({ runId: run?.id, outcome: "stopped", reason: "paused" }),
+    ]);
   });
 });

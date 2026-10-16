@@ -164,7 +164,9 @@ test("activity, run completion, and bot identity refresh the transcript", () => 
   store.apply([
     { kind: "event", botId: BOT.id, event: { type: "run.cancelled", seq: 3, runId: "test-run" } },
   ]);
-  expect(screen.getByText("Response stopped.")).toBeTruthy();
-  expect(reply.querySelector(".chat-activity")).toBeNull();
+  expect(screen.getByText("Stopped")).toBeTruthy();
+  // The reply said nothing before it stopped: its empty row goes, and the run's line says how it ended.
+  expect(reply.isConnected).toBe(false);
+  expect(document.querySelector(".chat-activity")).toBeNull();
   expect(screen.queryByRole("article", { name: /response/ })).toBeNull();
 });

@@ -2,6 +2,7 @@ import type { QuestionBlock } from "@hush/contracts";
 import { MESSAGE_TEXT_MAX_LENGTH, PRODUCT_URL_MAX_LENGTH } from "@hush/contracts";
 import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { expect, test, vi } from "vitest";
+import { SendUnsettledError } from "./lib/pending-sends";
 import type { QuestionAnswer } from "./lib/question";
 import { QuestionAnswerError, QuestionCard, siteAddress } from "./QuestionCard";
 import questionStyles from "./question.css?raw";
@@ -224,6 +225,29 @@ test("the owner's own answer or request: Enter sends the words, Shift+Enter keep
     selected: [],
     text: "Compare two laptops\nunder budget",
   });
+});
+
+test("an answer whose send is unsettled keeps its words without a failure line; one sent meanwhile reads Sending…", async () => {
+  const onAnswer = vi
+    .fn<(answer: QuestionAnswer) => Promise<boolean>>()
+    .mockRejectedValueOnce(new SendUnsettledError())
+    .mockRejectedValueOnce(new QuestionAnswerError("Sending…"));
+  render(() => <QuestionCard block={QUESTION} state="open" onAnswer={onAnswer} />);
+  type("Compare two laptops");
+  fireEvent.keyDown(field(), { key: "Enter" });
+  await flush(2);
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith({ selected: [], text: "Compare two laptops" });
+  // The words wait in the composer's pending send, which says so: the card says nothing.
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText("Couldn’t send. Try again.")).toBeNull();
+  expect(field().value).toBe("Compare two laptops");
+  expect(field().readOnly).toBe(false);
+  // Answered again while that send is still on its way: the card says the composer's word.
+  fireEvent.keyDown(field(), { key: "Enter" });
+  await flush(2);
+  expect(onAnswer).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("alert").textContent).toBe("Sending…");
+  expect(field().value).toBe("Compare two laptops");
 });
 
 test("a pick made with words already in the field sends them together, never dropping them", () => {

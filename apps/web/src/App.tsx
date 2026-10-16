@@ -10,6 +10,7 @@ import {
   onSignedOut,
 } from "./lib/auth-events";
 import { createUpdater, isDesktop } from "./lib/desktop";
+import { clearPendingSends } from "./lib/pending-sends";
 import { rpc } from "./lib/rpc";
 import { createEventListener, Keyed } from "./lib/solid";
 import { clearTeamInvite, parseTeamInvite } from "./lib/team-invite";
@@ -267,6 +268,9 @@ export function App() {
       setMe(null);
       setView({ name: "welcome" });
     });
+    // Home has gone, and its cleanup stopped mirroring: the owner's unsent words leave with them.
+    // An ended session keeps them for the same owner's re-login; another account never loads them.
+    clearPendingSends();
   };
 
   const unlock = async (accountNumber: string): Promise<UnlockOutcome> => {

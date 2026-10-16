@@ -172,6 +172,7 @@ describe("native app request owner responses", () => {
     const createRun = vi.spyOn(f.repos.runs, "create");
     expect(await f.send({ text: "Different caller text has no authority." })).toEqual({
       runId: first.runId,
+      messageId: expect.any(String),
       replayed: true,
     });
     await expect(f.send({ appAnswer: { ...answer, action: "skip" } })).rejects.toBeInstanceOf(
@@ -251,7 +252,11 @@ describe("native app request owner responses", () => {
     const snapshot = await getChat(f.deps, { userId: "owner", botId: "bot" });
     expect(snapshot.run?.status).toBe("cancelled");
     expect(snapshot.recoveredRunId).toBeUndefined();
-    expect(await f.send()).toEqual({ runId: sent.runId, replayed: true });
+    expect(await f.send()).toEqual({
+      runId: sent.runId,
+      messageId: expect.any(String),
+      replayed: true,
+    });
     expect(createRun).not.toHaveBeenCalled();
   });
 

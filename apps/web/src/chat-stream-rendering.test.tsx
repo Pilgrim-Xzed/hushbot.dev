@@ -294,7 +294,8 @@ test("the thinking line shows while the last block is a running tool", () => {
   // It writes its answer and the line says so, until the run ends.
   expect(within(reply).getByRole("status").textContent).toBe("Typing");
   store.apply([event({ type: "run.completed", seq: 3, runId: "active-run" })]);
-  expect(within(reply).queryByRole("status")).toBeNull();
+  // Nothing settled into the reply here, so its empty row goes with the line.
+  expect(screen.queryByRole("status")).toBeNull();
 });
 
 test("a run reads Thinking, then its tool, then Typing, and words before a tool still get their turn", () => {
@@ -321,7 +322,7 @@ test("a run reads Thinking, then its tool, then Typing, and words before a tool 
   vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
   expect(status()).toBe("Typing");
   store.apply([event({ type: "run.completed", seq: 3, runId: "active-run" })]);
-  expect(within(reply).queryByRole("status")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
 });
 
 test("a bubble that lands clears the labels still waiting their turn", () => {
