@@ -17,6 +17,7 @@ import {
   appRequestIsPending,
   COMPUTER_APPS,
   INTRO_TEXT_BLOCK_ID,
+  isWorkingTool,
   productSiteHost,
   runOutcomeLabel,
   toolCallTally,
@@ -47,7 +48,7 @@ import { botArt } from "./lib/bot-identity";
 import type { RunActivity } from "./lib/chat-state";
 import { isRunActive } from "./lib/chat-state";
 import { Markdown, StableMarkdown } from "./lib/markdown";
-import { isSilent, lastSpoken, narrationBoundary } from "./lib/message-content";
+import { isSilent, lastSpoken, narrationBoundary, replyLayout } from "./lib/message-content";
 import type { QuestionAnswer, QuestionState } from "./lib/question";
 import { awaitsAnswer, messageText, pendingCard } from "./lib/question";
 import { createEventListener, createMediaQuery, Keyed } from "./lib/solid";
@@ -142,8 +143,11 @@ export function activityLabelOf(chat: RunActivity): string {
   const blocks = chat.live?.message.blocks ?? [];
   // An open text block: the bot is writing, and its words arrive whole when
   // it closes, for a tool call or the step's end. Nothing of them shows before.
+  // After a working call they may be notes the steps fold, and an answer
+  // shows only with the run's end: the bot is still at work, not typing to you.
   const tail = blocks.at(-1);
-  if (tail?.kind === "text" && tail.status === "streaming") return TYPING;
+  if (tail?.kind === "text" && tail.status === "streaming")
+    return blocks.some(isWorkingTool) ? "Thinking" : TYPING;
   const running = blocks.findLast(
     (block): block is ToolBlock => block.kind === "tool" && block.status === "running",
   );
@@ -156,9 +160,11 @@ export function activityLabelOf(chat: RunActivity): string {
  * a state that ended before them would read as a contradiction under them.
  */
 export function bubbleKeyOf(chat: RunActivity): string {
+  const blocks = chat.live?.message.blocks ?? [];
   let landed = 0;
-  for (const block of chat.live?.message.blocks ?? []) {
-    if (block.kind === "text" && block.status === "done") landed += 1;
+  for (const at of replyLayout(blocks, true).said) {
+    const block = blocks[at];
+    if (block?.kind === "text" && block.status === "done") landed += 1;
   }
   return `${chat.live?.runId ?? chat.run?.id ?? ""}:${landed}`;
 }
@@ -381,7 +387,7 @@ export function ChatThread(props: ChatThreadProps) {
   // announced has not settled: it stays, to fill in place.
   const emptySettledReply = (message: Message, index: number) =>
     message.role === "bot" &&
-    segmentsOf(message.blocks).length === 0 &&
+    segmentsOf(message.blocks).every((segment) => segment.kind === "steps") &&
     message.outcome === undefined &&
     shellId() !== message.id &&
     (message.runId === props.chat.run?.id || index < props.chat.messages.length - 1);
@@ -525,28 +531,51 @@ export function ChatThread(props: ChatThreadProps) {
   );
 }
 
-/** A block's place in the reply. Tool calls and recorded steps are the bot's own work, never shown. */
+/**
+ * A block's place in the reply. Tool calls and recorded steps are the bot's
+ * own work: never a message, folded into one line of steps once it settles.
+ */
 type Segment = {
-  kind: "text" | "image" | "question" | "marketing" | "app" | "workflow" | "seo" | "coding";
+  kind:
+    | "text"
+    | "image"
+    | "question"
+    | "marketing"
+    | "app"
+    | "workflow"
+    | "seo"
+    | "coding"
+    | "steps";
   at: number;
-  /** Narration the card tells instead: it keeps its place, so what follows keeps its own. */
+  /** Words that are not a message (notes, narration a card tells): they keep their place, so what follows keeps its own. */
   hidden?: boolean;
+  /** For the steps line: the calls and notes it folds. */
+  steps?: readonly number[];
 };
 
 /**
- * Which of the bot's words show: all of them, only its answer after its last
- * working tool call (its narration before it is the card's to tell), or none
- * while the card tells it live.
+ * Which of the bot's words show: its messages, with the notes between its
+ * tool calls folded into its steps; only its answer after its last working
+ * tool call (its narration before it is the card's to tell); or none while
+ * the card tells it live.
  */
-type Narration = "all" | "final" | "none";
+type Narration = "said" | "final" | "none";
 
-function segmentsOf(blocks: readonly MessageBlock[], narration: Narration = "all"): Segment[] {
+function segmentsOf(
+  blocks: readonly MessageBlock[],
+  narration: Narration = "said",
+  active = false,
+): Segment[] {
   const segments: Segment[] = [];
   const boundary = narration === "final" ? narrationBoundary(blocks) : -1;
+  // The steps line has its place from the first call on, so the answer that
+  // lands below it when the run settles keeps its own.
+  const layout = narration === "said" ? replyLayout(blocks, active) : undefined;
   for (let at = 0; at < blocks.length; at += 1) {
     const kind = blocks[at]?.kind;
+    if (layout && at === layout.stepsAt) segments.push({ kind: "steps", at, steps: layout.steps });
     if (kind === "text") {
-      const hidden = narration === "none" || at <= boundary;
+      const hidden = layout ? !layout.said.has(at) : narration === "none" || at <= boundary;
       segments.push(hidden ? { kind, at, hidden } : { kind, at });
       continue;
     }
@@ -687,7 +716,11 @@ function MessageRow(props: {
     shown().blocks.filter((block): block is MarketingBlock => block.kind === "marketing"),
   );
   const segments = createMemo(() =>
-    segmentsOf(shown().blocks, workflow() ? (props.active ? "none" : "final") : "all"),
+    segmentsOf(
+      shown().blocks,
+      workflow() ? (props.active ? "none" : "final") : "said",
+      props.active,
+    ),
   );
   // A question, review or card already here when the row first showed is
   // history and sits still; one asked live, or an introduction's as it
@@ -834,6 +867,9 @@ function MessageRow(props: {
                                 : undefined
                             }
                           />
+                        </Match>
+                        <Match when={segment().kind === "steps" && !props.active}>
+                          <ReplySteps blocks={shown().blocks} steps={segment().steps ?? []} />
                         </Match>
                         <Match when={segment().kind === "text" && !segment().hidden}>
                           <TextBubble
@@ -1074,6 +1110,74 @@ function TextBubble(props: { block: TextBlock; arrivedLive: boolean }) {
         </div>
       </div>
     </Show>
+  );
+}
+
+/** One line of the folded steps: a call (repeats of it in a row counted), or a note the bot wrote between calls. */
+type StepEntry =
+  | { kind: "call"; label: string; count: number; status: ToolBlock["status"] }
+  | { kind: "note"; text: string };
+
+function stepEntries(blocks: readonly MessageBlock[], steps: readonly number[]): StepEntry[] {
+  const entries: StepEntry[] = [];
+  for (const at of steps) {
+    const block = blocks[at];
+    if (block?.kind === "text") {
+      if (block.text.trim()) entries.push({ kind: "note", text: block.text });
+      continue;
+    }
+    if (block?.kind !== "tool") continue;
+    const label = toolLabel(block.name);
+    const previous = entries.at(-1);
+    if (previous?.kind === "call" && previous.label === label && previous.status === block.status)
+      previous.count += 1;
+    else entries.push({ kind: "call", label, count: 1, status: block.status });
+  }
+  return entries;
+}
+
+/**
+ * The bot's own work in a settled reply, kept out of the conversation: one
+ * quiet line counting its calls, opened on demand to the calls and the notes
+ * it wrote between them. Nothing inside renders until it is opened.
+ */
+function ReplySteps(props: { blocks: readonly MessageBlock[]; steps: readonly number[] }) {
+  const [open, setOpen] = createSignal(false);
+  const calls = () => props.steps.filter((at) => props.blocks[at]?.kind === "tool").length;
+  const entries = createMemo(() => (open() ? stepEntries(props.blocks, props.steps) : []));
+  return (
+    <details class="msg-steps" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>
+        <svg class="msg-steps-chevron" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m9 5 7 7-7 7" />
+        </svg>
+        <span>{calls() === 1 ? "1 step" : `${calls()} steps`}</span>
+      </summary>
+      <Show when={open()}>
+        <ol>
+          <For each={entries()}>
+            {(entry) =>
+              entry.kind === "note" ? (
+                <li class="msg-steps-note">
+                  <Markdown source={entry.text} />
+                </li>
+              ) : (
+                <li>
+                  <span class="msg-steps-mark" aria-hidden="true" />
+                  <span>{entry.label}</span>
+                  <Show when={entry.count > 1}>
+                    <small>×{entry.count}</small>
+                  </Show>
+                  <Show when={entry.status === "error" || entry.status === "stopped"}>
+                    <small>{entry.status === "error" ? "failed" : "stopped"}</small>
+                  </Show>
+                </li>
+              )
+            }
+          </For>
+        </ol>
+      </Show>
+    </details>
   );
 }
 

@@ -429,12 +429,24 @@ focused on the current account, workspace, plan or bot choice.
   when the block closes at the next tool call or the step's end, so a reply that works
   arrives as several short text blocks in order. While the run works, one status line under the
   reply says what it is doing in plain words (`Thinking`, the tool at work such as
-  `Running a command`, `Typing` once a text block is open, `Waiting for you` once it
-  has asked); the same words sit under the bot's name in the chat heading, where they stay
-  in view when the transcript is scrolled away. No decorative typing dots, no blinking caret,
-  no synthesized activity. Respect reduced motion. A failed run shows
+  `Running a command`, `Typing` once a text block opens before the reply's first tool call,
+  `Waiting for you` once it has asked); the same words sit under the bot's name in the chat
+  heading, where they stay in view when the transcript is scrolled away. No decorative typing
+  dots, no blinking caret, no synthesized activity. Respect reduced motion. A failed run shows
   `Something went wrong.`; a cancelled run shows `Response stopped.`. See
   [the Muse study](research/muse-study.md) for the evidence behind this.
+- A reply reads like a colleague's messages, not a log of its work. Its words before its
+  first working tool call (a short line on what it is about to do) and its answer after the
+  last one are messages; the words between are working notes and never become a message.
+  While the run works, words after a call wait (another call may follow them, so the line
+  says `Thinking`), unless a card already closes the reply. Once the reply settles, its calls
+  and notes fold into one quiet line at the place of the first call: a chevron and `4 steps`
+  in muted caption type, closed. Opening it lists the calls by name (`×2` for repeats in a
+  row, `failed` or `stopped` beside one that did not finish) and the notes in muted type over
+  a hairline; nothing inside renders until it opens. A settled reply that never answered
+  after its last call keeps its last note as its answer. A reply that is only calls shows no
+  row; its settled line says how the run ended. Research replies keep their workflow card,
+  which tells the work instead. See [the conversation voice study](research/conversation-voice-study.md).
 
 ### Composer and drafts
 
