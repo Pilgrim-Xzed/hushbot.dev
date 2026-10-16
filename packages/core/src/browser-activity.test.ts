@@ -464,6 +464,115 @@ describe("browser activity journal", () => {
     }
   });
 
+  it("tells Discord channel replies apart by their words, and refuses a post that opens like last week's", async () => {
+    const context = await setup();
+    const channel = "https://discord.com/channels/100000000000000001/100000000000000002";
+    const reply = (content: string) =>
+      context.call("browser_activity_begin", {
+        platform: "discord",
+        action: "reply",
+        targetUrl: channel,
+        content,
+      });
+    expect(data(await reply("Welcome! The quickest start is the desktop app.")).sendAllowed).toBe(
+      true,
+    );
+    expect(data(await reply("Yes, that setting lives under Bots' computer.")).sendAllowed).toBe(
+      true,
+    );
+    // The same words again in the same channel are still one reply.
+    expect(data(await reply("Welcome! The quickest start is the desktop app.")).sendAllowed).toBe(
+      false,
+    );
+    // A message link is a conversation: one reply there, whatever the words.
+    const message = `${channel}/100000000000000003`;
+    expect(
+      data(
+        await context.call("browser_activity_begin", {
+          platform: "discord",
+          action: "reply",
+          targetUrl: message,
+          content: "First answer.",
+        }),
+      ).sendAllowed,
+    ).toBe(true);
+    expect(
+      data(
+        await context.call("browser_activity_begin", {
+          platform: "discord",
+          action: "reply",
+          targetUrl: message,
+          content: "Second answer.",
+        }),
+      ).sendAllowed,
+    ).toBe(false);
+    // Posts: the same opening eight words within a week is a template.
+    const campaign = cmoPageId("space-a", "campaign");
+    const checkpoint = async (id: string, body: string) =>
+      context.repos.pages.create({
+        id,
+        teamId: "team-a",
+        spaceId: "space-a",
+        parentId: campaign,
+        title: id,
+        body,
+        position: 0,
+        revision: 1,
+        updatedBy: "bot",
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+    await checkpoint(
+      "p1",
+      "Most plans fail on Monday morning, not in the planning. Pick three things.",
+    );
+    await checkpoint(
+      "p2",
+      "Most plans fail on Monday morning, not in the planning: keep it short.",
+    );
+    await checkpoint(
+      "p3",
+      "A calm week starts with saying no early. Write down what you will not do.",
+    );
+    const post = (id: string, content: string) =>
+      context.call("browser_activity_begin", {
+        platform: "x",
+        action: "post",
+        targetUrl: "https://x.com/compose/post",
+        content,
+        checkpointPageId: id,
+      });
+    expect(
+      data(
+        await post(
+          "p1",
+          "Most plans fail on Monday morning, not in the planning. Pick three things.",
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+    const echoed = await post(
+      "p2",
+      "Most plans fail on Monday morning, not in the planning: keep it short.",
+    );
+    expect(echoed.isError).toBe(true);
+    expect(output(echoed)).toContain("opens with the same words");
+    expect(
+      data(
+        await post(
+          "p3",
+          "A calm week starts with saying no early. Write down what you will not do.",
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+    // A week later the opening is free again.
+    context.setNow(new Date(NOW.getTime() + 8 * 86_400_000));
+    expect(
+      data(
+        await post("p2", "Most plans fail on Monday morning, not in the planning: keep it short."),
+      ).sendAllowed,
+    ).toBe(true);
+  });
+
   it("lints the copy against the platform before reserving it", async () => {
     const context = await setup();
     const run = {
@@ -500,7 +609,27 @@ describe("browser activity journal", () => {
       run,
     );
     expect(output(plug)).toContain("names Example without saying you work on it");
-    expect(await context.page()).toBeNull();
+    const human = await context.call(
+      "browser_activity_begin",
+      { ...BEGIN, content: "Honestly, I'm a real person and I use this daily." },
+      run,
+    );
+    expect(output(human)).toContain("never claim to be a person");
+    expect(
+      data(
+        await context.call(
+          "browser_activity_begin",
+          {
+            platform: "reddit",
+            action: "comment",
+            targetUrl: "https://www.reddit.com/comments/abc124",
+            content: "Example does this well; I'm Example's bot, so take that with salt.",
+          },
+          run,
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+    expect(await context.page()).not.toBeNull();
     // A reaction carries no copy to check.
     expect(
       data(

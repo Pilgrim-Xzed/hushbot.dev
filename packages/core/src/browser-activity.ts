@@ -27,6 +27,18 @@ const HEADER =
 const SHA = /^[a-f0-9]{64}$/;
 const hash = (value: unknown): string =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+/** Two posts that open with the same eight words within a week read as one template. */
+const OPENING_WORDS = 8;
+const OPENING_WINDOW_MS = 7 * 86_400_000;
+const opening = (content: string): string =>
+  content
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, OPENING_WORDS)
+    .join(" ");
 const Platform = z.enum(BROWSER_ACTIVITY_PLATFORMS);
 type Platform = z.infer<typeof Platform>;
 const Action = z.enum(["post", "reply", "comment", "reaction", "follow", "moderation"]);
@@ -49,6 +61,8 @@ const Entry = z.strictObject({
   checkpoint: z
     .strictObject({ pageId: z.string().min(1).max(64), revision: z.number().int().positive() })
     .optional(),
+  /** A post's first words, hashed, so the next post does not open the same way. */
+  openingHash: z.string().regex(SHA).optional(),
   status: Status,
   attempt: z.number().int().positive(),
   createdAt: z.number().int().nonnegative(),
@@ -598,11 +612,19 @@ export async function executeBrowserActivityTool(
         const contentHash = hash(
           data.content.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase(),
         );
+        // A reply's identity is its target, so a second reply there is a
+        // duplicate; an original post or a moderation step is its content; a
+        // Discord channel is a place where many conversations happen, so a
+        // reply addressed to the channel (no message link) is its content too.
+        const channelLevel =
+          data.platform === "discord" && /^discord:\/channels\/\d+\/\d+$/.test(key);
         const id = hash([
           data.platform,
           data.action,
           targetHash,
-          data.action === "post" || data.action === "moderation" ? contentHash : null,
+          data.action === "post" || data.action === "moderation" || channelLevel
+            ? contentHash
+            : null,
         ]);
         const previous = journal.entries.find((entry) => entry.id === id);
         if (previous && (previous.status !== "failed" || !data.retryFailed))
@@ -616,6 +638,21 @@ export async function executeBrowserActivityTool(
           });
         // The campaign's cadence paces its mandate runs; an owner's own task
         // in chat says what it wants done, and is still journaled and linted.
+        const openingHash = data.action === "post" ? hash(opening(data.content)) : undefined;
+        if (openingHash) {
+          const echoed = journal.entries.find(
+            (entry) =>
+              entry.platform === data.platform &&
+              entry.action === "post" &&
+              entry.status !== "failed" &&
+              entry.openingHash === openingHash &&
+              entry.createdAt >= at - OPENING_WINDOW_MS,
+          );
+          if (echoed)
+            return failure(
+              `A ${data.platform} post from the last week opens with the same words. Start this one differently; a repeated opening reads as a template.`,
+            );
+        }
         const paced = run.platforms ? cadenceRefusal(journal.entries, data, now, run) : null;
         if (paced)
           return text({
@@ -666,6 +703,7 @@ export async function executeBrowserActivityTool(
           ...(checkpointPage
             ? { checkpoint: { pageId: checkpointPage.id, revision: checkpointPage.revision } }
             : {}),
+          ...(openingHash ? { openingHash } : {}),
           status: "reserved",
           attempt: (previous?.attempt ?? 0) + 1,
           createdAt: previous?.createdAt ?? at,

@@ -49,7 +49,10 @@ export const DRAFT_LINT_LINKS_MAX = 2;
  * "I built", "I made", "I'm the founder", "I'm on the team", "Disclosure:".
  */
 const AFFILIATION =
-  /\b(?:I work on|I built|I made|I[’']m (?:one of )?the (?:founder|maker|team)|I[’']m on the team|Disclosure:)/i;
+  /\b(?:I work on|I work at|I built|I made|I[’']m building|we build|we make|our product|I[’']m (?:one of )?the (?:founder|maker|team)|I[’']m on the team|I[’']m (?:its|their|the product[’']s|[A-Z][\w.-]*[’']s) (?:bot|assistant|CMO)|Disclosure:)/i;
+/** The bot never says it is a person; the product's honesty rule, checked where the copy leaves. */
+const HUMAN_CLAIM =
+  /\b(?:I[’']m (?:a )?(?:human|real person|not a bot)|I am (?:a )?(?:human|real person|not a bot)|as a human\b|speaking as a human)/i;
 /** How much of a flagged phrase or figure a reason quotes. */
 const QUOTE_MAX = 60;
 
@@ -322,6 +325,12 @@ export function lintBrowserCopy(input: BrowserCopyLintInput): DraftLintResult {
     if (lower.includes(phrase.toLowerCase())) {
       reasons.push(`says "${quote(phrase)}", listed under Never say on the Voice page.`);
     }
+  }
+  const human = HUMAN_CLAIM.exec(body);
+  if (human) {
+    reasons.push(
+      `says "${quote(human[0])}": never claim to be a person; say you work on the product, or that you are its bot, when it comes up.`,
+    );
   }
   if (platform.id === "reddit") {
     reasons.push(
