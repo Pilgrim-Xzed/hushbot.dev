@@ -40,6 +40,9 @@ spec:
       sectionName: https
   hostnames:
     - __APP_HOSTNAME__
+    # During a domain move the old app address keeps serving: installed
+    # desktop apps and signed-in browsers still use it.
+    - __PREVIOUS_APP_HOSTNAME__
   rules:
     - backendRefs:
         - name: hush-api
@@ -73,6 +76,8 @@ spec:
   hostnames:
     - __SITE_HOSTNAME__
     - __APP_HOSTNAME__
+    - __PREVIOUS_SITE_HOSTNAME__
+    - __PREVIOUS_APP_HOSTNAME__
   rules:
     - filters:
         - type: RequestRedirect

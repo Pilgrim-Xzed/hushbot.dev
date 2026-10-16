@@ -1,0 +1,22 @@
+# During a domain move (terraform previous_site_hostname): the old landing
+# page address answers with a permanent redirect to the new one, path and
+# query kept. deploy.sh leaves this out, and removes the route, once the old
+# hostname is empty.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hush-moved-site
+  namespace: hush
+spec:
+  parentRefs:
+    - name: hush
+      sectionName: https
+  hostnames:
+    - __PREVIOUS_SITE_HOSTNAME__
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            hostname: __SITE_HOSTNAME__
+            statusCode: 301

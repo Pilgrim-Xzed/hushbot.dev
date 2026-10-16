@@ -34,8 +34,9 @@ render() {
   local site_image="${2:-}"
   rm -rf "$RENDER_DIR"
   mkdir -p "$RENDER_DIR/jobs"
-  local expr=""
+  local expr="" moved_site=""
   while IFS='=' read -r key value; do
+    [ "$key" != PREVIOUS_SITE_HOSTNAME ] || moved_site="$value"
     # An empty value leaves its line out: an optional setting that is off,
     # such as EDGE_POLICY before cloudflare_only.
     if [ -z "$value" ]; then
@@ -50,6 +51,8 @@ render() {
   for file in "$K8S_DIR"/*.yaml "$K8S_DIR"/jobs/*.yaml; do
     # Without a site image (a migration alone) the landing page is left out.
     if [ -z "$site_image" ] && grep -q '__SITE_IMAGE__' "$file"; then continue; fi
+    # Without an old landing page address there is nothing to redirect.
+    if [ -z "$moved_site" ] && [ "${file##*/}" = 21-moved-site.yaml ]; then continue; fi
     local out="$RENDER_DIR/${file#"$K8S_DIR"/}"
     sed -e "$expr" "$file" > "$out"
   done
@@ -104,6 +107,11 @@ case "${1:-}" in
     apply_base
     kubectl apply -f "$RENDER_DIR/10-api.yaml" -f "$RENDER_DIR/11-site.yaml" \
       -f "$RENDER_DIR/20-gateway.yaml"
+    if [ -f "$RENDER_DIR/21-moved-site.yaml" ]; then
+      kubectl apply -f "$RENDER_DIR/21-moved-site.yaml"
+    else
+      kubectl -n "$ns" delete httproute hush-moved-site --ignore-not-found
+    fi
     kubectl -n "$ns" rollout status deployment/hush-site --timeout=5m
     kubectl -n "$ns" rollout status statefulset/hush-api --timeout=15m
     ;;

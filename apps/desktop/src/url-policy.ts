@@ -59,9 +59,22 @@ export function packagedWebUrl(manifest: string): string | undefined {
  * https. Anything else, including an http feed, leaves the updater off.
  */
 export function packagedUpdateUrl(manifest: string): string | undefined {
+  return packagedHttpsUrl(manifest, "hushUpdateUrl");
+}
+
+/**
+ * Where the app lived before a domain move (`hushPreviousWebUrl`, baked at
+ * packaging while the move lasts), so the session can follow it
+ * (session-move.ts). https only; anything else means no move.
+ */
+export function packagedPreviousWebUrl(manifest: string): string | undefined {
+  return packagedHttpsUrl(manifest, "hushPreviousWebUrl");
+}
+
+function packagedHttpsUrl(manifest: string, key: string): string | undefined {
   let value: unknown;
   try {
-    value = JSON.parse(manifest).hushUpdateUrl;
+    value = JSON.parse(manifest)[key];
   } catch {
     return undefined;
   }

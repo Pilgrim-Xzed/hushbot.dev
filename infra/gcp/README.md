@@ -367,6 +367,28 @@ which is roughly every byte the bots' browsers download. About $17 fixed plus tr
 the table above, out of the reserve. **Quota**: the project's in-use address quota in `us-west1`
 is 4; the VM holds one.
 
+## Moving to a new domain
+
+The session cookie is host-only (`__Host-`), so a new app address would sign everyone out. A move
+therefore keeps the old pair answering while people move over:
+
+1. In `terraform.tfvars`, set `site_hostname` and `app_hostname` to the new pair and
+   `previous_site_hostname` and `previous_app_hostname` to the old one. Apply only the DNS
+   authorizations first, publish their `_acme-challenge` CNAMEs (`terraform output dns_records`,
+   DNS only), then apply the rest once they resolve: the certificate checks them when it is created.
+   The old pair keeps its certificate and map entries. (For the pilot's first domain, `removed`
+   blocks in `lb.tf` make Terraform let go of them without deleting them.)
+2. Rerun `scripts/ci-config.sh` and deploy. The old landing page address answers with a 301 to the
+   new one (`k8s/21-moved-site.yaml`); the old app address keeps serving the app, and the API
+   accepts both origins (`WEB_ORIGINS`). Then publish the new pair's A records.
+3. The next desktop release opens the new address and, because it also carries the old one
+   (`hushPreviousWebUrl`), moves its session cookie there on first launch
+   (`apps/desktop/src/session-move.ts`). Installed apps keep updating through the old address's feed.
+4. Retire the old pair only after the desktop apps have updated and browsers have moved: empty the
+   `previous_*` variables, apply, rerun `ci-config.sh`, deploy (which removes the redirect route),
+   and delete the old certificate's map entries, certificate and DNS authorizations with
+   `gcloud certificate-manager`.
+
 ## Operating
 
 - **Releases**: push to `dev`, or by hand: `build-push.sh api` and `build-push.sh site`, then `deploy.sh migrate` and `deploy.sh apply` with the new images.
