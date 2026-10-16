@@ -200,8 +200,16 @@ describe("growth digest", () => {
     await context.setSection("communities", "## Discord", [
       "server https://discord.com/channels/100000000000000001 · post in #help #general · announcements #announcements · moderation: none",
     ]);
+    await executeBrowserActivityTool(
+      context.deps,
+      { ...RUN, timeZone: "UTC", platforms: ["x", "threads", "instagram", "discord"] },
+      "browser_activity_block",
+      { platform: "threads", reason: "signed_out" },
+    );
     const digest = await context.digest(["x", "threads", "instagram", "discord"]);
-    expect(digest).toContain("- Blocked (skip today): instagram · human check · 2026-10-15");
+    expect(digest).toContain(
+      "- Blocked (skip today): threads signed out until 12:00 · instagram · human check · 2026-10-15",
+    );
     expect(digest).not.toContain("reddit · signed out");
     expect(digest).toContain(
       "- Next: x https://x.com/i/status/5 · two questions in the replies · threads https://www.threads.com/t/zzz · ask what they tried",

@@ -5,11 +5,13 @@ import type { BrowserActivityRun, BrowserActivityToolName } from "./browser-acti
 import {
   BROWSER_ACTIVITY_MAX,
   BROWSER_ACTIVITY_RETENTION_MS,
+  browserActivityBlocks,
   browserActivityPageId,
   browserActivityToolDefs,
   browserCopyPageId,
   executeBrowserActivityTool,
   isBrowserActivityToolName,
+  unblockPlatform,
 } from "./browser-activity.js";
 import { cmoPageId, cmoStructurePages } from "./cmo-structure.js";
 import type { Bot } from "./domain.js";
@@ -111,10 +113,12 @@ describe("browser activity journal", () => {
     expect(browserActivityToolDefs().map((tool) => tool.name)).toEqual([
       "browser_activity_list",
       "browser_activity_begin",
+      "browser_activity_block",
       "browser_activity_record",
     ]);
     expect(browserActivityToolDefs()[1]?.description).toContain("does not authorize");
-    expect(browserActivityToolDefs()[2]?.description).toContain("not independently API verified");
+    expect(browserActivityToolDefs()[2]?.description).toContain("never attempt a human check");
+    expect(browserActivityToolDefs()[3]?.description).toContain("not independently API verified");
     expect(isBrowserActivityToolName("browser_activity_record")).toBe(true);
     expect(isBrowserActivityToolName("toString")).toBe(false);
     expect(isBrowserActivityToolName("item_update")).toBe(false);
@@ -716,6 +720,84 @@ describe("browser activity journal", () => {
     );
     expect(recent.total).toBe(1);
     expect(recent.entries[0]?.id).not.toBe(first.entry.id);
+  });
+
+  it("blocks a platform for the day, skips it, and lifts the block when the owner signs in", async () => {
+    const context = await setup();
+    const run = { ...RUN, timeZone: "UTC", platforms: ["x", "threads"] };
+    const blocked = JSON.parse(
+      output(
+        await context.call(
+          "browser_activity_block",
+          { platform: "threads", reason: "signed_out" },
+          run,
+        ),
+      ),
+    ) as { blocked: string; next: string };
+    expect(blocked.blocked).toBe("threads signed out until 12:00");
+    const held = data(
+      await context.call(
+        "browser_activity_begin",
+        {
+          platform: "threads",
+          action: "reply",
+          targetUrl: "https://www.threads.com/t/abc123",
+          content: "A fictional Threads reply.",
+        },
+        run,
+      ),
+    );
+    expect(held.sendAllowed).toBe(false);
+    expect(JSON.stringify(held)).toContain("threads signed out until 12:00: skip it this run");
+    // Other platforms are untouched, and the digest reader sees the block.
+    expect(data(await context.call("browser_activity_begin", BEGIN, run)).sendAllowed).toBe(true);
+    expect(await browserActivityBlocks(context.deps, BOT.id, context.deps.now())).toEqual([
+      { platform: "threads", reason: "signed_out", until: NOW.getTime() + 24 * 3_600_000 },
+    ]);
+    // The owner's sign-in lifts it at once.
+    expect(
+      await unblockPlatform(context.deps, {
+        userId: BOT.userId,
+        botId: BOT.id,
+        platform: "threads",
+      }),
+    ).toBe(true);
+    expect(await browserActivityBlocks(context.deps, BOT.id, context.deps.now())).toEqual([]);
+    expect(
+      data(
+        await context.call(
+          "browser_activity_begin",
+          {
+            platform: "threads",
+            action: "reply",
+            targetUrl: "https://www.threads.com/t/abc123",
+            content: "A fictional Threads reply.",
+          },
+          run,
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+    // A human check lifts itself after a day.
+    await context.call("browser_activity_block", { platform: "x", reason: "human_check" }, run);
+    context.setNow(new Date(NOW.getTime() + 25 * 3_600_000));
+    expect(await browserActivityBlocks(context.deps, BOT.id, context.deps.now())).toEqual([]);
+    expect(
+      data(
+        await context.call(
+          "browser_activity_begin",
+          {
+            ...BEGIN,
+            targetUrl: "https://x.com/i/status/321",
+            content: "Next day's fictional reply.",
+          },
+          run,
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+    // Nothing to lift for another owner or an unknown block.
+    expect(
+      await unblockPlatform(context.deps, { userId: "someone-else", botId: BOT.id, platform: "x" }),
+    ).toBe(false);
   });
 
   it("lints the copy against the platform before reserving it", async () => {

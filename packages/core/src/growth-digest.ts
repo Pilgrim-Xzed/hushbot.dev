@@ -7,7 +7,12 @@ import {
   localDateKey,
 } from "@hush/contracts";
 import type { BrowserActivityEntry } from "./browser-activity.js";
-import { browserActivityEntries, browserCopyPageId } from "./browser-activity.js";
+import {
+  blockWords,
+  browserActivityBlocks,
+  browserActivityEntries,
+  browserCopyPageId,
+} from "./browser-activity.js";
 import { findCmoPage } from "./cmo-space.js";
 import type { Bot } from "./domain.js";
 import { sectionLines } from "./draft-lint.js";
@@ -264,6 +269,9 @@ export async function growthDigest(deps: Deps, input: GrowthDigestInput): Promis
       .slice(0, STATE_LINES_MAX)
       .map((line) => clip(line, STATE_LINE_MAX_LENGTH));
   };
+  const journalBlocks = (await browserActivityBlocks(deps, input.bot.id, input.now).catch(() => []))
+    .filter((block) => (input.platforms as readonly string[]).includes(block.platform))
+    .map((block) => blockWords(block, zone));
   const blocked = stateLines(campaign?.body, CMO_PAGE_TITLES.campaign, "## Blocked").filter(
     (line) => {
       const dated = DATE_IN_LINE.exec(line)?.[1];
@@ -272,7 +280,8 @@ export async function growthDigest(deps: Deps, input: GrowthDigestInput): Promis
       return Number.isFinite(at) && now - at <= BLOCKED_WINDOW_MS + 86_400_000;
     },
   );
-  if (blocked.length > 0) optional.splice(0, 0, `Blocked (skip today): ${blocked.join(" · ")}`);
+  const skipped = [...journalBlocks, ...blocked];
+  if (skipped.length > 0) optional.splice(0, 0, `Blocked (skip today): ${skipped.join(" · ")}`);
   const next = stateLines(campaign?.body, CMO_PAGE_TITLES.campaign, "## Next");
   if (next.length > 0) optional.push(`Next: ${next.join(" · ")}`);
   const communities = pages.find((entry) => entry.role === "communities")?.page;
