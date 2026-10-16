@@ -17,7 +17,19 @@ is for; `infra/e2b/README.md` and `infra/daytona/README.md` say how to serve it.
 
 ## Image version
 
-This checkout lets bots operate every site on their computer, including signed-in
+This checkout makes the live view quicker and sharper and the bot's own look cheaper.
+`GET /v1/frame` holds for up to `X-Hush-Frame-Wait` ms (10 s at most) until the screen
+differs from `after`, answering 204 only at the deadline, and marks an honoured hold with
+`X-Hush-Frame-Waited: 1`; input on the screen ends a hold at once, and an unchanged screen
+is told from the raw grab before any resize. Frames are LANCZOS-scaled JPEGs at quality 80
+with full chroma, in a 1920 tier as well as 640, 960 and 1440. A single click no longer
+sleeps 100 ms inside xdotool; a double click's two clicks are 60 ms apart. `POST /v1/observe`
+takes `format: "jpeg"` (quality 90, full chroma, returned as `jpegBase64`) and `settleMs`
+(the grab waits until two reads agree, 1 s at most); PNG stays the default, at the fastest
+compression level, and every answer names its `mediaType`. An API from before sends no
+hold header and no format, and sees the image behave as before.
+
+This checkout also lets bots operate every site on their computer, including signed-in
 X, LinkedIn, Reddit, mail and other accounts. It no longer blocks clicks, typing or keys
 by site or run mode. Shell commands retain their screen environment in attended and
 unattended runs. The `unattended` request flag remains accepted and validated for wire
@@ -38,7 +50,8 @@ shares uid 1000 and can reach these operations with the control token, as it cou
 do by hand. Reset computer destroys the machine provider-side and is not an in-VM route.
 
 **The published v0.0.8 image still has the old site restrictions**, and it has neither
-`POST /v1/page`, the `open` action below nor `hush-card`: v0.0.9 will carry them. It is pinned in
+`POST /v1/page`, the `open` action below, `hush-card`, the frame hold, the JPEG observe nor
+the click without its sleep: v0.0.9 will carry them. It is pinned in
 `packages/adapters/scripts/computer-image.ts` as `COMPUTER_IMAGE`, which both template
 builders read. Updating this checkout or the API does not update an existing computer.
 An existing or paused sandbox keeps its runtime, browser sign-ins and files.
