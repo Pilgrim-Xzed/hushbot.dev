@@ -228,7 +228,7 @@ describe("agent instructions — questions", () => {
     const plain = agentInstructions(bot, { computer: false });
     expect(agentInstructions(bot, { computer: false, ask: false })).toBe(plain);
     expect(plain).not.toContain("call ask");
-    expect(plain).toContain("Ask a question only when the answer is needed");
+    expect(plain).toContain("Ask at most one question, at the end");
     expect(plain).not.toContain("say what you did first");
 
     const asking = agentInstructions(bot, { computer: false, ask: true });

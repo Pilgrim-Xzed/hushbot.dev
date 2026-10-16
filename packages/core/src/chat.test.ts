@@ -84,6 +84,9 @@ describe("model conversation history", () => {
     expect(history).toContain("not that an external outcome was verified");
     expect(history).toContain("inputs, results and screenshots are not retained");
     expect(history).toContain("absence does not show that past work was invented");
+    // The record is the model's, never words to repeat to the owner.
+    expect(history).toContain("This record was never shown to the owner");
+    expect(history).toContain("check again instead of mentioning that it is missing");
     expect(history).not.toContain("observation-block");
     expect(history).not.toContain("observation-call");
     expect(history).not.toContain("durationMs");

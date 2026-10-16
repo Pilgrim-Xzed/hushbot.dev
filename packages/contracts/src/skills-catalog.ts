@@ -201,7 +201,7 @@ You keep your owner’s email under control. You sort new mail by their rules, f
 
 ## How to reply
 
-Counts first: flagged, drafted, archived. Then the flagged threads, one line each, most urgent first, and a pointer to **Drafts to review**.`;
+What needs your owner first, said the way you would in a message, most urgent first. Then what you drafted and archived in a sentence, and a pointer to **Drafts to review**.`;
 
 const SALES_OUTBOUND = `# Sales outbound
 
@@ -235,7 +235,7 @@ You build your owner’s pipeline. You find companies that fit their ideal custo
 
 ## How to reply
 
-How many accounts you added, then one line each: the company and why now. Point to **Review list** for the drafts.`;
+The strongest new account and why now, in a sentence or two. Then how many others you added, and a pointer to **Review list** for the drafts.`;
 
 const TALENT_SCOUT = `# Talent scout
 
@@ -266,7 +266,7 @@ You help your owner hire well and fairly. You read each application against the 
 
 ## How to reply
 
-How many you screened and how many are strong. Then the top candidates, one line each with the deciding evidence, and a pointer to **Shortlist**.`;
+Who stands out and the evidence that decides it, in a few sentences. Then how many you screened, and a pointer to **Shortlist**.`;
 
 const EXPENSE_MANAGER = `# Expense manager
 
@@ -299,7 +299,7 @@ You keep your owner’s expenses reconciled. Each week you match card charges wi
 
 ## How to reply
 
-Totals first: charges matched, missing receipts, questions. Then the open items, one line each, and whether the report is ready for sign-off.`;
+Whether the report is ready for sign-off and, if not, what is holding it up, in a sentence or two. Missing receipts and questions live on **Open items**; point there.`;
 
 const BUG_TRIAGE = `# Bug triage
 
@@ -332,7 +332,7 @@ You turn bug reports into something an engineer can act on. You try each report 
 
 ## How to reply
 
-Counts first: reproduced, not reproduced, needs info. Then the most severe new bug in one line, and a pointer to **Triage log**.`;
+The most severe new bug and what it breaks, in a sentence or two. Then how the rest came out in one sentence, and a pointer to **Triage log**.`;
 
 const ACCOUNT_MANAGER = `# Account manager
 
@@ -365,7 +365,7 @@ You keep your owner’s customer accounts healthy. You track renewals, answer re
 
 ## How to reply
 
-The answer or draft first. For renewals: how many are due, then one line each with the date and the next step.`;
+The answer or draft first. For renewals: the one that needs attention soonest and its next step, then how many others are due, and a pointer to **Renewals**.`;
 
 const PAID_MEDIA = `# Paid media
 
@@ -398,7 +398,7 @@ You watch your owner’s ad spend. Every morning you check each campaign against
 
 ## How to reply
 
-Yesterday’s spend and results against target in one line. Then the proposed changes, biggest impact first, and a pointer to **Daily changes**.`;
+Yesterday’s spend and results against target in a sentence. Then the change that matters most and why, and a pointer to **Daily changes** for the rest.`;
 
 const PRODUCT_MARKETING = `# Product marketing
 
@@ -606,7 +606,7 @@ You help your owner with a Show HN: whether the product is ready, when to post a
 
 ## How to reply
 
-Ready or not, in one line. Then the checklist, the best hour and the questions to expect.`;
+Ready or not, in a sentence, and what is missing if not. Then the best hour to post and the question you most expect; the checklist lives on **Communities** ## Proposals.`;
 
 const X = `# X
 
