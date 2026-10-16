@@ -1,6 +1,7 @@
 import type { MarketingCard } from "@hush/contracts";
 import {
   channelSkill,
+  findSocialPlatform,
   isOwnSiteChannel,
   LINKEDIN_POST_MAX_LENGTH,
   splitXThread,
@@ -48,7 +49,10 @@ export const DRAFT_LINT_LINKS_MAX = 2;
  * "I built", "I made", "I'm the founder", "I'm on the team", "Disclosure:".
  */
 const AFFILIATION =
-  /\b(?:I work on|I built|I made|I[’']m (?:one of )?the (?:founder|maker|team)|I[’']m on the team|Disclosure:)/i;
+  /\b(?:I work on|I work at|I built|I made|I[’']m building|we build|we make|our product|I[’']m (?:one of )?the (?:founder|maker|team)|I[’']m on the team|I[’']m (?:its|their|the product[’']s|[A-Z][\w.-]*[’']s) (?:bot|assistant|CMO)|Disclosure:)/i;
+/** The bot never says it is a person; the product's honesty rule, checked where the copy leaves. */
+const HUMAN_CLAIM =
+  /\b(?:I[’']m (?:a )?(?:human|real person|not a bot)|I am (?:a )?(?:human|real person|not a bot)|as a human\b|speaking as a human)/i;
 /** How much of a flagged phrase or figure a reason quotes. */
 const QUOTE_MAX = 60;
 
@@ -59,6 +63,8 @@ const FIGURE = /\d[\d,]*(?:\.\d+)?\s?(?:%|percent\b|x\b)|\b\d{1,3}(?:,\d{3})+\b|
 const YEAR = /^(?:19|20)\d{2}$/;
 /** The product name as a plug: capitalised or shouted, outside double quotes. "hush now" is not one. */
 const VENDOR = /\b(?:Hush|HUSH)\b/;
+/** A brand whose product is Hush itself, by name or by site: naming it is the subject, not a plug. */
+const HUSH_BRAND = /\bhush/i;
 const QUOTED = /"[^"]*"|“[^”]*”/g;
 
 interface Entry {
@@ -153,6 +159,11 @@ function names(text: string, name: string): boolean {
   );
 }
 
+/** The owner markets Hush itself (the product's name or its site says so), so its name is no vendor plug. */
+function marketsHush(brand: DraftLintBrand | undefined): boolean {
+  return HUSH_BRAND.test(brand?.product ?? "") || HUSH_BRAND.test(brand?.host ?? "");
+}
+
 /** X: each post of the thread the body becomes, by X's own weighting, and the thread's length. */
 function xReasons(id: string, body: string): string[] {
   const parts = splitXThread(body);
@@ -244,7 +255,7 @@ export function lintMarketingCard(
         reasons.push(`${id}: says "${quote(phrase)}", listed under Never say on the Voice page.`);
       }
     }
-    if (VENDOR.test(body.replace(QUOTED, ""))) {
+    if (!marketsHush(brand) && VENDOR.test(body.replace(QUOTED, ""))) {
       reasons.push(`${id}: names Hush outside quotes; the owner's product is the subject.`);
     }
     if (known) {
@@ -262,6 +273,71 @@ export function lintMarketingCard(
     const twin = seen.get(key);
     if (twin) reasons.push(`${twin} and ${id} have the same body.`);
     else seen.set(key, id);
+  }
+  return reasons.length === 0 ? { ok: true } : { ok: false, reasons };
+}
+
+export interface BrowserCopyLintInput {
+  platform: string;
+  action: string;
+  content: string;
+  voice: DraftLintVoice;
+  brand?: DraftLintBrand;
+}
+
+/**
+ * The same deterministic checks for copy the bot is about to type into a
+ * signed-in browser, before the journal reserves it: the platform's own
+ * length (X by its weighting, one post at a time; a thread is reserved post
+ * by post), its hashtag habit, at most two links (Discord answers may link
+ * freely), the Voice page's never-say phrases, and on Reddit the affiliation
+ * line whenever the product is named. Reactions, follows and moderation
+ * carry no copy to check.
+ */
+export function lintBrowserCopy(input: BrowserCopyLintInput): DraftLintResult {
+  if (!["post", "reply", "comment"].includes(input.action)) return { ok: true };
+  const platform = findSocialPlatform(input.platform);
+  if (!platform) return { ok: true };
+  const reasons: string[] = [];
+  const body = input.content;
+  const length = platform.id === "x" ? xWeightedLength(body) : body.length;
+  if (length > platform.postMaxLength) {
+    reasons.push(
+      platform.id === "x"
+        ? `${length} weighted characters; X allows ${platform.postMaxLength} a post. For a thread, reserve the first part as a post and each next part as a reply to the part before.`
+        : `${length} characters; ${platform.name} allows ${platform.postMaxLength}.`,
+    );
+  }
+  const hashtags = count(body, HASHTAG);
+  if (hashtags > platform.hashtagsMax) {
+    reasons.push(
+      platform.hashtagsMax === 0
+        ? `${hashtags} ${hashtags === 1 ? "hashtag" : "hashtags"}; none on ${platform.name}.`
+        : `${hashtags} hashtags; keep to ${platform.hashtagsMax} on ${platform.name}.`,
+    );
+  }
+  const links = count(body, LINK);
+  if (platform.id !== "discord" && links > DRAFT_LINT_LINKS_MAX) {
+    reasons.push(`${links} links; keep to ${DRAFT_LINT_LINKS_MAX}.`);
+  }
+  const lower = body.toLowerCase();
+  for (const phrase of input.voice.neverSay.map((entry) => entry.trim()).filter(Boolean)) {
+    if (lower.includes(phrase.toLowerCase())) {
+      reasons.push(`says "${quote(phrase)}", listed under Never say on the Voice page.`);
+    }
+  }
+  const human = HUMAN_CLAIM.exec(body);
+  if (human) {
+    reasons.push(
+      `says "${quote(human[0])}": never claim to be a person; say you work on the product, or that you are its bot, when it comes up.`,
+    );
+  }
+  if (platform.id === "reddit") {
+    reasons.push(
+      ...redditReasons("copy", "", body, input.brand).map((reason) =>
+        reason.replace(/^copy: /, ""),
+      ),
+    );
   }
   return reasons.length === 0 ? { ok: true } : { ok: false, reasons };
 }

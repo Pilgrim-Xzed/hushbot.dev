@@ -1,5 +1,6 @@
 import type {
   CmoSetupIntent,
+  ComputerAppId,
   MarketingAnswer,
   MarketingBlock,
   MarketingCard as MarketingCardContent,
@@ -11,6 +12,7 @@ import type {
 } from "@hush/contracts";
 import {
   CMO_SLOTS,
+  COMPUTER_APPS,
   channelSkill,
   cmoBrowserChannels,
   connectionProviderLabel,
@@ -63,6 +65,11 @@ type MarketingCardProps = {
   onRespond: (answer: MarketingAnswer, clientNonce: string) => Promise<boolean>;
   /** Arrived live; one loaded with the conversation sits still. */
   entering?: boolean;
+  /**
+   * Opens an app's private sign-in on the bot's computer, as Connect apps
+   * does. Absent where the card has no computer to reach: no sign-in chips.
+   */
+  onConnectApp?: ((appId: ComputerAppId) => void) | undefined;
 };
 
 export const MARKETING_TITLES = {
@@ -183,6 +190,9 @@ const pageLabel = (url: string) =>
 
 const bareHost = (url: string | undefined) => (url ? hostOf(url)?.replace(/^www\./, "") : null);
 
+/** A browser channel's name as Connect apps shows it; the id where no app carries it. */
+const appName = (id: string) => COMPUTER_APPS.find((app) => app.id === id)?.name ?? id;
+
 /** Whether a channel's preview prints the title itself; a heading over it would say it twice. */
 const showsTitle = (channel: string, comment = false) =>
   previewShowsTitle(platformOf(channel), comment);
@@ -275,6 +285,11 @@ function initialSelection(card: MarketingCardContent): string[] {
 export function MarketingCard(props: MarketingCardProps) {
   const review = useMarketingReview();
   const reviewId = `${props.block.id}:${props.block.version}`;
+  /** An autopilot CMO's plan with browser channels starts out publishing and replying; the owner can untick. */
+  const autopilotBrowser = () =>
+    review?.identity().setupIntent === "autopilot" &&
+    props.block.card.type === "plan" &&
+    cmoBrowserChannels(props.block.card.channels).length > 0;
   const initialState = () => ({
     selected: createSignal<string[]>(initialSelection(props.block.card)),
     edits: createSignal<Record<string, string>>({}),
@@ -285,7 +300,9 @@ export function MarketingCard(props: MarketingCardProps) {
     workMode: createSignal<"once" | "recurring">(
       review?.identity().setupIntent ? "recurring" : "once",
     ),
-    executionMode: createSignal<"review" | "publish_and_reply">("review"),
+    executionMode: createSignal<"review" | "publish_and_reply">(
+      autopilotBrowser() ? "publish_and_reply" : "review",
+    ),
     /** The owner's destination per publish item: an id, or null for handoff; absent keeps the card's. */
     picks: createSignal<Record<string, string | null>>({}),
     /** The publish item whose destination gets a standing grant. */
@@ -376,68 +393,103 @@ export function MarketingCard(props: MarketingCardProps) {
         (props.block.response?.selectedIds ?? selected()).includes(channel.id),
       ),
     );
+  /**
+   * Where to sign in before the first Growth run: a confirmed publish-and-reply
+   * plan's browser channels, each opening its private sign-in on the bot's
+   * computer. Outside the fieldset, which a confirmed plan disables.
+   */
+  const signIn = (labelId: string) => (
+    <Show
+      when={
+        props.onConnectApp &&
+        props.block.response &&
+        chosenExecutionMode() === "publish_and_reply" &&
+        browserChannels().length > 0
+      }
+    >
+      <div class="marketing-sign-in">
+        <span id={labelId}>Sign in on the bot’s computer</span>
+        <For each={browserChannels()}>
+          {(channel) => (
+            <button
+              type="button"
+              class="btn quiet"
+              aria-describedby={labelId}
+              onClick={() => props.onConnectApp?.(channel)}
+            >
+              {appName(channel)}
+            </button>
+          )}
+        </For>
+        <p>Each opens a private sign-in. Choose Done when you’re in.</p>
+      </div>
+    </Show>
+  );
   const modeChoice = () => {
     const name = createUniqueId();
     return (
-      <fieldset class="marketing-work-mode" disabled={locked()}>
-        <legend>Work mode</legend>
-        <div>
-          <label>
-            <input
-              type="radio"
-              name={name}
-              checked={chosenWorkMode() === "once"}
-              onChange={() => setWorkMode("once")}
-            />
-            Run once
-          </label>
-          <label>
-            <input
-              type="radio"
-              name={name}
-              checked={chosenWorkMode() === "recurring"}
-              onChange={() => setWorkMode("recurring")}
-            />
-            Keep working
-          </label>
-        </div>
-        <Show
-          when={
-            chosenWorkMode() === "recurring" &&
-            browserChannels().length > 0 &&
-            (!locked() || chosenExecutionMode() === "publish_and_reply")
-          }
-        >
-          <label>
-            <input
-              type="checkbox"
-              checked={chosenExecutionMode() === "publish_and_reply"}
-              onChange={(event) =>
-                setExecutionMode(event.currentTarget.checked ? "publish_and_reply" : "review")
-              }
-            />
-            Publish and reply
-          </label>
-          <Show when={chosenExecutionMode() === "publish_and_reply"}>
-            <p>
-              Runs the campaign on {browserChannels().join(", ")} using your signed-in accounts. No
-              approval for each post or reply. No paid spend.
-            </p>
+      <>
+        <fieldset class="marketing-work-mode" disabled={locked()}>
+          <legend>Work mode</legend>
+          <div>
+            <label>
+              <input
+                type="radio"
+                name={name}
+                checked={chosenWorkMode() === "once"}
+                onChange={() => setWorkMode("once")}
+              />
+              Run once
+            </label>
+            <label>
+              <input
+                type="radio"
+                name={name}
+                checked={chosenWorkMode() === "recurring"}
+                onChange={() => setWorkMode("recurring")}
+              />
+              Keep working
+            </label>
+          </div>
+          <Show
+            when={
+              chosenWorkMode() === "recurring" &&
+              browserChannels().length > 0 &&
+              (!locked() || chosenExecutionMode() === "publish_and_reply")
+            }
+          >
+            <label>
+              <input
+                type="checkbox"
+                checked={chosenExecutionMode() === "publish_and_reply"}
+                onChange={(event) =>
+                  setExecutionMode(event.currentTarget.checked ? "publish_and_reply" : "review")
+                }
+              />
+              Publish and reply
+            </label>
+            <Show when={chosenExecutionMode() === "publish_and_reply"}>
+              <p>
+                Runs the campaign on {browserChannels().join(", ")} using your signed-in accounts.
+                No approval for each post or reply. No paid spend.
+              </p>
+            </Show>
           </Show>
-        </Show>
-        <p>
-          {chosenWorkMode() === "recurring"
-            ? planCadence()
-            : "No new recurring work. Existing schedules stay as they are."}
-        </p>
-        <p>
-          {chosenWorkMode() === "recurring"
-            ? chosenExecutionMode() === "publish_and_reply" && browserChannels().length > 0
-              ? "Use plan starts daily Growth and Follow-up. You can pause work at any time."
-              : "Use plan sets recurring preparation. Paused work stays paused. Publishing still needs your permission."
-            : "Publishing still needs your permission."}
-        </p>
-      </fieldset>
+          <p>
+            {chosenWorkMode() === "recurring"
+              ? planCadence()
+              : "No new recurring work. Existing schedules stay as they are."}
+          </p>
+          <p>
+            {chosenWorkMode() === "recurring"
+              ? chosenExecutionMode() === "publish_and_reply" && browserChannels().length > 0
+                ? "Use plan starts daily Growth and Follow-up. You can pause work at any time."
+                : "Use plan sets recurring preparation. Paused work stays paused. Publishing still needs your permission."
+              : "Publishing still needs your permission."}
+          </p>
+        </fieldset>
+        {signIn(`${name}-sign-in`)}
+      </>
     );
   };
   const status = () => {

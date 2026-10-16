@@ -1,4 +1,5 @@
 import type { ComputerSurface, Inference } from "@hush/contracts";
+import { STEP_BUDGET_NOTICE } from "@hush/contracts";
 import type {
   AgentRunRequest,
   AgentRuntime,
@@ -93,7 +94,14 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
         system: request.system,
         messages: buildMessages(request),
         tools: buildTools(request, durations, ledger),
-        prepareStep: ({ messages }) => ({ messages: trimComputerScreenshots(messages) }),
+        // Each step's messages are prepared afresh: older screenshots give
+        // way, and the last steps carry the remaining budget.
+        prepareStep: ({ messages, stepNumber }) => ({
+          messages: withBudgetNotice(
+            trimComputerScreenshots(messages),
+            budgetSteps - (stepNumber ?? 0),
+          ),
+        }),
         stopWhen: endsTurn.size > 0 ? [budget, turnEnded(endsTurn)] : budget,
         ...(request.reasoning ? { reasoning: request.reasoning } : {}),
         abortSignal: request.signal,
@@ -293,6 +301,57 @@ function trimComputerScreenshots(messages: ModelMessage[]): ModelMessage[] {
       } as ModelMessage;
     })
     .reverse();
+}
+
+/** The note the model reads while its last STEP_BUDGET_NOTICE steps run. */
+export function budgetNotice(remaining: number): string {
+  return `Budget: ${remaining} model ${remaining === 1 ? "step" : "steps"} left, this one included. Finish or record what you started, save your notes, then end your reply.`;
+}
+
+/**
+ * The remaining budget, said once per step on the message the model reads
+ * last, from STEP_BUDGET_NOTICE steps before the end: a model otherwise learns
+ * of its budget only by being cut off. Prepared messages are never persisted,
+ * so the note stays out of history. The last message is a tool result (its
+ * output gains a text part), the prompt (its text gains a line) or, failing
+ * both, a user turn of its own.
+ */
+function withBudgetNotice(messages: ModelMessage[], remaining: number): ModelMessage[] {
+  if (!(remaining >= 1 && remaining <= STEP_BUDGET_NOTICE)) return messages;
+  const note = budgetNotice(remaining);
+  const last = messages.at(-1);
+  if (!last) return messages;
+  if (last.role === "tool") {
+    const parts = last.content;
+    const index = parts.findLastIndex((part) => part.type === "tool-result");
+    const part = index === -1 ? undefined : parts[index];
+    if (part && part.type === "tool-result") {
+      const output = part.output;
+      const value =
+        output.type === "content"
+          ? { ...output, value: [...output.value, { type: "text" as const, text: note }] }
+          : output.type === "text"
+            ? {
+                type: "content" as const,
+                value: [
+                  { type: "text" as const, text: output.value },
+                  { type: "text" as const, text: note },
+                ],
+              }
+            : null;
+      if (value) {
+        const content = parts.toSpliced(index, 1, { ...part, output: value });
+        return [...messages.slice(0, -1), { ...last, content } as ModelMessage];
+      }
+    }
+  } else if (last.role === "user") {
+    const content =
+      typeof last.content === "string"
+        ? `${last.content}\n\n${note}`
+        : [...last.content, { type: "text" as const, text: note }];
+    return [...messages.slice(0, -1), { ...last, content } as ModelMessage];
+  }
+  return [...messages, { role: "user", content: note }];
 }
 
 function buildTools(

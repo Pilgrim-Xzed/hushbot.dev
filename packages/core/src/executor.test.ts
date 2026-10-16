@@ -25,8 +25,18 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
 import type * as AutopilotService from "./autopilot-service.js";
-import { autopilotView, pauseAutopilot, regateReturned } from "./autopilot-service.js";
-import { browserActivityPageId } from "./browser-activity.js";
+import {
+  autopilotSettings,
+  autopilotView,
+  pauseAutopilot,
+  regateReturned,
+} from "./autopilot-service.js";
+import {
+  browserActivityBlocks,
+  browserActivityEntries,
+  browserActivityPageId,
+  browserCopyPageId,
+} from "./browser-activity.js";
 import {
   enqueueUserMessage,
   getChat,
@@ -41,7 +51,7 @@ import { validateChatImage } from "./chat-images.js";
 import { ensureCmoSlots } from "./cmo-slots.js";
 import { cmoPageId } from "./cmo-structure.js";
 import type { Computer, ComputerAction, ComputerChallenge, ComputerProvider } from "./computer.js";
-import { ComputerChallengeError, sharedMachineId } from "./computer.js";
+import { ComputerChallengeError, ComputerHandsOffError, sharedMachineId } from "./computer.js";
 import type { ComputerBoots } from "./computer-boot.js";
 import { createComputerBoots } from "./computer-boot.js";
 import type { ComputerControl } from "./computer-control.js";
@@ -224,6 +234,8 @@ async function setup(
     jobs?: ExecutorDeps["jobs"];
     critic?: ExecutorDeps["critic"];
     fetch?: ExecutorDeps["fetch"];
+    /** The run's clock; the fixed instant unless a test moves time. */
+    now?: () => Date;
   } = {},
 ) {
   const repos = createMemoryRepos();
@@ -248,7 +260,7 @@ async function setup(
     localComputers: options.localComputers ?? null,
     boots,
     control,
-    now,
+    now: options.now ?? now,
     locks,
     secrets: ["super-secret-key-value"],
     retryBaseMs: options.retryBaseMs ?? 0,
@@ -259,7 +271,7 @@ async function setup(
     ...(options.critic ? { critic: options.critic } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
-  const deps = { repos, events, now, locks, liveRuns };
+  const deps = { repos, events, now: options.now ?? now, locks, liveRuns };
   /** Every frame bot-1's owner's stream carries from now on. */
   const frames: StreamFrame[] = [];
   events.subscribeAccount("user-1", (frame) => frames.push(frame));
@@ -2390,9 +2402,10 @@ describe("run executor", () => {
     expect(log.actions).toEqual([[{ type: "click", x: 20, y: 40, button: "left", double: false }]]);
   });
 
-  it("offers the model the same seven computer tools, none of them the owner's maintenance", () => {
+  it("offers the model the same eight computer tools, none of them the owner's maintenance", () => {
     const names = computerToolDefs({ local: false }).map((tool) => tool.name);
-    expect(names).toHaveLength(7);
+    expect(names).toHaveLength(8);
+    expect(names).toContain("computer_read");
     expect(names).not.toContain(expect.stringMatching(/restart|sign|reset|destroy/i));
   });
 
@@ -2824,6 +2837,39 @@ describe("run executor", () => {
     ]);
     expect(privateModel.touched).toContain("run");
   });
+
+  it("writes failed on the schedule of a scheduled run the model failed, never leaving 'ran'", async () => {
+    const model = trackedRuntime("standard", [{ type: "error", message: "Gateway down." }]);
+    const { repos, executor, deps } = await setup(model.runtime, null);
+    const at = new Date("2026-01-02T03:04:05.000Z");
+    await repos.schedules.create({
+      id: "schedule-1",
+      botId: "bot-1",
+      instruction: "Check the harbour.",
+      days: ["mon"],
+      time: "09:00",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: at,
+      lastOutcome: "ran",
+      ...SCHEDULE_OPTION_DEFAULTS,
+      useComputer: false,
+      createdAt: at,
+      updatedAt: at,
+    });
+    const { runId } = await enqueueUserMessage(deps, {
+      bot: (await repos.bots.findById("bot-1")) as Bot,
+      text: "Check the harbour.",
+      clientNonce: "sched:schedule-1:1",
+      scheduleId: "schedule-1",
+    });
+    executor.start(runId);
+    await executor.wait(runId);
+
+    expect((await repos.runs.findById(runId))?.status).toBe("failed");
+    expect((await repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe("failed");
+  });
 });
 
 function fakeHost(log: { actions: ComputerAction[][] }): Computer {
@@ -3145,7 +3191,13 @@ describe("run executor — scheduled runs", () => {
     expect(first?.prompt).toBe(`${SCHEDULED_PROMPT_PREFIX}Check the harbour.`);
     // The system instructions stay as stable as any run's, the local paragraph aside.
     expect(first?.system).toBe(
-      agentInstructions(bot, { computer: true, local: false, delegate: true, scheduled: true }),
+      agentInstructions(bot, {
+        computer: true,
+        local: false,
+        delegate: true,
+        scheduled: true,
+        stepBudget: SCHEDULE_EFFORT_STEPS[SCHEDULE_OPTION_DEFAULTS.effort],
+      }),
     );
     expect(
       first?.tools.find((tool) => tool.name === "computer_observe")?.description,
@@ -3249,6 +3301,7 @@ describe("run executor — scheduled runs", () => {
         local: false,
         delegate: true,
         scheduled: true,
+        stepBudget: SCHEDULE_EFFORT_STEPS[SCHEDULE_OPTION_DEFAULTS.effort],
       }),
     );
     expect(results.map((result) => [result.isError, toolResultText(result)])).toEqual([
@@ -3367,6 +3420,7 @@ describe("run executor — scheduled runs", () => {
         local: false,
         delegate: true,
         scheduled: true,
+        stepBudget: SCHEDULE_EFFORT_STEPS.high,
       }),
     );
     const children = requests.slice(2);
@@ -8033,10 +8087,15 @@ describe("run executor — browser campaign authority", () => {
     content: "A useful fictional product reply.",
   };
 
-  async function fixture(runtime: AgentRuntime, slot = "growth") {
+  async function fixture(
+    runtime: AgentRuntime,
+    slot = "growth",
+    quietHours: "off" | "default" = "off",
+    clock?: () => Date,
+  ) {
     const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
     const computer = fakeComputer(log);
-    const base = await setup(runtime, fakeProvider(computer));
+    const base = await setup(runtime, fakeProvider(computer), clock ? { now: clock } : {});
     const created = await createBot(base.deps, {
       userId: "user-1",
       name: "CMO",
@@ -8047,6 +8106,12 @@ describe("run executor — browser campaign authority", () => {
     const schedules = await ensureCmoSlots(base.deps, cmo, ["social_growth"], "UTC", {
       browserChannels: ["x"],
     });
+    // The fixture's clock reads 03:04 UTC, inside the default quiet hours
+    // (21:00 to 08:00); the campaign tests turn them off, and one test keeps them.
+    if (quietHours === "off") {
+      const settings = await autopilotSettings(base.deps, cmo.id);
+      await base.repos.marketingAutopilot.save({ ...settings, quietFrom: 0, quietTo: 0 }, null);
+    }
     return {
       ...base,
       cmo,
@@ -8139,12 +8204,295 @@ describe("run executor — browser campaign authority", () => {
       expect(request.tools.map((tool) => tool.name)).not.toContain("propose_post");
       expect(request.tools.map((tool) => tool.name)).not.toContain("propose_article");
       expect(request.system).not.toContain("propose_post for each post");
+      expect(request.system).toContain("This run has 80 model steps");
       expect(request.prompt).toContain("these channels only: x.");
-      expect(request.prompt).not.toContain("Since your last run:");
+      // The code-built digest: the slot's platforms, its page ids and its checkpoint.
+      expect(request.prompt).toContain("Since your last run:");
+      expect(request.prompt).toContain("- x: nothing since the last run.");
+      expect(request.prompt).toContain("Pages: Campaign ");
+      expect(request.prompt).toContain("Checkpoint: none yet");
       expect(await current.repos.marketingItems.listByBot(current.cmo.id)).toEqual([]);
       expect(await current.repos.runs.findById(runId)).toMatchObject({ status: "done" });
     },
   );
+
+  it("holds a reservation during the owner's quiet hours, as the autopilot settings keep them", async () => {
+    const results: AgentToolResult[] = [];
+    const current = await fixture(
+      scriptedRuntime(async function* (execute) {
+        results.push(await execute("computer_observe", {}));
+        results.push(await execute("browser_activity_begin", beginReply));
+        yield { type: "done", text: "Held." };
+      }),
+      "growth",
+      "default",
+    );
+    await run(current);
+    expect(results[1]?.isError).not.toBe(true);
+    const begun = JSON.parse(toolResultText(results[1]!));
+    expect(begun.sendAllowed).toBe(false);
+    expect(begun.next).toContain("Quiet hours until 08:00");
+  });
+
+  it("asks for a sign-in without ending the run, once per app, blocks the platform and keeps working", async () => {
+    const results: AgentToolResult[] = [];
+    const current = await fixture(
+      scriptedRuntime(async function* (execute) {
+        results.push(
+          await execute("request_app", { appId: "threads", reason: "Threads is signed out." }),
+        );
+        results.push(await execute("computer_observe", {}));
+        results.push(
+          await execute("request_app", { appId: "threads", reason: "Still signed out." }),
+        );
+        results.push(await execute("browser_activity_begin", beginReply));
+        results.push(
+          await execute("request_app", { appId: "discord", reason: "Discord asks to sign in." }),
+        );
+        yield { type: "done", text: "Worked the other channels." };
+      }),
+    );
+    const runId = await run(current);
+    const texts = results.map((result) => toolResultText(result));
+    expect(results[0]?.isError).not.toBe(true);
+    expect(texts[0]).toContain("Continue with the other platforms");
+    // The run went on: a screenshot and a reservation after the request.
+    expect(results[1]?.isError).not.toBe(true);
+    expect(results[2]?.isError).toBe(true);
+    expect(texts[2]).toContain("already waiting for your owner");
+    expect(JSON.parse(texts[3]!).sendAllowed).toBe(true);
+    expect(results[4]?.isError).not.toBe(true);
+    expect(await current.repos.runs.findById(runId)).toMatchObject({ status: "done" });
+    expect(
+      (await current.repos.schedules.findById(current.cmo.id, current.schedule.id))?.lastOutcome,
+    ).toBe("needs_owner");
+    // Two requests in the reply, and the platform blocked in the journal for the day.
+    const apps = (await current.repos.messages.listByBot(current.cmo.id))
+      .flatMap((message) => message.blocks)
+      .flatMap((block) => (block.kind === "app" ? [block.appId] : []))
+      .sort();
+    expect(apps).toEqual(["discord", "threads"]);
+    const blocks = await browserActivityBlocks(current.deps, current.cmo.id, current.deps.now());
+    expect(blocks.map((block) => [block.platform, block.reason])).toEqual([
+      ["threads", "signed_out"],
+      ["discord", "signed_out"],
+    ]);
+    // The next occurrence still runs: x has no request pending, so the slot is not parked.
+    const second = await fixture(
+      scriptedRuntime(async function* () {
+        yield { type: "done", text: "Ran again." };
+      }),
+    );
+    expect(second).toBeDefined();
+  });
+
+  it("parks a browser slot only when every platform it names waits on a sign-in", async () => {
+    const requests: AgentRunRequest[] = [];
+    const current = await fixture(
+      scriptedRuntime(async function* (execute, _signal, request) {
+        requests.push(request);
+        if (requests.length === 1)
+          await execute("request_app", { appId: "x", reason: "X is signed out." });
+        yield { type: "done", text: "Done." };
+      }),
+    );
+    await run(current);
+    expect(requests).toHaveLength(1);
+    // x is the slot's only platform, so its pending sign-in parks the next due occurrence.
+    await current.repos.schedules.update({
+      ...(await current.repos.schedules.findById(current.cmo.id, current.schedule.id))!,
+      nextRunAt: current.deps.now(),
+    });
+    await fireDueSchedules({ ...current.deps, executor: current.executor });
+    expect(requests).toHaveLength(1);
+    expect(
+      (await current.repos.schedules.findById(current.cmo.id, current.schedule.id))?.lastOutcome,
+    ).toBe("needs_owner");
+  });
+
+  it("holds browser slots while publishing is paused, before any boot", async () => {
+    const called = vi.fn();
+    const current = await fixture(
+      scriptedRuntime(async function* () {
+        called();
+        yield { type: "done", text: "Should not run." };
+      }),
+    );
+    const settings = await autopilotSettings(current.deps, current.cmo.id);
+    await current.repos.marketingAutopilot.save(
+      { ...settings, pausedAt: current.deps.now() },
+      settings.version === 0 ? null : settings.version,
+    );
+    const booted = vi.spyOn(current.computer, "ensureRunning");
+    await run(current);
+    expect(called).not.toHaveBeenCalled();
+    expect(booted).not.toHaveBeenCalled();
+    expect(await current.repos.messages.findLatestByBot(current.cmo.id)).toMatchObject({
+      outcome: "paused",
+    });
+  });
+
+  it("ends a browser slot run on an older computer runtime with its own outcome", async () => {
+    const results: AgentToolResult[] = [];
+    const current = await fixture(
+      scriptedRuntime(async function* (execute) {
+        results.push(await execute("computer_observe", {}));
+        results.push(await execute("computer_act", { actions: [{ type: "key", keys: "Return" }] }));
+        results.push(await execute("computer_observe", {}));
+        yield { type: "done", text: "Tried." };
+      }),
+    );
+    vi.spyOn(current.computer, "act").mockRejectedValue(new ComputerHandsOffError());
+    const runId = await run(current);
+    expect(toolResultText(results[1]!)).toContain("older runtime");
+    // Nothing after the refusal reaches the computer: the run is stopping.
+    expect(results[2]?.isError).toBe(true);
+    expect(await current.repos.runs.findById(runId)).toMatchObject({ status: "cancelled" });
+    expect(
+      (await current.repos.schedules.findById(current.cmo.id, current.schedule.id))?.lastOutcome,
+    ).toBe("runtime_outdated");
+  });
+
+  it("runs day after day: Growth posts, Follow-up replies, the next Growth starts from yesterday", async () => {
+    // Daytime in the owner's zone (UTC): quiet hours never apply here.
+    let at = new Date("2026-01-05T10:07:00.000Z");
+    const clock = () => at;
+    const prompts: string[] = [];
+    const current = await fixture(
+      scriptedRuntime(async function* (execute, _signal, request) {
+        prompts.push(request.prompt);
+        const day = prompts.length;
+        if (day === 2) {
+          // Follow-up: a reply in a thread the digest can later list.
+          const begun = JSON.parse(
+            toolResultText(
+              await execute("browser_activity_begin", {
+                platform: "x",
+                action: "reply",
+                targetUrl: "https://x.com/i/status/777",
+                content: "A fictional answer to the question under the launch post.",
+              }),
+            ),
+          );
+          expect(begun.sendAllowed).toBe(true);
+          await execute("computer_observe", {});
+          await execute("computer_act", { actions: [{ type: "key", keys: "Return" }] });
+          await execute("browser_activity_record", {
+            id: begun.entry.id,
+            attempt: begun.entry.attempt,
+            status: "confirmed",
+            observation: "visible",
+            referenceUrl: "https://x.com/i/status/777",
+          });
+        } else {
+          // Growth: one original post, its copy kept by the journal.
+          const begun = JSON.parse(
+            toolResultText(
+              await execute("browser_activity_begin", {
+                platform: "x",
+                action: "post",
+                targetUrl: "https://x.com/compose/post",
+                content: `Fictional launch note for day ${day}: one idea, one detail.`,
+              }),
+            ),
+          );
+          expect(begun.sendAllowed).toBe(true);
+          await execute("computer_observe", {});
+          await execute("computer_act", {
+            actions: [{ type: "open", url: "https://x.com/compose/post" }],
+          });
+          await execute("browser_activity_record", {
+            id: begun.entry.id,
+            attempt: begun.entry.attempt,
+            status: "confirmed",
+            observation: "visible",
+            referenceUrl: `https://x.com/i/status/90${day}`,
+          });
+        }
+        yield { type: "done", text: "Done for this run." };
+      }),
+      "growth",
+      "off",
+      clock,
+    );
+    const slotOf = async (id: "growth" | "engagement") =>
+      (await current.repos.schedules.listByBot(current.cmo.id)).find(
+        (schedule) => schedule.slot === id,
+      )!;
+    const fire = async (slot: "growth" | "engagement") => {
+      const schedule = await slotOf(slot);
+      await current.repos.schedules.update({ ...schedule, nextRunAt: at });
+      await fireDueSchedules({ ...current.deps, executor: current.executor });
+      const active = await current.repos.runs.findActiveByBot(current.cmo.id);
+      if (active) await current.executor.wait(active.id);
+    };
+    // Day 1, 10:07: Growth posts.
+    await fire("growth");
+    // Day 1, 16:07: Follow-up replies.
+    at = new Date("2026-01-05T16:07:00.000Z");
+    await fire("engagement");
+    // Day 2, 10:07: Growth again, from yesterday's state.
+    at = new Date("2026-01-06T10:07:00.000Z");
+    await fire("growth");
+
+    expect(prompts).toHaveLength(3);
+    const third = prompts[2]!;
+    expect(third).toContain("Since your last run:");
+    // Yesterday's work is there to follow up, and today's caps start fresh.
+    expect(third).toContain("x post https://x.com/i/status/901");
+    expect(third).toContain("x reply https://x.com/i/status/777");
+    expect(third).toContain("today 0/2 posts · 0/8 replies");
+    // The journal holds the three actions, confirmed; the copy page holds the words once each.
+    const entries = (await browserActivityEntries(current.deps, current.cmo.id)) ?? [];
+    expect(entries.map((entry) => [entry.action, entry.status])).toEqual([
+      ["post", "confirmed"],
+      ["reply", "confirmed"],
+      ["post", "confirmed"],
+    ]);
+    const team = (await current.repos.teams.findByOwnerId(current.cmo.userId))!;
+    const copy = await current.repos.pages.findById(
+      team.id,
+      browserCopyPageId(current.cmo.templateSpaceId!),
+    );
+    expect(copy?.body).toContain("Fictional launch note for day 1");
+    expect(copy?.body).toContain("Fictional launch note for day 3");
+    expect(copy?.body).toContain("A fictional answer to the question");
+    // Nothing touched the Feed ledger; every run ended as ran; the schedules moved on a day.
+    expect(await current.repos.marketingItems.listByBot(current.cmo.id)).toEqual([]);
+    for (const slot of ["growth", "engagement"] as const) {
+      const schedule = await slotOf(slot);
+      expect(schedule.lastOutcome).toBe("ran");
+      expect(schedule.nextRunAt?.getTime()).toBeGreaterThan(at.getTime());
+    }
+  });
+
+  it("refuses a reservation on a platform the owner's plan did not select, in the slot and its child", async () => {
+    for (const delegated of [false, true]) {
+      const results: AgentToolResult[] = [];
+      const current = await fixture(
+        scriptedRuntime(async function* (execute, _signal, request) {
+          if (delegated && request.tools.some((tool) => tool.name === "delegate")) {
+            await execute("delegate", { task: "Answer product questions on Threads." });
+          } else {
+            results.push(await execute("computer_observe", {}));
+            results.push(
+              await execute("browser_activity_begin", {
+                ...beginReply,
+                platform: "threads",
+                targetUrl: "https://www.threads.com/t/abc123",
+              }),
+            );
+            results.push(await execute("browser_activity_begin", beginReply));
+          }
+          yield { type: "done", text: "Checked scope." };
+        }),
+      );
+      await run(current);
+      expect(results.map((result) => result.isError ?? false)).toEqual([false, true, false]);
+      expect(toolResultText(results[1]!)).toContain("covers x only; threads is not selected");
+      expect(JSON.parse(toolResultText(results[2]!)).sendAllowed).toBe(true);
+    }
+  });
 
   it("keeps custom CMO proposal tools without imposing the Feed preparation instructions", async () => {
     const requests: AgentRunRequest[] = [];

@@ -12,13 +12,15 @@ import {
   CreateScheduleInput,
   findCmoSlot,
   isValidTimeZone,
+  priorBrowserSlotInstruction,
   SCHEDULE_DAYS,
   SCHEDULES_PER_BOT_MAX,
   slotInstruction,
+  slotInstructionChannels,
   slotTime,
   UpdateScheduleInput,
 } from "@hush/contracts";
-import { pendingAppRequestForSchedule } from "./app-answer.js";
+import { pendingAppRequestForSchedule, pendingScheduledAppRequests } from "./app-answer.js";
 import type { ChatDeps } from "./chat.js";
 import { BotArchivedError, enqueueUserMessage, RunActiveError, requireBot } from "./chat.js";
 import type { Schedule } from "./domain.js";
@@ -254,6 +256,15 @@ export async function updateSchedule(
   return deps.locks.withLock(scheduleLock(bot.id), async () => {
     const current = await deps.repos.schedules.findById(bot.id, scheduleId);
     if (!current) throw new ScheduleNotFoundError();
+    // A browser slot's text is the owner's authority (its platforms) as the
+    // plan confirmation wrote it; it changes through a new plan, not here.
+    if (
+      instruction !== undefined &&
+      instruction !== current.instruction &&
+      current.slot &&
+      findCmoSlot(current.slot)?.browserExecution
+    )
+      throw new SlotScheduleError();
     const now = deps.now();
     // The slot, if any, stays: it is the template's, not the owner's to change.
     const { model: currentModel, ...rest } = current;
@@ -428,9 +439,18 @@ export function refreshedSlotFields(
 ): Pick<Schedule, "instruction" | "effort"> | null {
   const slot = schedule.slot ? findCmoSlot(schedule.slot) : null;
   if (!slot) return null;
-  // These instructions carry the exact owner-selected platform scope. Never
-  // rewrite it from mutable Space content or enable publishing in an upgrade.
-  if (slot.browserExecution) return null;
+  // These instructions carry the exact owner-selected platform scope. The
+  // only rewrite is from the template's previous wording to its current one,
+  // for the same platforms; an owner's edit, or any other text, stays.
+  if (slot.browserExecution) {
+    const channels = slotInstructionChannels(schedule.instruction);
+    if (
+      channels.length === 0 ||
+      schedule.instruction !== priorBrowserSlotInstruction(slot, channels)
+    )
+      return null;
+    return { instruction: slotInstruction(slot, [], channels), effort: schedule.effort };
+  }
   let skills: SkillId[];
   if (slot.skills.length === 0) skills = [];
   else {
@@ -445,6 +465,28 @@ export function refreshedSlotFields(
     slot.skills.length === 0 ? DIGEST_ERA_MEASURE_WORDS : DIGEST_ERA_SKILL_WORDS,
   );
   return { instruction, effort: digestEra ? schedule.effort : slot.effort };
+}
+
+/**
+ * Whether a pending app request parks a schedule: any request does for an
+ * ordinary task, which cannot go on without its app; a browser slot parks
+ * only when every platform its instruction names has a sign-in waiting,
+ * since it skips a blocked platform and works the others.
+ */
+async function parkedOnSignIn(
+  deps: Pick<ScheduleDeps, "repos">,
+  schedule: Pick<Schedule, "id" | "botId" | "slot" | "instruction">,
+): Promise<boolean> {
+  const slot = schedule.slot ? findCmoSlot(schedule.slot) : null;
+  if (!slot?.browserExecution) {
+    return Boolean(await pendingAppRequestForSchedule(deps, schedule.botId, schedule.id));
+  }
+  const channels = slotInstructionChannels(schedule.instruction);
+  if (channels.length === 0) return false;
+  const pending = new Set(
+    (await pendingScheduledAppRequests(deps, schedule.botId)).map(({ block }) => block.appId),
+  );
+  return channels.every((channel) => pending.has(channel));
 }
 
 /**
@@ -493,7 +535,7 @@ export async function claimForRunNow(
   const schedule = refreshedSlotFields(found)
     ? await deps.locks.withLock(scheduleLock(bot.id), () => refreshSlot(deps, found, now))
     : found;
-  if (await pendingAppRequestForSchedule(deps, bot.id, schedule.id)) {
+  if (await parkedOnSignIn(deps, schedule)) {
     await deps.repos.schedules.setOutcome(schedule.id, "needs_owner", now);
     return null;
   }
@@ -579,7 +621,7 @@ async function fireSchedule(
       });
       return null;
     }
-    if (await pendingAppRequestForSchedule(deps, schedule.botId, schedule.id)) {
+    if (await parkedOnSignIn(deps, schedule)) {
       await deps.repos.schedules.claim(schedule.id, dueAt, {
         nextRunAt: nextOccurrence(schedule, now),
         lastRunAt: schedule.lastRunAt,

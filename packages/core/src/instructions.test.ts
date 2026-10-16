@@ -251,6 +251,69 @@ describe("agentInstructions scheduled sub tasks and granted drafts", () => {
     );
   });
 
+  it("tells a scheduled run its step budget and when the runtime warns it", () => {
+    const system = agentInstructions(bot, { computer: false, scheduled: true, stepBudget: 80 });
+    expect(system).toContain("This run has 80 model steps");
+    expect(system).toContain("tells you when 6 are left");
+    expect(agentInstructions(bot, { computer: false, scheduled: true })).not.toContain(
+      "model steps",
+    );
+    // An owner's reply has a budget too, but it is theirs to feel, not a paragraph.
+    expect(agentInstructions(bot, { computer: false, stepBudget: 80 })).not.toContain(
+      "model steps",
+    );
+  });
+
+  it("shapes a browser slot run: the mandate sentence, the playbook and sheet inline, no Feed, SEO or chat paragraphs", () => {
+    const template = { id: "cmo" as const, spaceId: "space-1", brief: "A product." };
+    const skills = [
+      { id: "social_growth" as const, name: "Social growth", description: "Grows." },
+      { id: "x" as const, name: "X", description: "Posts." },
+    ];
+    const browser = agentInstructions(bot, {
+      computer: true,
+      scheduled: true,
+      stepBudget: 80,
+      seo: true,
+      template,
+      skills,
+      browserExecution: { channels: ["x", "threads", "discord"] },
+    });
+    expect(browser).toContain(
+      "Browser posts, replies and community work on X, Threads and Discord are authorized by your owner's saved schedule, within the caps the journal enforces",
+    );
+    expect(browser).toContain("Your social_growth playbook:\n\n# Social growth");
+    expect(browser).toContain("\nX: Home https://x.com/home");
+    expect(browser).toContain("\nDiscord: App https://discord.com/app");
+    expect(browser).not.toContain("Reddit:");
+    expect(browser).not.toContain("For repository SEO work");
+    expect(browser).not.toContain("The built-in LinkedIn Feed workflow");
+    expect(browser).not.toContain("For Feed social and mail items");
+    expect(browser).not.toContain("Talk with your owner like a familiar teammate");
+    expect(browser).toContain("Nobody is reading along");
+    expect(browser).toContain("- X (x): Posts.");
+    expect(browser).not.toContain("- Social growth (social_growth)");
+    expect(browser).not.toContain(
+      "External publishing, messaging, spending, and schedules require the owner's explicit instruction.",
+    );
+    // Stable for the same channel set, so the provider can cache the prefix.
+    expect(
+      agentInstructions(bot, {
+        computer: true,
+        scheduled: true,
+        stepBudget: 80,
+        seo: true,
+        template,
+        skills,
+        browserExecution: { channels: ["x", "threads", "discord"] },
+      }),
+    ).toBe(browser);
+    const plain = agentInstructions(bot, { computer: true, scheduled: true, template, skills });
+    expect(plain).toContain("For signed-in social work read social_growth.");
+    expect(plain).toContain("The built-in LinkedIn Feed workflow");
+    expect(plain).not.toContain("# Social growth");
+  });
+
   it("names the connected destinations with their ids and channels", () => {
     const system = agentInstructions(bot, {
       computer: false,

@@ -18,6 +18,12 @@ check (browser.py): /v1/observe carries it as "challenge" and GET
 /v1/challenge?screen= answers it alone, so the bot's harness stops and hands
 the desktop to the owner. Nothing here attempts or waits out such a page.
 
+The same browser is the bot's text channel (no DevTools: browser.py). POST
+/v1/page answers what the tab on a screen shows as text, loading an address
+first when the body names one, and the "open" action of /v1/act loads one.
+Page text and addresses pass through to the caller only; neither reaches a
+log, an error message or any store here.
+
 Bots can operate every site on their computer, including the owner's signed-in
 sessions. The legacy "unattended" flag on /v1/act and /v1/shell remains accepted,
 but does not restrict sites or remove the shell's display. Human-verification
@@ -48,7 +54,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from PIL import Image, ImageChops, ImageGrab
 
-from browser import BRIDGE_SOCKET, BridgeServer, CookieBridge
+from browser import BRIDGE_SOCKET, OPEN_TIMEOUT_SEC, BridgeServer, BrowserError, CookieBridge
 from egress import Egress, EgressError, parse_config, parse_route
 
 TOKEN = os.environ.pop("HUSH_CONTROL_TOKEN", "")
@@ -107,6 +113,16 @@ MAX_PATH_LEN = 4_096
 MAX_COORD = 4_096
 MAX_OBSERVE_WIDTH = 8_192
 ACTION_TIMEOUT_SEC = 10
+# An address the bot opens: a browser's own limit is longer, a bot's need is not.
+MAX_URL_LEN = 2_048
+# One /v1/page answer carries at most this much of a page's text (page.js
+# bounds it the same); the default leaves room for the model's reply.
+MAX_PAGE_TEXT = 20_000
+DEFAULT_PAGE_TEXT = 12_000
+MAX_PAGE_LINKS = 120
+# A page read that had to start a screen's first browser waits this long for
+# that browser's extension to connect before it asks.
+BROWSER_START_TIMEOUT_SEC = 10
 # An active desktop gets a frame budget of ~42ms. Unchanged screens still
 # send only keepalives; each viewer keeps at most one waiting encoded frame.
 STREAM_FPS = 24
@@ -231,6 +247,8 @@ def _batch_seconds(actions):
         elif kind == "wait":
             ms = action.get("ms")
             total += (ms if _is_int(ms) else 0) / 1000
+        elif kind == "open":
+            total += OPEN_TIMEOUT_SEC
         else:
             total += 0.2
     return total
@@ -480,15 +498,24 @@ class Screen:
             time.sleep(0.1)
         return False
 
-    def _spawn(self, program, argv):
-        with open(self.log_path(program), "wb") as log:
+    def open_browser(self, url):
+        """Starts a browser on this screen at an address, as the dock's
+        Browser entry starts one (desktop/apps/browser.desktop): Debian's
+        chromium wrapper on this display, with this screen's profile and the
+        extension (90-hush), so the browser joins the bridge as this screen's.
+        Chromium's process singleton hands the address to a browser already
+        on this profile. Its output is dropped: no address reaches a log."""
+        self._spawn("chromium", ["chromium", url], log=False)
+
+    def _spawn(self, program, argv, log=True):
+        with open(self.log_path(program) if log else os.devnull, "wb") as out:
             proc = subprocess.Popen(
                 argv,
                 cwd=HOME,
                 env=self.env,
                 stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=log,
+                stdout=out,
+                stderr=out,
                 start_new_session=True,
             )
         track(proc.pid, proc.wait)
@@ -681,8 +708,51 @@ def _xdotool(argv, env, timeout=ACTION_TIMEOUT_SEC):
         raise RuntimeError("xdotool failed")
 
 
-def run_action(action, env):
-    """Validate one hush ComputerAction strictly, then inject it via xdotool."""
+def parse_url(value):
+    """An address the bot may open: http(s), bounded, with no whitespace or
+    control character anywhere. The message never echoes it."""
+    if (
+        not isinstance(value, str)
+        or len(value) > MAX_URL_LEN
+        or not value.startswith(("http://", "https://"))
+        or not value.partition("://")[2]
+        or any(ch.isspace() or not ch.isprintable() for ch in value)
+    ):
+        raise RequestError("invalid url")
+    return value
+
+
+def open_page(screen, url, new_tab):
+    """Loads an address on a screen: through its browser's extension, which
+    picks the tab (browser.py open), or, when no browser on the screen
+    answers (none yet, or one from before the op), by starting one at the
+    address as the dock does. True when the extension did it; False when a
+    browser was started, which the caller may wait for."""
+    try:
+        BRIDGE_SERVER.open(screen.id, url, new_tab)
+    except BrowserError:
+        screen.open_browser(url)
+        return False
+    return True
+
+
+def await_browser(screen_id, timeout=None):
+    """Whether a browser speaks for the screen within timeout seconds
+    (BROWSER_START_TIMEOUT_SEC by default), polling the bridge for the one a
+    fallback open just started."""
+    deadline = time.monotonic() + (BROWSER_START_TIMEOUT_SEC if timeout is None else timeout)
+    while True:
+        if any(peer.screen == screen_id for peer in BRIDGE_SERVER.peers()):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+def run_action(action, env, screen=None):
+    """Validate one hush ComputerAction strictly, then inject it via xdotool;
+    "open" goes to the screen's browser instead (open_page), so it needs the
+    screen itself."""
     if not isinstance(action, dict):
         raise RequestError("invalid action")
     kind = action.get("type")
@@ -742,6 +812,14 @@ def run_action(action, env):
         if not _is_int(ms):
             raise RequestError("invalid wait")
         time.sleep(max(0, min(ms, 5_000)) / 1000)
+    elif kind == "open":
+        url = parse_url(action.get("url"))
+        new_tab = action.get("newTab", False)
+        if not isinstance(new_tab, bool):
+            raise RequestError("invalid open")
+        if screen is None:
+            raise RuntimeError("open needs a screen")
+        open_page(screen, url, new_tab)
     else:
         raise RequestError("unknown action type")
 
@@ -1135,7 +1213,7 @@ def handle_act(body):
                     if report is not None:
                         raise Challenge(report, index)
                 try:
-                    run_action(action, screen.env)
+                    run_action(action, screen.env, screen)
                 except RequestError:
                     raise
                 except Exception as error:
@@ -1144,6 +1222,68 @@ def handle_act(body):
         # Whoever watches sees the result of the input at once.
         screen.broadcast.wake()
     return {"ok": True}
+
+
+def page_answer(value):
+    """The extension's "page" answer in its one shape, or None for no page:
+    a web page's address, title, the length of its whole text, the slice
+    asked for and, when asked, its links. Bounded again here; anything else
+    reads as no page."""
+    page = value.get("page") if isinstance(value, dict) else None
+    if not isinstance(page, dict):
+        return None
+    url, title, total, text = page.get("url"), page.get("title"), page.get("total"), page.get("text")
+    if not (
+        isinstance(url, str) and isinstance(title, str)
+        and _is_int(total) and total >= 0 and isinstance(text, str)
+    ):
+        return None
+    shaped = {"url": url, "title": title, "total": total, "text": text[:MAX_PAGE_TEXT]}
+    links = page.get("links")
+    if isinstance(links, list):
+        shaped["links"] = [
+            {"text": link["text"], "href": link["href"]}
+            for link in links[:MAX_PAGE_LINKS]
+            if isinstance(link, dict)
+            and isinstance(link.get("text"), str) and isinstance(link.get("href"), str)
+        ]
+    return shaped
+
+
+def handle_page(body):
+    """POST /v1/page: what the tab on a screen shows as text, from its
+    browser's extension, after loading an address when the body names one.
+    Loading is input: like any bot action it waits while the screen's
+    browser reports a human check (409), and it runs under the screen's
+    input lock. Reading is not: the page comes back with the report, so the
+    harness still sees the check. Text and address go to the caller only."""
+    offset = body.get("offset", 0)
+    if not _is_int(offset) or offset < 0:
+        raise RequestError("invalid offset")
+    limit = body.get("limit", DEFAULT_PAGE_TEXT)
+    if not _is_int(limit) or not 1 <= limit <= MAX_PAGE_TEXT:
+        raise RequestError("invalid limit")
+    links = body.get("links", False)
+    if not isinstance(links, bool):
+        raise RequestError("invalid links")
+    new_tab = body.get("newTab", False)
+    if not isinstance(new_tab, bool):
+        raise RequestError("invalid newTab")
+    url = parse_url(body["url"]) if body.get("url") is not None else None
+    screen = screen_for(body)
+    if url is not None:
+        try:
+            with screen.input_lock:
+                report = BRIDGE_SERVER.challenge(screen.id)
+                if report is not None:
+                    raise Challenge(report, 0)
+                opened = open_page(screen, url, new_tab)
+        finally:
+            screen.broadcast.wake()
+        if not opened:
+            await_browser(screen.id)
+    answer = BRIDGE_SERVER.page(screen.id, {"offset": offset, "limit": limit, "links": links})
+    return {"page": page_answer(answer), "challenge": BRIDGE_SERVER.challenge(screen.id)}
 
 
 def handle_fs_read(body):
@@ -1322,14 +1462,15 @@ def handle_signout(_body):
     return {"ok": True}
 
 
-# /v1/shell, /v1/observe and /v1/act act on the body's "screen"; the file
-# routes on the machine's shared home; /v1/egress on every screen's browser,
-# and /v1/egress/routes on the screens it names. /v1/restart and /v1/signout
-# act on the whole machine; neither touches the home's files.
+# /v1/shell, /v1/observe, /v1/act and /v1/page act on the body's "screen";
+# the file routes on the machine's shared home; /v1/egress on every screen's
+# browser, and /v1/egress/routes on the screens it names. /v1/restart and
+# /v1/signout act on the whole machine; neither touches the home's files.
 POST_ROUTES = {
     "/v1/shell": handle_shell,
     "/v1/observe": handle_observe,
     "/v1/act": handle_act,
+    "/v1/page": handle_page,
     "/v1/fs/read": handle_fs_read,
     "/v1/fs/write": handle_fs_write,
     "/v1/fs/list": handle_fs_list,
@@ -1500,6 +1641,9 @@ class Handler(BaseHTTPRequestHandler):
             })
         except NoFreeScreen:
             self._reply(503, {"error": "no free screen"})
+        except BrowserError:
+            # The screen has no browser the extension answers from (yet).
+            self._reply(503, {"error": "no browser"})
         except Exception:
             # Never echo request details; the message stays generic.
             self._reply(500, {"error": "internal error"})

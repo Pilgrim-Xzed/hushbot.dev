@@ -13,12 +13,13 @@ import {
 } from "@hush/contracts";
 import * as z from "zod";
 import type { AgentToolDef, AgentToolResult } from "./agent.js";
-import { browserActivityPageId } from "./browser-activity.js";
+import { isBrowserActivityOwnedPage } from "./browser-activity.js";
 import type { ChatDeps } from "./chat.js";
 import { ensureCmoStructures, findRolePage } from "./cmo-space.js";
 import { cmoCanonicalTitle, cmoKeyOf, holdingRoleOf, isCmoSpace } from "./cmo-structure.js";
 import type { Page } from "./domain.js";
 import { LimitReachedError } from "./errors.js";
+import { replaceSection } from "./jobs/page-sections.js";
 import { markMarketingItemsStale } from "./marketing-items.js";
 import {
   addPage,
@@ -32,8 +33,12 @@ import {
   SpaceNotFoundError,
 } from "./spaces.js";
 
-/** page_write and space_create calls one run may make. */
+/** page_write, page_section_write and space_create calls one run may make. */
 export const SPACE_WRITES_PER_RUN_MAX = 25;
+/** The H2 line page_section_write replaces under, such as "## Checkpoint". */
+export const SECTION_HEADING_MAX_LENGTH = 80;
+export const SECTION_LINES_MAX = 40;
+export const SECTION_LINE_MAX_LENGTH = 400;
 const LIST_OUTPUT_CHARS = 8_000;
 const READ_OUTPUT_CHARS = 20_000;
 const SNIPPET_CHARS = 160;
@@ -41,6 +46,7 @@ const SNIPPET_CHARS = 160;
 const SNIPPET_LEAD_CHARS = 60;
 
 const id = z.string().min(1).max(64);
+const singleLine = (value: string) => !/[\r\n]/.test(value);
 
 const SPACE_TOOL_SCHEMAS = {
   spaces_list: z.object({}),
@@ -79,6 +85,34 @@ const SPACE_TOOL_SCHEMAS = {
         "Revision from page_read. Required when updating a product template page; stale revisions are refused.",
       ),
   }),
+  page_section_write: z.object({
+    pageId: id.describe("The page to update"),
+    heading: z
+      .string()
+      .trim()
+      .max(SECTION_HEADING_MAX_LENGTH)
+      .refine(
+        (heading) => heading.startsWith("## ") && singleLine(heading) && heading.length > 3,
+        'heading must be one H2 line such as "## Checkpoint"',
+      )
+      .describe('The section\'s H2 line exactly as the page has it, such as "## Checkpoint"'),
+    lines: z
+      .array(
+        z
+          .string()
+          .max(SECTION_LINE_MAX_LENGTH)
+          .refine(singleLine, "a line may not contain a line break"),
+      )
+      .max(SECTION_LINES_MAX)
+      .describe(
+        "The section's new lines in order; an empty list leaves the heading with nothing under it",
+      ),
+    revision: z
+      .number()
+      .int()
+      .min(1)
+      .describe("The page's current revision from the digest or page_read; a stale one is refused"),
+  }),
   space_create: z.object({ name: SpaceNameInput.describe("A short name for the space") }),
 } as const;
 
@@ -92,7 +126,7 @@ export function isSpaceToolName(name: string): name is SpaceToolName {
 export interface SpaceToolRun {
   botId: string;
   runId: string;
-  /** page_write and space_create calls made, capped at SPACE_WRITES_PER_RUN_MAX. */
+  /** page_write, page_section_write and space_create calls made, capped at SPACE_WRITES_PER_RUN_MAX. */
   writes: number;
   /** Successful existing-page writes in this run, for server-owned setup receipts. */
   savedPages?: Map<string, number>;
@@ -130,6 +164,11 @@ export function spaceToolDefs(): AgentToolDef[] {
       inputSchema: SPACE_TOOL_SCHEMAS.page_write,
     },
     {
+      name: "page_section_write",
+      description: `Replace the lines under one H2 heading of a page (for example Campaign ## Checkpoint) in one step, keeping the rest of the page as it is; a heading the page lacks is added at the end. Pass the page's current revision from the digest or page_read; a stale revision fails. Up to ${SECTION_LINES_MAX} lines of ${SECTION_LINE_MAX_LENGTH} characters. A successful save returns the same title link and new revision as page_write.`,
+      inputSchema: SPACE_TOOL_SCHEMAS.page_section_write,
+    },
+    {
       name: "space_create",
       description:
         "Create a space for related pages and return its id. Prefer an existing space when one fits.",
@@ -165,6 +204,64 @@ const SECTION_WRITE = "Sections only hold pages. Write in one of their pages.";
 const FIXED_TITLE = "That page's title is fixed. Leave title out.";
 const NOT_IN_SECTIONS =
   "New pages go inside your product Space's sections. Give under: media, campaign, social, communities, search, geo, fixes, creators, competitors or experiments.";
+const SECTION_TOO_LONG =
+  "Those lines would make the page too long. Shorten them or the page first.";
+const WRITE_TOOLS: ReadonlySet<SpaceToolName> = new Set([
+  "page_write",
+  "page_section_write",
+  "space_create",
+]);
+
+/** The page by id as the run sees it: a template run sees its product Space alone. */
+async function findScopedPage(
+  deps: Pick<ChatDeps, "repos">,
+  run: SpaceToolRun,
+  teamId: string,
+  pageId: string,
+): Promise<Page | null> {
+  const page = await deps.repos.pages.findById(teamId, pageId);
+  if (!page || (run.templateSpaceId && page.spaceId !== run.templateSpaceId)) return null;
+  return page;
+}
+
+/**
+ * Why `tool` may not rewrite an existing page, or null when it may: the browser
+ * journal has its own tools, and a section holds pages, not text.
+ */
+function rewriteRefusal(page: Page, tool: SpaceToolName): string | null {
+  if (isBrowserActivityOwnedPage(page.spaceId, page.id))
+    return `Use browser_activity_list, browser_activity_begin and browser_activity_record to maintain this journal. ${tool} cannot rewrite action history.`;
+  const key = cmoKeyOf(page);
+  return key && isCmoSectionKey(key) ? SECTION_WRITE : null;
+}
+
+/**
+ * What follows a saved rewrite of an existing page: in a product Space a proposal
+ * bound to the page follows it (its title too, when it was the page's) or goes
+ * stale; the space announces; the run keeps its receipt; the bot reads the title
+ * link and the new revision.
+ */
+async function savedPage(
+  deps: Pick<ChatDeps, "repos" | "events" | "now">,
+  run: SpaceToolRun,
+  userId: string,
+  page: Page,
+  previousTitle: string,
+): Promise<AgentToolResult> {
+  if (run.templateSpaceId) {
+    await markMarketingItemsStale(
+      { repos: deps.repos, now: deps.now },
+      run.botId,
+      page,
+      previousTitle,
+    );
+  }
+  await announceSpaceChange(deps, userId, page.spaceId);
+  run.savedPages?.set(page.id, page.revision);
+  return text(
+    `Saved ${pageReferenceLink(page)}.\nTool reference: Saved page ${page.id} (revision ${page.revision}).`,
+  );
+}
 
 /** A space's pages depth-first in position order; a root page is depth 1. */
 function outline(pages: readonly Page[]): { page: Page; depth: number }[] {
@@ -235,7 +332,7 @@ export async function executeSpaceTool(
     );
   if (run.templateSpaceId && name === "space_create")
     return failure("Use your existing product workspace. Do not create another space.");
-  if (name === "page_write" || name === "space_create") {
+  if (WRITE_TOOLS.has(name)) {
     // Counted before the first await, so parallel calls cannot slip past the cap.
     if (run.writes >= SPACE_WRITES_PER_RUN_MAX) {
       return failure("Too many page writes in one run.");
@@ -298,9 +395,8 @@ export async function executeSpaceTool(
       }
       case "page_read": {
         const { pageId } = parsed.data as z.infer<typeof SPACE_TOOL_SCHEMAS.page_read>;
-        const page = await deps.repos.pages.findById(teamId, pageId);
-        if (!page || (run.templateSpaceId && page.spaceId !== run.templateSpaceId))
-          return failure("Page not found.");
+        const page = await findScopedPage(deps, run, teamId, pageId);
+        if (!page) return failure("Page not found.");
         const editor = page.updatedBy === "bot" ? "a workspace bot" : "your owner";
         return text(
           [
@@ -319,16 +415,12 @@ export async function executeSpaceTool(
           // Read first, on every run: a section holds no text and a fixed page
           // keeps its title. On a template run the write must also name the
           // revision, so on success this is the page as it stood just before.
-          const before = await deps.repos.pages.findById(teamId, pageId);
-          if (!before || (run.templateSpaceId && before.spaceId !== run.templateSpaceId))
-            return failure("Page not found.");
-          if (before.id === browserActivityPageId(before.spaceId))
-            return failure(
-              "Use browser_activity_list, browser_activity_begin and browser_activity_record to maintain this journal. page_write cannot rewrite action history.",
-            );
-          const key = cmoKeyOf(before);
-          if (key && isCmoSectionKey(key)) return failure(SECTION_WRITE);
-          if (key && title !== undefined && title !== before.title) return failure(FIXED_TITLE);
+          const before = await findScopedPage(deps, run, teamId, pageId);
+          if (!before) return failure("Page not found.");
+          const refusal = rewriteRefusal(before, name);
+          if (refusal) return failure(refusal);
+          if (cmoKeyOf(before) && title !== undefined && title !== before.title)
+            return failure(FIXED_TITLE);
           if (run.templateSpaceId && revision === undefined)
             return failure("Read the product page first, then include its revision when writing.");
           // Template writes require the revision just read, protecting owner edits.
@@ -340,21 +432,7 @@ export async function executeSpaceTool(
             author: "bot",
             ...(revision === undefined ? {} : { revision }),
           });
-          // A proposal bound to the page the bot just rewrote follows it (its title
-          // too, when it was the page's), or goes stale.
-          if (run.templateSpaceId) {
-            await markMarketingItemsStale(
-              { repos: deps.repos, now: deps.now },
-              run.botId,
-              page,
-              before.title,
-            );
-          }
-          await changed(page.spaceId);
-          run.savedPages?.set(page.id, page.revision);
-          return text(
-            `Saved ${pageReferenceLink(page)}.\nTool reference: Saved page ${page.id} (revision ${page.revision}).`,
-          );
+          return savedPage(deps, run, bot.userId, page, before.title);
         }
         // A template run writes in its own Space, named or not.
         const target = run.templateSpaceId ?? spaceId;
@@ -409,6 +487,21 @@ export async function executeSpaceTool(
         return text(
           `Created ${pageReferenceLink(page)} under ${cmoCanonicalTitle(holder)}.\nTool reference: Created page ${page.id} in space ${page.spaceId}, revision ${page.revision}.`,
         );
+      }
+      case "page_section_write": {
+        const { pageId, heading, lines, revision } = parsed.data as z.infer<
+          typeof SPACE_TOOL_SCHEMAS.page_section_write
+        >;
+        const before = await findScopedPage(deps, run, teamId, pageId);
+        if (!before) return failure("Page not found.");
+        const refusal = rewriteRefusal(before, name);
+        if (refusal) return failure(refusal);
+        const body = replaceSection(before.body, heading, lines);
+        if (!PageBodyInput.safeParse(body).success) return failure(SECTION_TOO_LONG);
+        // The new body comes from the page as read; it is saved only while the page
+        // still stands at the revision the bot named, so a write in between wins.
+        const page = await editPage(deps, teamId, { pageId, body, author: "bot", revision });
+        return savedPage(deps, run, bot.userId, page, before.title);
       }
       case "space_create": {
         const { name: spaceName } = parsed.data as z.infer<typeof SPACE_TOOL_SCHEMAS.space_create>;

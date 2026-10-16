@@ -11,6 +11,9 @@ import type { SpaceToolRun } from "./space-tools.js";
 import {
   executeSpaceTool,
   isSpaceToolName,
+  SECTION_HEADING_MAX_LENGTH,
+  SECTION_LINE_MAX_LENGTH,
+  SECTION_LINES_MAX,
   SPACE_WRITES_PER_RUN_MAX,
   spaceToolDefs,
 } from "./space-tools.js";
@@ -86,13 +89,22 @@ describe("space tools", () => {
     };
     await repos.pages.create(page);
     for (const botId of ["bot-1", "bot-sibling"]) {
-      const result = await call(
-        "page_write",
-        { pageId: page.id, title: "Reset", body: "", revision: 1 },
-        { botId, runId: "run-edit", writes: 0 },
-      );
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toContain("browser_activity_record");
+      const as: SpaceToolRun = { botId, runId: "run-edit", writes: 0 };
+      const results = [
+        await call("page_write", { pageId: page.id, title: "Reset", body: "", revision: 1 }, as),
+        await call(
+          "page_section_write",
+          { pageId: page.id, heading: "## Visits", lines: ["- none"], revision: 1 },
+          as,
+        ),
+      ];
+      for (const [index, result] of results.entries()) {
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toContain("browser_activity_record");
+        expect(textOf(result)).toContain(
+          `${index === 0 ? "page_write" : "page_section_write"} cannot rewrite action history`,
+        );
+      }
     }
     expect(await repos.pages.findById("team-1", page.id)).toEqual(page);
     expect((await call("page_read", { pageId: page.id })).isError).not.toBe(true);
@@ -104,9 +116,11 @@ describe("space tools", () => {
       "pages_search",
       "page_read",
       "page_write",
+      "page_section_write",
       "space_create",
     ]);
     expect(isSpaceToolName("page_write")).toBe(true);
+    expect(isSpaceToolName("page_section_write")).toBe(true);
     expect(isSpaceToolName("shell")).toBe(false);
     expect(isSpaceToolName("toString")).toBe(false);
   });
@@ -318,9 +332,16 @@ describe("space tools", () => {
     const results = [
       await call("page_read", { pageId: page.id }),
       await call("page_write", { pageId: page.id, body: "Overwritten." }),
+      await call("page_section_write", {
+        pageId: page.id,
+        heading: "## Next",
+        lines: ["- overwritten"],
+        revision: 1,
+      }),
       await call("page_write", { spaceId: theirs.id, title: "Mine", body: "" }),
     ];
     expect(results.map((result) => [result.isError, textOf(result)])).toEqual([
+      [true, "Page not found."],
       [true, "Page not found."],
       [true, "Page not found."],
       [true, "Space not found."],
@@ -349,6 +370,168 @@ describe("space tools", () => {
     expect(
       (await call("page_write", { spaceId, title: "Later", body: "" }, nextRun)).isError,
     ).toBeFalsy();
+  });
+});
+
+describe("page_section_write", () => {
+  const CAMPAIGN =
+    "The campaign.\n\n## Checkpoint\n\nNot started.\n\n## Next\n\n- old step\n\n## Blocked\n\nNothing.\n";
+
+  async function page(body: string, title = "Campaign") {
+    const fixture = await setup();
+    const space = await addSpace(fixture.deps, "team-1", "Marketing");
+    const page = await addPage(fixture.deps, "team-1", {
+      spaceId: space.id,
+      parentId: null,
+      title,
+      body,
+      author: "owner",
+    });
+    const stored = () => fixture.repos.pages.findById("team-1", page.id);
+    return { ...fixture, space, page, stored };
+  }
+
+  it("rewrites one section's lines in one step and leaves the rest byte for byte", async () => {
+    const f = await page(CAMPAIGN);
+    const saved = await f.call("page_section_write", {
+      pageId: f.page.id,
+      heading: "## Next",
+      lines: ["- draft the launch post", "- ask about the budget"],
+      revision: 1,
+    });
+    expect(saved.isError).toBeFalsy();
+    expect(textOf(saved)).toBe(
+      `Saved [Campaign](hush-page:${f.page.id}).\nTool reference: Saved page ${f.page.id} (revision 2).`,
+    );
+    expect(await f.stored()).toMatchObject({
+      title: "Campaign",
+      body: "The campaign.\n\n## Checkpoint\n\nNot started.\n\n## Next\n\n- draft the launch post\n- ask about the budget\n\n## Blocked\n\nNothing.\n",
+      revision: 2,
+      updatedBy: "bot",
+    });
+    // Space around the heading is forgiven, and no lines leave the heading on its own.
+    const emptied = await f.call("page_section_write", {
+      pageId: f.page.id,
+      heading: " ## Blocked ",
+      lines: [],
+      revision: 2,
+    });
+    expect(textOf(emptied)).toContain(`Saved page ${f.page.id} (revision 3).`);
+    expect((await f.stored())?.body).toBe(
+      "The campaign.\n\n## Checkpoint\n\nNot started.\n\n## Next\n\n- draft the launch post\n- ask about the budget\n\n## Blocked\n",
+    );
+    const stored = await f.events.listSince("bot-1", 0);
+    expect(stored.map(({ seq: _seq, ...event }) => event)).toEqual([
+      { type: "space.changed", spaceId: f.space.id },
+      { type: "space.changed", spaceId: f.space.id },
+    ]);
+    expect(JSON.stringify(stored)).not.toContain("launch post");
+  });
+
+  it("adds a section the page lacks at the end", async () => {
+    const f = await page("Where we post.\n\n## Next actions\n\n- reply to the thread\n", "Social");
+    const saved = await f.call("page_section_write", {
+      pageId: f.page.id,
+      heading: "## Learned",
+      lines: ["Short posts travel further."],
+      revision: 1,
+    });
+    expect(textOf(saved)).toBe(
+      `Saved [Social](hush-page:${f.page.id}).\nTool reference: Saved page ${f.page.id} (revision 2).`,
+    );
+    expect((await f.stored())?.body).toBe(
+      "Where we post.\n\n## Next actions\n\n- reply to the thread\n\n## Learned\n\nShort posts travel further.\n",
+    );
+    const blank = await addPage(f.deps, "team-1", {
+      spaceId: f.space.id,
+      parentId: null,
+      title: "Notes",
+      body: "",
+      author: "bot",
+    });
+    await f.call("page_section_write", {
+      pageId: blank.id,
+      heading: "## Learned",
+      lines: ["- one"],
+      revision: 1,
+    });
+    expect((await f.repos.pages.findById("team-1", blank.id))?.body).toBe("## Learned\n\n- one\n");
+  });
+
+  it("refuses a stale revision without writing", async () => {
+    const f = await page(CAMPAIGN);
+    const input = { pageId: f.page.id, heading: "## Checkpoint", lines: ["Brief read."] };
+    for (const revision of [2, 7]) {
+      const stale = await f.call("page_section_write", { ...input, revision });
+      expect(stale).toMatchObject({ isError: true });
+      expect(textOf(stale)).toBe(
+        "The page changed while you were writing it. Read it again, then write.",
+      );
+    }
+    expect(await f.stored()).toEqual(f.page);
+    expect((await f.call("page_section_write", { ...input, revision: 1 })).isError).toBeFalsy();
+    expect(await f.stored()).toMatchObject({ revision: 2 });
+    // The page moved on, so the revision just used is stale in turn.
+    expect((await f.call("page_section_write", { ...input, revision: 1 })).isError).toBe(true);
+  });
+
+  it("takes one H2 heading, a revision and short single lines only", async () => {
+    const f = await page(CAMPAIGN);
+    const base = { pageId: f.page.id, heading: "## Next", lines: ["- b"], revision: 1 };
+    for (const input of [
+      { ...base, heading: "Next" },
+      { ...base, heading: "# Next" },
+      { ...base, heading: "### Next" },
+      { ...base, heading: "##Next" },
+      { ...base, heading: "## " },
+      { ...base, heading: `## ${"x".repeat(SECTION_HEADING_MAX_LENGTH - 2)}` },
+      { ...base, heading: "## Next\n- smuggled" },
+      { ...base, lines: ["- a\n## Other"] },
+      { ...base, lines: ["- a\r- b"] },
+      { ...base, lines: ["x".repeat(SECTION_LINE_MAX_LENGTH + 1)] },
+      { ...base, lines: Array.from({ length: SECTION_LINES_MAX + 1 }, () => "- x") },
+      { ...base, revision: 0 },
+      { ...base, revision: 1.5 },
+      { pageId: f.page.id, heading: "## Next", lines: ["- b"] },
+    ]) {
+      const refused = await f.call("page_section_write", input);
+      expect(refused).toMatchObject({ isError: true });
+      expect(textOf(refused)).toContain("Invalid page_section_write input");
+    }
+    expect(await f.stored()).toEqual(f.page);
+    // The limits themselves fit.
+    const full = await f.call("page_section_write", {
+      pageId: f.page.id,
+      heading: `## ${"x".repeat(SECTION_HEADING_MAX_LENGTH - 3)}`,
+      lines: Array.from({ length: SECTION_LINES_MAX }, () => "x".repeat(SECTION_LINE_MAX_LENGTH)),
+      revision: 1,
+    });
+    expect(full.isError).toBeFalsy();
+    expect(await f.stored()).toMatchObject({ revision: 2 });
+  });
+
+  it("counts toward the run's write cap, shared with page_write", async () => {
+    const f = await page(CAMPAIGN);
+    const run: SpaceToolRun = {
+      botId: "bot-1",
+      runId: "run-cap",
+      writes: SPACE_WRITES_PER_RUN_MAX - 1,
+    };
+    const input = { pageId: f.page.id, heading: "## Next", lines: ["- b"] };
+    expect(
+      (await f.call("page_section_write", { ...input, revision: 1 }, run)).isError,
+    ).toBeFalsy();
+    expect(run.writes).toBe(SPACE_WRITES_PER_RUN_MAX);
+    const over = await f.call("page_section_write", { ...input, revision: 2 }, run);
+    expect(over).toMatchObject({ isError: true });
+    expect(textOf(over)).toBe("Too many page writes in one run.");
+    expect(textOf(await f.call("page_write", { pageId: f.page.id, body: "" }, run))).toBe(
+      "Too many page writes in one run.",
+    );
+    expect(await f.stored()).toMatchObject({ revision: 2 });
+    expect((await f.stored())?.body).toContain("## Next\n\n- b\n");
+    // Reads stay open.
+    expect((await f.call("page_read", { pageId: f.page.id }, run)).isError).toBeFalsy();
   });
 });
 
@@ -609,6 +792,81 @@ describe("space tools in a product Space", () => {
     );
     expect(listed).toContain(
       `    - [Experiments](hush-page:${cmoPageId(f.spaceId, "experiments")}) (id ${cmoPageId(f.spaceId, "experiments")}) [experiments, holds pages]`,
+    );
+  });
+
+  it("rewrites one section of a fixed page at the revision given, and keeps the receipt", async () => {
+    const f = await product();
+    const campaign = await f.pageOf(cmoPageId(f.spaceId, "campaign"));
+    expect(campaign.body).toContain("## Checkpoint\n\nNot started.\n\n## ");
+    const line = "2026-10-12: brief read; first post drafted, waiting for review.";
+    const input = { pageId: campaign.id, heading: "## Checkpoint", lines: [line] };
+    const run: SpaceToolRun = { ...f.run, savedPages: new Map() };
+    const saved = await f.call(
+      "page_section_write",
+      { ...input, revision: campaign.revision },
+      run,
+    );
+    expect(textOf(saved)).toBe(
+      `Saved [Campaign](hush-page:${campaign.id}).\nTool reference: Saved page ${campaign.id} (revision ${campaign.revision + 1}).`,
+    );
+    expect(await f.pageOf(campaign.id)).toMatchObject({
+      title: "Campaign",
+      body: campaign.body.replace("Not started.", line),
+      revision: campaign.revision + 1,
+      updatedBy: "bot",
+    });
+    expect(run.savedPages?.get(campaign.id)).toBe(campaign.revision + 1);
+    const stale = await f.call("page_section_write", { ...input, revision: campaign.revision });
+    expect(stale).toMatchObject({ isError: true });
+    expect(textOf(stale)).toBe(
+      "The page changed while you were writing it. Read it again, then write.",
+    );
+    // A section holds pages, not text; a page outside the product Space is not the CMO's.
+    const strategy = await f.pageOf(cmoSectionId(f.spaceId, "strategy"));
+    expect(
+      textOf(
+        await f.call("page_section_write", {
+          pageId: strategy.id,
+          heading: "## Next",
+          lines: ["- x"],
+          revision: strategy.revision,
+        }),
+      ),
+    ).toBe("Sections only hold pages. Write in one of their pages.");
+    const notes = await addSpace(f.deps, f.teamId, "Notes");
+    const outside = await addPage(f.deps, f.teamId, {
+      spaceId: notes.id,
+      parentId: null,
+      title: "Elsewhere",
+      body: "## Next\n",
+      author: "owner",
+    });
+    expect(
+      textOf(
+        await f.call("page_section_write", {
+          pageId: outside.id,
+          heading: "## Next",
+          lines: ["- x"],
+          revision: 1,
+        }),
+      ),
+    ).toBe("Page not found.");
+    // Another bot in the workspace keeps the same page under the same rules.
+    const helped = await f.call(
+      "page_section_write",
+      {
+        pageId: campaign.id,
+        heading: "## Owner questions",
+        lines: ["- waiting on the owner's budget answer"],
+        revision: campaign.revision + 1,
+      },
+      f.helper,
+    );
+    expect(helped.isError).toBeFalsy();
+    // A heading the kit lacks lands at the end; the kit's own sections stay where they are.
+    expect((await f.pageOf(campaign.id)).body).toBe(
+      `${campaign.body.replace("Not started.", line).trimEnd()}\n\n## Owner questions\n\n- waiting on the owner's budget answer\n`,
     );
   });
 });

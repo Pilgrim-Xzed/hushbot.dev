@@ -21,6 +21,7 @@ import {
   appContract,
   archivedErrors,
   autopilotErrors,
+  CMO_BROWSER_CHANNELS,
   computerMaintenanceErrors,
   isOpenableTarget,
   runActiveErrors,
@@ -187,6 +188,7 @@ import {
   touchComputerSignIn,
   toWireSubscription,
   turnOffAutopilot,
+  unblockPlatform,
   updatePage,
   updateSchedule,
   wireBot,
@@ -1288,12 +1290,26 @@ export function createRouter({
         });
       }),
       finishSignIn: authed.computer.finishSignIn.handler(async ({ context, input }) => {
+        // The hold names the app; once the owner is done there, the CMO's
+        // journal no longer skips that platform.
+        const hold = await repos.computerSignIns.findByUserId(context.user.id).catch(() => null);
         const finished = await serviceCall(() =>
           finishComputerSignIn(
             { repos, locks, control, now },
             { userId: context.user.id, ...input },
           ),
         );
+        if (
+          finished &&
+          hold &&
+          hold.id === input.signInId &&
+          CMO_BROWSER_CHANNELS.includes(hold.appId as never)
+        ) {
+          await unblockPlatform(
+            { repos, locks, now },
+            { userId: context.user.id, botId: hold.botId, platform: hold.appId },
+          ).catch(() => false);
+        }
         // A Done for a hold that already ended answers with the current control;
         // one naming a different standing hold is a conflict.
         if (!finished && (await repos.computerSignIns.findByUserId(context.user.id))) {

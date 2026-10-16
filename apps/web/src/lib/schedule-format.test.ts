@@ -82,7 +82,19 @@ describe("outcome", () => {
   it("says a run stopped on the computer, and nothing for a code a newer server sends", () => {
     expect(outcomeLabel("human_check")).toBe("Stopped: a human check");
     expect(outcomeLabel("needs_owner")).toBe("Stopped: needs you on the computer");
+    expect(outcomeLabel("failed")).toBe("Failed. It runs again at the next time.");
+    expect(outcomeLabel("runtime_outdated")).toContain("older runtime");
     expect(outcomeLabel("some_new_code" as ScheduleOutcome)).toBeNull();
+  });
+
+  it("says a browser slot that needs the owner needs a sign-in; the other channels ran", () => {
+    const signIn = "Needs a sign-in on the computer; the other channels ran.";
+    expect(outcomeLabel("needs_owner", "growth")).toBe(signIn);
+    expect(outcomeLabel("needs_owner", "engagement")).toBe(signIn);
+    expect(outcomeLabel("needs_owner", "measure")).toBe("Stopped: needs you on the computer");
+    expect(outcomeLabel("needs_owner", null)).toBe("Stopped: needs you on the computer");
+    expect(outcomeLabel("human_check", "growth")).toBe("Stopped: a human check");
+    expect(outcomeLabel("ran", "growth")).toBeNull();
   });
 
   it("says here what a silent occurrence never says in the chat", () => {

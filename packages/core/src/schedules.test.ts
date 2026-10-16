@@ -2,6 +2,7 @@ import type { ScheduleDay } from "@hush/contracts";
 import {
   CMO_SLOTS,
   findCmoSlot,
+  priorBrowserSlotInstruction,
   SCHEDULE_OPTION_DEFAULTS,
   SCHEDULES_PER_BOT_MAX,
   slotInstruction,
@@ -910,6 +911,73 @@ describe("fireDueSchedules", () => {
     expect(refreshedSlotFields({ instruction: "Post daily.", effort: "low" })).toBeNull();
     expect(
       refreshedSlotFields({ slot: "social", instruction: "My own words.", effort: "low" }),
+    ).toBeNull();
+  });
+
+  it("refuses to edit a browser slot's instruction, and lets its time and effort change", async () => {
+    const { deps, repos } = await setup({ cmo: true });
+    const [growth] = (
+      await upsertCmoSlotSchedules(deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        enabledSkills: ["social_growth"],
+        timeZone: "UTC",
+        browserChannels: ["x"],
+      })
+    ).filter((schedule) => schedule.slot === "growth");
+    await expect(
+      updateSchedule(deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        scheduleId: growth!.id,
+        instruction: "Post everywhere.",
+      }),
+    ).rejects.toBeInstanceOf(SlotScheduleError);
+    const moved = await updateSchedule(deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      scheduleId: growth!.id,
+      time: "11:30",
+      effort: "medium",
+    });
+    expect(moved).toMatchObject({
+      time: "11:30",
+      effort: "medium",
+      instruction: growth!.instruction,
+    });
+    expect((await repos.schedules.findById("bot-1", growth!.id))?.instruction).toBe(
+      growth!.instruction,
+    );
+  });
+
+  it("upgrades a browser slot's prior wording for the same platforms, and leaves any other text alone", () => {
+    const growth = findCmoSlot("growth")!;
+    const prior = priorBrowserSlotInstruction(growth, ["x", "threads"]);
+    expect(refreshedSlotFields({ slot: "growth", instruction: prior, effort: "high" })).toEqual({
+      instruction: slotInstruction(growth, [], ["x", "threads"]),
+      effort: "high",
+    });
+    // Current text, an owner's own words, and a slot that authorizes nothing stay as they are.
+    expect(
+      refreshedSlotFields({
+        slot: "growth",
+        instruction: slotInstruction(growth, [], ["x", "threads"]),
+        effort: "high",
+      }),
+    ).toBeNull();
+    expect(
+      refreshedSlotFields({
+        slot: "engagement",
+        instruction: `${prior} Also post twice.`,
+        effort: "high",
+      }),
+    ).toBeNull();
+    expect(
+      refreshedSlotFields({
+        slot: "growth",
+        instruction: slotInstruction(growth, ["social_growth"]),
+        effort: "high",
+      }),
     ).toBeNull();
   });
 

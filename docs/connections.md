@@ -295,13 +295,17 @@ the community and its self-promotion rule (copy that names the product must say 
 works on it, or lint sends it back), and copies it before opening the subreddit's submit
 page or the thread. From the bot's computer, "Open on the bot computer" opens the same page
 on the bot's screen and hands the owner control; the owner pastes and presses Post.
-Hacker News gets a checklist on the Communities page and never text to paste. The playbooks
-forbid posting, commenting, voting, liking or following from the bot's browser on X,
-LinkedIn, Reddit or Hacker News, since each bans scripting its site, and a publish item for
-one of them on the `browser` path is refused at tool input. On a run nobody reviews (a
-scheduled run, or Auto approve) the bot's computer refuses clicks, typing and keys on those
-sites, the other social networks and webmail itself (the hands-off gate); it can still read
-and scroll. The owner's sign-ins on the bot's computer stay for the owner's own hands.
+Hacker News gets a checklist on the Communities page and never text to paste. Feed items
+for X, LinkedIn, Reddit and Hacker News go by API or owner handoff: a publish item for one
+of them on the `browser` path is refused at tool input. Browser work the owner authorizes
+separately (a recurring plan's **Publish and reply**, or their own task in chat) posts and
+replies from the bot's signed-in browser through the journal, within the schedule's
+platform scope, per-platform daily caps and spacing, quiet hours and a daily total, with
+the exact words kept on the Browser copy page and a signed-out platform skipped until the
+owner signs in ([bot-templates](bot-templates.md#browser-growth-and-community-work)).
+Until 2026-10-16 this page said the bot's computer refused input on social sites on
+unreviewed runs (the hands-off gate); PRs #46 and #49 removed it. Hacker News is not a
+browser-lane platform.
 
 ### Fake (development only)
 

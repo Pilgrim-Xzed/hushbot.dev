@@ -2803,6 +2803,7 @@ export function Home(rawProps: HomeProps) {
                 onRequestSeo={requestSeo}
                 onAnswer={answerQuestion}
                 onMarketingResponse={respondToMarketing}
+                onConnectApp={(botId, appId) => void connectApp(botId, appId)}
                 onOpenApp={openRequestedApp}
                 onAppResponse={respondToAppRequest}
                 onRetryResearch={retryResearch}

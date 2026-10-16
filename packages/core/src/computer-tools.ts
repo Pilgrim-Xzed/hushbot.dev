@@ -1,13 +1,19 @@
 import type { ComputerSurface } from "@hush/contracts";
-import { COMPUTER_HANDOFF_REASON_MAX_LENGTH, ComputerSurfaceSchema } from "@hush/contracts";
+import {
+  BrowserUrl,
+  COMPUTER_HANDOFF_REASON_MAX_LENGTH,
+  ComputerSurfaceSchema,
+  isPrivateSocialUrl,
+} from "@hush/contracts";
 import * as z from "zod";
 import type { AgentToolDef, AgentToolResult } from "./agent.js";
-import type { Computer, ComputerAction, ComputerChallenge } from "./computer.js";
+import type { Computer, ComputerAction, ComputerChallenge, ComputerPage } from "./computer.js";
 import {
   ComputerActionSchema,
   ComputerChallengeError,
   ComputerChallengeSchema,
   ComputerHandsOffError,
+  ComputerPageUnsupportedError,
 } from "./computer.js";
 
 const EXEC_TIMEOUT_MAX_MS = 120_000;
@@ -38,6 +44,21 @@ export const HANDS_OFF_ACT_REFUSAL =
   "This computer is running an older Hush runtime that still blocks browser input on this site. Update the computer runtime to enable full browser operation; signing in or handing back control will not remove the old gate. Do not claim the website refused the action or retry the blocked input.";
 /** A computer action needs a current screenshot for its coordinates. */
 export const OBSERVE_BEFORE_ACTING = "Observe the screen before acting.";
+/** Reading a page as text, when this computer cannot: the owner's own machine. */
+export const PAGE_READ_UNAVAILABLE =
+  "This computer cannot read pages as text; use computer_observe and computer_act.";
+/** The computer image predates the page route; the model works from screenshots until it is updated. */
+export const PAGE_READ_OUTDATED =
+  "This computer is running an older Hush runtime that cannot read pages as text or open addresses. Use computer_observe and computer_act (click the address bar, type the address, press Return); your owner can update the computer runtime.";
+/** The bot neither reads nor writes private messages, settings or sign-in pages. */
+export const PRIVATE_PAGE_REFUSAL =
+  "That page is private messaging, account settings or a sign-in page; it is not read.";
+export const NO_PAGE_OPEN =
+  "No web page is open on this screen. Open one with computer_read url, or computer_act with an open action.";
+/** The most text one computer_read returns. */
+export const PAGE_READ_LIMIT_MAX = 12_000;
+export const PAGE_READ_LIMIT_DEFAULT = 8_000;
+const PAGE_LINKS_MAX = 120;
 
 const relativePath = z
   .string()
@@ -64,6 +85,22 @@ const ComputerActInput = z.object({
     ),
 });
 
+const ComputerReadInput = z.object({
+  url: BrowserUrl.optional().describe(
+    "Open this address first, in the current tab; omit to read the page already on screen",
+  ),
+  newTab: z.boolean().default(false).describe("Open url in a new tab instead of the current one"),
+  offset: z.number().int().min(0).default(0).describe("Start of the text slice, in characters"),
+  limit: z
+    .number()
+    .int()
+    .min(200)
+    .max(PAGE_READ_LIMIT_MAX)
+    .default(PAGE_READ_LIMIT_DEFAULT)
+    .describe("Characters of text to return"),
+  links: z.boolean().default(false).describe("Also list the page's links with their addresses"),
+});
+
 const TOOL_SCHEMAS = {
   shell: z.object({
     command: z.string().min(1).max(4000).describe("Bash command run in the home directory"),
@@ -71,6 +108,7 @@ const TOOL_SCHEMAS = {
   }),
   computer_observe: ComputerObserveInput,
   computer_act: ComputerActInput,
+  computer_read: ComputerReadInput,
   read_file: z.object({ path: relativePath }),
   write_file: z.object({ path: relativePath, content: z.string().max(200_000) }),
   list_files: z.object({ path: relativePath.default(".") }),
@@ -172,6 +210,12 @@ export function computerToolDefs({ local }: { local: boolean }): AgentToolDef[] 
       inputSchema: local ? ACT_WITH_TARGET : TOOL_SCHEMAS.computer_act,
     },
     {
+      name: "computer_read",
+      description:
+        "Read the web page in your computer's browser as text instead of pixels: the page on screen, or url opened first (in the current tab, or a new one with newTab). Returns the address, the title, a slice of the page's text (offset, limit, with the total) and, with links true, its links with their addresses. One call reads a thread, a search page or a channel; page through long pages with offset. Private messaging, account settings and sign-in pages are never read. To click or type afterwards, take a screenshot first (coordinates come from it); computer_act also takes an open action to navigate.",
+      inputSchema: TOOL_SCHEMAS.computer_read,
+    },
+    {
       name: ASK_OWNER_TOOL,
       description:
         "Pause and ask your owner to take over the desktop themselves — for sign-ins, passwords, verification codes, payments, CAPTCHAs and other human checks, or anything you must not do yourself. Returns when they hand the desktop back.",
@@ -257,6 +301,36 @@ export function scaleActions(actions: ComputerAction[], scale: number): Computer
   );
 }
 
+/** A page as the model reads it: address, title, the slice and its place, then the links. */
+function pageText(page: ComputerPage, offset: number): string {
+  const end = offset + page.text.length;
+  const head = [
+    `URL: ${page.url}`,
+    `Title: ${page.title}`,
+    page.total === 0
+      ? "Text: (none)"
+      : `Text, characters ${offset}–${end} of ${page.total}${end < page.total ? ` (more: offset ${end})` : ""}:`,
+    page.text,
+  ];
+  const links = (page.links ?? []).slice(0, PAGE_LINKS_MAX);
+  const tail =
+    page.links === undefined
+      ? []
+      : links.length === 0
+        ? ["Links: (none)"]
+        : ["Links:", ...links.map((link) => `- ${link.text} — ${link.href}`)];
+  return [...head, ...tail].join("\n");
+}
+
+/** Whether a batch tried the open action an older runtime does not know. */
+function openRefused(actions: readonly ComputerAction[], error: unknown): boolean {
+  return (
+    actions.some((action) => action.type === "open") &&
+    error instanceof Error &&
+    /\/v1\/act failed \(400\)/.test(error.message)
+  );
+}
+
 /** Validates input and dispatches one tool call against a running computer. */
 export async function executeComputerTool(
   computer: Computer,
@@ -303,6 +377,11 @@ export async function executeComputerTool(
           if (session.unattended) await computer.act([action], { unattended: true });
           else await computer.act([action]);
         } catch (error) {
+          if (openRefused([action], error)) {
+            return failure(
+              done ? `${performedText(done)} ${PAGE_READ_OUTDATED}` : PAGE_READ_OUTDATED,
+            );
+          }
           // Older machines can retain the retired site gate until their
           // runtime is updated. Do not misreport it as a website refusal.
           if (error instanceof ComputerHandsOffError) {
@@ -326,6 +405,38 @@ export async function executeComputerTool(
       const result = await observeComputer(computer, session, true);
       if (result.isError) return result;
       return { parts: [{ type: "text", text: performed }, ...result.parts] };
+    }
+    case "computer_read": {
+      const request = parsed.data as z.infer<typeof ComputerReadInput>;
+      if (!computer.readPage) return failure(PAGE_READ_UNAVAILABLE);
+      // A human check on screen is the owner's: nothing navigates or reads past it.
+      if (session.challenge) return failure(CHALLENGE_ACT_REFUSAL);
+      if (request.url && isPrivateSocialUrl(request.url)) return failure(PRIVATE_PAGE_REFUSAL);
+      let page: ComputerPage | null;
+      try {
+        page = await computer.readPage({
+          ...(request.url ? { url: request.url, newTab: request.newTab } : {}),
+          offset: request.offset,
+          limit: request.limit,
+          links: request.links,
+        });
+      } catch (error) {
+        if (error instanceof ComputerPageUnsupportedError) return failure(PAGE_READ_OUTDATED);
+        if (error instanceof ComputerChallengeError) {
+          session.challenge = error.challenge;
+          return failure(CHALLENGE_ACT_REFUSAL);
+        }
+        throw error;
+      }
+      if (session.shouldContinue?.() === false) return controlChanged();
+      const challenge = ComputerChallengeSchema.safeParse(page?.challenge);
+      if (challenge.success) {
+        session.challenge = challenge.data;
+        return failure(CHALLENGE_ACT_REFUSAL);
+      }
+      if (page === null) return text(NO_PAGE_OPEN);
+      if (isPrivateSocialUrl(page.url)) return failure(PRIVATE_PAGE_REFUSAL);
+      return text(pageText(page, request.offset));
     }
     case "read_file": {
       const { path } = parsed.data as z.infer<typeof TOOL_SCHEMAS.read_file>;

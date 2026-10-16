@@ -27,7 +27,7 @@ cp .env.example .env   # paste a key into AI_GATEWAY_API_KEY
 pnpm dev
 ```
 
-`HUSH_MODEL` picks the gateway model (default `xiaomi/mimo-v2.6-pro`); use a
+`HUSH_MODEL` picks the gateway model (default `deepseek/deepseek-v4.1-flash`); use a
 vision-capable model so the bot can see its screen. Without a key the composer stays
 disabled.
 `HUSH_MODELS` lists more gateway models owners can pick under the composer, comma-separated.
@@ -205,6 +205,9 @@ Memory mode needs no migration and does not retain channels after restart.
 `pnpm dev` · `pnpm check` · `pnpm test` · `pnpm format` · `pnpm db:generate` · `pnpm db:migrate`
 
 The landing page runs on its own: `pnpm --filter @hush/site dev` (http://127.0.0.1:5186).
+
+`HUSH_AGENT_RUNTIME=scripted HUSH_COMPUTER_CLOUD=fake pnpm dev` runs the CMO's Growth and
+Follow-up offline: the scripted model on in-memory computers (the `hush-dev-growth` launch entry).
 
 ## License
 

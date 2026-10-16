@@ -359,7 +359,9 @@ interface CapturedArgs {
   tools?: Record<string, FakeTool>;
   abortSignal?: AbortSignal;
   stopWhen?: unknown;
-  prepareStep?: (options: { messages: ModelMessage[] }) => { messages: ModelMessage[] };
+  prepareStep?: (options: { messages: ModelMessage[]; stepNumber?: number }) => {
+    messages: ModelMessage[];
+  };
   maxRetries?: number;
   reasoning?: string;
 }
@@ -729,6 +731,57 @@ describe("gateway runtime", () => {
     }
     // The SDK carries prepared messages into later steps: trimming is stable.
     expect(captured.args?.prepareStep?.({ messages: prepared ?? [] }).messages).toEqual(prepared);
+  });
+
+  it("says how many steps are left on the last message, from six steps before the budget", async () => {
+    const { impl, captured } = fakeStreamText(async function* () {
+      yield { type: "finish", finishReason: "stop" };
+    });
+    await collect(gatewayRuntime(impl), makeRequest({ maxSteps: 10 }).request);
+    const prepare = captured.args?.prepareStep;
+    expect(prepare).toBeDefined();
+    const afterTool: ModelMessage[] = [
+      { role: "user", content: "do the thing" },
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", toolCallId: "c1", toolName: "shell", input: {} }],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "c1",
+            toolName: "shell",
+            output: { type: "text", value: "exit code: 0" },
+          },
+        ],
+      },
+    ];
+    const original = structuredClone(afterTool);
+    // Steps 0..3 of 10 leave more than six: nothing is said.
+    expect(prepare?.({ messages: afterTool, stepNumber: 3 }).messages).toEqual(original);
+    // Step 4 of 10 leaves six, this one included.
+    const noted = prepare?.({ messages: afterTool, stepNumber: 4 }).messages;
+    expect(afterTool).toEqual(original);
+    expect(JSON.stringify(noted?.at(-1))).toContain(
+      "Budget: 6 model steps left, this one included.",
+    );
+    expect(JSON.stringify(noted?.at(-1))).toContain("exit code: 0");
+    expect(noted?.slice(0, -1)).toEqual(original.slice(0, -1));
+    // The last step says one.
+    expect(
+      JSON.stringify(prepare?.({ messages: afterTool, stepNumber: 9 }).messages.at(-1)),
+    ).toContain("Budget: 1 model step left");
+    // Past the budget nothing is added; the SDK has stopped by then anyway.
+    expect(prepare?.({ messages: afterTool, stepNumber: 10 }).messages).toEqual(original);
+    // Before any tool ran, the prompt itself carries the line.
+    const prompt: ModelMessage[] = [{ role: "user", content: "do the thing" }];
+    const promptNoted = prepare?.({ messages: prompt, stepNumber: 7 }).messages;
+    expect(promptNoted).toHaveLength(1);
+    expect(promptNoted?.[0]?.content).toContain("Budget: 3 model steps left");
+    // Without a step number (an older SDK), no note is ever added.
+    expect(prepare?.({ messages: afterTool }).messages).toEqual(original);
   });
 
   it("bounds screenshot context through the real SDK across successive desktop steps", async () => {

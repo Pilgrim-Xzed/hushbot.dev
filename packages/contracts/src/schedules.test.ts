@@ -108,12 +108,20 @@ describe("schedule outcomes", () => {
       "missed",
       "human_check",
       "needs_owner",
+      "failed",
+      "runtime_outdated",
       "nothing_due",
       "paused",
       "changed",
       "waiting_app",
     ]);
-    for (const lastOutcome of ["human_check", "needs_owner", "nothing_due", "waiting_app"]) {
+    for (const lastOutcome of [
+      "human_check",
+      "needs_owner",
+      "failed",
+      "nothing_due",
+      "waiting_app",
+    ]) {
       const ran = { ...schedule, lastRunAt: "2026-10-12T07:05:00.000Z", lastOutcome };
       expect(outputOf(appContract.schedules.list).parse({ schedules: [ran] })).toEqual({
         schedules: [ran],

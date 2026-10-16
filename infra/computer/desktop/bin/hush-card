@@ -1,0 +1,213 @@
+#!/usr/bin/python3 -I
+"""hush-card: a text card PNG for an original post.
+
+    hush-card --text "..." --out ~/cards/one.png [--brand "..."]
+              [--size 1080x1350|1080x1080] [--palette 1|2|3|4]
+
+Solid background, the text wrapped at the largest size that fits inside
+96 px margins, the brand line small at the bottom left. Prints the written
+path; exit 2 on a usage error, 1 on any other failure. Standard library and
+Pillow only: no network, and nothing here logs or echoes the text.
+"""
+
+import argparse
+import os
+import sys
+import unicodedata
+from pathlib import Path
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:
+    print("hush-card: Pillow is not installed", file=sys.stderr)
+    sys.exit(1)
+
+MARGIN = 96
+INSET = 2  # anti-aliased glyph edges spill a pixel past the pen position
+TEXT_MAX = 240
+BRAND_MAX = 40
+SIZES = (96, 84, 72, 64, 56, 48, 40, 32)
+BRAND_SIZE = 28
+LINE = 1.25  # line height as a multiple of the font size
+BRAND_GAP = 24  # between the text box and the brand line
+SIZES_BY_NAME = {"1080x1350": (1080, 1350), "1080x1080": (1080, 1080)}
+
+# Background, foreground: paper and ink, navy and chalk, forest and mist,
+# terracotta and linen. Every pair reads at well over 5:1.
+PALETTES = {
+    "1": ("#F4EFE6", "#1C1B19"),
+    "2": ("#15213B", "#F2F4F8"),
+    "3": ("#1F3A2E", "#E8F0E9"),
+    "4": ("#A2452C", "#FBEFE6"),
+}
+
+# Inter where Debian's fonts-inter puts it (bookworm ships OTFs), then
+# DejaVu Sans, then whatever Pillow carries.
+FONT_FILES = (
+    "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
+    "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+
+FAILED = "hush-card: could not write the card"
+
+
+def usage_error(message):
+    print("hush-card: " + message, file=sys.stderr)
+    sys.exit(2)
+
+
+def hex_rgb(value):
+    return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def mix(a, b, weight):
+    """`a` toward `b` by `weight` (0 keeps a)."""
+    return tuple(round(x + (y - x) * weight) for x, y in zip(a, b))
+
+
+def clean(value, keep_lines):
+    """Whitespace-normalised text: line breaks kept when asked, every other
+    control character dropped, runs of blanks folded, ends trimmed."""
+    value = value.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+    if not keep_lines:
+        value = value.replace("\n", " ")
+    value = "".join(ch for ch in value if ch == "\n" or unicodedata.category(ch) != "Cc")
+    lines = [" ".join(line.split()) for line in value.split("\n")]
+    return "\n".join(lines).strip()
+
+
+def find_font_file():
+    for path in FONT_FILES:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def load_font(path, size):
+    if path:
+        return ImageFont.truetype(path, size)
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:  # Pillow before 10.1: one bitmap font, one size
+        return ImageFont.load_default()
+
+
+def wrap(text, font, width):
+    """`text` as lines no wider than `width`; a word wider than the box is
+    broken by characters so every text has some fit."""
+    lines = []
+    for paragraph in text.split("\n"):
+        words = paragraph.split()
+        if not words:
+            lines.append("")
+            continue
+        line = ""
+        for word in words:
+            candidate = word if not line else line + " " + word
+            if font.getlength(candidate) <= width:
+                line = candidate
+                continue
+            if line:
+                lines.append(line)
+            while font.getlength(word) > width and len(word) > 1:
+                cut = len(word) - 1
+                while cut > 1 and font.getlength(word[:cut]) > width:
+                    cut -= 1
+                lines.append(word[:cut])
+                word = word[cut:]
+            line = word
+        lines.append(line)
+    return lines
+
+
+def layout(text, box, font_file=None):
+    """The largest size whose wrapped text fits `box` (width, height), as
+    (size, font, lines, line_height); None when even the smallest spills."""
+    width, height = box
+    for size in SIZES:
+        font = load_font(font_file, size)
+        lines = wrap(text, font, width)
+        line_height = round(size * LINE)
+        if len(lines) * line_height <= height:
+            return size, font, lines, line_height
+    return None
+
+
+def render(text, brand, size, palette, font_file):
+    width, height = size
+    background, foreground = (hex_rgb(value) for value in palette)
+    image = Image.new("RGB", size, background)
+    draw = ImageDraw.Draw(image)
+
+    left = MARGIN + INSET
+    brand_line = round(BRAND_SIZE * LINE) if brand else 0
+    box_height = height - 2 * MARGIN - (brand_line + BRAND_GAP if brand else 0)
+    fit = layout(text, (width - 2 * left, box_height), font_file)
+    if fit is None:
+        return None
+    _, font, lines, line_height = fit
+    y = MARGIN + (box_height - len(lines) * line_height) // 2
+    for line in lines:
+        if line:
+            draw.text((left, y), line, font=font, fill=foreground)
+        y += line_height
+
+    if brand:
+        draw.text((left, height - MARGIN - brand_line), brand,
+                  font=load_font(font_file, BRAND_SIZE), fill=mix(foreground, background, 0.3))
+    return image
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(prog="hush-card", add_help=True,
+                                     description="Render a text card PNG.")
+    parser.add_argument("--text", required=True, help="the words; at most %d characters" % TEXT_MAX)
+    parser.add_argument("--brand", default="", help="small line at the bottom; at most %d characters" % BRAND_MAX)
+    parser.add_argument("--out", required=True, help="a .png path inside your home")
+    parser.add_argument("--size", default="1080x1350", choices=sorted(SIZES_BY_NAME))
+    parser.add_argument("--palette", default="1", choices=sorted(PALETTES))
+    return parser.parse_args(argv)
+
+
+def resolve_out(value):
+    """The absolute output path, or None when it is not a .png inside home."""
+    if not value.lower().endswith(".png"):
+        return None
+    try:
+        home = Path.home().resolve()
+        out = Path(value).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if out == home or home not in out.parents:
+        return None
+    return out
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    text = clean(args.text, keep_lines=True)
+    if not 1 <= len(text) <= TEXT_MAX:
+        usage_error("--text must be 1 to %d characters" % TEXT_MAX)
+    brand = clean(args.brand, keep_lines=False)
+    if len(brand) > BRAND_MAX:
+        usage_error("--brand must be at most %d characters" % BRAND_MAX)
+    out = resolve_out(args.out)
+    if out is None:
+        usage_error("--out must be a .png path inside your home directory")
+
+    try:
+        image = render(text, brand, SIZES_BY_NAME[args.size], PALETTES[args.palette], find_font_file())
+        if image is None:
+            raise ValueError("no fit")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        image.save(out, format="PNG")
+    except Exception:  # never the reason: it could carry the path or the words
+        print(FAILED, file=sys.stderr)
+        sys.exit(1)
+    print(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

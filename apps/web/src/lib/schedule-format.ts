@@ -83,17 +83,27 @@ export function recurrenceLabel(
   return `${days} · ${formatTimeOfDay(schedule.time, locale)}`;
 }
 
+/** The CMO slots that publish and reply on the owner's signed-in browser. */
+const BROWSER_SLOTS = ["growth", "engagement"];
+
 /**
  * The last outcome worth a word; a task that ran says nothing, and so does a
  * code a newer server sends that this web doesn't know. A silent occurrence
- * says it here, never in the chat.
+ * says it here, never in the chat. A browser slot that needs the owner needs
+ * a sign-in: its other channels went on without the one that stopped.
  */
-export function outcomeLabel(outcome: ScheduleOutcome | null): string | null {
+export function outcomeLabel(outcome: ScheduleOutcome | null, slot?: string | null): string | null {
   if (outcome === "busy") return "Skipped: busy";
   if (outcome === "needs_plan") return "Needs a plan";
   if (outcome === "missed") return "Missed";
   if (outcome === "human_check") return "Stopped: a human check";
-  if (outcome === "needs_owner") return "Stopped: needs you on the computer";
+  if (outcome === "needs_owner")
+    return slot && BROWSER_SLOTS.includes(slot)
+      ? "Needs a sign-in on the computer; the other channels ran."
+      : "Stopped: needs you on the computer";
+  if (outcome === "failed") return "Failed. It runs again at the next time.";
+  if (outcome === "runtime_outdated")
+    return "Stopped: the bot's computer runs an older runtime. Reset it in Settings once the computer image is updated.";
   if (outcome === "nothing_due") return "Nothing due. No model or computer used.";
   if (outcome === "paused") return "Recurring work is paused. Nothing ran.";
   if (outcome === "changed") return "This task changed. No model or computer used.";

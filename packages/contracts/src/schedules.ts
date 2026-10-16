@@ -23,9 +23,11 @@ export { isValidTimeZone, localDateKey, TimeZoneSchema } from "./time-zone.js";
 /**
  * How the latest due occurrence went; "missed" means it was too late to run.
  * "human_check" and "needs_owner" mean the run stopped on the computer: at a
- * human check, or at something only the owner can do. The silent outcomes
- * mean it ran and had nothing to say, so the chat shows no bubble. An older
- * web shows no label for a code it doesn't know.
+ * human check, or at something only the owner can do. "failed" means the run
+ * itself failed (a model or computer error), so "ran" never hides a lost
+ * day. "runtime_outdated" means the bot's computer runs an image from before
+ * full browser access and refused its input, so the run stopped early. The silent outcomes mean it ran and had nothing to say, so the chat
+ * shows no bubble. An older web shows no label for a code it doesn't know.
  */
 export const SCHEDULE_OUTCOMES = [
   "ran",
@@ -34,13 +36,15 @@ export const SCHEDULE_OUTCOMES = [
   "missed",
   "human_check",
   "needs_owner",
+  "failed",
+  "runtime_outdated",
   ...SILENT_OUTCOMES,
 ] as const;
 export type ScheduleOutcome = (typeof SCHEDULE_OUTCOMES)[number];
 export const ScheduleOutcomeSchema = z.enum(SCHEDULE_OUTCOMES);
 
 export type { ScheduleEffort } from "./effort.js";
-export { SCHEDULE_EFFORTS, ScheduleEffortSchema } from "./effort.js";
+export { SCHEDULE_EFFORTS, ScheduleEffortSchema, STEP_BUDGET_NOTICE } from "./effort.js";
 
 /**
  * Per-schedule run options when none were chosen (and for a run whose schedule

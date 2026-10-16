@@ -95,6 +95,145 @@ const SCRIPTED_POSTS = [
 ];
 let scriptedPostTurn = 0;
 
+/**
+ * Where the Growth and Follow-up slots reply offline: one public thread per
+ * platform, so the journal's reply key (platform, target) is exercised end
+ * to end. A second run on the same thread meets the duplicate guard, as a
+ * model's would, and says so.
+ */
+const SCRIPTED_THREADS: Readonly<Record<string, readonly string[]>> = {
+  x: [
+    "https://x.com/i/status/1900000000000000001",
+    "https://x.com/i/status/1900000000000000002",
+    "https://x.com/i/status/1900000000000000003",
+  ],
+  threads: [
+    "https://www.threads.com/t/ScriptedThread1",
+    "https://www.threads.com/t/ScriptedThread2",
+    "https://www.threads.com/t/ScriptedThread3",
+  ],
+  // Under a mandate a Reddit address names its subreddit: one per subreddit a day.
+  reddit: [
+    "https://www.reddit.com/r/startups/comments/scr1pt1/scripted_thread/",
+    "https://www.reddit.com/r/SaaS/comments/scr1pt2/scripted_thread/",
+    "https://www.reddit.com/r/Entrepreneur/comments/scr1pt3/scripted_thread/",
+  ],
+  instagram: [
+    "https://www.instagram.com/p/ScriptedPost1/",
+    "https://www.instagram.com/p/ScriptedPost2/",
+    "https://www.instagram.com/p/ScriptedPost3/",
+  ],
+  discord: [
+    "https://discord.com/channels/100000000000000001/100000000000000002",
+    "https://discord.com/channels/100000000000000001/100000000000000003",
+    "https://discord.com/channels/100000000000000001/100000000000000004",
+  ],
+  linkedin: [
+    "https://www.linkedin.com/feed/update/urn:li:activity:7000000000000000001/",
+    "https://www.linkedin.com/feed/update/urn:li:activity:7000000000000000002/",
+    "https://www.linkedin.com/feed/update/urn:li:activity:7000000000000000003/",
+  ],
+};
+const SCRIPTED_REPLIES = [
+  "The part people skip is the first week: pick one place where your buyers already ask questions and answer there daily. I work on Hush, which runs that routine from its own computer, but the habit matters more than the tool.",
+  "Worth separating two things: posting and replying. Replies compound faster for a new product because they land where the question already is.",
+  "If it helps, the test I use is whether the reply would stand on its own without the product link. If not, leave the link out.",
+];
+let scriptedReplyTurn = 0;
+
+/** The slot's channels from its saved instruction ("these channels only: x, threads."). */
+function scriptedChannels(prompt: string): string[] {
+  const match = /these channels only: ([a-z, ]+)\./.exec(prompt);
+  return match?.[1] ? match[1].split(",").map((channel) => channel.trim()) : [];
+}
+
+/**
+ * A Growth or Follow-up slot, offline: read the playbook, look at the
+ * screen, reserve one reply on the first selected platform that has a
+ * scripted thread, act, and record what was seen. Every step goes through the
+ * real tools, so the journal, the gate and the schedule bookkeeping are the
+ * ones a model would meet.
+ */
+async function* growthRun(request: AgentRunRequest): AsyncGenerator<AgentRuntimeEvent> {
+  const platform = scriptedChannels(request.prompt).find((channel) => channel in SCRIPTED_THREADS);
+  const threads = platform ? SCRIPTED_THREADS[platform] : undefined;
+  const finish = function* (text: string): Generator<AgentRuntimeEvent> {
+    yield { type: "text", delta: text };
+    yield { type: "step.finished" };
+    yield { type: "done", text };
+  };
+  if (!platform || !threads) {
+    yield* finish("None of this slot's channels has a scripted thread; nothing to do offline.");
+    return;
+  }
+  const hasTool = (name: string) => request.tools.some((tool) => tool.name === name);
+  // The playbook is inlined in the instructions of a browser slot; an older
+  // prompt still offers skill_read, and a scripted run reads it then.
+  if (!/# Social growth/.test(request.system) && hasTool("skill_read")) {
+    yield* callTool(request, "skill_read", { skillId: "social_growth" });
+    if (request.signal.aborted) return;
+  }
+  const turn = scriptedReplyTurn++;
+  const targetUrl = threads[turn % threads.length] as string;
+  const content = SCRIPTED_REPLIES[turn % SCRIPTED_REPLIES.length] as string;
+  // Read the thread as text where the computer can, then look at the screen
+  // once: an unattended run's first action needs a screenshot behind it.
+  if (hasTool("computer_read")) {
+    yield* callTool(request, "computer_read", { url: targetUrl });
+    if (request.signal.aborted) return;
+  }
+  yield* callTool(request, "computer_observe", {});
+  if (request.signal.aborted) return;
+  const begun = yield* callTool(request, "browser_activity_begin", {
+    platform,
+    action: "reply",
+    targetUrl,
+    content,
+  });
+  if (request.signal.aborted) return;
+  let reservation: { id: string; attempt: number } | undefined;
+  let allowed = false;
+  try {
+    const parsed = JSON.parse(joinText(begun.parts)) as {
+      sendAllowed?: boolean;
+      entry?: { id: string; attempt: number };
+    };
+    allowed = parsed.sendAllowed === true;
+    reservation = parsed.entry;
+  } catch {
+    // A refusal in prose: nothing is sent.
+  }
+  if (begun.isError || !allowed || !reservation) {
+    yield* finish(
+      allowed
+        ? "I couldn't reserve the reply, so nothing was sent."
+        : `I had already replied in that ${platform} thread, so I left it alone this run.`,
+    );
+    return;
+  }
+  yield* callTool(request, "computer_act", {
+    actions: [
+      { type: "click", x: 640, y: 420 },
+      { type: "type", text: content },
+      { type: "key", keys: "ctrl+Return" },
+    ],
+  });
+  if (request.signal.aborted) return;
+  const recorded = yield* callTool(request, "browser_activity_record", {
+    id: reservation.id,
+    attempt: reservation.attempt,
+    status: "confirmed",
+    observation: "visible",
+    referenceUrl: targetUrl,
+  });
+  if (request.signal.aborted) return;
+  yield* finish(
+    recorded.isError
+      ? `I replied in one ${platform} thread but couldn't record it; check the journal.`
+      : `Replied in one ${platform} thread and recorded it. Nothing else was due this run.`,
+  );
+}
+
 async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntimeEvent> {
   if (request.signal.aborted) return;
   const hasTool = (name: string) => request.tools.some((tool) => tool.name === name);
@@ -103,6 +242,10 @@ async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntim
     yield { type: "text", delta: "PASS" };
     yield { type: "step.finished" };
     yield { type: "done", text: "PASS", reason: "end_turn" };
+    return;
+  }
+  if (hasTool("browser_activity_begin") && /\bSlot (?:Growth|Follow-up)\./.test(request.prompt)) {
+    yield* growthRun(request);
     return;
   }
   if (hasTool("propose_post") && /\bSlot Social\./.test(request.prompt)) {

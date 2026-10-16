@@ -1,14 +1,19 @@
-import { PAGE_BODY_MAX_LENGTH } from "@hush/contracts";
+import { createHash } from "node:crypto";
+import { BROWSER_DAILY_TOTAL, PAGE_BODY_MAX_LENGTH } from "@hush/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentToolResult } from "./agent.js";
 import type { BrowserActivityRun, BrowserActivityToolName } from "./browser-activity.js";
 import {
   BROWSER_ACTIVITY_MAX,
   BROWSER_ACTIVITY_RETENTION_MS,
+  browserActivityBlocks,
   browserActivityPageId,
   browserActivityToolDefs,
+  browserCopyPageId,
+  cadenceRefusal,
   executeBrowserActivityTool,
   isBrowserActivityToolName,
+  unblockPlatform,
 } from "./browser-activity.js";
 import { cmoPageId, cmoStructurePages } from "./cmo-structure.js";
 import type { Bot } from "./domain.js";
@@ -110,10 +115,12 @@ describe("browser activity journal", () => {
     expect(browserActivityToolDefs().map((tool) => tool.name)).toEqual([
       "browser_activity_list",
       "browser_activity_begin",
+      "browser_activity_block",
       "browser_activity_record",
     ]);
     expect(browserActivityToolDefs()[1]?.description).toContain("does not authorize");
-    expect(browserActivityToolDefs()[2]?.description).toContain("not independently API verified");
+    expect(browserActivityToolDefs()[2]?.description).toContain("never attempt a human check");
+    expect(browserActivityToolDefs()[3]?.description).toContain("not independently API verified");
     expect(isBrowserActivityToolName("browser_activity_record")).toBe(true);
     expect(isBrowserActivityToolName("toString")).toBe(false);
     expect(isBrowserActivityToolName("item_update")).toBe(false);
@@ -179,10 +186,57 @@ describe("browser activity journal", () => {
     ).toBe(false);
   });
 
-  it("requires a scoped durable copy checkpoint before an original post", async () => {
+  it("keeps the exact words of posts and replies on its own copy page, newest last", async () => {
     const ctx = await setup();
     const post = { ...BEGIN, action: "post", targetUrl: "https://x.com/home" };
-    expect((await ctx.call("browser_activity_begin", post)).isError).toBe(true);
+    const first = data(await ctx.call("browser_activity_begin", post));
+    expect(first.sendAllowed).toBe(true);
+    const copyId = browserCopyPageId("space-a");
+    expect(first.entry.checkpoint).toEqual({ pageId: copyId, revision: 1 });
+    const copy = (await ctx.repos.pages.findById("team-a", copyId))!;
+    expect(copy.title).toBe("Browser copy");
+    expect(copy.parentId).toBe(cmoPageId("space-a", "social"));
+    expect(copy.body).toContain(
+      `### 2026-10-15 12:00 · x · post · compose · ref ${first.entry.id.slice(0, 12)} · reserved\n\nA useful fictional reply.`,
+    );
+    ctx.setNow(new Date(NOW.getTime() + 60_000));
+    const reply = data(
+      await ctx.call("browser_activity_begin", {
+        ...BEGIN,
+        content: "A second fictional reply, in a thread.",
+      }),
+    );
+    expect(reply.entry.checkpoint).toEqual({ pageId: copyId, revision: 2 });
+    const again = (await ctx.repos.pages.findById("team-a", copyId))!;
+    expect(again.body.indexOf("A useful fictional reply.")).toBeLessThan(
+      again.body.indexOf("A second fictional reply, in a thread."),
+    );
+    // The reply names the public place, never the author's handle in the target.
+    expect(again.body).toContain(
+      `· x · reply · https://x.com/i/status/123 · ref ${reply.entry.id.slice(0, 12)} · reserved\n\n`,
+    );
+    expect(again.body).not.toContain("x.com/example/status");
+    // Recording marks the entry; the words stay as they were reserved.
+    await ctx.call("browser_activity_record", {
+      id: reply.entry.id,
+      attempt: reply.entry.attempt,
+      status: "failed",
+      observation: "not_submitted",
+    });
+    const marked = (await ctx.repos.pages.findById("team-a", copyId))!;
+    expect(marked.body).toContain(`ref ${reply.entry.id.slice(0, 12)} · not sent\n\n`);
+    expect(marked.body).toContain(`ref ${first.entry.id.slice(0, 12)} · reserved\n\n`);
+    await confirm(ctx, first.entry);
+    expect((await ctx.repos.pages.findById("team-a", copyId))!.body).toContain(
+      `ref ${first.entry.id.slice(0, 12)} · sent\n\n`,
+    );
+    // The journal itself still holds no words.
+    expect((await ctx.page())!.body).not.toContain("fictional reply");
+  });
+
+  it("takes the model's own checkpoint page when it gives one, and refuses one that lacks the words", async () => {
+    const ctx = await setup();
+    const post = { ...BEGIN, action: "post", targetUrl: "https://x.com/home" };
     await ctx.repos.pages.create({
       id: "draft-a",
       teamId: "team-a",
@@ -226,6 +280,7 @@ describe("browser activity journal", () => {
       ctx.call("browser_activity_begin", BEGIN),
       ctx.call("browser_activity_begin", {
         ...BEGIN,
+        content: "A different fictional reply for a second conversation.",
         targetUrl: "https://x.com/example/status/987",
       }),
       ctx.call("browser_activity_begin", {
@@ -293,6 +348,726 @@ describe("browser activity journal", () => {
     expect(result.isError).toBe(true);
     expect(output(result)).not.toContain(targetUrl);
     expect(await ctx.page()).toBeNull();
+  });
+
+  it("refuses a reservation outside the run's mandate, and none when it names no platform", async () => {
+    const context = await setup();
+    const scoped = { ...RUN, platforms: ["x", "threads"] };
+    const refused = await context.call(
+      "browser_activity_begin",
+      { ...BEGIN, platform: "reddit", targetUrl: "https://www.reddit.com/comments/abc123" },
+      scoped,
+    );
+    expect(refused.isError).toBe(true);
+    expect(output(refused)).toContain("covers x, threads only; reddit is not selected");
+    expect(await context.page()).toBeNull();
+    expect(data(await context.call("browser_activity_begin", BEGIN, scoped)).sendAllowed).toBe(
+      true,
+    );
+    const none = await context.call("browser_activity_begin", BEGIN, { ...RUN, platforms: [] });
+    expect(none.isError).toBe(true);
+    expect(output(none)).toContain("authorizes no browser publishing");
+    // The list stays open to every run, mandate or not.
+    expect(
+      data(await context.call("browser_activity_list", {}, { ...RUN, platforms: [] })).total,
+    ).toBe(1);
+  });
+
+  it("paces each platform by its caps, its gap between posts and the owner's quiet hours", async () => {
+    const context = await setup();
+    const run = { ...RUN, timeZone: "UTC", platforms: ["reddit", "x", "discord"] };
+    // Reddit allows three comments a day under the campaign; the fourth waits for tomorrow.
+    for (const n of [1, 2, 3]) {
+      const begun = data(
+        await context.call(
+          "browser_activity_begin",
+          {
+            platform: "reddit",
+            action: "comment",
+            targetUrl: `https://www.reddit.com/r/sub${n}/comments/thread${n}/a_title/`,
+            content: `A useful fictional answer ${n}. I work on Example.`,
+          },
+          run,
+        ),
+      );
+      expect(begun.sendAllowed).toBe(true);
+    }
+    const fourth = data(
+      await context.call(
+        "browser_activity_begin",
+        {
+          platform: "reddit",
+          action: "comment",
+          targetUrl: "https://www.reddit.com/r/sub5/comments/thread5/a_title/",
+          content: "A useful fictional answer 5.",
+        },
+        run,
+      ),
+    );
+    expect(fourth.sendAllowed).toBe(false);
+    expect(JSON.stringify(fourth)).toContain(
+      "Reddit allows 3 replies a day under this campaign; 3 are already reserved or sent today",
+    );
+    // No follows on Reddit at all.
+    const follow = data(
+      await context.call(
+        "browser_activity_begin",
+        {
+          platform: "reddit",
+          action: "follow",
+          targetUrl: "https://www.reddit.com/r/example",
+          content: "Follow r/example",
+        },
+        run,
+      ),
+    );
+    expect(follow.sendAllowed).toBe(false);
+    expect(JSON.stringify(follow)).toContain("No follows on Reddit");
+    // Tomorrow the day's count starts again.
+    context.setNow(new Date(NOW.getTime() + 24 * 3_600_000));
+    expect(
+      data(
+        await context.call(
+          "browser_activity_begin",
+          {
+            platform: "reddit",
+            action: "comment",
+            targetUrl: "https://www.reddit.com/r/sub6/comments/thread6/a_title/",
+            content: "A useful fictional answer 6.",
+          },
+          run,
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+    // Two X posts need 180 minutes between them; replies meanwhile are fine.
+    const campaign = cmoPageId("space-a", "campaign");
+    for (const n of [1, 2]) {
+      await context.repos.pages.create({
+        id: `post-${n}`,
+        teamId: "team-a",
+        spaceId: "space-a",
+        parentId: campaign,
+        title: `Post ${n}`,
+        body: `Fictional post number ${n}.`,
+        position: n,
+        revision: 1,
+        updatedBy: "bot",
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+    }
+    const post = (n: number) =>
+      context.call(
+        "browser_activity_begin",
+        {
+          platform: "x",
+          action: "post",
+          targetUrl: "https://x.com/compose/post",
+          content: `Fictional post number ${n}.`,
+          checkpointPageId: `post-${n}`,
+        },
+        run,
+      );
+    expect(data(await post(1)).sendAllowed).toBe(true);
+    const tooSoon = data(await post(2));
+    expect(tooSoon.sendAllowed).toBe(false);
+    expect(JSON.stringify(tooSoon)).toContain("Wait 180 min before another X post");
+    expect(data(await context.call("browser_activity_begin", BEGIN, run)).sendAllowed).toBe(true);
+    context.setNow(new Date(NOW.getTime() + 24 * 3_600_000 + 181 * 60_000));
+    expect(data(await post(2)).sendAllowed).toBe(true);
+    // Quiet hours hold everything but moderation.
+    const night = { ...run, quiet: { from: 21 * 60, to: 8 * 60 } };
+    context.setNow(new Date("2026-10-17T23:30:00.000Z"));
+    const hushed = data(
+      await context.call(
+        "browser_activity_begin",
+        { ...BEGIN, content: "A late fictional reply.", targetUrl: "https://x.com/i/status/777" },
+        night,
+      ),
+    );
+    expect(hushed.sendAllowed).toBe(false);
+    expect(JSON.stringify(hushed)).toContain("Quiet hours until 08:00");
+    expect(
+      data(
+        await context.call(
+          "browser_activity_begin",
+          {
+            platform: "discord",
+            action: "moderation",
+            targetUrl: "https://discord.com/channels/100000000000000001/100000000000000002",
+            content: "Pin the welcome message",
+          },
+          night,
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+    // Nothing above counted as a reservation.
+    const page = await context.page();
+    expect(page?.body).not.toContain("thread5");
+    // An owner's own task in chat (no mandate) is journaled but not paced.
+    for (const n of [7, 8, 9, 10, 11]) {
+      expect(
+        data(
+          await context.call("browser_activity_begin", {
+            platform: "reddit",
+            action: "comment",
+            targetUrl: `https://www.reddit.com/comments/owner${n}`,
+            content: `A fictional answer the owner asked for, ${n}.`,
+          }),
+        ).sendAllowed,
+      ).toBe(true);
+    }
+  });
+
+  it("tells Discord channel replies apart by their words, and refuses a post that opens like last week's", async () => {
+    const context = await setup();
+    const channel = "https://discord.com/channels/100000000000000001/100000000000000002";
+    const reply = (content: string) =>
+      context.call("browser_activity_begin", {
+        platform: "discord",
+        action: "reply",
+        targetUrl: channel,
+        content,
+      });
+    expect(data(await reply("Welcome! The quickest start is the desktop app.")).sendAllowed).toBe(
+      true,
+    );
+    expect(data(await reply("Yes, that setting lives under Bots' computer.")).sendAllowed).toBe(
+      true,
+    );
+    // The same words again in the same channel are still one reply.
+    expect(data(await reply("Welcome! The quickest start is the desktop app.")).sendAllowed).toBe(
+      false,
+    );
+    // A message link is a conversation: one reply there, whatever the words.
+    const message = `${channel}/100000000000000003`;
+    expect(
+      data(
+        await context.call("browser_activity_begin", {
+          platform: "discord",
+          action: "reply",
+          targetUrl: message,
+          content: "First answer.",
+        }),
+      ).sendAllowed,
+    ).toBe(true);
+    expect(
+      data(
+        await context.call("browser_activity_begin", {
+          platform: "discord",
+          action: "reply",
+          targetUrl: message,
+          content: "Second answer.",
+        }),
+      ).sendAllowed,
+    ).toBe(false);
+    // Posts: the same opening eight words within a week is a template.
+    const campaign = cmoPageId("space-a", "campaign");
+    const checkpoint = async (id: string, body: string) =>
+      context.repos.pages.create({
+        id,
+        teamId: "team-a",
+        spaceId: "space-a",
+        parentId: campaign,
+        title: id,
+        body,
+        position: 0,
+        revision: 1,
+        updatedBy: "bot",
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+    await checkpoint(
+      "p1",
+      "Most plans fail on Monday morning, not in the planning. Pick three things.",
+    );
+    await checkpoint(
+      "p2",
+      "Most plans fail on Monday morning, not in the planning: keep it short.",
+    );
+    await checkpoint(
+      "p3",
+      "A calm week starts with saying no early. Write down what you will not do.",
+    );
+    const post = (id: string, content: string) =>
+      context.call("browser_activity_begin", {
+        platform: "x",
+        action: "post",
+        targetUrl: "https://x.com/compose/post",
+        content,
+        checkpointPageId: id,
+      });
+    expect(
+      data(
+        await post(
+          "p1",
+          "Most plans fail on Monday morning, not in the planning. Pick three things.",
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+    const echoed = await post(
+      "p2",
+      "Most plans fail on Monday morning, not in the planning: keep it short.",
+    );
+    expect(echoed.isError).toBe(true);
+    expect(output(echoed)).toContain("opens with the same words");
+    expect(
+      data(
+        await post(
+          "p3",
+          "A calm week starts with saying no early. Write down what you will not do.",
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+    // A week later the opening is free again.
+    context.setNow(new Date(NOW.getTime() + 8 * 86_400_000));
+    expect(
+      data(
+        await post("p2", "Most plans fail on Monday morning, not in the planning: keep it short."),
+      ).sendAllowed,
+    ).toBe(true);
+  });
+
+  it("keeps one community a day on Reddit, spaces messages in one Discord channel, and caps the day's writes", async () => {
+    const context = await setup();
+    const run = { ...RUN, timeZone: "UTC", platforms: ["reddit", "discord", "x"] };
+    const comment = (thread: string, sub = "startups") =>
+      context.call(
+        "browser_activity_begin",
+        {
+          platform: "reddit",
+          action: "comment",
+          targetUrl: `https://www.reddit.com/r/${sub}/comments/${thread}/some_title/`,
+          content: `A useful fictional answer in ${thread}. I work on Example.`,
+        },
+        run,
+      );
+    expect(data(await comment("aaa111")).sendAllowed).toBe(true);
+    const second = data(await comment("bbb222"));
+    expect(second.sendAllowed).toBe(false);
+    expect(JSON.stringify(second)).toContain("One community a day on Reddit");
+    expect(data(await comment("ccc333", "SaaS")).sendAllowed).toBe(true);
+    // Discord: twenty minutes between the bot's messages in one channel.
+    const channel = "https://discord.com/channels/100000000000000001/100000000000000002";
+    const say = (content: string, target = channel) =>
+      context.call(
+        "browser_activity_begin",
+        { platform: "discord", action: "reply", targetUrl: target, content },
+        run,
+      );
+    expect(data(await say("Welcome! Start with the desktop app.")).sendAllowed).toBe(true);
+    const crowding = data(await say("Also, the docs cover the first run."));
+    expect(crowding.sendAllowed).toBe(false);
+    expect(JSON.stringify(crowding)).toContain(
+      "Wait 20 min before another message in this Discord channel",
+    );
+    expect(
+      data(await say("Answering here instead.", `${channel.slice(0, -1)}3/100000000000000009`))
+        .sendAllowed,
+    ).toBe(true);
+    context.setNow(new Date(NOW.getTime() + 21 * 60_000));
+    expect(data(await say("Twenty-one minutes later is fine.")).sendAllowed).toBe(true);
+    // The same words to a second conversation on the platform are refused for a week;
+    // rewritten natively for another platform they are not.
+    const echo = await say(
+      "Welcome! Start with the desktop app.",
+      "https://discord.com/channels/100000000000000001/100000000000000004/100000000000000010",
+    );
+    expect(echo.isError).toBe(true);
+    expect(output(echo)).toContain("already said this in another conversation");
+    expect(
+      data(
+        await context.call(
+          "browser_activity_begin",
+          {
+            platform: "x",
+            action: "reply",
+            targetUrl: "https://x.com/i/status/5551",
+            content: "Welcome! Start with the desktop app.",
+          },
+          run,
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+  });
+
+  it("stops at the campaign's daily total across platforms, after the platform's own caps", () => {
+    const hex = (n: number) => n.toString(16).padStart(64, "0");
+    const spread = ["threads", "instagram", "discord", "linkedin", "facebook"] as const;
+    const entries = Array.from({ length: BROWSER_DAILY_TOTAL }, (_, n) => ({
+      id: hex(n + 1),
+      platform: spread[n % spread.length]!,
+      action: "reply" as const,
+      contentHash: hex(1000 + n),
+      targetHash: hex(2000 + n),
+      runHash: hex(3000),
+      status: "confirmed" as const,
+      attempt: 1,
+      createdAt: NOW.getTime() - 60_000,
+      updatedAt: NOW.getTime() - 60_000,
+    }));
+    const run = { timeZone: "UTC" };
+    expect(cadenceRefusal(entries, { platform: "x", action: "reply" }, NOW, run)).toContain(
+      `The campaign's ${BROWSER_DAILY_TOTAL} posts and replies for today are used`,
+    );
+    // One short of the total, X's own caps decide; reactions never count toward it.
+    expect(
+      cadenceRefusal(entries.slice(1), { platform: "x", action: "reply" }, NOW, run),
+    ).toBeNull();
+    expect(cadenceRefusal(entries, { platform: "x", action: "reaction" }, NOW, run)).toBeNull();
+    // Yesterday's writes are not today's.
+    const yesterday = entries.map((entry) => ({
+      ...entry,
+      createdAt: entry.createdAt - 86_400_000,
+    }));
+    expect(cadenceRefusal(yesterday, { platform: "x", action: "reply" }, NOW, run)).toBeNull();
+  });
+
+  it("filters the list by action and by time", async () => {
+    const context = await setup();
+    const first = data(await context.call("browser_activity_begin", BEGIN));
+    context.setNow(new Date(NOW.getTime() + 3_600_000));
+    await context.call("browser_activity_begin", {
+      ...BEGIN,
+      action: "reaction",
+      targetUrl: "https://x.com/i/status/8",
+      content: "Like",
+    });
+    const replies = data(await context.call("browser_activity_list", { action: "reply" }));
+    expect(replies.entries.map((entry) => entry.id)).toEqual([first.entry.id]);
+    const recent = data(
+      await context.call("browser_activity_list", {
+        since: new Date(NOW.getTime() + 60_000).toISOString(),
+      }),
+    );
+    expect(recent.total).toBe(1);
+    expect(recent.entries[0]?.id).not.toBe(first.entry.id);
+  });
+
+  it("blocks a platform for the day, skips it, and lifts the block when the owner signs in", async () => {
+    const context = await setup();
+    const run = { ...RUN, timeZone: "UTC", platforms: ["x", "threads"] };
+    const blocked = JSON.parse(
+      output(
+        await context.call(
+          "browser_activity_block",
+          { platform: "threads", reason: "signed_out" },
+          run,
+        ),
+      ),
+    ) as { blocked: string; next: string };
+    expect(blocked.blocked).toBe("threads signed out until 00:00");
+    const held = data(
+      await context.call(
+        "browser_activity_begin",
+        {
+          platform: "threads",
+          action: "reply",
+          targetUrl: "https://www.threads.com/t/abc123",
+          content: "A fictional Threads reply.",
+        },
+        run,
+      ),
+    );
+    expect(held.sendAllowed).toBe(false);
+    expect(JSON.stringify(held)).toContain("threads signed out until 00:00: skip it this run");
+    // Other platforms are untouched, and the digest reader sees the block.
+    expect(data(await context.call("browser_activity_begin", BEGIN, run)).sendAllowed).toBe(true);
+    expect(await browserActivityBlocks(context.deps, BOT.id, context.deps.now())).toEqual([
+      // NOW is 12:00 UTC: the block ends at the owner's next midnight, before tomorrow's runs.
+      { platform: "threads", reason: "signed_out", until: NOW.getTime() + 12 * 3_600_000 },
+    ]);
+    // The owner's sign-in lifts it at once.
+    expect(
+      await unblockPlatform(context.deps, {
+        userId: BOT.userId,
+        botId: BOT.id,
+        platform: "threads",
+      }),
+    ).toBe(true);
+    expect(await browserActivityBlocks(context.deps, BOT.id, context.deps.now())).toEqual([]);
+    expect(
+      data(
+        await context.call(
+          "browser_activity_begin",
+          {
+            platform: "threads",
+            action: "reply",
+            targetUrl: "https://www.threads.com/t/abc123",
+            content: "A fictional Threads reply.",
+          },
+          run,
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+    // A human check lifts itself after a day.
+    await context.call("browser_activity_block", { platform: "x", reason: "human_check" }, run);
+    context.setNow(new Date(NOW.getTime() + 25 * 3_600_000));
+    expect(await browserActivityBlocks(context.deps, BOT.id, context.deps.now())).toEqual([]);
+    expect(
+      data(
+        await context.call(
+          "browser_activity_begin",
+          {
+            ...BEGIN,
+            targetUrl: "https://x.com/i/status/321",
+            content: "Next day's fictional reply.",
+          },
+          run,
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+    // Nothing to lift for another owner or an unknown block.
+    expect(
+      await unblockPlatform(context.deps, { userId: "someone-else", botId: BOT.id, platform: "x" }),
+    ).toBe(false);
+  });
+
+  it("needs a Reddit address with its subreddit under a mandate, and keeps the subreddit rule on it", async () => {
+    const context = await setup();
+    const run = { ...RUN, timeZone: "UTC", platforms: ["reddit"] };
+    const canonical = await context.call(
+      "browser_activity_begin",
+      {
+        platform: "reddit",
+        action: "comment",
+        targetUrl: "https://www.reddit.com/comments/aaa111",
+        content: "A useful fictional answer. I work on Example.",
+      },
+      run,
+    );
+    expect(canonical.isError).toBe(true);
+    expect(output(canonical)).toContain("full address with its subreddit");
+    expect(await context.page()).toBeNull();
+    // Without a mandate (the owner's own task) the short address is fine.
+    expect(
+      data(
+        await context.call("browser_activity_begin", {
+          platform: "reddit",
+          action: "comment",
+          targetUrl: "https://www.reddit.com/comments/aaa111",
+          content: "A useful fictional answer. I work on Example.",
+        }),
+      ).sendAllowed,
+    ).toBe(true);
+  });
+
+  it("answers two people in one Discord channel without the channel gap, and keeps legacy channel replies guarded", async () => {
+    const context = await setup();
+    const run = { ...RUN, timeZone: "UTC", platforms: ["discord"] };
+    const answer = (message: string, content: string) =>
+      context.call(
+        "browser_activity_begin",
+        {
+          platform: "discord",
+          action: "reply",
+          targetUrl: `https://discord.com/channels/100000000000000001/100000000000000002/${message}`,
+          content,
+        },
+        run,
+      );
+    expect(
+      data(await answer("100000000000000900", "The export is under Settings.")).sendAllowed,
+    ).toBe(true);
+    expect(data(await answer("100000000000000905", "Yes, Threads works too.")).sendAllowed).toBe(
+      true,
+    );
+    // A channel-level reply journaled before the words told replies apart still holds.
+    const legacy = await setup();
+    const channel = "https://discord.com/channels/100000000000000001/100000000000000002";
+    const page = await legacy.call("browser_activity_begin", {
+      platform: "discord",
+      action: "reply",
+      targetUrl: channel,
+      content: "Welcome! Start with the desktop app.",
+    });
+    const reserved = data(page).entry;
+    const journalPage = (await legacy.page())!;
+    const legacyId = createHash("sha256")
+      .update(JSON.stringify(["discord", "reply", reserved.targetHash, null]))
+      .digest("hex");
+    await legacy.repos.pages.update(
+      {
+        ...journalPage,
+        body: journalPage.body.replaceAll(reserved.id, legacyId),
+        revision: journalPage.revision + 1,
+      },
+      journalPage.revision,
+    );
+    const resend = data(
+      await legacy.call("browser_activity_begin", {
+        platform: "discord",
+        action: "reply",
+        targetUrl: channel,
+        content: "Welcome! Start with the desktop app.",
+      }),
+    );
+    expect(resend.sendAllowed).toBe(false);
+    expect(resend.entry.id).toBe(legacyId);
+  });
+
+  it("counts a retry when it goes out, so yesterday's failure does not hide today's posts", async () => {
+    const context = await setup();
+    const run = { ...RUN, timeZone: "UTC", platforms: ["x"] };
+    const post = (content: string) =>
+      context.call(
+        "browser_activity_begin",
+        { platform: "x", action: "post", targetUrl: "https://x.com/compose/post", content },
+        run,
+      );
+    const failed = data(await post("A fictional launch note, first try."));
+    await context.call(
+      "browser_activity_record",
+      { id: failed.entry.id, attempt: 1, status: "failed", observation: "not_submitted" },
+      run,
+    );
+    context.setNow(new Date(NOW.getTime() + 22 * 3_600_000));
+    const retried = data(
+      await context.call(
+        "browser_activity_begin",
+        {
+          platform: "x",
+          action: "post",
+          targetUrl: "https://x.com/compose/post",
+          content: "A fictional launch note, first try.",
+          retryFailed: true,
+        },
+        run,
+      ),
+    );
+    expect(retried.sendAllowed).toBe(true);
+    // The retry is today's post: the gap applies to the next one.
+    const next = data(await post("A different fictional note for the same day."));
+    expect(next.sendAllowed).toBe(false);
+    expect(JSON.stringify(next)).toContain("Wait 180 min before another X post");
+  });
+
+  it("refuses private messaging and sign-in addresses on every platform as targets", async () => {
+    const context = await setup();
+    for (const [platform, targetUrl] of [
+      ["linkedin", "https://www.linkedin.com/messaging/thread/2-abc/"],
+      ["reddit", "https://www.reddit.com/message/inbox/"],
+      ["x", "https://x.com/i/chat/123"],
+      ["x", "https://x.com/i/flow/login"],
+      ["discord", "https://discord.com/channels/@me/123"],
+    ] as const) {
+      const refused = await context.call("browser_activity_begin", {
+        platform,
+        action: "reply",
+        targetUrl,
+        content: "A fictional private reply.",
+      });
+      expect(refused.isError, targetUrl).toBe(true);
+    }
+    expect(await context.page()).toBeNull();
+  });
+
+  it("keeps handles off the copy page and leaves no words behind when the journal refuses", async () => {
+    const context = await setup();
+    const reply = data(
+      await context.call("browser_activity_begin", {
+        ...BEGIN,
+        content:
+          "@jane_doe yes, and thanks u/someone_else; ping <@123456> or mail me at team@example.com.",
+      }),
+    );
+    const copyId = browserCopyPageId("space-a");
+    const copy = (await context.repos.pages.findById("team-a", copyId))!;
+    expect(copy.body).toContain(
+      "@… yes, and thanks u/…; ping <@…> or mail me at team@example.com.",
+    );
+    expect(copy.body).not.toContain("jane_doe");
+    expect(copy.body).not.toContain("someone_else");
+    expect(reply.sendAllowed).toBe(true);
+    // A journal full of unresolved work refuses, and the copy page keeps no words for it.
+    for (let n = 1; n < BROWSER_ACTIVITY_MAX; n += 1) {
+      const begun = await context.call("browser_activity_begin", {
+        ...BEGIN,
+        targetUrl: `https://x.com/i/status/${70000 + n}`,
+        content: `A fictional reply number ${n}.`,
+      });
+      expect(begun.isError).not.toBe(true);
+    }
+    const before = (await context.repos.pages.findById("team-a", copyId))!;
+    const refused = await context.call("browser_activity_begin", {
+      ...BEGIN,
+      targetUrl: "https://x.com/i/status/4040",
+      content: "One fictional reply too many.",
+    });
+    expect(refused.isError).toBe(true);
+    expect(output(refused)).toContain("full of unresolved actions");
+    const after = (await context.repos.pages.findById("team-a", copyId))!;
+    expect(after.revision).toBe(before.revision);
+    expect(after.body).not.toContain("One fictional reply too many.");
+  });
+
+  it("lints the copy against the platform before reserving it", async () => {
+    const context = await setup();
+    const run = {
+      ...RUN,
+      lint: { neverSay: ["game-changer"], brand: { product: "Example", host: "example.test" } },
+    };
+    const long = await context.call(
+      "browser_activity_begin",
+      { ...BEGIN, content: "x".repeat(281) },
+      run,
+    );
+    expect(long.isError).toBe(true);
+    expect(output(long)).toContain("281 weighted characters; X allows 280 a post");
+    const tags = await context.call(
+      "browser_activity_begin",
+      { ...BEGIN, content: "A fictional reply #one #two" },
+      run,
+    );
+    expect(output(tags)).toContain("2 hashtags; keep to 1 on X");
+    const phrase = await context.call(
+      "browser_activity_begin",
+      { ...BEGIN, content: "This is a game-changer for calm weeks." },
+      run,
+    );
+    expect(output(phrase)).toContain('says "game-changer", listed under Never say');
+    const plug = await context.call(
+      "browser_activity_begin",
+      {
+        platform: "reddit",
+        action: "comment",
+        targetUrl: "https://www.reddit.com/comments/abc123",
+        content: "Example does this well.",
+      },
+      run,
+    );
+    expect(output(plug)).toContain("names Example without saying you work on it");
+    const human = await context.call(
+      "browser_activity_begin",
+      { ...BEGIN, content: "Honestly, I'm a real person and I use this daily." },
+      run,
+    );
+    expect(output(human)).toContain("never claim to be a person");
+    expect(
+      data(
+        await context.call(
+          "browser_activity_begin",
+          {
+            platform: "reddit",
+            action: "comment",
+            targetUrl: "https://www.reddit.com/comments/abc124",
+            content: "Example does this well; I'm Example's bot, so take that with salt.",
+          },
+          run,
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+    expect(await context.page()).not.toBeNull();
+    // A reaction carries no copy to check.
+    expect(
+      data(
+        await context.call(
+          "browser_activity_begin",
+          { ...BEGIN, action: "reaction", content: "Like" },
+          run,
+        ),
+      ).sendAllowed,
+    ).toBe(true);
   });
 
   it("refuses Discord private messages and unsupported platforms", async () => {
@@ -450,6 +1225,7 @@ describe("browser activity journal", () => {
       const { entry } = data(
         await ctx.call("browser_activity_begin", {
           ...BEGIN,
+          content: `A useful fictional reply, number ${index}.`,
           targetUrl: `https://x.com/i/status/${index + 1000}`,
         }),
       );
@@ -588,9 +1364,10 @@ describe("browser activity journal", () => {
     update.mockRestore();
     const createCtx = await setup();
     const realCreate = createCtx.repos.pages.create;
-    vi.spyOn(createCtx.repos.pages, "create").mockImplementationOnce(async (page) => {
+    // The journal page's own create is the ambiguous one: it may have landed.
+    vi.spyOn(createCtx.repos.pages, "create").mockImplementation(async (page) => {
       await realCreate(page);
-      throw new Error("private provider content");
+      if (page.id === browserActivityPageId("space-a")) throw new Error("private provider content");
     });
     const result = await createCtx.call("browser_activity_begin", BEGIN);
     expect(result.isError).toBe(true);

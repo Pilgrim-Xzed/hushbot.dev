@@ -161,9 +161,47 @@ export interface Computer {
    * still return `ComputerHandsOffError` until they are updated.
    */
   act(actions: ComputerAction[], options?: ComputerActOptions): Promise<void>;
+  /**
+   * The text of the page on this screen's browser, through the hush
+   * extension (no DevTools): after opening `url` when given. Null when no
+   * web page is open. Absent on a computer that cannot (the owner's own
+   * machine); an older computer runtime throws ComputerPageUnsupportedError.
+   */
+  readPage?(options: ComputerPageOptions): Promise<ComputerPage | null>;
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;
   listFiles(path: string): Promise<FileEntry[]>;
+}
+
+export interface ComputerPageOptions {
+  /** Open this address first (the current tab, or a new one with `newTab`). */
+  url?: string;
+  newTab?: boolean;
+  /** The slice of the page text to return. */
+  offset?: number;
+  limit?: number;
+  /** Include the page's links (text and address). */
+  links?: boolean;
+}
+
+/** A web page as the screen's browser shows it: text, not pixels. */
+export interface ComputerPage {
+  url: string;
+  title: string;
+  /** Length of the whole text; `text` is the requested slice of it. */
+  total: number;
+  text: string;
+  links?: { text: string; href: string }[];
+  /** The human check the screen's browser reports, as on a screenshot. */
+  challenge?: ComputerChallenge | null;
+}
+
+/** An older computer image has no page route; the model falls back to screenshots. */
+export class ComputerPageUnsupportedError extends Error {
+  constructor() {
+    super("This computer's runtime cannot read pages as text yet.");
+    this.name = "ComputerPageUnsupportedError";
+  }
 }
 
 export interface ComputerScreenshot {

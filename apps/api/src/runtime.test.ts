@@ -66,9 +66,16 @@ describe("resolveComputerProvider", () => {
     ).toThrow("DAYTONA_AUTO_STOP_MINUTES must be a whole number of minutes");
   });
 
+  it("serves in-memory machines offline from HUSH_COMPUTER_CLOUD=fake", () => {
+    const resolved = resolveComputerProvider({ HUSH_COMPUTER_CLOUD: "fake" });
+    expect(resolved.provider?.kind).toBe("fake");
+    expect(resolved.egress).toBeNull();
+    expect(resolved.secrets).toEqual([]);
+  });
+
   it("rejects an unknown cloud backend", () => {
     expect(() => resolveComputerProvider({ HUSH_COMPUTER_CLOUD: "lambda" })).toThrow(
-      'expected "e2b", "daytona" or "none"',
+      'expected "e2b", "daytona", "fake" or "none"',
     );
   });
 

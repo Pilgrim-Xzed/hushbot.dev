@@ -11,7 +11,9 @@ import {
   channelSkill,
   cmoBrowserChannels,
   findCmoSlot,
+  priorBrowserSlotInstruction,
   slotInstruction,
+  slotInstructionChannels,
   slotMinuteOffset,
   slotTime,
 } from "./cmo-slots.js";
@@ -206,12 +208,74 @@ describe("CMO slots", () => {
         "No browser publishing is authorized",
       );
       const instruction = slotInstruction(slot(id), ["social_growth"], ["threads", "discord"]);
+      expect(instruction.startsWith(`Slot ${slot(id).name}. `)).toBe(true);
       expect(instruction).toContain("channels only: threads, discord");
       expect(instruction).toContain("sendAllowed is true");
       expect(instruction).toContain("browser_activity_record");
       expect(instruction).toContain("never blindly retry");
       expect(instruction).not.toContain("propose_post");
+      expect(instruction.length).toBeLessThanOrEqual(4000);
       expect(instruction.length).toBeLessThanOrEqual(SCHEDULE_INSTRUCTION_MAX_LENGTH);
+      // The scope reads back exactly, in catalog order, from the saved text alone.
+      expect(slotInstructionChannels(instruction)).toEqual(["threads", "discord"]);
+      // The playbook and sheets sit in the system prompt and the digest carries the journal: no skill_read.
+      expect(instruction).toContain(
+        "Your instructions carry the social_growth playbook and each platform's sheet; the digest at the end of this message carries your page ids, today's use against the caps, what to reconcile and where to follow up. Use the signed-in browser to carry out the campaign without per-action approval.",
+      );
+      expect(instruction).toContain(
+        "If a platform is signed out or shows a human check, write it under Campaign ## Blocked and continue with the others; request the needed app once, at the end of the run.",
+      );
+      expect(instruction).not.toContain("skill_read");
+      expect(instruction).not.toContain("Stay quiet");
+      expect(instruction).not.toContain("Stop on lost access");
+      // The sentences that did not change: priority, reserve and record, honesty and no spend, the Feed.
+      expect(instruction).toContain(
+        id === "engagement"
+          ? "Prioritize comments on our posts, unanswered product questions, and Discord community support. Resume pending conversations before discovering new ones."
+          : "Prioritize qualified demand, relevant communities, useful native posts, product demonstrations and conversations that help people try the product.",
+      );
+      expect(instruction).toContain(
+        "Identify our product affiliation honestly; never invent customers, experiences or results. No paid spend or unsolicited bulk messages is authorized by this schedule.",
+      );
+      expect(instruction).toContain(
+        "The Feed is a separate workflow: never bypass its approvals or resend a queued item.",
+      );
     }
+  });
+
+  it("still writes the previous browser-slot instruction verbatim, so core can upgrade stored schedules", () => {
+    const growth = slot("growth");
+    const prior = priorBrowserSlotInstruction(growth, ["threads", "discord"]);
+    expect(prior).toBe(
+      [
+        "Slot Growth. Your owner authorized recurring publishing and replies for the approved campaign on these channels only: threads, discord.",
+        "Read skill_read social_growth, then Product brief, Campaign, Voice and the browser activity journal before acting. Use the signed-in browser to carry out the campaign without per-action approval.",
+        "Prioritize qualified demand, relevant communities, useful native posts, product demonstrations and conversations that help people try the product.",
+        "Reserve each external submission with browser_activity_begin; submit only when sendAllowed is true. Verify the visible result and record it with browser_activity_record. Reconcile uncertain submissions before doing more; never blindly retry.",
+        "Respect current community rules and the owner's campaign constraints. Identify our product affiliation honestly; never invent customers, experiences or results. No paid spend or unsolicited bulk messages is authorized by this schedule.",
+        "The Feed is a separate workflow: never bypass its approvals or resend a queued item. Save a short checkpoint and aggregate outcomes in Campaign and Results; no audience profiles or personal details. Stay quiet when nothing useful changed. Stop on lost access or human checks and request the needed app once.",
+      ].join(" "),
+    );
+    expect(priorBrowserSlotInstruction(slot("engagement"), ["x"])).toContain(
+      "Slot Follow-up. Your owner authorized recurring publishing and replies for the approved campaign on these channels only: x. Read skill_read social_growth, then Product brief, Campaign, Voice and the browser activity journal before acting. Use the signed-in browser to carry out the campaign without per-action approval. Prioritize comments on our posts, unanswered product questions, and Discord community support. Resume pending conversations before discovering new ones.",
+    );
+    for (const id of ["growth", "engagement"]) {
+      const channels = ["x", "reddit", "discord"] as const;
+      const previous = priorBrowserSlotInstruction(slot(id), channels);
+      expect(previous).not.toBe(slotInstruction(slot(id), ["social_growth"], channels));
+      expect(slotInstructionChannels(previous)).toEqual([...channels]);
+      expect(previous.length).toBeLessThanOrEqual(SCHEDULE_INSTRUCTION_MAX_LENGTH);
+      // Without channels both versions end the run the same way.
+      expect(priorBrowserSlotInstruction(slot(id), [])).toBe(
+        slotInstruction(slot(id), ["social_growth"], []),
+      );
+    }
+  });
+
+  it("reads no channels out of an instruction that grants none", () => {
+    expect(slotInstructionChannels(slotInstruction(slot("growth"), ["social_growth"]))).toEqual([]);
+    expect(slotInstructionChannels(slotInstruction(slot("social"), ["x"]))).toEqual([]);
+    expect(slotInstructionChannels("Post on these channels only: mail, x.")).toEqual(["x"]);
+    expect(slotInstructionChannels("")).toEqual([]);
   });
 });

@@ -659,6 +659,10 @@ export function createE2bComputerProvider(options: E2bComputerProviderOptions): 
         return clientFor(await resolveSandbox()).frame(options, signal);
       },
 
+      async readPage(pageOptions) {
+        return clientFor(await resolveSandbox()).page(pageOptions);
+      },
+
       async stream(signal): Promise<ComputerStream> {
         return clientFor(await resolveSandbox()).stream(signal);
       },

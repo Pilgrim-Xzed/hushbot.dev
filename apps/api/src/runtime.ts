@@ -1,4 +1,3 @@
-import type { CodingDeps } from "@hush/core";
 import { isIPv4 } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +5,7 @@ import type { ComputerEgress, GatewayModelsOptions } from "@hush/adapters";
 import {
   createDaytonaComputerProvider,
   createE2bComputerProvider,
+  createFakeComputerProvider,
   createFakeHostComputerProvider,
   createFileChatImageStore,
   createGatewayRuntime,
@@ -19,6 +19,7 @@ import { MODEL_ID_MAX_LENGTH } from "@hush/contracts";
 import type {
   AgentRuntime,
   ChatImageStore,
+  CodingDeps,
   ComputerProvider,
   ConnectionDeps,
   EgressRoute,
@@ -170,8 +171,9 @@ function requireVar(env: NodeJS.ProcessEnv, setting: string, name: string): stri
 
 /**
  * The Confidential machines: one sandbox per owner, shared by their bots with
- * a screen each, from E2B when HUSH_COMPUTER_CLOUD=e2b or from Daytona when
- * HUSH_COMPUTER_CLOUD=daytona. `secrets` carries the provider's credentials
+ * a screen each, from E2B when HUSH_COMPUTER_CLOUD=e2b, from Daytona when
+ * HUSH_COMPUTER_CLOUD=daytona, or in memory when HUSH_COMPUTER_CLOUD=fake (offline
+ * development only: nothing boots, screenshots are blank). `secrets` carries the provider's credentials
  * for run-error sanitization.
  */
 export function resolveComputerProvider(
@@ -182,8 +184,11 @@ export function resolveComputerProvider(
   if (mode === "" || mode === "none") return { provider: null, egress: null, secrets: [] };
   if (mode === "e2b") return resolveE2bProvider(env, deps);
   if (mode === "daytona") return resolveDaytonaProvider(env, deps);
+  // Offline development: in-memory machines, so scheduled runs that need a
+  // computer (the CMO's Growth and Follow-up) can be tried with nothing installed.
+  if (mode === "fake") return { provider: createFakeComputerProvider(), egress: null, secrets: [] };
   throw new Error(
-    `Unknown HUSH_COMPUTER_CLOUD value "${mode}" (expected "e2b", "daytona" or "none")`,
+    `Unknown HUSH_COMPUTER_CLOUD value "${mode}" (expected "e2b", "daytona", "fake" or "none")`,
   );
 }
 
@@ -427,10 +432,10 @@ export async function resolveJobQueue(
         now: deps.now,
         fetch: deps.fetch ?? createSafeFetch(),
         connections: deps.connections ?? null,
-        ...(deps.coding ? {coding:deps.coding} : {}),
+        ...(deps.coding ? { coding: deps.coding } : {}),
       },
     });
-    if(deps.coding)deps.coding.queue=queue;
+    if (deps.coding) deps.coding.queue = queue;
     return { queue, mode: "memory", stop: () => queue.stop() };
   }
   if (mode !== "external") {
@@ -443,9 +448,9 @@ export async function resolveJobQueue(
   if (!databaseUrl) throw new Error("HUSH_WORKER=external requires DATABASE_URL");
   // Deferred so the in-process default never loads Prisma or the generated client.
   const { createDb } = await import("@hush/db");
-  const queue=createPostgresJobQueue(createDb(databaseUrl));
-  if(deps.coding)deps.coding.queue=queue;
-  return {queue, mode:"external", stop:()=>{}};
+  const queue = createPostgresJobQueue(createDb(databaseUrl));
+  if (deps.coding) deps.coding.queue = queue;
+  return { queue, mode: "external", stop: () => {} };
 }
 
 /**

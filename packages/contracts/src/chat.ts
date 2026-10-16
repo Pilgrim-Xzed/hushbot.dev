@@ -654,6 +654,24 @@ export type ComputerStatus = z.infer<typeof ComputerStatusSchema>;
 const coordinate = z.number().int().min(0).max(4096);
 
 /** One desktop action; the bot's tools and the owner's own input share it. */
+/** An http(s) address a bot may open: no credentials, no whitespace, at most 2048 characters. */
+export const BrowserUrl = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  .refine((value) => {
+    if (/[\s\u0000-\u001f\u007f]/.test(value)) return false;
+    try {
+      const url = new URL(value);
+      return (
+        (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password
+      );
+    } catch {
+      return false;
+    }
+  }, "An http or https address without credentials");
+
 export const ComputerActionSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("click"),
@@ -674,6 +692,16 @@ export const ComputerActionSchema = z.discriminatedUnion("type", [
     amount: z.number().int().min(1).max(10).default(3),
   }),
   z.object({ type: z.literal("wait"), ms: z.number().int().min(1).max(5000) }),
+  /**
+   * Navigate the screen's browser to a web address (the current tab, or a
+   * new one), instead of typing into the address bar; the computer's own
+   * runtime performs it through the hush extension, never through DevTools.
+   */
+  z.object({
+    type: z.literal("open"),
+    url: BrowserUrl,
+    newTab: z.boolean().default(false),
+  }),
 ]);
 export type ComputerAction = z.infer<typeof ComputerActionSchema>;
 export type ComputerActionInput = z.input<typeof ComputerActionSchema>;

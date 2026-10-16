@@ -35,3 +35,8 @@ cp /opt/hush/desktop/etc/native-messaging-hosts/com.hush.cookies.json \
   /etc/chromium/native-messaging-hosts/com.hush.cookies.json
 rm -rf /usr/share/chromium/extensions/hush
 cp -r /opt/hush/desktop/extension /usr/share/chromium/extensions/hush
+
+# hush-card renders a text card PNG for an original post. A plain renderer
+# with no screen access, so unlike xdotool it belongs on a bot's PATH.
+cp /opt/hush/desktop/bin/hush-card /usr/local/bin/hush-card
+chmod 755 /usr/local/bin/hush-card

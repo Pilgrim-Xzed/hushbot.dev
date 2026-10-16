@@ -1250,6 +1250,305 @@ class DesktopAccessTests(unittest.TestCase):
                 self.assertEqual(self.screen.env["HUSH_SCREEN"], "bot-one")
 
 
+class PageTests(unittest.TestCase):
+    """POST /v1/page and the "open" action: the bot's text channel through
+    the screen's browser extension. The bridge is intercepted; a screen's
+    input lock, challenge gate and fallback browser start are exercised as
+    the server runs them."""
+
+    URL = "https://mail.example.test/inbox/thread-7?view=all"
+    PAGE = {
+        "url": "https://mail.example.test/inbox/thread-7?view=all",
+        "title": "Thread 7",
+        "total": 42,
+        "text": "the body of the thread",
+        "links": [{"text": "Reply", "href": "https://mail.example.test/reply/7"}],
+    }
+    DEFAULT_ARGS = {"offset": 0, "limit": 12_000, "links": False}
+    SECRETS = ("mail.example.test", "thread-7", "Thread 7", "body of the thread")
+
+    def setUp(self):
+        self.screen = SimpleNamespace(
+            id="bot-one",
+            display=":7",
+            input_lock=threading.Lock(),
+            env={"DISPLAY": ":7", "HUSH_SCREEN": "bot-one"},
+            broadcast=Mock(),
+            open_browser=Mock(),
+        )
+        self.challenge = None
+        self.got = []
+        patches = {
+            "inject": patch.object(control, "_xdotool"),
+            "get_screen": patch.object(control.SCREENS, "get", side_effect=self.get_screen_fixture),
+            "challenge_read": patch.object(
+                control.BRIDGE_SERVER, "challenge", side_effect=lambda _screen: self.challenge
+            ),
+            "page_read": patch.object(control.BRIDGE_SERVER, "page", return_value={"page": self.PAGE}),
+            "open_call": patch.object(
+                control.BRIDGE_SERVER, "open",
+                return_value={"tabId": 1, "url": self.URL, "loaded": True},
+            ),
+        }
+        for name, patcher in patches.items():
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+
+    def get_screen_fixture(self, screen_id):
+        self.got.append(screen_id)
+        return self.screen
+
+    def page(self, body):
+        status, reply = _post("/v1/page", {"screen": "bot-one", **body})
+        return status, json.loads(reply), reply
+
+    def test_page_answers_the_tabs_text_with_the_screens_human_check(self):
+        status, answer, _ = self.page({})
+        self.assertEqual((status, answer), (200, {"page": self.PAGE, "challenge": None}))
+        self.page_read.assert_called_once_with("bot-one", self.DEFAULT_ARGS)
+        self.open_call.assert_not_called()
+        # The fields the bot asks for reach the extension as they are.
+        self.page_read.reset_mock()
+        status, answer, _ = self.page({"offset": 300, "limit": 2_000, "links": True})
+        self.assertEqual(status, 200)
+        self.page_read.assert_called_once_with("bot-one", {"offset": 300, "limit": 2_000, "links": True})
+        # A read under a human check still answers, with the check beside it.
+        self.challenge = ChallengeTests.REPORT
+        status, answer, _ = self.page({})
+        self.assertEqual((status, answer), (200, {"page": self.PAGE, "challenge": ChallengeTests.REPORT}))
+        # No web page on screen: null, not an error.
+        self.challenge = None
+        self.page_read.return_value = {"page": None}
+        self.assertEqual(self.page({})[1], {"page": None, "challenge": None})
+        self.inject.assert_not_called()
+        self.screen.open_browser.assert_not_called()
+
+    def test_page_with_an_address_loads_it_first_then_reads(self):
+        order = Mock()
+        order.attach_mock(self.open_call, "open")
+        order.attach_mock(self.page_read, "page")
+        status, answer, _ = self.page({"url": self.URL, "newTab": True, "links": True})
+        self.assertEqual((status, answer), (200, {"page": self.PAGE, "challenge": None}))
+        self.assertEqual(order.mock_calls, [
+            unittest.mock.call.open("bot-one", self.URL, True),
+            unittest.mock.call.page("bot-one", {"offset": 0, "limit": 12_000, "links": True}),
+        ])
+        # The same tab unless asked otherwise; the viewer sees the change at once.
+        self.page({"url": self.URL})
+        self.open_call.assert_called_with("bot-one", self.URL, False)
+        self.screen.broadcast.wake.assert_called()
+        self.screen.open_browser.assert_not_called()
+        self.inject.assert_not_called()
+
+    def test_page_validates_its_fields_and_never_echoes_the_address(self):
+        invalid = [
+            ({"offset": -1}, "invalid offset"),
+            ({"offset": "0"}, "invalid offset"),
+            ({"offset": True}, "invalid offset"),
+            ({"limit": 0}, "invalid limit"),
+            ({"limit": control.MAX_PAGE_TEXT + 1}, "invalid limit"),
+            ({"limit": "12"}, "invalid limit"),
+            ({"links": "yes"}, "invalid links"),
+            ({"links": 1}, "invalid links"),
+            ({"newTab": "yes"}, "invalid newTab"),
+            ({"url": "javascript:alert(1)"}, "invalid url"),
+            ({"url": "ftp://example.test/"}, "invalid url"),
+            ({"url": "https://"}, "invalid url"),
+            ({"url": "example.test/path"}, "invalid url"),
+            ({"url": "https://example.test/a b"}, "invalid url"),
+            ({"url": "https://example.test/\nSet-Cookie: x"}, "invalid url"),
+            ({"url": "https://example.test/\t"}, "invalid url"),
+            ({"url": "https://example.test/\x00"}, "invalid url"),
+            ({"url": "https://example.test/\x7f"}, "invalid url"),
+            ({"url": "https://example.test/" + "a" * control.MAX_URL_LEN}, "invalid url"),
+            ({"url": 7}, "invalid url"),
+            ({"url": ["https://example.test/"]}, "invalid url"),
+        ]
+        for body, message in invalid:
+            with self.subTest(body=body):
+                status, answer, raw = self.page({"url": self.URL, **body} if "url" not in body else body)
+                self.assertEqual((status, answer), (400, {"error": message}))
+                self.assertNotIn(b"example.test", raw)
+                self.assertNotIn(b"javascript", raw)
+        self.open_call.assert_not_called()
+        self.page_read.assert_not_called()
+        self.screen.open_browser.assert_not_called()
+        # The longest address allowed still passes.
+        longest = "https://example.test/" + "a" * (control.MAX_URL_LEN - len("https://example.test/"))
+        self.assertEqual(self.page({"url": longest})[0], 200)
+        self.open_call.assert_called_once_with("bot-one", longest, False)
+
+    def test_an_address_is_refused_under_a_human_check_like_any_input(self):
+        self.challenge = ChallengeTests.REPORT
+        refused = {"error": "challenge", "challenge": ChallengeTests.REPORT, "performed": 0}
+        for body in ({"url": self.URL}, {"url": self.URL, "newTab": True}):
+            with self.subTest(body=body):
+                status, answer, raw = self.page(body)
+                self.assertEqual((status, answer), (409, refused))
+                for secret in self.SECRETS:
+                    self.assertNotIn(secret.encode(), raw)
+        # Through /v1/act too, as every bot action; the owner's takeover passes.
+        action = {"type": "open", "url": self.URL, "newTab": True}
+        status, raw = _post("/v1/act", {"screen": "bot-one", "actions": [action]})
+        self.assertEqual((status, json.loads(raw)), (409, refused))
+        self.assertNotIn(b"mail.example.test", raw)
+        self.open_call.assert_not_called()
+        self.page_read.assert_not_called()
+        self.screen.open_browser.assert_not_called()
+        status, raw = _post("/v1/act", {"screen": "bot-one", "actions": [action], "holder": "owner"})
+        self.assertEqual((status, json.loads(raw)), (200, {"ok": True}))
+        self.open_call.assert_called_once_with("bot-one", self.URL, True)
+        self.inject.assert_not_called()
+
+    def test_run_action_open_validates_the_address_strictly(self):
+        control.run_action({"type": "open", "url": self.URL, "newTab": True}, self.screen.env, self.screen)
+        self.open_call.assert_called_once_with("bot-one", self.URL, True)
+        control.run_action({"type": "open", "url": self.URL}, self.screen.env, self.screen)
+        self.open_call.assert_called_with("bot-one", self.URL, False)
+        for url in (
+            "javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd", "chrome://settings",
+            "https://example.test/a b", "https://example.test/\n", "https://example.test/\r",
+            " https://example.test/", "https://example.test/\x1b", "https://example.test/\u2028",
+            "https://example.test/" + "a" * control.MAX_URL_LEN, "https://", "http://", "", None, 7,
+        ):
+            with self.subTest(url=url):
+                with self.assertRaisesRegex(control.RequestError, "^invalid url$"):
+                    control.run_action({"type": "open", "url": url}, self.screen.env, self.screen)
+        with self.assertRaisesRegex(control.RequestError, "^invalid open$"):
+            control.run_action({"type": "open", "url": self.URL, "newTab": "yes"}, self.screen.env, self.screen)
+        # Without its screen an open cannot run; the batch reports it as a failed action.
+        with self.assertRaises(RuntimeError):
+            control.run_action({"type": "open", "url": self.URL}, self.screen.env)
+        self.assertEqual(self.open_call.call_count, 2)
+        self.inject.assert_not_called()
+        # A batch of opens is budgeted by the browser's wait, as typing is by its delay.
+        opens = [{"type": "open", "url": self.URL}]
+        self.assertLessEqual(control._batch_seconds(opens * 5), control.MAX_BATCH_SECONDS)
+        with self.assertRaisesRegex(control.RequestError, "^batch too long$"):
+            control.handle_act({"screen": "bot-one", "actions": opens * 6})
+
+    def test_without_a_browser_an_open_starts_one_at_the_address(self):
+        """No browser answers on the screen yet: the address starts one the
+        way the dock does, and a page read that still finds none says so
+        without echoing anything."""
+        self.open_call.side_effect = control.BrowserError("no browser")
+        self.page_read.side_effect = control.BrowserError("no browser")
+        screen = control.Screen("bot-one", 7)
+        self.screen = screen
+        spawned = []
+        with patch.object(control.Screen, "_spawn", lambda this, program, argv, **kw: spawned.append((this, program, argv, kw))), \
+             patch.object(control.BRIDGE_SERVER, "peers", return_value=[]), \
+             patch.object(control, "BROWSER_START_TIMEOUT_SEC", 0):
+            status, answer, raw = self.page({"url": self.URL})
+            self.assertEqual((status, answer), (503, {"error": "no browser"}))
+            for secret in self.SECRETS:
+                self.assertNotIn(secret.encode(), raw)
+            self.assertEqual(spawned, [(screen, "chromium", ["chromium", self.URL], {"log": False})])
+            self.page_read.assert_called_once_with("bot-one", self.DEFAULT_ARGS)
+            # The action does the same, and the batch succeeds: the open happened.
+            status, raw = _post("/v1/act", {"screen": "bot-one", "actions": [{"type": "open", "url": self.URL}]})
+            self.assertEqual((status, json.loads(raw)), (200, {"ok": True}))
+            self.assertEqual(spawned[1][1:], ("chromium", ["chromium", self.URL], {"log": False}))
+        self.inject.assert_not_called()
+
+    def test_the_fallback_browser_runs_as_the_screens_own_with_its_output_dropped(self):
+        screen = control.Screen("bot-one", 7)
+        seen = {}
+
+        def popen(argv, **kwargs):
+            seen.update(argv=argv, **kwargs)
+            return SimpleNamespace(pid=4321, wait=lambda: None, returncode=None)
+
+        with patch.object(control.subprocess, "Popen", side_effect=popen), \
+             patch.object(control, "track") as track:
+            screen.open_browser(self.URL)
+        self.assertEqual(seen["argv"], ["chromium", self.URL])
+        self.assertEqual(seen["env"], screen.env)
+        self.assertEqual((seen["env"]["DISPLAY"], seen["env"]["HUSH_SCREEN"]), (":7", "bot-one"))
+        self.assertEqual(seen["stdout"].name, os.devnull)
+        self.assertIs(seen["stderr"], seen["stdout"])
+        self.assertTrue(seen["start_new_session"])
+        track.assert_called_once()
+        self.assertFalse(os.path.exists("/tmp/hush-chromium-7.log"))
+
+    def test_a_page_read_waits_for_the_browser_an_open_started(self):
+        self.open_call.side_effect = control.BrowserError("no browser")
+        peer = SimpleNamespace(screen="bot-one")
+        with patch.object(control.BRIDGE_SERVER, "peers", side_effect=[[], [SimpleNamespace(screen="bot-two")], [peer]]) as peers, \
+             patch.object(control.time, "sleep"):
+            status, answer, _ = self.page({"url": self.URL})
+        self.assertEqual((status, answer), (200, {"page": self.PAGE, "challenge": None}))
+        self.assertEqual(peers.call_count, 3)
+        self.screen.open_browser.assert_called_once_with(self.URL)
+        self.page_read.assert_called_once_with("bot-one", self.DEFAULT_ARGS)
+        # Gives up after its budget rather than hanging the request.
+        with patch.object(control.BRIDGE_SERVER, "peers", return_value=[]):
+            self.assertFalse(control.await_browser("bot-one", 0))
+
+    def test_page_names_its_screen_like_the_other_routes(self):
+        status, raw = _post("/v1/page", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.got, [None])
+        self.page_read.assert_called_once()
+        status, raw = _post("/v1/page", {"screen": "bot-two"})
+        self.assertEqual((status, self.got[-1]), (200, "bot-two"))
+        for screen in ("../bad", "", 7, "a" * 65):
+            with self.subTest(screen=screen):
+                status, raw = _post("/v1/page", {"screen": screen, "url": self.URL})
+                self.assertEqual((status, json.loads(raw)), (400, {"error": "invalid screen"}))
+                self.assertNotIn(b"mail.example.test", raw)
+        self.assertEqual(len(self.got), 2)
+        self.get_screen.side_effect = control.NoFreeScreen()
+        status, raw = _post("/v1/page", {"screen": "bot-late", "url": self.URL})
+        self.assertEqual((status, json.loads(raw)), (503, {"error": "no free screen"}))
+        self.assertNotIn(b"mail.example.test", raw)
+        self.get_screen.side_effect = self.get_screen_fixture
+        status, raw = _post("/v1/page", {"screen": "bot-one", "url": self.URL})
+        self.assertEqual(status, 200)
+        self.open_call.assert_called_once()
+        # The token, as everywhere.
+        handler = object.__new__(control.Handler)
+        handler.rfile = io.BytesIO(b"POST /v1/page HTTP/1.0\r\nContent-Length: 2\r\n\r\n{}")
+        handler.wfile = io.BytesIO()
+        handler.client_address = ("127.0.0.1", 0)
+        handler.handle_one_request()
+        self.assertEqual(handler.wfile.getvalue().split(b" ", 2)[1], b"401")
+
+    def test_a_page_answer_is_taken_only_in_its_one_shape(self):
+        for value in (
+            None, [], "page", {}, {"page": "text"}, {"page": []},
+            {"page": {"url": "https://x.test/", "title": "t", "total": 1}},
+            {"page": {"url": "https://x.test/", "title": "t", "total": "1", "text": "x"}},
+            {"page": {"url": "https://x.test/", "title": "t", "total": -1, "text": "x"}},
+            {"page": {"url": "https://x.test/", "title": "t", "total": True, "text": "x"}},
+            {"page": {"url": None, "title": "t", "total": 1, "text": "x"}},
+            {"page": {"url": "https://x.test/", "title": 7, "total": 1, "text": "x"}},
+        ):
+            with self.subTest(value=value):
+                self.assertIsNone(control.page_answer(value))
+        bare = {"url": "https://x.test/", "title": "t", "total": 3, "text": "abc"}
+        self.assertEqual(control.page_answer({"page": bare}), bare)
+        self.assertEqual(control.page_answer({"page": {**bare, "html": "<p>"}}), bare)
+        self.assertEqual(control.page_answer({"page": {**bare, "links": "none"}}), bare)
+        links = [
+            {"text": "ok", "href": "https://x.test/1"},
+            {"text": 7, "href": "https://x.test/2"},
+            "https://x.test/3",
+            {"text": "fine", "href": "https://x.test/4", "rel": "nofollow"},
+        ]
+        self.assertEqual(
+            control.page_answer({"page": {**bare, "links": links}})["links"],
+            [{"text": "ok", "href": "https://x.test/1"}, {"text": "fine", "href": "https://x.test/4"}],
+        )
+        self.assertEqual(control.page_answer({"page": {**bare, "links": []}})["links"], [])
+        # Bounded again here, whatever a browser sends.
+        big = control.page_answer({"page": {
+            **bare, "text": "x" * (control.MAX_PAGE_TEXT + 5),
+            "links": [{"text": "l", "href": "https://x.test/"}] * (control.MAX_PAGE_LINKS + 5),
+        }})
+        self.assertEqual((len(big["text"]), len(big["links"])), (control.MAX_PAGE_TEXT, control.MAX_PAGE_LINKS))
+
+
 class ComputerInstallationTests(unittest.TestCase):
     """The control service uses the image's fixed input tool and install step."""
 

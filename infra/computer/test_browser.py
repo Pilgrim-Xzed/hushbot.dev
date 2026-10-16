@@ -48,6 +48,19 @@ class FakeExtension:
         # The answer to "active": the tab on screen, NO_ANSWER for silence, or
         # an exception for a refused call (an extension from before the op).
         self.active = {"origin": None}
+        # The page the extension describes for "page" (None for a tab without
+        # a web page), with the same silence and refusal as "active".
+        self.page = {
+            "url": "https://example.test/thread/1",
+            "title": "A thread",
+            "total": 11,
+            "text": "hello there",
+            "links": [{"text": "Next", "href": "https://example.test/thread/2"}],
+        }
+        # Every "open" asked of this browser: (url, newTab).
+        self.opened = []
+        # The "args" of every call that carried one.
+        self.args = []
         self.lock = threading.Lock()
         self.conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.conn.connect(path)
@@ -103,19 +116,21 @@ class FakeExtension:
                 message = json.loads(line)
                 op = message["op"]
                 self.ops.append((op, len(line)))
-                if op == "active":
-                    if self.active is NO_ANSWER:
-                        continue
-                    if isinstance(self.active, Exception):
-                        self.conn.sendall(json.dumps({"id": message["id"], "ok": False}).encode() + b"\n")
-                        continue
-                result = self._answer(op, message.get("cookies") or [])
+                if "args" in message:
+                    self.args.append(message["args"])
+                scripted = {"active": self.active, "page": self.page}.get(op)
+                if scripted is NO_ANSWER:
+                    continue
+                if isinstance(scripted, Exception):
+                    self.conn.sendall(json.dumps({"id": message["id"], "ok": False}).encode() + b"\n")
+                    continue
+                result = self._answer(op, message.get("cookies") or [], message.get("args") or {})
                 reply = {"id": message["id"], "ok": True, "result": result}
                 self.conn.sendall(json.dumps(reply).encode() + b"\n")
         except (OSError, ValueError):
             pass
 
-    def _answer(self, op, items):
+    def _answer(self, op, items, args):
         with self.lock:
             if op == "getAll":
                 return list(self.jar.values())
@@ -127,6 +142,11 @@ class FakeExtension:
                 return None
             if op == "active":
                 return self.active
+            if op == "page":
+                return {"page": self.page}
+            if op == "open":
+                self.opened.append((args.get("url"), args.get("newTab")))
+                return {"tabId": 1, "url": args.get("url"), "loaded": True}
         raise ValueError(op)
 
     def _set(self, details):
@@ -387,6 +407,78 @@ class BridgeTest(unittest.TestCase):
         kept = repr(vars(peer)) + repr(vars(self.server)) + repr(vars(self.bridge))
         self.assertNotIn("mail.google.com", kept)
         self.assertIsNone(self.server.challenge("a"))
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["bridge.sock"])
+
+    def test_the_page_is_asked_of_that_screens_newest_browser(self):
+        a = self.connect(screen="a")
+        b = self.connect(screen="b")
+        b.page = {"url": "https://example.org/", "title": "Other", "total": 0, "text": ""}
+        self.assertEqual(self.server.page("a", {"offset": 0, "limit": 100, "links": False}), {"page": a.page})
+        self.assertEqual(self.server.page("b", {"offset": 0, "limit": 100, "links": False}), {"page": b.page})
+        # A tab without a web page (a new tab, a browser page): no page.
+        a.page = None
+        self.assertEqual(self.server.page("a", {"offset": 0, "limit": 100, "links": False}), {"page": None})
+        # A replaced browser not yet reaped no longer speaks for its screen.
+        newer = self.connect(screen="a")
+        self.assertEqual(self.server.page("a", {"offset": 0, "limit": 100, "links": False}), {"page": newer.page})
+        self.assertEqual([op for op, _ in a.ops].count("page"), 2)
+        self.assertEqual([op for op, _ in newer.ops].count("page"), 1)
+
+    def test_the_page_arguments_reach_the_extension_as_args(self):
+        a = self.connect(screen="a")
+        args = {"offset": 300, "limit": 2_000, "links": True}
+        self.server.page("a", args)
+        self.assertEqual(a.args, [args])
+        # Cookie calls carry none: the wire stays what older extensions read.
+        a.add("sid", "1")
+        self.bridge.tick()
+        self.assertEqual(a.args, [args])
+
+    def test_a_screen_without_a_browser_or_an_answer_raises(self):
+        with self.assertRaises(BrowserError):
+            self.server.page("c", {"offset": 0, "limit": 100, "links": False})
+        with self.assertRaises(BrowserError):
+            self.server.open("c", "https://example.test/", False)
+        a = self.connect(screen="a")
+        a.page = NO_ANSWER
+        with patch.object(browser, "CALL_TIMEOUT_SEC", 0.05):
+            with self.assertRaises(BrowserError):
+                self.server.page("a", {"offset": 0, "limit": 100, "links": False})
+        # An extension from before the op refuses it.
+        a.page = RuntimeError("unknown op")
+        with self.assertRaises(BrowserError):
+            self.server.page("a", {"offset": 0, "limit": 100, "links": False})
+        # The connection still serves the next call, and the cookies.
+        a.page = {"url": "https://example.test/", "title": "", "total": 0, "text": ""}
+        self.assertEqual(self.server.page("a", {"offset": 0, "limit": 100, "links": False}), {"page": a.page})
+        a.add("sid", "1")
+        self.bridge.tick()
+        self.assertEqual(a.values(), {"sid": "1"})
+
+    def test_open_returns_the_extensions_answer(self):
+        a = self.connect(screen="a")
+        self.connect(screen="b")
+        answer = self.server.open("a", "https://example.test/inbox", True)
+        self.assertEqual(answer, {"tabId": 1, "url": "https://example.test/inbox", "loaded": True})
+        self.server.open("a", "https://example.test/inbox?page=2", False)
+        self.assertEqual(a.opened, [("https://example.test/inbox", True), ("https://example.test/inbox?page=2", False)])
+        self.assertEqual(self.extensions[1].opened, [])
+
+    def test_the_page_and_the_address_are_never_kept_or_written(self):
+        a = self.connect(screen="a")
+        a.page = {
+            "url": "https://mail.example.test/inbox/thread-7", "title": "Private thread",
+            "total": 25, "text": "secret-body-of-the-message", "links": [],
+        }
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(self.server.page("a", {"offset": 0, "limit": 100, "links": True}), {"page": a.page})
+            self.server.open("a", "https://mail.example.test/inbox/thread-8", False)
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+        (peer,) = self.server.peers()
+        kept = repr(vars(peer)) + repr(vars(self.server)) + repr(vars(self.bridge))
+        for secret in ("mail.example.test", "thread-7", "thread-8", "Private thread", "secret-body"):
+            self.assertNotIn(secret, kept)
         self.assertEqual(os.listdir(os.path.dirname(self.path)), ["bridge.sock"])
 
     def test_the_bridge_directory_must_be_a_directory_of_ours(self):

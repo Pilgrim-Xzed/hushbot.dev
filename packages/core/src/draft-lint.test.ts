@@ -196,6 +196,18 @@ describe("draft lint", () => {
     expect(reasons(publish({ body: "Powered by HUSH." }))).toHaveLength(1);
   });
 
+  it("lets a brand whose product is Hush name it: the product is the subject", () => {
+    const body = "Hush runs your marketing from its own computer.";
+    for (const own of [
+      { product: "Hush" },
+      { product: "Hushbot", host: "hushbot.dev" },
+      { host: "hushbot.dev" },
+    ]) {
+      expect(reasons(publish({ body }), quiet, undefined, own)).toEqual([]);
+    }
+    expect(reasons(publish({ body }), quiet, undefined, brand)).toHaveLength(1);
+  });
+
   it("flags bodies repeated across the card", () => {
     expect(
       reasons(
