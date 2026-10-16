@@ -1,6 +1,7 @@
 import type { MarketingCard } from "@hush/contracts";
 import {
   channelSkill,
+  findSocialPlatform,
   isOwnSiteChannel,
   LINKEDIN_POST_MAX_LENGTH,
   splitXThread,
@@ -269,6 +270,65 @@ export function lintMarketingCard(
     const twin = seen.get(key);
     if (twin) reasons.push(`${twin} and ${id} have the same body.`);
     else seen.set(key, id);
+  }
+  return reasons.length === 0 ? { ok: true } : { ok: false, reasons };
+}
+
+export interface BrowserCopyLintInput {
+  platform: string;
+  action: string;
+  content: string;
+  voice: DraftLintVoice;
+  brand?: DraftLintBrand;
+}
+
+/**
+ * The same deterministic checks for copy the bot is about to type into a
+ * signed-in browser, before the journal reserves it: the platform's own
+ * length (X by its weighting, one post at a time; a thread is reserved post
+ * by post), its hashtag habit, at most two links (Discord answers may link
+ * freely), the Voice page's never-say phrases, and on Reddit the affiliation
+ * line whenever the product is named. Reactions, follows and moderation
+ * carry no copy to check.
+ */
+export function lintBrowserCopy(input: BrowserCopyLintInput): DraftLintResult {
+  if (!["post", "reply", "comment"].includes(input.action)) return { ok: true };
+  const platform = findSocialPlatform(input.platform);
+  if (!platform) return { ok: true };
+  const reasons: string[] = [];
+  const body = input.content;
+  const length = platform.id === "x" ? xWeightedLength(body) : body.length;
+  if (length > platform.postMaxLength) {
+    reasons.push(
+      platform.id === "x"
+        ? `${length} weighted characters; X allows ${platform.postMaxLength} a post. Post a thread as separate posts, each reserved on its own.`
+        : `${length} characters; ${platform.name} allows ${platform.postMaxLength}.`,
+    );
+  }
+  const hashtags = count(body, HASHTAG);
+  if (hashtags > platform.hashtagsMax) {
+    reasons.push(
+      platform.hashtagsMax === 0
+        ? `${hashtags} ${hashtags === 1 ? "hashtag" : "hashtags"}; none on ${platform.name}.`
+        : `${hashtags} hashtags; keep to ${platform.hashtagsMax} on ${platform.name}.`,
+    );
+  }
+  const links = count(body, LINK);
+  if (platform.id !== "discord" && links > DRAFT_LINT_LINKS_MAX) {
+    reasons.push(`${links} links; keep to ${DRAFT_LINT_LINKS_MAX}.`);
+  }
+  const lower = body.toLowerCase();
+  for (const phrase of input.voice.neverSay.map((entry) => entry.trim()).filter(Boolean)) {
+    if (lower.includes(phrase.toLowerCase())) {
+      reasons.push(`says "${quote(phrase)}", listed under Never say on the Voice page.`);
+    }
+  }
+  if (platform.id === "reddit") {
+    reasons.push(
+      ...redditReasons("copy", "", body, input.brand).map((reason) =>
+        reason.replace(/^copy: /, ""),
+      ),
+    );
   }
   return reasons.length === 0 ? { ok: true } : { ok: false, reasons };
 }

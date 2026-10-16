@@ -22,7 +22,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent, AgentToolResult } from "./agent.js";
 import type { AgentMailProvider } from "./agent-mail.js";
 import type * as AutopilotService from "./autopilot-service.js";
-import { autopilotView, pauseAutopilot, regateReturned } from "./autopilot-service.js";
+import {
+  autopilotSettings,
+  autopilotView,
+  pauseAutopilot,
+  regateReturned,
+} from "./autopilot-service.js";
 import { browserActivityPageId } from "./browser-activity.js";
 import {
   enqueueUserMessage,
@@ -3031,7 +3036,13 @@ describe("run executor — scheduled runs", () => {
     expect(first?.prompt).toBe(`${SCHEDULED_PROMPT_PREFIX}Check the harbour.`);
     // The system instructions stay as stable as any run's, the local paragraph aside.
     expect(first?.system).toBe(
-      agentInstructions(bot, { computer: true, local: false, delegate: true, scheduled: true }),
+      agentInstructions(bot, {
+        computer: true,
+        local: false,
+        delegate: true,
+        scheduled: true,
+        stepBudget: SCHEDULE_EFFORT_STEPS[SCHEDULE_OPTION_DEFAULTS.effort],
+      }),
     );
     expect(
       first?.tools.find((tool) => tool.name === "computer_observe")?.description,
@@ -3135,6 +3146,7 @@ describe("run executor — scheduled runs", () => {
         local: false,
         delegate: true,
         scheduled: true,
+        stepBudget: SCHEDULE_EFFORT_STEPS[SCHEDULE_OPTION_DEFAULTS.effort],
       }),
     );
     expect(results.map((result) => [result.isError, toolResultText(result)])).toEqual([
@@ -3253,6 +3265,7 @@ describe("run executor — scheduled runs", () => {
         local: false,
         delegate: true,
         scheduled: true,
+        stepBudget: SCHEDULE_EFFORT_STEPS.high,
       }),
     );
     const children = requests.slice(2);
@@ -6217,7 +6230,11 @@ describe("run executor — browser campaign authority", () => {
     content: "A useful fictional product reply.",
   };
 
-  async function fixture(runtime: AgentRuntime, slot = "growth") {
+  async function fixture(
+    runtime: AgentRuntime,
+    slot = "growth",
+    quietHours: "off" | "default" = "off",
+  ) {
     const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
     const computer = fakeComputer(log);
     const base = await setup(runtime, fakeProvider(computer));
@@ -6231,6 +6248,12 @@ describe("run executor — browser campaign authority", () => {
     const schedules = await ensureCmoSlots(base.deps, cmo, ["social_growth"], "UTC", {
       browserChannels: ["x"],
     });
+    // The fixture's clock reads 03:04 UTC, inside the default quiet hours
+    // (21:00 to 08:00); the campaign tests turn them off, and one test keeps them.
+    if (quietHours === "off") {
+      const settings = await autopilotSettings(base.deps, cmo.id);
+      await base.repos.marketingAutopilot.save({ ...settings, quietFrom: 0, quietTo: 0 }, null);
+    }
     return {
       ...base,
       cmo,
@@ -6334,6 +6357,24 @@ describe("run executor — browser campaign authority", () => {
       expect(await current.repos.runs.findById(runId)).toMatchObject({ status: "done" });
     },
   );
+
+  it("holds a reservation during the owner's quiet hours, as the autopilot settings keep them", async () => {
+    const results: AgentToolResult[] = [];
+    const current = await fixture(
+      scriptedRuntime(async function* (execute) {
+        results.push(await execute("computer_observe", {}));
+        results.push(await execute("browser_activity_begin", beginReply));
+        yield { type: "done", text: "Held." };
+      }),
+      "growth",
+      "default",
+    );
+    await run(current);
+    expect(results[1]?.isError).not.toBe(true);
+    const begun = JSON.parse(toolResultText(results[1]!));
+    expect(begun.sendAllowed).toBe(false);
+    expect(begun.next).toContain("Quiet hours until 08:00");
+  });
 
   it("refuses a reservation on a platform the owner's plan did not select, in the slot and its child", async () => {
     for (const delegated of [false, true]) {

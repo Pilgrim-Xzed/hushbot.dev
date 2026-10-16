@@ -28,6 +28,7 @@ export * from "./product-url.js";
 export * from "./rpc.js";
 export * from "./rules.js";
 export * from "./schedules.js";
+export * from "./social-platforms.js";
 export * from "./seo.js";
 export * from "./skills.js";
 export * from "./skills-catalog.js";

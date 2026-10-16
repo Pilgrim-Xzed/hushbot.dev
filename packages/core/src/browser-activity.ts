@@ -1,9 +1,17 @@
 import { createHash } from "node:crypto";
-import { CMO_BROWSER_CHANNELS, PAGE_BODY_MAX_LENGTH, PAGES_PER_SPACE_MAX } from "@hush/contracts";
+import {
+  CMO_BROWSER_CHANNELS,
+  findSocialPlatform,
+  localDateKey,
+  PAGE_BODY_MAX_LENGTH,
+  PAGES_PER_SPACE_MAX,
+} from "@hush/contracts";
 import * as z from "zod";
 import type { AgentToolDef, AgentToolResult } from "./agent.js";
 import { cmoPageId } from "./cmo-structure.js";
 import type { Bot, Page } from "./domain.js";
+import type { DraftLintBrand } from "./draft-lint.js";
+import { lintBrowserCopy } from "./draft-lint.js";
 import type { BotLocks } from "./locks.js";
 import type { Repos } from "./repos.js";
 import { spacesLock } from "./spaces.js";
@@ -114,6 +122,12 @@ export interface BrowserActivityRun {
    * refused: the schedule text is the authority, not the model's reading of it.
    */
   platforms?: readonly string[];
+  /** The owner's zone: the day the caps count in and the clock quiet hours read. UTC when absent. Cadence applies only with `platforms`. */
+  timeZone?: string;
+  /** Quiet hours as minutes of that day, from the bot's autopilot settings; equal means none. */
+  quiet?: { from: number; to: number };
+  /** What the copy lint checks against: the Voice page's never-say phrases and the brand. */
+  lint?: { neverSay: readonly string[]; brand?: DraftLintBrand };
 }
 export interface BrowserActivityDeps {
   repos: Pick<Repos, "bots" | "teams" | "spaces" | "pages">;
@@ -379,6 +393,91 @@ async function scope(deps: BrowserActivityDeps, run: BrowserActivityRun): Promis
   return root;
 }
 
+type CadenceGroup = "posts" | "replies" | "reactions" | "follows";
+const CADENCE_GROUP: Record<z.infer<typeof Action>, CadenceGroup | null> = {
+  post: "posts",
+  reply: "replies",
+  comment: "replies",
+  reaction: "reactions",
+  follow: "follows",
+  moderation: null,
+};
+
+/** The wall clock's minute of the day in `zone`, 0..1439. */
+function minuteOfDay(at: Date, zone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: zone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(at);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((entry) => entry.type === type)?.value ?? 0);
+  return (part("hour") % 24) * 60 + part("minute");
+}
+
+function clock(minute: number): string {
+  const whole = ((minute % 1440) + 1440) % 1440;
+  return `${String(Math.floor(whole / 60)).padStart(2, "0")}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+/** Whether `minute` falls in the quiet range, which may wrap midnight; an empty range never does. */
+export function inQuietHours(minute: number, quiet: { from: number; to: number }): boolean {
+  if (quiet.from === quiet.to) return false;
+  return quiet.from < quiet.to
+    ? minute >= quiet.from && minute < quiet.to
+    : minute >= quiet.from || minute < quiet.to;
+}
+
+/**
+ * Why the platform's cadence refuses this action now, or null: the day's
+ * cap for its kind (counted over reserved, uncertain and confirmed entries
+ * in the owner's day), the gap since the platform's last original post, and
+ * the owner's quiet hours (moderation excepted). The platform's data decides;
+ * the model only hears the rule it met.
+ */
+export function cadenceRefusal(
+  entries: readonly Entry[],
+  action: { platform: Platform; action: z.infer<typeof Action> },
+  now: Date,
+  run: Pick<BrowserActivityRun, "timeZone" | "quiet">,
+): string | null {
+  const platform = findSocialPlatform(action.platform);
+  if (!platform) return null;
+  const zone = run.timeZone ?? "UTC";
+  const live = entries.filter(
+    (entry) => entry.platform === action.platform && entry.status !== "failed",
+  );
+  const group = CADENCE_GROUP[action.action];
+  if (group) {
+    const cap = platform.cadence[group];
+    if (cap === 0) return `No ${group} on ${platform.name} under this campaign.`;
+    const today = localDateKey(now, zone);
+    const used = live.filter(
+      (entry) =>
+        CADENCE_GROUP[entry.action] === group &&
+        localDateKey(new Date(entry.createdAt), zone) === today,
+    ).length;
+    if (used >= cap)
+      return `${platform.name} allows ${cap} ${group} a day under this campaign; ${used} ${used === 1 ? "is" : "are"} already reserved or sent today. Do something else there, or move on.`;
+  }
+  if (action.action === "post" && platform.cadence.gapMinutes > 0) {
+    const last = Math.max(
+      0,
+      ...live.filter((entry) => entry.action === "post").map((entry) => entry.createdAt),
+    );
+    const wait = last + platform.cadence.gapMinutes * 60_000 - now.getTime();
+    if (last > 0 && wait > 0)
+      return `Wait ${Math.ceil(wait / 60_000)} min before another ${platform.name} post; the last was reserved ${Math.round((now.getTime() - last) / 60_000)} min ago. Replies and comments are fine meanwhile.`;
+  }
+  if (run.quiet && action.action !== "moderation") {
+    const minute = minuteOfDay(now, zone);
+    if (inQuietHours(minute, run.quiet))
+      return `Quiet hours until ${clock(run.quiet.to)} in your owner's zone; nothing goes out before then.`;
+  }
+  return null;
+}
+
 /** Validates every mutation, serializes with page edits, and uses the page revision CAS. Never logs or calls a provider. */
 export async function executeBrowserActivityTool(
   deps: BrowserActivityDeps,
@@ -484,6 +583,17 @@ export async function executeBrowserActivityTool(
           return failure(
             "Use an https platform URL without credentials, query, fragment or a private-message destination.",
           );
+        const lint = lintBrowserCopy({
+          platform: data.platform,
+          action: data.action,
+          content: data.content,
+          voice: { neverSay: run.lint?.neverSay ?? [] },
+          ...(run.lint?.brand ? { brand: run.lint.brand } : {}),
+        });
+        if (!lint.ok)
+          return failure(
+            `The copy needs a change before it is reserved; nothing was sent:\n${lint.reasons.map((reason) => `- ${reason}`).join("\n")}`,
+          );
         const targetHash = hash(key);
         const contentHash = hash(
           data.content.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase(),
@@ -503,6 +613,15 @@ export async function executeBrowserActivityTool(
               previous.status === "failed"
                 ? "Inspect the destination; retryFailed is allowed only when the recorded failure proves nothing was submitted."
                 : "Do not send again. Inspect the destination and reconcile this reservation with browser_activity_record.",
+          });
+        // The campaign's cadence paces its mandate runs; an owner's own task
+        // in chat says what it wants done, and is still journaled and linted.
+        const paced = run.platforms ? cadenceRefusal(journal.entries, data, now, run) : null;
+        if (paced)
+          return text({
+            sendAllowed: false,
+            reason: "cadence",
+            next: `${paced} Nothing was reserved; do not submit.`,
           });
         const target = recoveryReference(data.platform, key);
         const checkpointPage = data.checkpointPageId

@@ -39,10 +39,11 @@ import type { AgentMailProvider } from "./agent-mail.js";
 import { appRequestTask, pendingAppRequestForSchedule, storedAppAnswer } from "./app-answer.js";
 import { appRequestToolDefs, normalizeAppRequest, REQUEST_APP_TOOL } from "./app-request-tool.js";
 import type { AutopilotDeps } from "./autopilot-service.js";
-import { autopilotView, regateReturned } from "./autopilot-service.js";
+import { autopilotSettings, autopilotView, regateReturned } from "./autopilot-service.js";
 import type { BotTemplateContext } from "./bot-templates.js";
 import { botTemplateContext, isBriefUnset } from "./bot-templates.js";
 import { threadContext } from "./bot-threads.js";
+import type { BrowserActivityRun } from "./browser-activity.js";
 import {
   browserActivityToolDefs,
   executeBrowserActivityTool,
@@ -592,6 +593,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     let scheduledChildren = 0;
     // Who the owner's posts speak for, from the chat as it stands: Reddit copy must say so.
     const brand = brandFromMessages(all);
+    // The journal's pacing context (zone, quiet hours, lint), built on the first journal call.
+    let browserRun: Pick<BrowserActivityRun, "timeZone" | "quiet" | "lint"> | undefined;
     const lintBrand: DraftLintBrand = {
       ...(brand.product ? { product: brand.product } : {}),
       ...(brand.siteUrl ? { host: new URL(brand.siteUrl).hostname.replace(/^www\./, "") } : {}),
@@ -945,9 +948,33 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         const platforms = templateSlot?.browserExecution
           ? slotInstructionChannels(scheduleScope?.instruction ?? "")
           : undefined;
+        // The owner's day and quiet hours pace every browser action; read
+        // once per run, as the Feed autopilot reads them.
+        browserRun ??= await (async () => {
+          // The campaign's zone and quiet hours are the root CMO's, for a sub task too.
+          const rootId = bot.parentBotId ?? botId;
+          const zone = await cmoTimeZone(
+            deps,
+            rootId,
+            slotSchedule?.timeZone ??
+              (options && "timeZone" in options ? options.timeZone : undefined),
+          ).catch(() => undefined);
+          const settings = await autopilotSettings(deps, rootId).catch(() => null);
+          return {
+            ...(zone ? { timeZone: zone } : {}),
+            ...(settings ? { quiet: { from: settings.quietFrom, to: settings.quietTo } } : {}),
+            lint: { neverSay: template?.neverSay ?? [], brand: lintBrand },
+          };
+        })();
         return executeBrowserActivityTool(
           deps,
-          { botId, userId: bot.userId, runId: run.id, ...(platforms ? { platforms } : {}) },
+          {
+            botId,
+            userId: bot.userId,
+            runId: run.id,
+            ...browserRun,
+            ...(platforms ? { platforms } : {}),
+          },
           name,
           input,
         );

@@ -1,5 +1,5 @@
 import type { CmoBrowserChannel } from "@hush/contracts";
-import { CMO_DIGEST_HEADING, localDateKey } from "@hush/contracts";
+import { CMO_DIGEST_HEADING, findSocialPlatform, localDateKey } from "@hush/contracts";
 import type { BrowserActivityEntry } from "./browser-activity.js";
 import { browserActivityEntries } from "./browser-activity.js";
 import { findCmoPage } from "./cmo-space.js";
@@ -84,6 +84,55 @@ function describe(entries: readonly BrowserActivityEntry[]): string {
   return `${named.join(" · ")}${notes.length > 0 ? ` (${notes.join(", ")})` : ""}`;
 }
 
+/** "1/3 posts · 2/10 replies · 1/10 reactions": today's use against the platform's caps. */
+function todayAgainstCaps(
+  platform: CmoBrowserChannel,
+  todays: readonly BrowserActivityEntry[],
+): string {
+  const caps = findSocialPlatform(platform)?.cadence;
+  if (!caps) return describe(todays);
+  const live = todays.filter((entry) => entry.status !== "failed");
+  const used = (test: (entry: BrowserActivityEntry) => boolean) => live.filter(test).length;
+  const posts = used((entry) => entry.action === "post");
+  const replies = used((entry) => entry.action === "reply" || entry.action === "comment");
+  const reactions = used((entry) => entry.action === "reaction");
+  const follows = used((entry) => entry.action === "follow");
+  const parts = [
+    `${posts}/${caps.posts} posts`,
+    `${replies}/${caps.replies} replies`,
+    ...(reactions > 0 ? [`${reactions}/${caps.reactions} reactions`] : []),
+    ...(follows > 0 ? [`${follows}/${caps.follows} follows`] : []),
+  ];
+  const unresolved = used((entry) => UNRESOLVED.has(entry.status));
+  return `${parts.join(" · ")}${unresolved > 0 ? ` (${unresolved} unresolved)` : ""}`;
+}
+
+/** "next post from 11:30" when the platform's gap since its last post still runs. */
+function nextPost(
+  platform: CmoBrowserChannel,
+  mine: readonly BrowserActivityEntry[],
+  now: number,
+  zone: string,
+): string | null {
+  const gap = findSocialPlatform(platform)?.cadence.gapMinutes ?? 0;
+  if (gap === 0) return null;
+  const last = Math.max(
+    0,
+    ...mine
+      .filter((entry) => entry.action === "post" && entry.status !== "failed")
+      .map((entry) => entry.createdAt),
+  );
+  const at = last + gap * 60_000;
+  if (last === 0 || at <= now) return null;
+  const time = new Intl.DateTimeFormat("en-US", {
+    timeZone: zone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(at));
+  return `next post from ${time}`;
+}
+
 function link(entry: BrowserActivityEntry): string | null {
   return entry.reference?.url ?? entry.target?.url ?? null;
 }
@@ -116,10 +165,11 @@ export async function growthDigest(deps: Deps, input: GrowthDigestInput): Promis
     const mine = scoped.filter((entry) => entry.platform === platform);
     const recent = mine.filter((entry) => entry.createdAt >= sinceMs);
     const todays = mine.filter((entry) => localDateKey(new Date(entry.createdAt), zone) === today);
+    const pacing = nextPost(platform, mine, now, zone);
     required.push(
       recent.length + todays.length === 0
         ? `${platform}: nothing since the last run.`
-        : `${platform}: since the last run ${describe(recent)}; today ${describe(todays)}.`,
+        : `${platform}: since the last run ${describe(recent)}; today ${todayAgainstCaps(platform, todays)}${pacing ? `; ${pacing}` : ""}.`,
     );
   }
 

@@ -154,15 +154,14 @@ describe("growth digest", () => {
     await context.setSection("social", "## Next actions", ["Reply in the Threads launch thread."]);
 
     const digest = await context.digest(["x", "threads"]);
-    expect(digest).toContain("- x: since the last run 1 post; today 1 post.");
+    // X's gap is 90 min and its post was 3 h ago, so no pacing note; today's line carries the caps.
+    expect(digest).toContain("- x: since the last run 1 post; today 1/3 posts · 0/10 replies.");
     expect(digest).toContain(
-      "- threads: since the last run 1 reply (1 unresolved); today 1 reply (1 unresolved).",
+      "- threads: since the last run 1 reply (1 unresolved); today 0/3 posts · 1/15 replies (1 unresolved).",
     );
     expect(digest).not.toContain("- reddit:");
     expect(digest).toContain("- Reconcile first: ");
-    expect(digest).toContain(
-      "threads reply https://www.threads.com/t/abc123 (reserved 1 h ago)",
-    );
+    expect(digest).toContain("threads reply https://www.threads.com/t/abc123 (reserved 1 h ago)");
     expect(digest).toContain(
       "reddit comment https://www.reddit.com/comments/zzz999 (reserved 1 h ago)",
     );
