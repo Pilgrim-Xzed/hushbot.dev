@@ -270,6 +270,39 @@ export function browserActivityPageId(spaceId: string): string {
   return hash([FORMAT, spaceId]);
 }
 
+export type BrowserActivityEntry = Entry;
+
+/**
+ * The product journal's entries, read only, for the run digest: the bot's
+ * (or its root's) CMO Space page as it stands, empty when none was written
+ * yet, null when the bot has no ready CMO Space or the page is unreadable.
+ * No lock: a digest reads a snapshot and the tools re-read under theirs.
+ */
+export async function browserActivityEntries(
+  deps: { repos: Pick<Repos, "bots" | "teams" | "pages"> },
+  botId: string,
+): Promise<BrowserActivityEntry[] | null> {
+  const bot = await deps.repos.bots.findById(botId);
+  if (!bot) return null;
+  const root = bot.parentBotId ? await deps.repos.bots.findById(bot.parentBotId) : bot;
+  if (
+    !root ||
+    root.parentBotId ||
+    root.templateId !== "cmo" ||
+    root.templateSetup !== "ready" ||
+    !root.templateSpaceId
+  )
+    return null;
+  const team = await deps.repos.teams.findByOwnerId(root.userId);
+  if (!team) return null;
+  const page = await deps.repos.pages.findById(
+    team.id,
+    browserActivityPageId(root.templateSpaceId),
+  );
+  if (page && page.spaceId !== root.templateSpaceId) return null;
+  return readJournal(page)?.entries ?? null;
+}
+
 function text(value: unknown): AgentToolResult {
   return {
     parts: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }],

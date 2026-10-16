@@ -6325,7 +6325,11 @@ describe("run executor — browser campaign authority", () => {
       expect(request.system).not.toContain("propose_post for each post");
       expect(request.system).toContain("This run has 80 model steps");
       expect(request.prompt).toContain("these channels only: x.");
-      expect(request.prompt).not.toContain("Since your last run:");
+      // The code-built digest: the slot's platforms, its page ids and its checkpoint.
+      expect(request.prompt).toContain("Since your last run:");
+      expect(request.prompt).toContain("- x: nothing since the last run.");
+      expect(request.prompt).toContain("Pages: Campaign ");
+      expect(request.prompt).toContain("Checkpoint: none yet");
       expect(await current.repos.marketingItems.listByBot(current.cmo.id)).toEqual([]);
       expect(await current.repos.runs.findById(runId)).toMatchObject({ status: "done" });
     },

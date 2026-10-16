@@ -1,0 +1,199 @@
+import type { CmoBrowserChannel } from "@hush/contracts";
+import { CMO_DIGEST_HEADING, localDateKey } from "@hush/contracts";
+import type { BrowserActivityEntry } from "./browser-activity.js";
+import { browserActivityEntries } from "./browser-activity.js";
+import { findCmoPage } from "./cmo-space.js";
+import type { Bot } from "./domain.js";
+import { sectionLines } from "./draft-lint.js";
+import type { Repos } from "./repos.js";
+
+/**
+ * What a Growth or Follow-up run reads at the end of its message, built by
+ * code from the browser-activity journal and the Campaign page, so the run
+ * spends its steps on the platforms rather than on rediscovering its own
+ * state: per selected platform what went out since the last run and today,
+ * what to reconcile first, where to follow up, the page ids it will need and
+ * its last checkpoint. Counts, public content links and the bot's own
+ * checkpoint words only; never copy, handles or anything from the audience.
+ */
+export const GROWTH_DIGEST_MAX_LENGTH = 1600;
+/** Confirmed work this recent is worth revisiting for replies. */
+export const GROWTH_FOLLOW_UP_WINDOW_MS = 72 * 3_600_000;
+const FOLLOW_UP_PER_PLATFORM = 2;
+const RECONCILE_MAX = 4;
+const CHECKPOINT_MAX_LENGTH = 320;
+const NEXT_ACTIONS_MAX_LENGTH = 240;
+const PAGE_ROLES = ["campaign", "voice", "social", "communities", "results"] as const;
+const PAGE_NAMES: Record<(typeof PAGE_ROLES)[number], string> = {
+  campaign: "Campaign",
+  voice: "Voice",
+  social: "Social",
+  communities: "Communities",
+  results: "Results",
+};
+/** The Campaign template's placeholder: no checkpoint was ever written. */
+const CHECKPOINT_UNSET = /^not started\.?$/i;
+
+export interface GrowthDigestInput {
+  bot: Pick<Bot, "id">;
+  /** The slot's authorized platforms, from its saved instruction. */
+  platforms: readonly CmoBrowserChannel[];
+  /** The slot's previous occurrence. */
+  since: Date;
+  now: Date;
+  /** The owner's zone: "today" is their day. */
+  timeZone: string;
+}
+
+type Deps = { repos: Pick<Repos, "bots" | "teams" | "pages"> };
+
+const clip = (value: string, max: number) =>
+  value.length <= max ? value : `${value.slice(0, max - 1).trimEnd()}…`;
+
+function ago(from: number, now: number): string {
+  const minutes = Math.max(0, Math.round((now - from) / 60_000));
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} h ago`;
+  return `${Math.round(hours / 24)} d ago`;
+}
+
+const UNRESOLVED = new Set(["reserved", "uncertain"]);
+const CONVERSATION = new Set(["post", "reply", "comment"]);
+
+/** "1 post · 2 replies · 1 follow (1 unresolved)" or "nothing". */
+function describe(entries: readonly BrowserActivityEntry[]): string {
+  const count = (test: (entry: BrowserActivityEntry) => boolean) => entries.filter(test).length;
+  const parts = [
+    [count((entry) => entry.action === "post"), "post", "posts"],
+    [count((entry) => entry.action === "reply" || entry.action === "comment"), "reply", "replies"],
+    [count((entry) => entry.action === "reaction"), "reaction", "reactions"],
+    [count((entry) => entry.action === "follow"), "follow", "follows"],
+    [count((entry) => entry.action === "moderation"), "moderation action", "moderation actions"],
+  ] as const;
+  const named = parts
+    .filter(([n]) => n > 0)
+    .map(([n, one, many]) => `${n} ${n === 1 ? one : many}`);
+  if (named.length === 0) return "nothing";
+  const unresolved = count((entry) => UNRESOLVED.has(entry.status));
+  const failed = count((entry) => entry.status === "failed");
+  const notes = [
+    unresolved > 0 ? `${unresolved} unresolved` : "",
+    failed > 0 ? `${failed} failed` : "",
+  ].filter(Boolean);
+  return `${named.join(" · ")}${notes.length > 0 ? ` (${notes.join(", ")})` : ""}`;
+}
+
+function link(entry: BrowserActivityEntry): string | null {
+  return entry.reference?.url ?? entry.target?.url ?? null;
+}
+
+/**
+ * The digest, headed CMO_DIGEST_HEADING, at most GROWTH_DIGEST_MAX_LENGTH
+ * characters: the platform lines and the page ids always; then, as room
+ * allows, what to reconcile, the checkpoint, where to follow up and the
+ * Social page's next actions. An unreadable journal says so instead of
+ * counting, so the run inspects before it sends.
+ */
+export async function growthDigest(deps: Deps, input: GrowthDigestInput): Promise<string> {
+  const now = input.now.getTime();
+  const sinceMs = input.since.getTime();
+  const zone = input.timeZone;
+  const today = localDateKey(input.now, zone);
+  const entries = await browserActivityEntries(deps, input.bot.id);
+  const scoped = (entries ?? []).filter((entry) =>
+    (input.platforms as readonly string[]).includes(entry.platform),
+  );
+  const required: string[] = [];
+  const optional: string[] = [];
+
+  if (entries === null) {
+    required.push(
+      "Journal: unreadable or missing. Call browser_activity_list and inspect the destinations before sending anything.",
+    );
+  }
+  for (const platform of input.platforms) {
+    const mine = scoped.filter((entry) => entry.platform === platform);
+    const recent = mine.filter((entry) => entry.createdAt >= sinceMs);
+    const todays = mine.filter((entry) => localDateKey(new Date(entry.createdAt), zone) === today);
+    required.push(
+      recent.length + todays.length === 0
+        ? `${platform}: nothing since the last run.`
+        : `${platform}: since the last run ${describe(recent)}; today ${describe(todays)}.`,
+    );
+  }
+
+  const pages = (
+    await Promise.all(
+      PAGE_ROLES.map(async (role) => {
+        const page = await findCmoPage(deps, input.bot.id, role).catch(() => null);
+        return page ? { role, page } : null;
+      }),
+    )
+  ).filter(
+    (
+      entry,
+    ): entry is { role: (typeof PAGE_ROLES)[number]; page: NonNullable<typeof entry>["page"] } =>
+      entry !== null,
+  );
+  if (pages.length > 0) {
+    required.push(
+      `Pages: ${pages.map(({ role, page }) => `${PAGE_NAMES[role]} ${page.id}`).join(" · ")}`,
+    );
+  }
+
+  const unresolved = (entries ?? [])
+    .filter((entry) => UNRESOLVED.has(entry.status))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, RECONCILE_MAX)
+    .map((entry) => {
+      const where = link(entry);
+      return `${entry.platform} ${entry.action}${where ? ` ${where}` : ""} (${entry.status} ${ago(entry.updatedAt, now)}${where ? "" : ", see the journal"})`;
+    });
+  if (unresolved.length > 0) optional.push(`Reconcile first: ${unresolved.join(" · ")}`);
+
+  const campaign = pages.find((entry) => entry.role === "campaign")?.page;
+  if (campaign) {
+    const checkpoint = sectionLines(campaign.body, "## Checkpoint").join(" ");
+    optional.push(
+      !checkpoint || CHECKPOINT_UNSET.test(checkpoint)
+        ? "Checkpoint: none yet; write one under Campaign ## Checkpoint before this run ends."
+        : `Checkpoint: ${clip(checkpoint, CHECKPOINT_MAX_LENGTH)}`,
+    );
+  }
+
+  const perPlatform = new Map<string, number>();
+  const followUps = scoped
+    .filter(
+      (entry) =>
+        entry.status === "confirmed" &&
+        CONVERSATION.has(entry.action) &&
+        entry.updatedAt >= now - GROWTH_FOLLOW_UP_WINDOW_MS &&
+        link(entry) !== null,
+    )
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .filter((entry) => {
+      const seen = perPlatform.get(entry.platform) ?? 0;
+      perPlatform.set(entry.platform, seen + 1);
+      return seen < FOLLOW_UP_PER_PLATFORM;
+    })
+    .map(
+      (entry) => `${entry.platform} ${entry.action} ${link(entry)} (${ago(entry.updatedAt, now)})`,
+    );
+  if (followUps.length > 0) optional.push(`Follow up: ${followUps.join(" · ")}`);
+
+  const social = pages.find((entry) => entry.role === "social")?.page;
+  if (social) {
+    const next = sectionLines(social.body, "## Next actions").join(" ");
+    if (next) optional.push(`Next actions: ${clip(next, NEXT_ACTIONS_MAX_LENGTH)}`);
+  }
+
+  const render = (lines: readonly string[]) =>
+    `${CMO_DIGEST_HEADING}:\n${lines.map((line) => `- ${line}`).join("\n")}`;
+  const kept = [...required];
+  for (const line of optional) {
+    if (render([...kept, line]).length > GROWTH_DIGEST_MAX_LENGTH) continue;
+    kept.push(line);
+  }
+  return clip(render(kept), GROWTH_DIGEST_MAX_LENGTH);
+}

@@ -116,6 +116,7 @@ import type { DraftLintBrand } from "./draft-lint.js";
 import { requireEntitlement } from "./entitlements.js";
 import type { BotEvents } from "./events.js";
 import { GATHER_TASK, isGatherSession } from "./gather-identity.js";
+import { growthDigest } from "./growth-digest.js";
 import type { AutopilotOn } from "./instructions.js";
 import { agentInstructions, autopilotSummary } from "./instructions.js";
 import type { SiteSnapshotQueue } from "./item-tools.js";
@@ -1845,7 +1846,25 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
                 ...(digestAutopilot.length > 0 ? { autopilot: digestAutopilot } : {}),
               }))()
           : null;
-      const digest = work?.digest ?? "";
+      // A browser slot's digest: its journal and checkpoint, so the run
+      // starts from its own state instead of rereading it; a failed read
+      // leaves it empty and the run reads the journal itself.
+      const growth =
+        ledger && scheduled && templateSlot?.browserExecution && slotSchedule && scheduleScope
+          ? await growthDigest(deps, {
+              bot,
+              platforms: slotInstructionChannels(scheduleScope.instruction),
+              since: previousOccurrence(
+                slotSchedule,
+                new Date(deps.now().getTime() - MISSED_GRACE_MS),
+              ),
+              now: deps.now(),
+              timeZone: await cmoTimeZone(deps, botId, slotSchedule.timeZone).catch(
+                () => slotSchedule.timeZone,
+              ),
+            }).catch(() => "")
+          : "";
+      const digest = work?.digest ?? growth;
       if (work && !work.due && !appContinuation) {
         await finalizeSilent("nothing_due");
         return;
