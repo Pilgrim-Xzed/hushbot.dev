@@ -280,15 +280,27 @@ export type DecodedFrame = {
 
 export type FrameRegion = { x: number; y: number; width: number; height: number };
 
-/** Capture tiers preserve the pane's pixel density, bounded by the server's maximum. */
-export function computerFrameWidth(width: number, pixelRatio = 1): 640 | 960 | 1440 {
+/**
+ * Capture tiers preserve the pane's pixel density, bounded by the server's
+ * maximum: a view wider than 1440 device pixels gets the screen's own pixels.
+ */
+export function computerFrameWidth(width: number, pixelRatio = 1): 640 | 960 | 1440 | 1920 {
   const pixels = width * Math.max(1, pixelRatio);
-  return pixels > 960 ? 1440 : pixels > 640 ? 960 : 640;
+  return pixels > 1440 ? 1920 : pixels > 960 ? 1440 : pixels > 640 ? 960 : 640;
 }
 
 export const FRAME_INTERVAL_MS = 34;
 export const FRAME_UNCHANGED_MIN_MS = 100;
 export const FRAME_UNCHANGED_MAX_MS = 250;
+/**
+ * Each request asks the computer to hold until its screen changes, this long
+ * at most: an unchanged screen then costs no round trip, and a change comes
+ * back within one. A computer from before holds answers at once and says so
+ * by omitting the waited header; the request then backs off as before.
+ */
+export const FRAME_WAIT_MS = 10_000;
+/** A held request's deadline: the hold, then the capture itself. */
+export const FRAME_DEADLINE_MS = FRAME_REQUEST_TIMEOUT_MS + FRAME_WAIT_MS;
 
 class InvalidComputerFrame extends Error {}
 
@@ -370,11 +382,12 @@ export type ComputerStreamParams = {
  * A paced request/decode/draw loop per canvas acknowledges only painted
  * revisions. Valid patches update the matching full frame; invalid frames
  * trigger a full refresh. A 501 switches to the legacy stream, which keeps
- * only its latest pending frame. Canvas dimensions stay in physical screen
- * pixels for pointer input. Both paths reconnect with backoff and stop while
- * hidden or disposed; a bot, surface or canvas change discards every stale
- * response. Options are read when used, so a parent's new closures never
- * restart the stream.
+ * only its latest pending frame. The canvas holds each frame at the frame's
+ * own size, so its pixels are drawn once, scaled by the page alone; `screen`
+ * names the desktop's size for pointer input. Both paths reconnect with
+ * backoff and stop while hidden or disposed; a bot, surface or canvas change
+ * discards every stale response. Options are read when used, so a parent's
+ * new closures never restart the stream.
  */
 export function createComputerStream(
   params: Accessor<ComputerStreamParams>,
@@ -383,6 +396,8 @@ export function createComputerStream(
   status: Accessor<ComputerStreamStatus>;
   /** The canvas to paint, as a ref: `<canvas ref={setCanvas} />`. */
   setCanvas: (el: HTMLCanvasElement | undefined) => void;
+  /** The desktop's own pixel size, once a frame has shown it; pointer input maps to it. */
+  screen: Accessor<ScreenSize | undefined>;
   /** Ask for a fresh frame after input without adding a second request in flight. */
   refresh: () => void;
 } {
@@ -390,6 +405,7 @@ export function createComputerStream(
   const setCanvas = (el: HTMLCanvasElement | undefined) => {
     setCanvasSignal(el);
   };
+  const [screen, setScreen] = createSignal<ScreenSize | undefined>();
   let refreshCurrent: (() => void) | null = null;
   const refresh = () => refreshCurrent?.();
   const visible = createDocumentVisibility();
@@ -418,6 +434,7 @@ export function createComputerStream(
             canvas.width = 0;
             canvas.height = 0;
           }
+          setScreen(undefined);
         }
         if (!enabled || !canvas) {
           setStatus("idle");
@@ -471,10 +488,10 @@ export function createComputerStream(
                 const target = canvasRef();
                 // A frame from an attempt that has since failed is stale.
                 if (!isCurrent(from) || !target) continue;
-                const size = frame.screen ?? image;
-                if (target.width !== size.width) target.width = size.width;
-                if (target.height !== size.height) target.height = size.height;
+                if (target.width !== image.width) target.width = image.width;
+                if (target.height !== image.height) target.height = image.height;
                 image.drawTo(target);
+                setScreen(frame.screen ?? { width: image.width, height: image.height });
                 markLive();
               } finally {
                 image.close();
@@ -543,8 +560,9 @@ export function createComputerStream(
           const after = revision;
           const query = new URLSearchParams({ maxWidth: String(maxWidth) });
           if (after !== undefined) query.set("after", after);
+          query.set("waitMs", String(FRAME_WAIT_MS));
           if (surface === "local") query.set("surface", "local");
-          arm(current, FRAME_REQUEST_TIMEOUT_MS);
+          arm(current, FRAME_DEADLINE_MS);
           try {
             const response = await (options.fetchImpl ?? globalFetch)(
               `/computers/${encodeURIComponent(botId)}/frame?${query}`,
@@ -569,6 +587,14 @@ export function createComputerStream(
               if (!after) throw new InvalidComputerFrame();
               clearTimeout(watchdog);
               markLive();
+              // A computer that held the request already waited for a change:
+              // ask again at once. One that answered at once is from before
+              // holds: pace the polls as before.
+              if (response.headers.get("x-hush-frame-waited") === "1") {
+                unchangedDelay = FRAME_UNCHANGED_MIN_MS;
+                scheduleFrame(current, 0);
+                return;
+              }
               const delay = unchangedDelay;
               unchangedDelay = Math.min(FRAME_UNCHANGED_MAX_MS, Math.ceil(unchangedDelay * 1.5));
               scheduleFrame(current, delay);
@@ -597,8 +623,8 @@ export function createComputerStream(
                   frameMeta.height !== meta.height ||
                   frameMeta.screen.width !== meta.screen.width ||
                   frameMeta.screen.height !== meta.screen.height ||
-                  target.width !== meta.screen.width ||
-                  target.height !== meta.screen.height))
+                  target.width !== meta.width ||
+                  target.height !== meta.height))
             ) {
               await response.body?.cancel().catch(() => {});
               throw new InvalidComputerFrame();
@@ -623,21 +649,24 @@ export function createComputerStream(
               ) {
                 throw new InvalidComputerFrame();
               }
+              // The canvas is the frame's own size: a patch lands at its encoded
+              // place, and a full frame's pixels are scaled once, by the page.
               if (patch) {
                 image.drawTo(target, {
-                  x: (patch.x * meta.screen.width) / meta.width,
-                  y: (patch.y * meta.screen.height) / meta.height,
-                  width: (patch.width * meta.screen.width) / meta.width,
-                  height: (patch.height * meta.screen.height) / meta.height,
+                  x: patch.x,
+                  y: patch.y,
+                  width: patch.width,
+                  height: patch.height,
                 });
               } else {
-                if (target.width !== meta.screen.width) target.width = meta.screen.width;
-                if (target.height !== meta.screen.height) target.height = meta.screen.height;
+                if (target.width !== meta.width) target.width = meta.width;
+                if (target.height !== meta.height) target.height = meta.height;
                 image.drawTo(target);
               }
               // Only a frame successfully painted on this exact canvas can be acknowledged.
               revision = meta.revision;
               frameMeta = meta;
+              setScreen(meta.screen);
               markLive();
             } finally {
               image.close();
@@ -754,5 +783,5 @@ export function createComputerStream(
     ),
   );
 
-  return { status, setCanvas, refresh };
+  return { status, setCanvas, screen, refresh };
 }

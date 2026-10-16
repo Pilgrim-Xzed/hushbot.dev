@@ -14,9 +14,11 @@ import {
   computerFrameWidth,
   createComputerStream,
   createMultipartParser,
+  FRAME_DEADLINE_MS,
   FRAME_INTERVAL_MS,
   FRAME_REQUEST_TIMEOUT_MS,
   FRAME_UNCHANGED_MIN_MS,
+  FRAME_WAIT_MS,
   multipartBoundary,
   openComputerStream,
   RECONNECT_MIN_MS,
@@ -242,11 +244,12 @@ function fakeDecoder() {
 type ScreenOptions = ComputerStreamOptions & { surface?: ComputerSurface };
 
 function Screen(props: { botId: string; options: ScreenOptions }) {
-  const { status, setCanvas, refresh } = createComputerStream(
+  const { status, setCanvas, screen, refresh } = createComputerStream(
     () => ({ botId: props.botId, surface: props.options.surface ?? "own", enabled: true }),
     props.options,
   );
-  return <canvas ref={setCanvas} data-status={status()} onClick={refresh} />;
+  const size = () => (screen() ? `${screen()?.width}x${screen()?.height}` : undefined);
+  return <canvas ref={setCanvas} data-status={status()} data-screen={size()} onClick={refresh} />;
 }
 
 /** Mounts a screen whose bot or options a test can change with `setProps`. */
@@ -254,6 +257,7 @@ const show = (props: { botId: string; options: ScreenOptions }) => renderWithPro
 
 const canvasOf = () => document.querySelector("canvas") as HTMLCanvasElement;
 const statusOf = () => canvasOf().getAttribute("data-status");
+const screenOf = () => canvasOf().getAttribute("data-screen");
 
 /** Lets the stream reader, the decode and Solid's updates run. */
 async function settle() {
@@ -348,7 +352,7 @@ test("the first frame makes the screen live, drawn at its own size and then clos
   expect(decoder.closed).toEqual([FIRST]);
 });
 
-test("a scaled-down frame fills a canvas the size of its screen, so input maps to screen pixels", async () => {
+test("a scaled-down frame is drawn at its own size and names the screen it shows, for pointer input", async () => {
   const server = fakeServer();
   const decoder = fakeDecoder();
   show({ botId: "test-bot", options: { ...server, ...decoder } });
@@ -357,13 +361,15 @@ test("a scaled-down frame fills a canvas the size of its screen, so input maps t
   // The bitmap is 1280x800; the screen it shows is 1920x1200.
   server.connections[0]?.send(FIRST, "1920x1200");
   await settle();
-  expect([canvasOf().width, canvasOf().height]).toEqual([1920, 1200]);
+  expect([canvasOf().width, canvasOf().height]).toEqual([1280, 800]);
+  expect(screenOf()).toBe("1920x1200");
   expect(decoder.drawn).toEqual([FIRST]);
 
   // A frame that names no screen is its own size, as from an older server.
   server.connections[0]?.send(SECOND);
   await settle();
   expect([canvasOf().width, canvasOf().height]).toEqual([1280, 800]);
+  expect(screenOf()).toBe("1280x800");
 });
 
 test("a stalled stream reconnects; frames keep it alive", async () => {
@@ -397,7 +403,7 @@ test("a frame request has a bounded capture deadline, not the legacy keepalive d
   show({ botId: "test-bot", options: { fetchImpl, ...fakeDecoder() } });
   await advance(STALL_MS);
   expect(fetchImpl).toHaveBeenCalledOnce();
-  await advance(FRAME_REQUEST_TIMEOUT_MS - STALL_MS);
+  await advance(FRAME_DEADLINE_MS - STALL_MS);
   // Nothing was drawn yet, so it is still connecting rather than reconnecting.
   expect(statusOf()).toBe("connecting");
   await advance(RECONNECT_MIN_MS);
@@ -637,13 +643,13 @@ function frameDecoder() {
   return { decode, images };
 }
 
-test("capture widths follow the pane in three bounded tiers", () => {
-  expect([0, 390, 640, 641, 960, 961, 4000].map((width) => computerFrameWidth(width))).toEqual([
-    640, 640, 640, 960, 960, 1440, 1440,
-  ]);
-  expect([300, 390, 480, 640, 1200].map((width) => computerFrameWidth(width, 2))).toEqual([
-    640, 960, 960, 1440, 1440,
-  ]);
+test("capture widths follow the pane in four bounded tiers", () => {
+  expect(
+    [0, 390, 640, 641, 960, 961, 1440, 1441, 4000].map((width) => computerFrameWidth(width)),
+  ).toEqual([640, 640, 640, 960, 960, 1440, 1440, 1920, 1920]);
+  expect([300, 390, 480, 640, 720, 721, 1200].map((width) => computerFrameWidth(width, 2))).toEqual(
+    [640, 960, 960, 1440, 1440, 1920, 1920],
+  );
 });
 
 test("frame requests wait for both the response and paint before acknowledging a revision", async () => {
@@ -663,7 +669,7 @@ test("frame requests wait for both the response and paint before acknowledging a
   await settle();
   const request = server.requests[0];
   expect(request?.url.pathname).toBe("/computers/opaque%2Fbot/frame");
-  expect(request?.url.searchParams.toString()).toBe("maxWidth=640&surface=local");
+  expect(request?.url.searchParams.toString()).toBe("maxWidth=640&waitMs=10000&surface=local");
   expect(request?.init).toMatchObject({ credentials: "include", cache: "no-store" });
   await advance(1000);
   expect(server.fetchImpl).toHaveBeenCalledOnce();
@@ -677,7 +683,8 @@ test("frame requests wait for both the response and paint before acknowledging a
   await settle();
   expect(image.drawTo).toHaveBeenCalledWith(canvasOf());
   expect(image.close).toHaveBeenCalledOnce();
-  expect([canvasOf().width, canvasOf().height]).toEqual([1280, 800]);
+  expect([canvasOf().width, canvasOf().height]).toEqual([640, 400]);
+  expect(screenOf()).toBe("1280x800");
   expect(statusOf()).toBe("live");
   await advance(0);
   expect(server.requests[1]?.url.searchParams.get("after")).toBe("first");
@@ -706,14 +713,14 @@ test("a delta paints just its native-coordinate region and advances the next req
   );
   await settle();
   expect(patch.drawTo).toHaveBeenCalledWith(canvasOf(), {
-    x: 20,
-    y: 40,
-    width: 200,
-    height: 100,
+    x: 10,
+    y: 20,
+    width: 100,
+    height: 50,
   });
   expect(full.close).toHaveBeenCalledOnce();
   expect(patch.close).toHaveBeenCalledOnce();
-  expect([canvasOf().width, canvasOf().height]).toEqual([1280, 800]);
+  expect([canvasOf().width, canvasOf().height]).toEqual([640, 400]);
   await advance(FRAME_INTERVAL_MS);
   expect(server.requests[2]?.url.searchParams.get("after")).toBe("second");
 });
@@ -914,7 +921,7 @@ test("hiding the pane cancels an unfinished body but resumes the painted revisio
   await settle();
   expect(statusOf()).toBe("live");
   expect(decoder.decode).toHaveBeenCalledOnce();
-  expect([canvasOf().width, canvasOf().height]).toEqual([1280, 800]);
+  expect([canvasOf().width, canvasOf().height]).toEqual([640, 400]);
   await advance(FRAME_UNCHANGED_MIN_MS);
   expect(server.requests[3]?.url.searchParams.get("after")).toBe("first");
 });
@@ -964,10 +971,10 @@ test("a late background decode never paints or acknowledges an unpainted revisio
   );
   await settle();
   expect(patch.drawTo).toHaveBeenCalledWith(canvasOf(), {
-    x: 20,
-    y: 40,
-    width: 200,
-    height: 100,
+    x: 10,
+    y: 20,
+    width: 100,
+    height: 50,
   });
   await advance(FRAME_INTERVAL_MS);
   expect(server.requests[3]?.url.searchParams.get("after")).toBe("resumed");
@@ -1145,7 +1152,7 @@ test("pane resize restarts only on a capture tier change and discards the old re
   width = 800;
   resize?.();
   expect(server.requests[1]?.init?.signal?.aborted).toBe(true);
-  expect(server.requests[2]?.url.searchParams.toString()).toBe("maxWidth=960");
+  expect(server.requests[2]?.url.searchParams.toString()).toBe("maxWidth=960&waitMs=10000");
   const cancel = vi.fn();
   server.requests[1]?.answer(new Response(new ReadableStream<Uint8Array>({ cancel })));
   await settle();
@@ -1153,7 +1160,7 @@ test("pane resize restarts only on a capture tier change and discards the old re
   expect(decoder.decode).toHaveBeenCalledOnce();
   width = 1600;
   resize?.();
-  expect(server.requests[3]?.url.searchParams.toString()).toBe("maxWidth=1440");
+  expect(server.requests[3]?.url.searchParams.toString()).toBe("maxWidth=1920&waitMs=10000");
   view.unmount();
   expect(disconnect).toHaveBeenCalledOnce();
 });
@@ -1170,7 +1177,7 @@ test("moving between pixel densities refreshes the capture tier even when CSS wi
   await settle();
   vi.stubGlobal("devicePixelRatio", 1);
   window.dispatchEvent(new Event("resize"));
-  expect(server.requests[1]?.url.searchParams.toString()).toBe("maxWidth=640");
+  expect(server.requests[1]?.url.searchParams.toString()).toBe("maxWidth=640&waitMs=10000");
 });
 
 test("a stalled frame request aborts and reconnects without the old revision", async () => {
@@ -1179,7 +1186,7 @@ test("a stalled frame request aborts and reconnects without the old revision", a
   server.requests[0]?.answer(frameResponse(fullMeta()));
   await settle();
   await advance(FRAME_INTERVAL_MS);
-  await advance(FRAME_REQUEST_TIMEOUT_MS);
+  await advance(FRAME_DEADLINE_MS);
   expect(server.requests[1]?.init?.signal?.aborted).toBe(true);
   expect(statusOf()).toBe("reconnecting");
   await advance(RECONNECT_MIN_MS);
@@ -1303,4 +1310,53 @@ test("a failed paint is never acknowledged", async () => {
   expect(statusOf()).toBe("connecting");
   await advance(RECONNECT_MIN_MS);
   expect(server.requests[1]?.url.searchParams.has("after")).toBe(false);
+});
+
+test("a held request the computer answered unchanged is asked again at once", async () => {
+  const server = frameServer();
+  show({ botId: "test-bot", options: { ...server, ...frameDecoder() } });
+  expect(server.requests[0]?.url.searchParams.get("waitMs")).toBe(String(FRAME_WAIT_MS));
+  server.requests[0]?.answer(frameResponse(fullMeta()));
+  await settle();
+  await advance(FRAME_INTERVAL_MS);
+  for (let index = 1; index <= 3; index += 1) {
+    expect(server.requests[index]?.url.searchParams.get("after")).toBe("first");
+    server.requests[index]?.answer(
+      new Response(null, { status: 204, headers: { "x-hush-frame-waited": "1" } }),
+    );
+    await settle();
+    expect(server.requests).toHaveLength(index + 1);
+    await advance(0);
+    expect(server.requests).toHaveLength(index + 2);
+  }
+  expect(statusOf()).toBe("live");
+  // A computer from before holds answers at once, without the header: pace as before.
+  server.requests[4]?.answer(new Response(null, { status: 204 }));
+  await settle();
+  await advance(FRAME_UNCHANGED_MIN_MS - 1);
+  expect(server.requests).toHaveLength(5);
+  await advance(1);
+  expect(server.requests).toHaveLength(6);
+});
+
+test("a held request's deadline is the hold on top of the capture's", async () => {
+  const server = frameServer();
+  show({ botId: "test-bot", options: { ...server, ...frameDecoder() } });
+  server.requests[0]?.answer(frameResponse(fullMeta()));
+  await settle();
+  await advance(FRAME_INTERVAL_MS);
+  await advance(FRAME_DEADLINE_MS - 1);
+  expect(server.requests[1]?.init?.signal?.aborted).toBe(false);
+  await advance(1);
+  expect(server.requests[1]?.init?.signal?.aborted).toBe(true);
+});
+
+test("the screen has no size until a frame shows it, then names the desktop for pointer input", async () => {
+  const server = frameServer();
+  show({ botId: "test-bot", options: { ...server, ...frameDecoder() } });
+  expect(screenOf()).toBeNull();
+  server.requests[0]?.answer(frameResponse(fullMeta()));
+  await settle();
+  expect([canvasOf().width, canvasOf().height]).toEqual([640, 400]);
+  expect(screenOf()).toBe("1280x800");
 });

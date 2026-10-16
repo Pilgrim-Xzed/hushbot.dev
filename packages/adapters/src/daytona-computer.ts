@@ -31,11 +31,13 @@ import {
   MAX_OBSERVE_RESPONSE_BYTES,
   MAX_RESPONSE_BYTES,
   ObserveResponseSchema,
+  observeRequestBody,
   REQUEST_TIMEOUT_MS,
   ReadFileResponseSchema,
   readBounded,
   SCREEN_ID_PATTERN,
   ShellResponseSchema,
+  screenshotOf,
   shellRequestBody,
 } from "./computer-control-client.js";
 
@@ -938,11 +940,13 @@ export function createDaytonaComputerProvider(
       },
 
       async observe(observeOptions): Promise<ComputerScreenshot> {
-        return controlRequest(
-          ObserveResponseSchema,
-          "/v1/observe",
-          observeOptions?.maxWidth ? { maxWidth: observeOptions.maxWidth } : {},
-          { timeoutMs: REQUEST_TIMEOUT_MS, maxBytes: MAX_OBSERVE_RESPONSE_BYTES },
+        return screenshotOf(
+          await controlRequest(
+            ObserveResponseSchema,
+            "/v1/observe",
+            observeRequestBody(observeOptions),
+            { timeoutMs: REQUEST_TIMEOUT_MS, maxBytes: MAX_OBSERVE_RESPONSE_BYTES },
+          ),
         );
       },
 

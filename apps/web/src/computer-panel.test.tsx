@@ -1484,3 +1484,49 @@ test("the resize handle clamps to the chat's floor and persists only when a gest
   expect(onShare).toHaveBeenLastCalledWith(COMPUTER_SHARE_DEFAULT);
   expect(onShareCommit).toHaveBeenLastCalledWith(COMPUTER_SHARE_DEFAULT);
 });
+
+test("the bot's action asks for the next frame at once instead of at the next poll", async () => {
+  vi.useFakeTimers();
+  const requests: { url: URL; answer: (response: Response) => void }[] = [];
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    /\/frame(?:\?|$)/.test(String(input))
+      ? new Promise<Response>((answer) => {
+          requests.push({ url: new URL(String(input), "http://localhost"), answer });
+        })
+      : stream.fetch(input, init),
+  );
+  // Frames come at the pane's own tier: 640 wide for an unlaid-out pane.
+  vi.stubGlobal(
+    "createImageBitmap",
+    vi.fn(async () => ({ width: 640, height: 400, close: vi.fn() })),
+  );
+  const callbacks = handlers();
+  const { setProps } = renderWithProps<HarnessProps>(Harness, { pointer: null, callbacks });
+  await settle();
+  expect(requests).toHaveLength(1);
+  requests[0]?.answer(
+    new Response(new Uint8Array([1]), {
+      headers: {
+        "content-type": "image/jpeg",
+        "x-hush-frame": JSON.stringify({
+          revision: "first",
+          width: 640,
+          height: 400,
+          screen: { width: 1280, height: 800 },
+        }),
+      },
+    }),
+  );
+  await settle();
+  await advance(FRAME_INTERVAL_MS);
+  expect(requests).toHaveLength(2);
+  // An unchanged answer from a computer without holds: the viewer backs off...
+  requests[1]?.answer(new Response(null, { status: 204 }));
+  await settle();
+  expect(requests).toHaveLength(2);
+  // ...until the bot acts, when the frame is asked for at once.
+  setProps({ pointer: { x: 10, y: 10, kind: "click", seq: 1 } });
+  await settle();
+  expect(requests).toHaveLength(3);
+  expect(requests[2]?.url.searchParams.get("after")).toBe("first");
+});

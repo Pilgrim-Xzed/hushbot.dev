@@ -20,6 +20,8 @@ const EXEC_TIMEOUT_MAX_MS = 120_000;
 const OUTPUT_TAIL_CHARS = 8_000;
 /** Screenshots the model sees are scaled to this width; actions scale back up. */
 export const OBSERVE_MAX_WIDTH = 1280;
+/** After input, the screenshot waits for the screen to stop changing, this long at most. */
+export const OBSERVE_SETTLE_MS = 300;
 /** Ceiling of ComputerActionSchema's coordinates. */
 const COORDINATE_MAX = 4096;
 
@@ -264,13 +266,26 @@ function controlChanged(): AgentToolResult {
   return failure("Your owner took over the desktop. Observe the screen before continuing.");
 }
 
+type ObserveOptions = {
+  /** Mid-batch: the owner may have taken the desktop since the last look. */
+  checkControl?: boolean;
+  /** Right after input: let the screen settle first. */
+  settle?: boolean;
+  /** A screenshot the owner will see stays a PNG; the model's own look is a JPEG. */
+  format?: "png" | "jpeg";
+};
+
 async function observeComputer(
   computer: Computer,
   session: ComputerToolSession,
-  checkControl = false,
+  { checkControl = false, settle = false, format = "jpeg" }: ObserveOptions = {},
 ): Promise<AgentToolResult> {
   if (checkControl && session.shouldContinue?.() === false) return controlChanged();
-  const shot = await computer.observe({ maxWidth: OBSERVE_MAX_WIDTH });
+  const shot = await computer.observe({
+    maxWidth: OBSERVE_MAX_WIDTH,
+    format,
+    ...(settle ? { settleMs: OBSERVE_SETTLE_MS } : {}),
+  });
   if (checkControl && session.shouldContinue?.() === false) return controlChanged();
   session.scale = shot.width > 0 ? shot.screen.width / shot.width : 1;
   // The report crossed from the machine: take it only in its one shape.
@@ -281,8 +296,8 @@ async function observeComputer(
     parts: [
       {
         type: "image",
-        base64: shot.pngBase64,
-        mediaType: "image/png",
+        base64: shot.base64,
+        mediaType: shot.mediaType,
         width: shot.width,
         height: shot.height,
       },
@@ -363,7 +378,9 @@ export async function executeComputerTool(
       return result.exitCode === 0 ? text(body) : { ...text(body), isError: true };
     }
     case "computer_observe": {
-      return observeComputer(computer, session);
+      // A screenshot the owner asked to see stays lossless; the model's own look is a JPEG.
+      const { share } = parsed.data as z.infer<typeof ComputerObserveInput>;
+      return observeComputer(computer, session, { format: share ? "png" : "jpeg" });
     }
     case "computer_act": {
       // The harness, not the model, keeps a human check untouched: nothing is
@@ -406,7 +423,7 @@ export async function executeComputerTool(
       }
       const performed = performedText(actions.length);
       if (!observe) return text(performed);
-      const result = await observeComputer(computer, session, true);
+      const result = await observeComputer(computer, session, { checkControl: true, settle: true });
       if (result.isError) return result;
       return { parts: [{ type: "text", text: performed }, ...result.parts] };
     }

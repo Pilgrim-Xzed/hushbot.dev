@@ -13,6 +13,7 @@ import {
   isComputerToolName,
   OBSERVE_BEFORE_ACTING,
   OBSERVE_MAX_WIDTH,
+  OBSERVE_SETTLE_MS,
   scaleActions,
 } from "./computer-tools.js";
 
@@ -29,7 +30,8 @@ function fakeComputer(log: { observes: unknown[]; actions: ComputerAction[][] })
     async observe(options) {
       log.observes.push(options);
       return {
-        pngBase64: "aGVsbG8=",
+        base64: "aGVsbG8=",
+        mediaType: "image/png",
         width: 1280,
         height: 800,
         screen: { width: 1920, height: 1200 },
@@ -84,7 +86,7 @@ describe("computer tools", () => {
     expect(session.scale).toBe(1);
 
     const observed = await executeComputerTool(computer, "computer_observe", {}, session);
-    expect(log.observes).toEqual([{ maxWidth: OBSERVE_MAX_WIDTH }]);
+    expect(log.observes).toEqual([{ maxWidth: OBSERVE_MAX_WIDTH, format: "jpeg" }]);
     expect(observed.isError).toBeUndefined();
     expect(observed.parts).toEqual([
       { type: "image", base64: "aGVsbG8=", mediaType: "image/png", width: 1280, height: 800 },
@@ -115,8 +117,17 @@ describe("computer tools", () => {
     ];
     expect(log.actions).toEqual(expected);
     expect(seen).toEqual(expected);
-    // One act tool turn carries its own fresh verification image.
+    // One act tool turn carries its own fresh verification image, taken
+    // once the screen has settled after the input.
     expect(log.observes).toHaveLength(2);
+    expect(log.observes[1]).toEqual({
+      maxWidth: OBSERVE_MAX_WIDTH,
+      format: "jpeg",
+      settleMs: OBSERVE_SETTLE_MS,
+    });
+    // A screenshot the owner asked to see is taken lossless.
+    await executeComputerTool(computer, "computer_observe", { share: true }, session);
+    expect(log.observes[2]).toEqual({ maxWidth: OBSERVE_MAX_WIDTH, format: "png" });
     expect(acted.parts).toContainEqual({
       type: "image",
       base64: "aGVsbG8=",
@@ -138,7 +149,8 @@ describe("computer tools", () => {
     computer.observe = async () => {
       order.push("capture");
       return {
-        pngBase64: "ZnJlc2gtcGl4ZWxz",
+        base64: "ZnJlc2gtcGl4ZWxz",
+        mediaType: "image/png",
         width: 960,
         height: 600,
         screen: { width: 1920, height: 1200 },

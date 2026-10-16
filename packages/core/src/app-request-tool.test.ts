@@ -50,7 +50,8 @@ async function fixture(runtime: AgentRuntime, available = true, clock: () => Dat
     stop: async () => {},
     exec: vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "" })),
     observe: vi.fn(async () => ({
-      pngBase64: "aGVsbG8=",
+      base64: "aGVsbG8=",
+      mediaType: "image/png" as const,
       width: 800,
       height: 500,
       screen: { width: 800, height: 500 },

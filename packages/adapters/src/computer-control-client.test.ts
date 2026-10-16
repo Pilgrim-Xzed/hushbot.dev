@@ -712,7 +712,7 @@ describe("incremental computer frames", () => {
     });
     expect(
       await client.frame({ after: "boot_1", maxWidth: 960 }, new AbortController().signal),
-    ).toEqual({ meta, contentType: "image/jpeg", bytes });
+    ).toEqual({ frame: { meta, contentType: "image/jpeg", bytes }, waited: false });
     const request = sent[0];
     expect(request).toMatchObject({ authorization: `Bearer ${TOKEN}`, method: "GET" });
     const query = new URL(request?.url ?? "").searchParams;
@@ -734,7 +734,10 @@ describe("incremental computer frames", () => {
     const unchanged = clientFor({
       fetchImpl: recordingFetch(() => new Response(null, { status: 204 })).fetchImpl,
     });
-    expect(await unchanged.client.frame({}, new AbortController().signal)).toBeNull();
+    expect(await unchanged.client.frame({}, new AbortController().signal)).toEqual({
+      frame: null,
+      waited: false,
+    });
     const legacy = clientFor({
       fetchImpl: recordingFetch(() => new Response("missing", { status: 404 })).fetchImpl,
     });
@@ -746,7 +749,7 @@ describe("incremental computer frames", () => {
   it.each([
     { "content-type": "image/svg+xml" },
     { "x-hush-frame": "invalid JSON" },
-    { "x-hush-frame": JSON.stringify({ ...meta, width: 1441 }) },
+    { "x-hush-frame": JSON.stringify({ ...meta, width: 1921 }) },
     { "x-hush-frame": JSON.stringify({ ...meta, patch: { ...meta.patch, x: 950 } }) },
   ])("refuses unsafe metadata or image types before reading the body: %j", async (override) => {
     const cancel = vi.fn();

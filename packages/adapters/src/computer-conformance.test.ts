@@ -26,8 +26,8 @@ async function readStreamUntil(computer: Computer, needle: string): Promise<stri
   return seen;
 }
 
-function expectPng(pngBase64: string): void {
-  expect([...Buffer.from(pngBase64, "base64").subarray(0, 8)]).toEqual(PNG_SIGNATURE);
+function expectPng(base64: string): void {
+  expect([...Buffer.from(base64, "base64").subarray(0, 8)]).toEqual(PNG_SIGNATURE);
 }
 
 /** What reached one screen of a machine, as a target that can tell reports it. */
@@ -164,7 +164,8 @@ export function describeComputerConformance(
 
     it("observes the desktop as a base64 PNG with its geometry", { timeout }, async () => {
       const shot = await computer.observe();
-      expectPng(shot.pngBase64);
+      expect(shot.mediaType).toBe("image/png");
+      expectPng(shot.base64);
       expect(shot.width).toBe(shot.screen.width);
       expect(shot.height).toBe(shot.screen.height);
       expect(shot.screen.width).toBeGreaterThan(400);
@@ -175,7 +176,8 @@ export function describeComputerConformance(
       expect(shot.width).toBe(400);
       expect(shot.height).toBe(Math.round((400 * shot.screen.height) / shot.screen.width));
       expect(shot.screen.width).toBeGreaterThan(400);
-      expectPng(shot.pngBase64);
+      expect(shot.mediaType).toBe("image/png");
+      expectPng(shot.base64);
     });
 
     it("streams the desktop as multipart image frames", { timeout }, async () => {
@@ -244,7 +246,8 @@ export function describeComputerConformance(
           other.observe({ maxWidth: 400 }),
         ]);
         for (const shot of shots) {
-          expectPng(shot.pngBase64);
+          expect(shot.mediaType).toBe("image/png");
+          expectPng(shot.base64);
           expect(shot.width).toBe(400);
         }
         await Promise.all([

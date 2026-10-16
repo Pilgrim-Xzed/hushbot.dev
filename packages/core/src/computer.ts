@@ -125,11 +125,14 @@ export interface Computer {
    * Actions always take screen coordinates; callers that act on a scaled
    * screenshot scale their coordinates back up by `screen.width / width`.
    */
-  observe(options?: { maxWidth?: number }): Promise<ComputerScreenshot>;
+  observe(options?: ComputerObserveOptions): Promise<ComputerScreenshot>;
   /** Live view of this screen as a multipart image stream, until the signal aborts. */
   stream(signal: AbortSignal): Promise<ComputerStream>;
-  /** A latest image or patch relative to the viewer's last drawn frame; never boots. */
-  frame?(options: ComputerFrameRequest, signal: AbortSignal): Promise<ComputerFrame | null>;
+  /**
+   * A latest image or patch relative to the viewer's last drawn frame, held
+   * for `waitMs` until the screen changes when asked; never boots.
+   */
+  frame?(options: ComputerFrameRequest, signal: AbortSignal): Promise<ComputerFrameAnswer>;
   /**
    * Hands a running machine its browsers' egress again, with every screen's
    * route as the grants stand now; a machine that is off gets them at its
@@ -204,12 +207,21 @@ export class ComputerPageUnsupportedError extends Error {
   }
 }
 
+export interface ComputerObserveOptions {
+  maxWidth?: number;
+  /** PNG unless asked: the bot's own look is a JPEG, a third of the bytes. */
+  format?: "png" | "jpeg";
+  /** Wait for the screen to stop changing first, this long at most. */
+  settleMs?: number;
+}
+
 export interface ComputerScreenshot {
-  pngBase64: string;
-  /** Pixel size of the PNG itself. */
+  base64: string;
+  mediaType: "image/png" | "image/jpeg";
+  /** Pixel size of the image itself. */
   width: number;
   height: number;
-  /** Pixel size of the desktop the PNG was taken from. */
+  /** Pixel size of the desktop the image was taken from. */
   screen: { width: number; height: number };
   /** The human check the screen's browser reports on it; null or absent is none. */
   challenge?: ComputerChallenge | null;
@@ -285,6 +297,13 @@ export interface ComputerFrame {
   meta: ComputerFrameMeta;
   contentType: "image/jpeg" | "image/png";
   bytes: Uint8Array;
+}
+
+export interface ComputerFrameAnswer {
+  /** The frame, or null while the screen still matches the request's `after`. */
+  frame: ComputerFrame | null;
+  /** The computer held the request as asked; a runtime from before holds answers at once. */
+  waited: boolean;
 }
 
 /** An older computer image can still serve its legacy multipart stream. */

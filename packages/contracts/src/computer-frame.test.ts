@@ -17,7 +17,7 @@ describe("computer frame protocol", () => {
 
   it.each([
     { revision: "../other-screen" },
-    { width: 1441 },
+    { width: 1921 },
     { height: 0 },
     { screen: { width: 500, height: 1200 } },
     { screen: { width: 1920, height: 16_385 } },
@@ -34,9 +34,16 @@ describe("computer frame protocol", () => {
       after: "r_1",
       maxWidth: 960,
     });
+    expect(ComputerFrameRequestSchema.parse({ maxWidth: 1920, waitMs: 10_000 })).toEqual({
+      maxWidth: 1920,
+      waitMs: 10_000,
+    });
     for (const request of [
       { maxWidth: 0 },
-      { maxWidth: 1441 },
+      { maxWidth: 1921 },
+      { waitMs: -1 },
+      { waitMs: 10_001 },
+      { waitMs: 1.5 },
       { after: "x".repeat(81) },
       { screen: "another-bot" },
     ]) {

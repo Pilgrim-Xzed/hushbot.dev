@@ -2140,7 +2140,9 @@ describe("rpc", () => {
       contentType: "image/png",
       bytes: new Uint8Array([1, 2, 3]),
     };
-    const frame = vi.fn<NonNullable<Computer["frame"]>>().mockResolvedValue(pixels);
+    const frame = vi
+      .fn<NonNullable<Computer["frame"]>>()
+      .mockResolvedValue({ frame: pixels, waited: false });
     const status = vi.fn(async () => "running" as const);
     const provider: ComputerProvider = {
       kind: "fake",
@@ -2176,14 +2178,29 @@ describe("rpc", () => {
     expect(first.headers.get("x-hush-frame")).toBe(JSON.stringify(pixels.meta));
     expect(new Uint8Array(await first.arrayBuffer())).toEqual(pixels.bytes);
     expect(frame).toHaveBeenLastCalledWith({ maxWidth: 640 }, expect.any(AbortSignal));
-    frame.mockResolvedValueOnce(null);
+    frame.mockResolvedValueOnce({ frame: null, waited: false });
     const unchanged = await app.request(`${url}&after=test_1`, { headers });
     expect(unchanged.status).toBe(204);
+    expect(unchanged.headers.get("x-hush-frame-waited")).toBeNull();
     expect(await unchanged.text()).toBe("");
     expect(frame).toHaveBeenLastCalledWith(
       { after: "test_1", maxWidth: 640 },
       expect.any(AbortSignal),
     );
+    // A hold passes through, and the answer says when the computer honoured it.
+    expect((await app.request(`${url}&waitMs=10001`, { headers })).status).toBe(400);
+    frame.mockResolvedValueOnce({ frame: null, waited: true });
+    const held = await app.request(`${url}&after=test_1&waitMs=10000`, { headers });
+    expect(held.status).toBe(204);
+    expect(held.headers.get("x-hush-frame-waited")).toBe("1");
+    expect(frame).toHaveBeenLastCalledWith(
+      { after: "test_1", maxWidth: 640, waitMs: 10_000 },
+      expect.any(AbortSignal),
+    );
+    frame.mockResolvedValueOnce({ frame: pixels, waited: true });
+    const woken = await app.request(`${url}&after=test_0&waitMs=10000`, { headers });
+    expect(woken.status).toBe(200);
+    expect(woken.headers.get("x-hush-frame-waited")).toBe("1");
     expect(status).not.toHaveBeenCalled();
   });
 
@@ -2193,9 +2210,12 @@ describe("rpc", () => {
       .fn<NonNullable<Computer["frame"]>>()
       .mockRejectedValueOnce(new ComputerFrameUnsupportedError())
       .mockResolvedValueOnce({
-        meta: { revision: "test_1", width: 0, height: 400, screen: { width: 1280, height: 800 } },
-        contentType: "image/png",
-        bytes: new Uint8Array([1]),
+        frame: {
+          meta: { revision: "test_1", width: 0, height: 400, screen: { width: 1280, height: 800 } },
+          contentType: "image/png",
+          bytes: new Uint8Array([1]),
+        },
+        waited: false,
       });
     const provider: ComputerProvider = {
       kind: "fake",
@@ -2218,7 +2238,7 @@ describe("rpc", () => {
     let logout: () => Promise<unknown> = async () => {};
     const frame = vi.fn<NonNullable<Computer["frame"]>>(async () => {
       await logout();
-      return null;
+      return { frame: null, waited: false };
     });
     const provider: ComputerProvider = {
       kind: "fake",
@@ -2243,7 +2263,7 @@ describe("rpc", () => {
     let revoke: () => Promise<unknown> = async () => {};
     const frame = vi.fn<NonNullable<Computer["frame"]>>(async () => {
       await revoke();
-      return null;
+      return { frame: null, waited: false };
     });
     const provider: ComputerProvider = {
       kind: "host",
