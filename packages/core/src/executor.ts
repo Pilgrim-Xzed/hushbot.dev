@@ -422,19 +422,36 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       await drive(claimed, claimed.controller.signal, options);
     } finally {
       if (active.get(claimed.run.botId) === claimed.entry) active.delete(claimed.run.botId);
+      // A driver a stop ended without its terminal write (a repo failure in finalize, or a throw
+      // before its try) leaves the row active with nobody to drive it: closed out as the stop's,
+      // whenever the driver ends, inside a Stop's wait or long after it.
+      const cause = claimed.entry.cause;
+      if (cause) await closeOutStopped(claimed.run.botId, runId, cause).catch(() => {});
     }
   };
 
-  /** Stops every sub task `runId` still waits on; each stop is idempotent. True when all of them settled. */
-  const stopChildren = async (runId: string): Promise<boolean> => {
-    let settled = true;
+  /** Closes out a stopped run whose driver has ended, if its row is still active. */
+  const closeOutStopped = (botId: string, runId: string, cause: StopCause): Promise<void> =>
+    deps.locks.withLock(botId, async () => {
+      if (active.get(botId)?.runId === runId) return;
+      const row = await deps.repos.runs.findById(runId);
+      if (row?.status === "queued" || row?.status === "running")
+        await closeStrandedRun(deps, row, cause);
+    });
+
+  /**
+   * Stops every sub task `runId` still waits on; each stop is idempotent. Returns the runs still
+   * settling when their stops answered: a child's run id, or null for a stop that failed.
+   */
+  const stopChildren = async (runId: string): Promise<(string | null)[]> => {
+    const settling: (string | null)[] = [];
     for (const childBotId of [...(children.get(runId) ?? [])]) {
       const result = await stop(childBotId, "parent_stop").catch(
         (): StopResult => ({ state: "stopping" }),
       );
-      if (result.state === "stopping") settled = false;
+      if (result.state === "stopping") settling.push(result.runId ?? null);
     }
-    return settled;
+    return settling;
   };
 
   const appendEvent = deps.events.append.bind(deps.events);
@@ -2052,13 +2069,17 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           // After the stop the runtime is read to its end, never closed early: a model adapter
           // reports every call of the step still running before it ends, and closing it would
           // end the run while they run. Only the calls still land: one that starts gets its
-          // block, and a result settles its block as complete (it happened). An error after the
+          // block, and a result settles its block as complete (it happened), as does an error
+          // the call returned before the stop and that is only read after it. An error after the
           // stop (the stop's own refusal, or a call cut short) is skipped, so its block stays
           // running and finalize marks it interrupted. Anything else after the abort is dropped.
           if (
             signal.aborted &&
             event.type !== "tool.called" &&
-            !(event.type === "tool.completed" && event.outcome === "ok")
+            !(
+              event.type === "tool.completed" &&
+              (event.outcome === "ok" || event.beforeAbort === true)
+            )
           )
             continue;
           reachedModel = true;
@@ -2230,7 +2251,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       return { state: "stopped", runId: run.id };
     });
     if (!("controller" in aborted)) return aborted;
-    const childrenSettled = await stopChildren(aborted.runId);
+    const settling = await stopChildren(aborted.runId);
     // Bounded: an in-flight tool call can take a while to notice the abort; the run
     // still finalizes as cancelled once it returns, and reads "stopping" until then.
     const finished = finishedByRun.get(aborted.runId) ?? aborted.finished;
@@ -2241,16 +2262,14 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         timer = setTimeout(() => resolve(false), STOP_WAIT_MS);
       }),
     ]).finally(() => clearTimeout(timer));
-    if (settled) {
-      // A driver that ended without its terminal write (a repo failure in finalize, or a throw
-      // before its try) leaves the row active with nobody to drive it: this stop closes it out.
-      await deps.locks.withLock(botId, async () => {
-        if (active.get(botId)?.runId === aborted.runId) return;
-        const row = await deps.repos.runs.findById(aborted.runId);
-        if (row?.status === "queued" || row?.status === "running")
-          await closeStrandedRun(deps, row, aborted.cause ?? cause);
-      });
-    }
+    // The driver closes out a row it left active as it ends; a close-out that failed there is
+    // tried again here, and its failure is this stop's.
+    if (settled) await closeOutStopped(botId, aborted.runId, aborted.cause ?? cause);
+    // Read again after the run's own wait: a sub task that settled meanwhile no longer holds it
+    // up, and one whose stop failed is never vouched for.
+    const childrenSettled = settling.every((childRunId) =>
+      childRunId === null ? false : !finishedByRun.has(childRunId),
+    );
     return { state: settled && childrenSettled ? "stopped" : "stopping", runId: aborted.runId };
   };
 

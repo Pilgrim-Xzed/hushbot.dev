@@ -65,9 +65,34 @@ const REFUSED_CODES: ReadonlySet<string> = new Set([
   "PAYLOAD_TOO_LARGE",
 ]);
 
-export function classifySendError(error: unknown): SendOutcome {
+/** The codes only the Hush API's own typed errors carry: a proxy's answer can never be one. */
+const TYPED_CODES: ReadonlySet<string> = new Set(["RUN_ACTIVE", "SEND_MISMATCH"]);
+
+/**
+ * oRPC gives an error answer that was not the API's own (a proxy's page or a front end's JSON)
+ * the common code for its status, with the response in `data`: it proves nothing of the API.
+ */
+function foreignAnswer(error: ORPCError<string, unknown>): boolean {
+  const data = error.data;
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    "status" in data &&
+    "headers" in data &&
+    "body" in data
+  );
+}
+
+/**
+ * `retry`: an earlier attempt carried this nonce and may have reached the server, so only the
+ * API's own refusal settles it; a front end's 4xx (a load balancer, a WAF, a revision swap)
+ * says nothing of what the server holds.
+ */
+export function classifySendError(error: unknown, retry = false): SendOutcome {
   if (!(error instanceof ORPCError) || error.status < 400 || error.status >= 500) return "unknown";
   if (DEFERRED_CODES.has(error.code)) return "deferred";
+  if (retry && (foreignAnswer(error) || (TYPED_CODES.has(error.code) && !error.defined)))
+    return "unknown";
   return REFUSED_CODES.has(error.code) ? "refused" : "unknown";
 }
 

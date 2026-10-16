@@ -23,6 +23,7 @@ import {
   WorkflowChevron,
   WorkflowOpenGlyph,
   WorkflowPanel,
+  workflowStatus,
   workflowTally,
 } from "./WorkflowPanel";
 
@@ -261,9 +262,8 @@ export function WorkflowCard(props: WorkflowCardProps) {
   // second would be read out again every second.
   const label = () => {
     const time = running() ? undefined : elapsed();
-    return [title(), "workflow", block().status, ...(time ? [spokenDuration(time)] : [])].join(
-      ", ",
-    );
+    const status = workflowStatus(block(), props.run, props.runId);
+    return [title(), "workflow", status, ...(time ? [spokenDuration(time)] : [])].join(", ");
   };
   const outcome = () => settled() && (pages() > 0 || documents().length > 0 || retryable());
 

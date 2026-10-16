@@ -336,6 +336,138 @@ describe("delegate tool", () => {
     expect(cancelled).toEqual([child!.id, "bot-1"]);
   });
 
+  it("a parent whose sub task settles during the parent's own wait reads stopped", async () => {
+    const childEntered = deferred();
+    const release = deferred();
+    let holdNext = false;
+    const fixture = await setup(async function* (request, execute) {
+      if (request.prompt === "Go.") {
+        yield { type: "tool.called", name: "delegate", callId: "d1" };
+        const result = await execute("delegate", { task: "Hold the line." });
+        yield {
+          type: "tool.completed",
+          name: "delegate",
+          callId: "d1",
+          outcome: result.isError ? "error" : "ok",
+          durationMs: 1,
+        };
+        return;
+      }
+      yield { type: "tool.called", name: "spaces_list", callId: "s1" };
+      holdNext = true;
+      // The call ignores the abort past the sub task's wait, and returns within the parent's.
+      const result = await execute("spaces_list", {});
+      yield {
+        type: "tool.completed",
+        name: "spaces_list",
+        callId: "s1",
+        outcome: result.isError ? "error" : "ok",
+        durationMs: 3,
+      };
+    });
+    const listByTeamId = fixture.repos.spaces.listByTeamId.bind(fixture.repos.spaces);
+    fixture.repos.spaces.listByTeamId = async (teamId) => {
+      if (holdNext) {
+        holdNext = false;
+        childEntered.resolve();
+        await release.promise;
+      }
+      return listByTeamId(teamId);
+    };
+    const runId = await fixture.send("bot-1", "Go.");
+    await childEntered.promise;
+    const [child] = await fixture.children();
+    const childRunId = (await fixture.repos.runs.findLatestByBot(child!.id))!.id;
+
+    vi.useFakeTimers();
+    try {
+      const stopping = fixture.executor.stop("bot-1");
+      // The sub task's bounded wait runs out while its call still settles...
+      await vi.advanceTimersByTimeAsync(5_000);
+      // ...then the call returns, and both runs end inside the parent's own wait.
+      release.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await stopping).toEqual({ state: "stopped", runId });
+    } finally {
+      vi.useRealTimers();
+    }
+    for (const id of [runId, childRunId])
+      expect(await fixture.repos.runs.findById(id)).toMatchObject({
+        status: "cancelled",
+        outcome: "stopped",
+      });
+  });
+
+  it("a parent's stop of its sub task that fails is tried again, so the sub task never runs unattended", async () => {
+    const claimHeld = deferred();
+    const claimRelease = deferred();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(async function* (request, execute) {
+      if (request.prompt === "Go.") {
+        results.push(await execute("delegate", { task: "Never claimed." }));
+        yield { type: "done", text: "ok" };
+        return;
+      }
+      yield { type: "done", text: "The child ran." };
+    });
+    // Hold the child's claim at its first read, so the parent's stop finds it still queued.
+    const findById = fixture.repos.runs.findById.bind(fixture.repos.runs);
+    let held = false;
+    fixture.repos.runs.findById = async (id) => {
+      const found = await findById(id);
+      if (!held && found && found.botId !== "bot-1") {
+        held = true;
+        claimHeld.resolve();
+        await claimRelease.promise;
+        return findById(id);
+      }
+      return found;
+    };
+    // Once the child exists, the first look for its active run fails, as a database blip would.
+    const findActiveByBot = fixture.repos.runs.findActiveByBot.bind(fixture.repos.runs);
+    let armed = false;
+    let failures = 0;
+    fixture.repos.runs.findActiveByBot = async (botId) => {
+      if (armed && botId !== "bot-1") {
+        armed = false;
+        failures += 1;
+        throw new Error("database unavailable");
+      }
+      return findActiveByBot(botId);
+    };
+    const runId = await fixture.send("bot-1", "Go.");
+    await claimHeld.promise;
+    const [child] = await fixture.children();
+    const childRunId = (await fixture.repos.runs.findLatestByBot(child!.id))!.id;
+    const childCancelled = deferred();
+    fixture.events.subscribeAccount("user-1", (frame) => {
+      if (
+        frame.kind === "event" &&
+        frame.botId === child!.id &&
+        frame.event.type === "run.cancelled"
+      )
+        childCancelled.resolve();
+    });
+    armed = true;
+
+    const stopped = fixture.executor.stop("bot-1");
+    await childCancelled.promise;
+    claimRelease.resolve();
+    await stopped;
+    await fixture.executor.wait(runId);
+    await fixture.executor.wait(childRunId);
+
+    expect(failures).toBe(1);
+    // The parent's call waited for its sub task and says it stopped; the child never ran.
+    expect(results[0]).toEqual({ parts: [{ type: "text", text: "Run stopped." }], isError: true });
+    expect(await fixture.repos.runs.findById(childRunId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "parent_stop",
+    });
+    expect(fixture.requests.some((request) => request.prompt === "Never claimed.")).toBe(false);
+  });
+
   it("a parent whose own run ended before its sub task still reads stopping while the sub task settles", async () => {
     const childEntered = deferred();
     const release = deferred();

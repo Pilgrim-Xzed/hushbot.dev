@@ -606,6 +606,60 @@ test("settled runs say how they ended from their outcome", () => {
   });
   expect(screen.queryByText("Not verified")).toBeNull();
   expect(document.querySelector(".thread-stopped, .thread-failed")).toBeNull();
+
+  // A reply after a failed call is not a success: its line says so where everyone sees it.
+  view.setProps({
+    chat: chatWith({
+      messages: [
+        user,
+        {
+          ...reply,
+          blocks: [
+            { kind: "tool", id: "tool-shell", name: "shell", callId: "c1", status: "error" },
+            { kind: "text", id: "t-after", text: "The sample notes are sorted." },
+          ],
+        },
+      ],
+      run: settled({ outcome: "incomplete", reason: "unverified" }),
+    }),
+  });
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  expect(status().textContent).toBe("Not verified");
+  expect(status().classList.contains("sr-only")).toBe(false);
+  expect(screen.queryByText("Done")).toBeNull();
+
+  // A card whose phases ran to their end says nothing of a run that ended short (no brief
+  // presented, or the step limit): the run's line does, and the card never says done.
+  const ranThrough = (outcome: Pick<Run, "outcome" | "reason">) =>
+    chatWith({
+      messages: [
+        user,
+        {
+          ...reply,
+          blocks: [
+            {
+              kind: "workflow",
+              id: "research",
+              title: "acme.example",
+              status: "done",
+              phases: [],
+            },
+            { kind: "text", id: "t-after", text: "I read the site." },
+          ],
+        },
+      ],
+      run: settled(outcome),
+    });
+  view.setProps({ chat: ranThrough({ outcome: "incomplete", reason: "unverified" }) });
+  expect(status().textContent).toBe("Not verified");
+  expect(screen.getByRole("button", { name: /, workflow, incomplete/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /, workflow, done/ })).toBeNull();
+  view.setProps({ chat: ranThrough({ outcome: "incomplete", reason: "budget_exhausted" }) });
+  expect(status().textContent).toBe("Step limit reached");
+  // An achieved run's card speaks for it.
+  view.setProps({ chat: ranThrough({ outcome: "achieved", reason: "check" }) });
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.getByRole("button", { name: /, workflow, done/ })).toBeTruthy();
 });
 
 test("a stopped reply counts the actions that finished and were interrupted", () => {

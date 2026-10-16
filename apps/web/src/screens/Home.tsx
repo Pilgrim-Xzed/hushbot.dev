@@ -625,7 +625,11 @@ export function Home(rawProps: HomeProps) {
         const key = `${botId}:${messageId}`;
         if (needsYouNoticed.has(key)) continue;
         needsYouNoticed.add(key);
-        if (!needsYouSeeded || !canNotifyNow()) continue;
+        // A card a later run left on screen (a silent occurrence since) is not news: its own run
+        // settled earlier, waiting on the owner or not.
+        const writer = preview.message?.runId;
+        const later = writer !== undefined && preview.run !== null && preview.run.id !== writer;
+        if (!needsYouSeeded || later || !canNotifyNow()) continue;
         const name = store.state.bots[botId]?.name ?? "A bot";
         showBotNeedsYou(name, botId, () => openConversation(botId));
       }
@@ -900,7 +904,8 @@ export function Home(rawProps: HomeProps) {
           });
         })
         .catch(() => {
-          if (!cancelled) setFailed(true);
+          // A list read again failed: the bots on screen stand, and the next reconnect reads it.
+          if (!cancelled && !listed()) setFailed(true);
         });
     }),
   );
@@ -914,6 +919,25 @@ export function Home(rawProps: HomeProps) {
         // Each chat still fills its own entry when opened or when its events arrive.
       });
   });
+  /** Restored tasks' rows: previews leave archived tasks out, so theirs are read again. */
+  const seedRestored = (botIds: readonly string[]) => {
+    rpc.chat
+      .previews()
+      .then(({ previews: loaded }) => {
+        const fresh = seedPreviews(loaded);
+        setSeeded((current) => {
+          const next = { ...current };
+          for (const botId of botIds) {
+            const preview = fresh[botId];
+            if (preview) next[botId] = preview;
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // The row fills in when the task is opened or its events arrive.
+      });
+  };
 
   onMount(() => {
     const controller = new AbortController();
@@ -1667,8 +1691,9 @@ export function Home(rawProps: HomeProps) {
       if (!disposed && controller.signal.aborted && controller.signal.reason === "reconnected")
         return deliverPendingSend(botId, record);
       // Before its request, this attempt sent nothing: a fresh send gives its words back, while
-      // a retry keeps them, since an earlier attempt may have reached the server.
-      const outcome = requested ? classifySendError(error) : fresh ? "refused" : "unknown";
+      // a retry keeps them, since an earlier attempt may have reached the server. A retry is
+      // refused only by the API itself.
+      const outcome = requested ? classifySendError(error, !fresh) : fresh ? "refused" : "unknown";
       if (outcome === "refused") {
         // The stream's copy settled it meanwhile: the server has it, so nothing comes back.
         if (pendingSends[botId]?.nonce !== record.nonce) throw new SendUnsettledError();
@@ -1734,13 +1759,18 @@ export function Home(rawProps: HomeProps) {
     ),
   );
   // A restore made anywhere (here, another window's bot frame, the list read again) sends what
-  // waited for it. Not deferred: `on` hands a deferred first change no earlier ids.
+  // waited for it, and reads the task's preview: the one answer at mount left archived tasks
+  // out, so its row would say nothing of how it ended until opened. Not deferred: `on` hands a
+  // deferred first change no earlier ids.
   createEffect(
     on(
       createMemo(() => bots().flatMap((bot) => (bot.archivedAt === undefined ? [] : [bot.id]))),
       (archived, before) => {
-        for (const botId of before ?? [])
-          if (!archived.includes(botId) && store.state.bots[botId]) retryRestoredSend(botId);
+        const restored = (before ?? []).filter(
+          (botId) => !archived.includes(botId) && store.state.bots[botId],
+        );
+        for (const botId of restored) retryRestoredSend(botId);
+        if (restored.length > 0) seedRestored(restored);
       },
     ),
   );
@@ -1786,13 +1816,18 @@ export function Home(rawProps: HomeProps) {
     ) {
       throw new Error("Chat is not ready.");
     }
-    // A send without a nonce of its own waits for the bot's pending send; a card says the composer's word.
+    // A send without a nonce of its own waits for the bot's pending send, and so does one that
+    // answers the question that send answers, or hands over a website while one is on its way:
+    // one answer, one message. A card says the composer's word.
+    const waiting = bot ? pendingSends[bot.id] : undefined;
     if (
       given !== undefined &&
-      given.clientNonce === undefined &&
-      bot &&
-      pendingSends[bot.id] !== undefined &&
-      pendingSends[bot.id]?.phase !== "refused"
+      waiting !== undefined &&
+      waiting.phase !== "refused" &&
+      (given.clientNonce === undefined ||
+        given.site !== undefined ||
+        (given.answering?.blockId !== undefined &&
+          waiting.answering?.blockId === given.answering.blockId))
     )
       throw new QuestionAnswerError(SENDING);
     if (!bot || locked()) return;
@@ -1866,8 +1901,11 @@ export function Home(rawProps: HomeProps) {
     } catch (error) {
       // The words wait in the pending send, which retries them; the field stays as it is.
       if (error instanceof SendUnsettledError) throw error;
-      // Restore the sent text unless a newer draft was typed meanwhile.
-      if (given === undefined && (drafts[botId] ?? "") === "") setDrafts(botId, sent);
+      // Refused for good: the sent words return to the field, ahead of anything typed meanwhile.
+      if (given === undefined) {
+        const draft = drafts[botId] ?? "";
+        if (!draft.startsWith(sent)) setDrafts(botId, draft === "" ? sent : `${sent}\n\n${draft}`);
+      }
       if (subscriptionRefusal(error)) {
         setSendRefused(true);
         props.onRefreshMe();

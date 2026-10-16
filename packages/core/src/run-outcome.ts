@@ -1,4 +1,5 @@
 import type { MessageBlock, RunOutcome, RunReason } from "@hush/contracts";
+import { narrationBoundary } from "@hush/contracts";
 import type { DoneReason } from "./agent.js";
 
 /** The one card a reply may end on, as the executor names it. */
@@ -45,11 +46,18 @@ export interface RunConclusion {
   reason: RunReason;
 }
 
-/** Words, or a picture: a reply that showed its owner something. */
-const hasContent = (blocks: readonly MessageBlock[]) =>
+/** Words, or a picture: something the reply showed its owner. */
+const shows = (blocks: readonly MessageBlock[]) =>
   blocks.some(
     (block) => (block.kind === "text" && block.text.trim().length > 0) || block.kind === "image",
   );
+/**
+ * Something shown after the reply's last working tool call, where previews and copies read its
+ * answer. Words only before that call may be a lead-in to the work, not an answer: the server
+ * cannot tell which, so they never vouch for the run.
+ */
+const answers = (blocks: readonly MessageBlock[]) =>
+  shows(blocks.slice(narrationBoundary(blocks) + 1));
 const stepFailed = (blocks: readonly MessageBlock[]) =>
   blocks.some(
     (block) => block.kind === "tool" && (block.status === "error" || block.status === "stopped"),
@@ -64,9 +72,11 @@ const stepFailed = (blocks: readonly MessageBlock[]) =>
  *     an SEO card -> achieved/check when its saved change passed every structural check, else incomplete/unverified
  *  5. a scheduled run met an owner blocker on the computer -> awaiting_input/human_check,
  *     or incomplete/unverified on a sub task (its parent carries it)
- *  6. budget -> incomplete/budget_exhausted   7. nothing shown -> incomplete/empty_answer
- *  8. a tool call ended error or stopped, a delegated sub task fell short, or the runtime did
- *     not end its own turn (length, other, or no done at all) -> incomplete/unverified
+ *  6. budget -> incomplete/budget_exhausted
+ *  7. nothing shown at all -> incomplete/empty_answer
+ *  8. words only before the last working tool call (a lead-in, maybe), a tool call ended error
+ *     or stopped, a delegated sub task fell short, or the runtime did not end its own turn
+ *     (length, other, or no done at all) -> incomplete/unverified
  *  9. a setup page the server saved (an auto marketing block) -> achieved/check
  * 10. a research run that presented no brief -> incomplete/unverified
  * 11. otherwise -> achieved/reply
@@ -101,9 +111,15 @@ export function deriveOutcome(evidence: RunConclusionEvidence): RunConclusion {
       : { outcome: "awaiting_input", reason: "human_check" };
   if (evidence.doneReason === "budget")
     return { outcome: "incomplete", reason: "budget_exhausted" };
-  if (!hasContent(blocks)) return { outcome: "incomplete", reason: "empty_answer" };
-  // Only the runtime ending its own turn vouches for the loop: length, other, or no done at all does not.
-  if (stepFailed(blocks) || evidence.delegateShort || evidence.doneReason !== "end_turn")
+  if (!shows(blocks)) return { outcome: "incomplete", reason: "empty_answer" };
+  // Only the runtime ending its own turn vouches for the loop: length, other, or no done at all
+  // does not; nor do words that only led into the last tool call.
+  if (
+    !answers(blocks) ||
+    stepFailed(blocks) ||
+    evidence.delegateShort ||
+    evidence.doneReason !== "end_turn"
+  )
     return { outcome: "incomplete", reason: "unverified" };
   if (blocks.some((block) => block.kind === "marketing" && block.auto !== undefined))
     return { outcome: "achieved", reason: "check" };

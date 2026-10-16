@@ -81,6 +81,11 @@ export type AgentRuntimeEvent =
       callId?: string;
       outcome: "ok" | "error";
       durationMs: number;
+      /**
+       * Read after the run's signal aborted, the call had settled before it: what it returned
+       * (an error too) is a step that finished, not one the stop cut short. Absent: not known to.
+       */
+      beforeAbort?: boolean;
     }
   /** The model finished a step: its prose so far is complete, tools follow or it is done. */
   | { type: "step.finished" }

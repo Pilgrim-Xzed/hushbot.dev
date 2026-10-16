@@ -211,6 +211,36 @@ test.each([
   expect(classifySendError(new ORPCError(code, { status }))).toBe(outcome);
 });
 
+test("a retry is refused only by the API's own answer, never by a front end's 4xx", () => {
+  // What oRPC makes of a 4xx whose body was not the API's: the common code for its status.
+  const foreign = (code: string, status: number) =>
+    new ORPCError(code, {
+      status,
+      data: { status, headers: { "content-type": "text/html" }, body: "<html>Not found</html>" },
+    });
+  for (const [code, status] of [
+    ["BAD_REQUEST", 400],
+    ["FORBIDDEN", 403],
+    ["NOT_FOUND", 404],
+    ["CONFLICT", 409],
+    ["PAYLOAD_TOO_LARGE", 413],
+  ] as const) {
+    // A fresh first attempt was the only one: nothing the server holds is lost by refusing it.
+    expect(classifySendError(foreign(code, status))).toBe("refused");
+    expect(classifySendError(foreign(code, status), true)).toBe("unknown");
+    // The API's own answer refuses a retry as it does a first try.
+    expect(classifySendError(new ORPCError(code, { status }), true)).toBe("refused");
+  }
+  // Codes only the API's typed errors carry count only when the API declared them.
+  for (const code of ["RUN_ACTIVE", "SEND_MISMATCH"]) {
+    expect(classifySendError(new ORPCError(code, { status: 409 }), true)).toBe("unknown");
+    expect(classifySendError(new ORPCError(code, { status: 409, defined: true }), true)).toBe(
+      "refused",
+    );
+  }
+  expect(classifySendError(new ORPCError("ARCHIVED", { status: 409 }), true)).toBe("deferred");
+});
+
 test("anything that is not a typed 4xx answer is unknown", () => {
   expect(classifySendError(new TypeError("Failed to fetch"))).toBe("unknown");
   expect(classifySendError(new DOMException("Aborted", "AbortError"))).toBe("unknown");

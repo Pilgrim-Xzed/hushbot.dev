@@ -5393,6 +5393,11 @@ describe("run executor — the research workflow", () => {
       toolBlock("ask", 1, "error"),
       textBlock("Brief drafted."),
     ]);
+    // Its words claim a brief it never presented, after a refused call: not verified.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      outcome: "incomplete",
+      reason: "unverified",
+    });
     expect(MessageSchema.parse(wireMessage(reply))).toEqual(wireMessage(reply));
 
     // The model's prompt: the instruction, then the pages as sections.
@@ -5444,6 +5449,39 @@ describe("run executor — the research workflow", () => {
     });
     expect(second?.phases).toEqual([{ ...WORKFLOW_SITE_PHASE, status: "running", steps: [] }]);
     expect(liveWorkflows(fixture, cmo.id).at(-1)).toEqual(workflow);
+  });
+
+  it("a research run that ends its turn with words but presents no brief is not achieved", async () => {
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (executeTool) {
+        yield* callTool(executeTool, results, "spaces_list", {});
+        yield { type: "text", delta: "I read the site." };
+        yield { type: "step.finished" };
+        yield { type: "done", text: "I read the site." };
+      }),
+      null,
+      { fetch: createFakeSafeFetch(siteRoutes()) },
+    );
+    const cmo = await cmoBot(fixture);
+    const runId = await research(fixture, cmo.id);
+    // Every step finished and the model ended its own turn, but the deliverable the server
+    // knows of, the brief, never came: its words cannot vouch for it.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "unverified",
+    });
+    expect((await fixture.repos.events.listSince(cmo.id, 0)).at(-1)).toMatchObject({
+      type: "run.completed",
+      runId,
+      outcome: "incomplete",
+      reason: "unverified",
+    });
+    expect((await latestReply(fixture.repos, cmo.id)).slice(1)).toEqual([
+      toolBlock("spaces_list", 1),
+      textBlock("I read the site."),
+    ]);
   });
 
   it("fails the workflow with the model's turn, keeping what it read", async () => {
@@ -7289,6 +7327,114 @@ describe("run executor — stop phases", () => {
     ).resolves.toMatchObject({ replayed: false });
   });
 
+  it("a driver that ends without its terminal write long after its Stop answered stopping is still closed out", async () => {
+    const entered = deferred();
+    const release = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        entered.resolve();
+        // The call ignores the abort past the Stop's wait, then reports it was cut short.
+        await release.promise;
+        yield {
+          type: "tool.completed",
+          name: "shell",
+          callId: "c1",
+          outcome: "error",
+          durationMs: 7,
+        };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await entered.promise;
+    expect(await stopPastTheWait(() => fixture.executor.stop("bot-1"))).toEqual({
+      state: "stopping",
+      runId,
+    });
+
+    // Finalize's write of the reply fails once: the driver ends with its row still running.
+    const updateMessage = fixture.repos.messages.update.bind(fixture.repos.messages);
+    let armed = true;
+    fixture.repos.messages.update = async (message) => {
+      if (armed) {
+        armed = false;
+        throw new Error("database unavailable");
+      }
+      return updateMessage(message);
+    };
+    release.resolve();
+    await fixture.executor.wait(runId);
+    expect(armed).toBe(false);
+    // Closed out as the Stop's, with no second press: every surface sees the run end.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+      stopRequestedAt: now(),
+    });
+    expect(
+      (await fixture.events.listSince("bot-1", 0)).filter(
+        (event) => event.type === "run.cancelled",
+      ),
+    ).toEqual([
+      {
+        type: "run.cancelled",
+        seq: expect.any(Number),
+        runId,
+        outcome: "stopped",
+        reason: "owner_stop",
+      },
+    ]);
+    expect(await latestReply(fixture.repos)).toEqual([toolBlock("shell", undefined, "stopped")]);
+    expect(await fixture.executor.stop("bot-1")).toEqual({ state: "idle" });
+    await expect(
+      sendMessage(fixture.deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        text: "again",
+        clientNonce: "again",
+      }),
+    ).resolves.toMatchObject({ replayed: false });
+  });
+
+  it("a second press while a tool call settles never rewrites who stopped the run", async () => {
+    const entered = deferred();
+    const release = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        entered.resolve();
+        await release.promise;
+        yield { type: "tool.completed", name: "shell", callId: "c1", outcome: "ok", durationMs: 4 };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await entered.promise;
+    // A parent's stop first, then the owner's press, both while the call still settles.
+    expect(await stopPastTheWait(() => fixture.executor.stop("bot-1", "parent_stop"))).toEqual({
+      state: "stopping",
+      runId,
+    });
+    expect(await stopPastTheWait(() => fixture.executor.stop("bot-1"))).toEqual({
+      state: "stopping",
+      runId,
+    });
+
+    release.resolve();
+    await fixture.executor.wait(runId);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "parent_stop",
+    });
+    expect((await fixture.events.listSince("bot-1", 0)).at(-1)).toMatchObject({
+      type: "run.cancelled",
+      reason: "parent_stop",
+    });
+  });
+
   it("stop() with no live driver closes out the stranded run, then reports idle", async () => {
     const fixture = await setup(
       scriptedRuntime(async function* () {
@@ -7558,6 +7704,81 @@ describe("run executor — stop phases", () => {
       outcome: "stopped",
       reason: "owner_stop",
     });
+  });
+
+  it("an error a call returned before the Stop counts as finished even when it is read after it", async () => {
+    const entered = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* (_execute, signal) {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        yield { type: "tool.called", name: "shell", callId: "c2" };
+        entered.resolve();
+        await abortOf(signal);
+        // c1 failed before the Stop, c2 was cut short by it; the adapter reads both after it.
+        yield {
+          type: "tool.completed",
+          name: "shell",
+          callId: "c1",
+          outcome: "error",
+          durationMs: 2,
+          beforeAbort: true,
+        };
+        yield {
+          type: "tool.completed",
+          name: "shell",
+          callId: "c2",
+          outcome: "error",
+          durationMs: 3,
+        };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await entered.promise;
+    expect(await fixture.executor.stop("bot-1")).toEqual({ state: "stopped", runId });
+    const blocks = await latestReply(fixture.repos);
+    expect(blocks).toEqual([
+      { ...toolBlock("shell", 2, "error"), callId: "c1" },
+      { ...toolBlock("shell", undefined, "stopped"), callId: "c2" },
+    ]);
+    expect(toolCallTally(blocks)).toEqual({ finished: 1, interrupted: 1 });
+  });
+
+  it("a call the runtime starts after the Stop never runs: it reads interrupted", async () => {
+    const ready = deferred();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute, signal) {
+        yield { type: "text", delta: "Saving notes." };
+        ready.resolve();
+        await abortOf(signal);
+        // A call the SDK parsed just before the abort starts after it: a write with no stop
+        // check of its own.
+        yield { type: "tool.called", name: "space_create", callId: "c1" };
+        const result = await execute("space_create", { name: "Harbour log" });
+        results.push(result);
+        yield {
+          type: "tool.completed",
+          name: "space_create",
+          callId: "c1",
+          outcome: result.isError ? "error" : "ok",
+          durationMs: 1,
+        };
+      }),
+      null,
+    );
+    const create = vi.spyOn(fixture.repos.spaces, "create");
+    const runId = await startTestRun(fixture);
+    await ready.promise;
+    expect(await fixture.executor.stop("bot-1")).toEqual({ state: "stopped", runId });
+    expect(create).not.toHaveBeenCalled();
+    expect(results).toEqual([{ parts: [{ type: "text", text: "Run stopped." }], isError: true }]);
+    const blocks = await latestReply(fixture.repos);
+    expect(blocks).toEqual([
+      textBlock("Saving notes."),
+      { ...toolBlock("space_create", undefined, "stopped"), callId: "c1" },
+    ]);
+    expect(toolCallTally(blocks)).toEqual({ finished: 0, interrupted: 1 });
   });
 
   it("a question that completes after the Stop does not cut the reading short", async () => {

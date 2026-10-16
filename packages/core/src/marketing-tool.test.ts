@@ -203,7 +203,18 @@ describe("native marketing tool", () => {
             frame.event.block.kind === "marketing",
         ),
       ).toHaveLength(1);
-      expect((await f.repos.runs.findById(runId))?.status).toBe("done");
+      // A review waits on its owner: the run says so, and so does its terminal event.
+      expect(await f.repos.runs.findById(runId)).toMatchObject({
+        status: "done",
+        outcome: "awaiting_input",
+        reason: "review",
+      });
+      expect((await f.repos.events.listSince(f.bot.id, 0)).at(-1)).toMatchObject({
+        type: "run.completed",
+        runId,
+        outcome: "awaiting_input",
+        reason: "review",
+      });
       expect(f.liveRuns.get(f.bot.id)).toBeNull();
     },
   );

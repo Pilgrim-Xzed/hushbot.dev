@@ -1310,6 +1310,70 @@ describe("gateway runtime", () => {
     expect(await iterator.next()).toEqual({ done: true, value: undefined });
   });
 
+  it("a call that failed before the abort and is read only after it says it settled first", async () => {
+    for (const settle of ["returns an error", "throws"] as const) {
+      const { request, controller } = makeRequest({
+        async executeTool() {
+          if (settle === "throws") throw new Error("refused at once");
+          return { ...shellDone, isError: true };
+        },
+      });
+      const { impl } = fakeStreamText(async function* (args) {
+        yield {
+          type: "tool-call",
+          toolCallId: "c1",
+          toolName: "shell",
+          input: { command: "echo" },
+        };
+        const shell = args.tools?.shell as FakeTool;
+        // The call fails at once; the stream breaks under the abort before its error passes.
+        await shell.execute({ command: "echo" }, toolCallOptions("c1")).catch(() => {});
+        controller.abort();
+        throw new Error("aborted underneath");
+      });
+      expect(await collect(gatewayRuntime(impl), request)).toEqual([
+        { type: "tool.called", name: "shell", callId: "c1" },
+        { ...shellCompleted("c1", "error"), beforeAbort: true },
+      ]);
+    }
+  });
+
+  it("a call whose tool-call part the abort dropped is announced before it reports", async () => {
+    const held = heldCall();
+    const { request, controller } = makeRequest({
+      async executeTool() {
+        held.enter();
+        return held.result;
+      },
+    });
+    const { impl } = fakeStreamText(async function* (args) {
+      yield { type: "tool-call", toolCallId: "c1", toolName: "shell", input: { command: "echo" } };
+      const shell = args.tools?.shell as FakeTool;
+      // The SDK runs both of the step's calls; c2's part was still on its way at the abort.
+      void shell.execute({ command: "echo" }, toolCallOptions("c1")).catch(() => {});
+      void shell.execute({ command: "echo" }, toolCallOptions("c2")).catch(() => {});
+      await held.entered;
+      controller.abort();
+      throw new Error("aborted underneath");
+    });
+    const iterator = gatewayRuntime(impl).run(request)[Symbol.asyncIterator]();
+    expect(await iterator.next()).toEqual({
+      done: false,
+      value: { type: "tool.called", name: "shell", callId: "c1" },
+    });
+    const next = iterator.next();
+    expect(await stillPending(next)).toBe(true);
+
+    held.release(shellDone);
+    const after: AgentRuntimeEvent[] = [];
+    for (let step = await next; !step.done; step = await iterator.next()) after.push(step.value);
+    expect(after).toEqual([
+      shellCompleted("c1", "ok"),
+      { type: "tool.called", name: "shell", callId: "c2" },
+      shellCompleted("c2", "ok"),
+    ]);
+  });
+
   it("a consumer that stops reading after the abort still waits for every call the SDK left running", async () => {
     const held = { c1: heldCall(), c2: heldCall() };
     let calls = 0;

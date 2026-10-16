@@ -63,7 +63,7 @@ const evidence = (over: Partial<RunConclusionEvidence> = {}): RunConclusionEvide
   subTask: false,
   delegateShort: false,
   doneReason: "end_turn",
-  blocks: [words, tool("complete")],
+  blocks: [tool("complete"), words],
   cancel: "owner_stop",
   failure: "internal",
   ...over,
@@ -182,6 +182,32 @@ const rows: {
     over: { blocks: [tool("complete")] },
     outcome: "incomplete",
     reason: "empty_answer",
+  },
+  {
+    // Shown in the thread, so not "without a reply"; maybe only a lead-in, so never achieved.
+    name: "words only before the last working tool call",
+    over: { blocks: [words, tool("complete")] },
+    outcome: "incomplete",
+    reason: "unverified",
+  },
+  {
+    name: "words before a card's own call still answer",
+    over: {
+      blocks: [
+        tool("complete"),
+        words,
+        {
+          kind: "tool",
+          id: "present",
+          name: "present_marketing",
+          callId: "p1",
+          status: "complete",
+        },
+        autoBrief,
+      ],
+    },
+    outcome: "achieved",
+    reason: "check",
   },
   {
     name: "a picture is something shown",

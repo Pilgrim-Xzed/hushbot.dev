@@ -341,15 +341,19 @@ export function ChatThread(props: ChatThreadProps) {
     const previous = props.chat.messages[index - 1];
     return previous?.role === "user" ? previous.blocks.find(isSite)?.url : undefined;
   };
-  // The run's reply carries a workflow card, which says how the run ended on its own line.
-  const workflowReply = createMemo(() => {
-    const runId = props.chat.run?.id;
+  // The run's reply carries a workflow card that already says how the run ended: it failed or
+  // stopped (one still running after its run is shown stopped), or the run achieved its work or
+  // waits on its owner. A card that only ran its phases to the end says nothing of a run that
+  // ended short.
+  const workflowSays = createMemo(() => {
+    const run = props.chat.run;
+    if (!run) return false;
+    const workflow = props.chat.messages
+      .findLast((message) => message.role === "bot" && message.runId === run.id)
+      ?.blocks.find(isWorkflow);
     return (
-      runId !== undefined &&
-      props.chat.messages.some(
-        (message) =>
-          message.role === "bot" && message.runId === runId && message.blocks.some(isWorkflow),
-      )
+      workflow !== undefined &&
+      (workflow.status !== "done" || run.outcome === "achieved" || run.outcome === "awaiting_input")
     );
   });
   // The card the latest reply ended on is the state on screen; the sr-only line says it once.
@@ -360,7 +364,7 @@ export function ChatThread(props: ChatThreadProps) {
   // that speaks for itself, nothing a workflow card or a card on screen already says.
   const settledLine = createMemo(() => {
     const run = props.chat.run;
-    if (!run || isRunActive(props.chat) || workflowReply() || cardOnScreen()) return "";
+    if (!run || isRunActive(props.chat) || workflowSays() || cardOnScreen()) return "";
     const reply = props.chat.messages.findLast(
       (message) => message.role === "bot" && message.runId === run.id,
     );

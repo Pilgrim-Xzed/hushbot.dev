@@ -458,6 +458,29 @@ test("a task row says Done only for a run that achieved its task, and why one fe
   });
   expect(state(INSTAGRAM).textContent).toBe("Needs you");
   expect(state(INSTAGRAM).title).toBe("Waiting for you");
+
+  // A reply after a failed tool call: never Done, and the reason reaches every reader.
+  await emit(INSTAGRAM.id, { type: "run.started", seq: 9, runId: "run-failed-tool" });
+  await emit(INSTAGRAM.id, {
+    type: "message.created",
+    seq: 10,
+    message: {
+      ...message(INSTAGRAM.id),
+      id: "message-failed-tool",
+      seq: 10,
+      runId: "run-failed-tool",
+    },
+  });
+  await emit(INSTAGRAM.id, {
+    type: "run.completed",
+    seq: 11,
+    runId: "run-failed-tool",
+    outcome: "incomplete",
+    reason: "unverified",
+  });
+  expect(state(INSTAGRAM).textContent).toBe("Incomplete");
+  expect(state(INSTAGRAM).title).toBe("Not verified");
+  expect(row(INSTAGRAM).getAttribute("aria-description")).toBe("Incomplete. Not verified");
 });
 
 test("a sub task the owner asked to stop reads Stopping", async () => {
@@ -866,6 +889,35 @@ test("a send refused as ARCHIVED refetches the list, keeps the pending send, and
   expect(rpc.bots.list).toHaveBeenCalledTimes(2);
 });
 
+test("a task restored without being opened says how its last run ended", async () => {
+  rpc.bots.list.mockResolvedValue({ bots: [{ ...ROOT }, { ...INSTAGRAM }, archived(PINTEREST)] });
+  // The previews leave archived tasks out; read again once it is restored, they carry it.
+  rpc.chat.previews
+    .mockResolvedValueOnce({ previews: [makePreview(ROOT), makePreview(INSTAGRAM)] })
+    .mockResolvedValue({
+      previews: [
+        makePreview(ROOT),
+        makePreview(INSTAGRAM),
+        makePreview(PINTEREST, "done", { outcome: "incomplete", reason: "unverified" }),
+      ],
+    });
+  rpc.bots.restore.mockResolvedValue({ bot: { ...PINTEREST } });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Archived 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Restore Pinterest" }));
+
+  const row = () =>
+    within(screen.getByRole("group", { name: "Scout tasks" })).getByRole("button", {
+      name: "Pinterest task",
+    });
+  await waitFor(() =>
+    expect(row().querySelector(".bot-session-state")?.textContent).toBe("Incomplete"),
+  );
+  expect(row().getAttribute("aria-description")).toBe("Incomplete. Not verified");
+  expect(rpc.chat.previews).toHaveBeenCalledTimes(2);
+  expect(rpc.chat.get).not.toHaveBeenCalledWith(expect.objectContaining({ botId: PINTEREST.id }));
+});
+
 test("a reconnect reads the bot list again, so an archive made elsewhere meanwhile shows", async () => {
   rpc.bots.list
     .mockResolvedValueOnce({ bots: [{ ...ROOT }, { ...INSTAGRAM }, { ...FACEBOOK }] })
@@ -900,6 +952,26 @@ test("a list read again on reconnect leaves the overview open", async () => {
   await waitFor(() => expect(screen.getByRole("button", { name: "Archived 1" })).toBeTruthy());
   expect(screen.getByRole("button", { name: "All bots (1)" })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: ROOT.name })).toBeNull();
+});
+
+test("a list read again that fails leaves the bots on screen, with no failure said", async () => {
+  rpc.bots.list
+    .mockResolvedValueOnce({ bots: [{ ...ROOT }, { ...INSTAGRAM }, { ...FACEBOOK }] })
+    .mockRejectedValue(new TypeError("Failed to fetch"));
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  expect(await screen.findByRole("heading", { name: ROOT.name })).toBeTruthy();
+  await delivered(stream.push({ kind: "connected" }));
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  expect(await screen.findByRole("button", { name: "All bots (1)" })).toBeTruthy();
+
+  await delivered(stream.push({ kind: "connected" }));
+  await waitFor(() => expect(rpc.bots.list).toHaveBeenCalledTimes(2));
+  await settle();
+  expect(screen.queryByText("Couldn’t load your bots. Reload to try again.")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "All bots (1)" })).toBeTruthy();
+  const open = within(screen.getByRole("group", { name: "Scout tasks" }));
+  expect(open.getByRole("button", { name: "Facebook task" })).toBeTruthy();
 });
 
 test("Archive and Restore refused on a row under another parent open that task, so the bar is seen", async () => {

@@ -6555,6 +6555,65 @@ describe("schedule firing", () => {
     await untilSettled(after.client, bot.id, 2);
     expect((await after.client.chat.get({ botId: bot.id })).messages).toHaveLength(2);
   });
+
+  it("answers no request until the runs a previous process stranded are closed out", async () => {
+    const repos = createMemoryRepos();
+    const before = createHarness({ repos });
+    const { accountNumber } = await signIn(before.client);
+    const { bot } = await before.client.bots.create({ name: "Scout" });
+    // The process died with a send stored and its run still queued; its answer was lost.
+    const text = "Water the fictional garden.";
+    await repos.runs.create({
+      id: "stranded-run",
+      botId: bot.id,
+      status: "queued",
+      createdAt: new Date(),
+    });
+    await repos.messages.append(bot.id, (seq) => ({
+      id: "stranded-message",
+      botId: bot.id,
+      seq,
+      role: "user",
+      blocks: [{ kind: "text", text }],
+      runId: "stranded-run",
+      clientNonce: "stranded-send",
+      createdAt: new Date(),
+    }));
+    // The new process's close-out is still on its way.
+    const listActive = repos.runs.listActive.bind(repos.runs);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    repos.runs.listActive = async () => {
+      await held;
+      return listActive();
+    };
+    const after = createHarness({ repos, runtime: createTestRuntime() });
+    let answered = false;
+    const login = after.client.auth.login({ accountNumber }).then(() => {
+      answered = true;
+    });
+    await sleep(20);
+    expect(answered).toBe(false);
+
+    release();
+    await login;
+    // The tab's retry replays the stored send: its run was closed out first, never driven here
+    // and then marked interrupted underneath its driver.
+    expect(
+      await after.client.chat.send({ botId: bot.id, text, clientNonce: "stranded-send" }),
+    ).toMatchObject({ runId: "stranded-run", messageId: "stranded-message", replayed: true });
+    await sleep(20);
+    expect(await repos.runs.findById("stranded-run")).toMatchObject({
+      status: "cancelled",
+      outcome: "incomplete",
+      reason: "process_restart",
+    });
+    const types = (await repos.events.listSince(bot.id, 0)).map((event) => event.type);
+    expect(types).not.toContain("run.started");
+    expect(types.filter((type) => type === "run.cancelled")).toHaveLength(1);
+  });
 });
 
 describe("plain route failures", () => {

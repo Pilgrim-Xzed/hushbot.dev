@@ -958,7 +958,8 @@ test("a draft typed during an in-flight send survives and a failed send restores
   expect(await screen.findByText("Something went wrong.")).toBeTruthy();
   expect(input.value).toBe("Typed while sending");
 
-  // A failed send never overwrites a newer draft typed while it was in flight.
+  // A failed send never overwrites a newer draft typed while it was in flight, and never loses
+  // its own words either: they come back ahead of it.
   let failSend: ((error: Error) => void) | undefined;
   chat.send.mockImplementationOnce(
     () =>
@@ -971,7 +972,7 @@ test("a draft typed during an in-flight send survives and a failed send restores
   fireEvent.input(input, { target: { value: "Newer draft" } });
   failSend?.(new ORPCError("BAD_REQUEST", { status: 400 }));
   await settle();
-  expect(input.value).toBe("Newer draft");
+  expect(input.value).toBe("Typed while sending\n\nNewer draft");
 });
 
 test("a refused screen stream re-checks the computer status and the panel follows it", async () => {
@@ -2541,6 +2542,44 @@ test("the sidebar previews each bot's last message with its time and receipt", a
   const nav = screen.getByRole("navigation", { name: "Bots" });
   expect(nav.querySelector(`time[datetime="${sentMessage.createdAt}"]`)).toBeTruthy();
   expect(nav.querySelector(`time[datetime="${failedMessage.createdAt}"]`)).toBeTruthy();
+});
+
+test("a run that fell short after the owner's message reads Sent, then Not verified, never Done", async () => {
+  const asked: Message = {
+    id: "preview-asked",
+    seq: 3,
+    role: "user",
+    blocks: [{ kind: "text", text: "Sort the archive." }],
+    runId: "run-short",
+    createdAt: "2026-01-04T09:00:00.000Z",
+  };
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT, SAVED_BOT] });
+  chat.previews.mockResolvedValue({
+    previews: [
+      {
+        botId: SAVED_BOT.id,
+        message: asked,
+        run: {
+          id: "run-short",
+          status: "done",
+          outcome: "incomplete",
+          reason: "unverified",
+          createdAt: asked.createdAt,
+        },
+      },
+    ],
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const navigation = within(await screen.findByRole("navigation", { name: "Bots" }));
+  const row = within(navigation.getByRole("button", { name: SAVED_BOT.name }));
+  expect(await row.findByText("You: Sort the archive.")).toBeTruthy();
+  // The receipt says delivery only; the run's own words follow it.
+  expect(row.getByRole("img", { name: "Sent" })).toBeTruthy();
+  expect(row.getByText("Not verified")).toBeTruthy();
+  expect(row.queryByText("Done")).toBeNull();
+  expect(navigation.getByRole("button", { name: SAVED_BOT.name }).getAttribute("title")).toContain(
+    "Latest: Sent Not verified You: Sort the archive.",
+  );
 });
 
 test("a reply that said nothing shows how its run ended in the row", async () => {
@@ -7403,9 +7442,10 @@ test("a retry refused for good gives the words back ahead of a newer draft and s
   await sendFromComposer(input, "Draft the launch plan");
   fireEvent.input(input, { target: { value: "A newer draft" } });
 
-  // The bot was busy with another window's message: the words come back first, and it waits.
+  // The bot was busy with another window's message (the API's own typed refusal): the words
+  // come back first, and it waits.
   chat.send.mockRejectedValueOnce(
-    new ORPCError("RUN_ACTIVE", { status: 409, message: "A run is active" }),
+    new ORPCError("RUN_ACTIVE", { status: 409, message: "A run is active", defined: true }),
   );
   fireEvent.click(retryButton() as HTMLButtonElement);
   await settle();
@@ -7422,7 +7462,7 @@ test("a retry refused for good gives the words back ahead of a newer draft and s
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await settle();
   expect(input.value).toBe("");
-  chat.send.mockRejectedValueOnce(new ORPCError("SEND_MISMATCH", { status: 409 }));
+  chat.send.mockRejectedValueOnce(new ORPCError("SEND_MISMATCH", { status: 409, defined: true }));
   fireEvent.click(retryButton() as HTMLButtonElement);
   await settle();
   expect(input.value).toBe("Draft the launch plan");
@@ -7445,11 +7485,24 @@ test("a retry turned away by anything but the server's own refusal keeps the sen
   expect(composerStatus()).toBe("Sending…");
   expect(retryButton()).toBeTruthy();
   expect(storedSends()?.[EXISTING_BOT.id]?.nonce).toBe(first.clientNonce);
+  // Nor does a front end's own 404 page, which oRPC reads as the common NOT_FOUND.
+  chat.send.mockRejectedValueOnce(
+    new ORPCError("NOT_FOUND", {
+      status: 404,
+      data: { status: 404, headers: {}, body: "<html>Not found</html>" },
+    }),
+  );
+  fireEvent.click(retryButton() as HTMLButtonElement);
+  await settle();
+  expect(chat.send).toHaveBeenCalledTimes(3);
+  expect(input.value).toBe("");
+  expect(composerStatus()).toBe("Sending…");
+  expect(storedSends()?.[EXISTING_BOT.id]?.nonce).toBe(first.clientNonce);
 
   await delivered(emit.stream.push({ kind: "connected" }));
   await settle();
-  expect(chat.send).toHaveBeenCalledTimes(3);
-  expect(chat.send.mock.calls[2]?.[0]).toEqual(first);
+  expect(chat.send).toHaveBeenCalledTimes(4);
+  expect(chat.send.mock.calls[3]?.[0]).toEqual(first);
   expect(composerStatus()).toBe("");
   expect(storedSends()).toBeNull();
 });
@@ -7510,7 +7563,7 @@ test("a send refused for good is never stored, so no later visit sends it on its
   await sendFromComposer(input, "Draft the launch plan");
   const refused = chat.send.mock.calls[0]?.[0].clientNonce;
   chat.send.mockRejectedValueOnce(
-    new ORPCError("RUN_ACTIVE", { status: 409, message: "A run is active" }),
+    new ORPCError("RUN_ACTIVE", { status: 409, message: "A run is active", defined: true }),
   );
   fireEvent.click(retryButton() as HTMLButtonElement);
   await settle();
@@ -7623,6 +7676,25 @@ test("an answer from a card waits while the composer's send is pending, and says
   expect(chat.send).toHaveBeenCalledOnce();
   expect(log.getByRole("alert").textContent).toBe("Sending…");
   expect(own.value).toBe("Book a table for Friday");
+});
+
+test("a website card waits while the composer's address is on its way, so one answer is one message", async () => {
+  const log = await meetNewCmo();
+  // The composer's address went out and its answer was lost: it waits to retry, card still open.
+  chat.send.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  fireEvent.input(cmoComposer(), { target: { value: "acme.example" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenCalledOnce();
+  expect(chat.send.mock.calls[0]?.[0]).toMatchObject({ site: SITE_URL });
+
+  // The card's own nonce would be a second message and a second research run.
+  const field = siteField(log);
+  fireEvent.input(field, { target: { value: SITE_URL } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await flushAsyncWork();
+  expect(chat.send).toHaveBeenCalledOnce();
+  expect(within(log).getByRole("alert").textContent).toBe("Sending…");
 });
 
 test("a website card the server already answered with another address reads the chat again and keeps its usual words", async () => {

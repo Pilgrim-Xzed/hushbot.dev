@@ -185,7 +185,8 @@ describe("CMO autopilot setup", () => {
   it("continues from a saved brief to the plan and schedules internal work without another owner message", async () => {
     const f = await setup([brief, plan], { site: true });
     const { input, sent, run } = await f.send("autopilot");
-    expect(run.status).toBe("done");
+    // The pages the server saved are the run's check: achieved, with nothing waiting on the owner.
+    expect(run).toMatchObject({ status: "done", outcome: "achieved", reason: "check" });
     expect(f.results.filter(({ name }) => name === "present_marketing")).toHaveLength(2);
     expect(f.results.every(({ result }) => !result.isError)).toBe(true);
     const chat = await f.snapshot();
@@ -233,7 +234,8 @@ describe("CMO autopilot setup", () => {
   it("keeps review mode at the brief with no recurring work", async () => {
     const f = await setup([brief, plan]);
     const { run } = await f.send("review");
-    expect(run.status).toBe("done");
+    // The brief waits on its owner's review.
+    expect(run).toMatchObject({ status: "done", outcome: "awaiting_input", reason: "review" });
     expect(f.results.filter(({ name }) => name === "present_marketing")).toHaveLength(1);
     const cards = (await f.snapshot()).messages.flatMap((message) =>
       message.blocks.filter((block) => block.kind === "marketing"),

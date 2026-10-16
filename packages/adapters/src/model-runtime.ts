@@ -38,6 +38,14 @@ interface UnreportedCall {
   settled: Promise<{ isError: boolean; durationMs: number }>;
 }
 
+/** What the runtime tracks of a run's calls: ids and names only, never inputs or results. */
+interface CallLedger {
+  /** Calls the SDK started, until their tool-result or tool-error part passes through. */
+  unreported: Map<string, UnreportedCall>;
+  /** Calls that settled before the request's signal aborted, until they are reported. */
+  settledBeforeAbort: Set<string>;
+}
+
 /**
  * Model runtime over any AI SDK language model. The SDK owns the multi-step
  * tool loop; every tool call is delegated back through `request.executeTool`,
@@ -58,10 +66,21 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
     async *run(request) {
       const durations = new Map<string, number>();
       /**
-       * Calls the SDK started, until their tool-result or tool-error part passes through.
-       * An abort can close the stream while some still run, so each carries its own settlement.
+       * An abort can close the stream while calls still run, so each carries its own settlement;
+       * and one that settled before the abort may be read only after it.
        */
-      const unreported = new Map<string, UnreportedCall>();
+      const ledger: CallLedger = { unreported: new Map(), settledBeforeAbort: new Set() };
+      const { unreported } = ledger;
+      /** Calls whose tool-call part passed through: the abort can drop a part still on its way. */
+      const announced = new Set<string>();
+      /**
+       * Read after the abort, a call that settled before it says so: what it returned (an error
+       * too) is a step that finished, not one the stop cut short.
+       */
+      const settledEarly = (callId: string) =>
+        ledger.settledBeforeAbort.delete(callId) && request.signal.aborted
+          ? { beforeAbort: true as const }
+          : {};
       const budgetSteps = request.maxSteps ?? maxSteps;
       const budget = stepCountIs(budgetSteps);
       const endsTurn = new Set(request.tools.filter((def) => def.endsTurn).map((def) => def.name));
@@ -69,7 +88,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
         model: options.model,
         system: request.system,
         messages: buildMessages(request),
-        tools: buildTools(request, durations, unreported),
+        tools: buildTools(request, durations, ledger),
         stopWhen: endsTurn.size > 0 ? [budget, turnEnded(endsTurn)] : budget,
         ...(request.reasoning ? { reasoning: request.reasoning } : {}),
         abortSignal: request.signal,
@@ -101,12 +120,16 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
           unreported.delete(callId);
           durations.delete(callId);
           if (!call) continue;
+          // Its tool-call part was dropped with the stream, but the call ran: it is announced.
+          if (!announced.has(callId))
+            yield { type: "tool.called" as const, name: call.name, callId };
           yield {
             type: "tool.completed" as const,
             name: call.name,
             callId,
             outcome: result.isError ? ("error" as const) : ("ok" as const),
             durationMs: result.durationMs,
+            ...settledEarly(callId),
           };
         }
       };
@@ -130,6 +153,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
               break;
             }
             case "tool-call":
+              announced.add(part.toolCallId);
               yield { type: "tool.called" as const, name: part.toolName, callId: part.toolCallId };
               break;
             case "tool-result": {
@@ -142,6 +166,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
                 callId: part.toolCallId,
                 outcome: output?.isError ? ("error" as const) : ("ok" as const),
                 durationMs: takeDuration(durations, part.toolCallId),
+                ...settledEarly(part.toolCallId),
               };
               break;
             }
@@ -153,6 +178,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
                 callId: part.toolCallId,
                 outcome: "error" as const,
                 durationMs: takeDuration(durations, part.toolCallId),
+                ...settledEarly(part.toolCallId),
               };
               break;
             case "abort":
@@ -209,7 +235,7 @@ function buildMessages(request: AgentRunRequest): ModelMessage[] {
 function buildTools(
   request: AgentRunRequest,
   durations: Map<string, number>,
-  unreported: Map<string, UnreportedCall>,
+  ledger: CallLedger,
 ): ToolSet {
   const tools: ToolSet = {};
   for (const def of request.tools) {
@@ -219,12 +245,17 @@ function buildTools(
       execute: async (input, { toolCallId }) => {
         const startedAt = Date.now();
         const call = request.executeTool(def.name, input);
+        // Whether it settled before the abort, noted before the SDK reads its result.
+        const settled = (isError: boolean) => {
+          if (!request.signal.aborted) ledger.settledBeforeAbort.add(toolCallId);
+          return { isError, durationMs: Date.now() - startedAt };
+        };
         // Noted before it settles: an abort can close the stream while this call still runs.
-        unreported.set(toolCallId, {
+        ledger.unreported.set(toolCallId, {
           name: def.name,
           settled: call.then(
-            (output) => ({ isError: Boolean(output.isError), durationMs: Date.now() - startedAt }),
-            () => ({ isError: true, durationMs: Date.now() - startedAt }),
+            (output) => settled(Boolean(output.isError)),
+            () => settled(true),
           ),
         });
         try {
