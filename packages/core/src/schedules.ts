@@ -20,7 +20,7 @@ import {
   slotTime,
   UpdateScheduleInput,
 } from "@hush/contracts";
-import { pendingAppRequestForSchedule } from "./app-answer.js";
+import { pendingAppRequestForSchedule, pendingScheduledAppRequests } from "./app-answer.js";
 import type { ChatDeps } from "./chat.js";
 import { enqueueUserMessage, RunActiveError, requireBot } from "./chat.js";
 import type { Schedule } from "./domain.js";
@@ -459,6 +459,28 @@ export function refreshedSlotFields(
 }
 
 /**
+ * Whether a pending app request parks a schedule: any request does for an
+ * ordinary task, which cannot go on without its app; a browser slot parks
+ * only when every platform its instruction names has a sign-in waiting,
+ * since it skips a blocked platform and works the others.
+ */
+async function parkedOnSignIn(
+  deps: Pick<ScheduleDeps, "repos">,
+  schedule: Pick<Schedule, "id" | "botId" | "slot" | "instruction">,
+): Promise<boolean> {
+  const slot = schedule.slot ? findCmoSlot(schedule.slot) : null;
+  if (!slot?.browserExecution) {
+    return Boolean(await pendingAppRequestForSchedule(deps, schedule.botId, schedule.id));
+  }
+  const channels = slotInstructionChannels(schedule.instruction);
+  if (channels.length === 0) return false;
+  const pending = new Set(
+    (await pendingScheduledAppRequests(deps, schedule.botId)).map(({ block }) => block.appId),
+  );
+  return channels.every((channel) => pending.has(channel));
+}
+
+/**
  * Brings a stale template slot up to date before it runs (see
  * `refreshedSlotFields`); the schedule as it now stands, or as given when it
  * was current or is gone. Call under the schedules lock.
@@ -502,7 +524,7 @@ export async function claimForRunNow(
   const schedule = refreshedSlotFields(found)
     ? await deps.locks.withLock(scheduleLock(bot.id), () => refreshSlot(deps, found, now))
     : found;
-  if (await pendingAppRequestForSchedule(deps, bot.id, schedule.id)) {
+  if (await parkedOnSignIn(deps, schedule)) {
     await deps.repos.schedules.setOutcome(schedule.id, "needs_owner", now);
     return null;
   }
@@ -586,7 +608,7 @@ async function fireSchedule(
       });
       return null;
     }
-    if (await pendingAppRequestForSchedule(deps, schedule.botId, schedule.id)) {
+    if (await parkedOnSignIn(deps, schedule)) {
       await deps.repos.schedules.claim(schedule.id, dueAt, {
         nextRunAt: nextOccurrence(schedule, now),
         lastRunAt: schedule.lastRunAt,

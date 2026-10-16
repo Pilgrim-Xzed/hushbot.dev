@@ -20,6 +20,7 @@ import type {
   WorkflowPhase,
 } from "@hush/contracts";
 import {
+  CMO_BROWSER_CHANNELS,
   cmoSetupInstruction,
   destinationAcceptsChannel,
   findCmoSlot,
@@ -93,6 +94,7 @@ import {
   computerToolTarget,
   createComputerToolSession,
   executeComputerTool,
+  HANDS_OFF_ACT_REFUSAL,
   HUMAN_CHECK_EXHAUSTED,
   HUMAN_CHECK_HANDOFF_LIMIT,
   HUMAN_CHECK_REASON,
@@ -201,7 +203,7 @@ export const SILENT_SENTENCES: Readonly<Record<SilentOutcome, string>> = {
  */
 function scheduleOutcomeOf(
   silent: SilentOutcome | null,
-  blocked: "human_check" | "needs_owner" | null,
+  blocked: "human_check" | "needs_owner" | "runtime_outdated" | null,
   failed: boolean,
 ): ScheduleOutcome | null {
   return silent ?? blocked ?? (failed ? "failed" : null);
@@ -771,7 +773,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     // Human checks the run has handed to its owner: past the limit, the task ends.
     let humanCheckHandoffs = 0;
     // What stopped a scheduled run for its owner, written on its schedule once the run is over.
-    let blocked: "human_check" | "needs_owner" | null = null;
+    let blocked: "human_check" | "needs_owner" | "runtime_outdated" | null = null;
     // The run itself failed (a model or computer error): its schedule says so.
     let failed = false;
     // Why a scheduled run had nothing to say; recorded, never spoken.
@@ -1118,10 +1120,22 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         if (!appRequests) return failure(`Unknown tool: ${name}`);
         const parsed = normalizeAppRequest(input);
         if (!parsed.ok) return failure(parsed.error);
+        // A browser slot keeps working: the request is shown, one per app,
+        // and the run continues with its other platforms.
+        const continues = Boolean(scheduled && templateSlot?.browserExecution);
         if (scheduled && scheduleId) {
-          const pending = await pendingAppRequestForSchedule(deps, botId, scheduleId);
+          const pending = await pendingAppRequestForSchedule(
+            deps,
+            botId,
+            scheduleId,
+            continues ? parsed.request.appId : undefined,
+          );
           if (pending)
-            return failure("This scheduled task already has an app request waiting for its owner.");
+            return failure(
+              continues
+                ? "A sign-in request for this app is already waiting for your owner. Skip that platform this run."
+                : "This scheduled task already has an app request waiting for its owner.",
+            );
         }
         const schedule =
           scheduled && scheduleId ? await deps.repos.schedules.findById(botId, scheduleId) : null;
@@ -1135,8 +1149,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         ) {
           return failure("This scheduled task changed. Wait for its next occurrence.");
         }
-        if (interaction) return failure("Your owner has a review on screen; end your reply.");
-        interaction = "request_app";
+        if (!continues) {
+          if (interaction) return failure("Your owner has a review on screen; end your reply.");
+          interaction = "request_app";
+        }
         closeText();
         const block: AppRequestBlock = {
           kind: "app",
@@ -1144,15 +1160,27 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           ...parsed.request,
           ...(schedule ? { task: appRequestTask(schedule, run.id) } : {}),
         };
-        if (scheduled) blocked = "needs_owner";
+        if (scheduled) blocked = continues ? (blocked ?? "needs_owner") : "needs_owner";
         blocks.push(block);
         await persist();
         publishBlock(block);
+        // The platform is skipped for the day, in code: the next run's digest
+        // says so and the owner's sign-in lifts it.
+        if (continues && ledger && CMO_BROWSER_CHANNELS.includes(parsed.request.appId as never)) {
+          await executeBrowserActivityTool(
+            deps,
+            { botId, userId: bot.userId, runId: run.id },
+            "browser_activity_block",
+            { platform: parsed.request.appId, reason: "signed_out" },
+          ).catch(() => undefined);
+        }
         return {
           parts: [
             {
               type: "text",
-              text: "Your app request is on screen. End your reply now; the owner will continue or skip in their next message. Opening does not verify sign-in or authorize external actions.",
+              text: continues
+                ? "Your sign-in request is in the chat for your owner. Continue with the other platforms; do not ask again for this app this run. Opening does not verify sign-in or authorize external actions."
+                : "Your app request is on screen. End your reply now; the owner will continue or skip in their next message. Opening does not verify sign-in or authorize external actions.",
             },
           ],
         };
@@ -1448,6 +1476,23 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           }
           const result = await executeComputerTool(ownComputer, name, input, sessions.own);
           if (scheduled && sessions.own.challenge) blocked = "human_check";
+          // A computer image from before full browser access refuses the
+          // bot's input on social sites: a browser slot cannot do its work
+          // there, so it stops with an outcome the owner can act on.
+          if (
+            scheduled &&
+            templateSlot?.browserExecution &&
+            result.isError &&
+            result.parts.some(
+              (part) => part.type === "text" && part.text.includes(HANDS_OFF_ACT_REFUSAL),
+            )
+          ) {
+            blocked = "runtime_outdated";
+            active.get(botId)?.controller.abort();
+            return failure(
+              "This computer runs an older runtime that blocks browser input; this run ends here. Your owner can update the computer.",
+            );
+          }
           return await acceptComputerResult(name, input, result, "own", generation);
         } catch (error) {
           // Only a computer that went away is worth checking on again; a failed
@@ -1758,6 +1803,16 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         await finalizeSilent("nothing_due");
         return;
       }
+      // "Pause publishing" holds the browser slots too: nothing goes out on its own.
+      if (
+        ledger &&
+        scheduled &&
+        templateSlot?.browserExecution &&
+        (await autopilotSettings(deps, bot.parentBotId ?? botId).catch(() => null))?.pausedAt
+      ) {
+        await finalizeSilent("paused");
+        return;
+      }
       receipts =
         ledger && !seoScheduled && !bot.parentBotId && (options ? options.useComputer : true);
       // Drafts under a grant go out only from a scheduled root run: an
@@ -1847,6 +1902,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         scheduled &&
         scheduleId &&
         !appContinuation &&
+        !templateSlot?.browserExecution &&
         (await pendingAppRequestForSchedule(deps, botId, scheduleId))
       ) {
         await finalizeSilent("waiting_app");
@@ -2037,7 +2093,10 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           ...marketingToolDefs({ enabled: marketing, autopilotSetup }),
           ...seoToolDefs({ enabled: seo, present: seoPresent }),
           ...(deps.codingRunner && !bot.parentBotId && !seoScheduled ? codingToolDefs() : []),
-          ...appRequestToolDefs({ enabled: appRequests }),
+          ...appRequestToolDefs({
+            enabled: appRequests,
+            ...(scheduled && templateSlot?.browserExecution ? { continues: true } : {}),
+          }),
           ...(ownComputer || localComputer
             ? computerToolDefs({ local: localComputer !== null })
             : []),

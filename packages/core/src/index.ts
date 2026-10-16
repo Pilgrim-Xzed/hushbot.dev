@@ -8,6 +8,7 @@ export * from "./autopilot.js";
 export * from "./autopilot-service.js";
 export * from "./billing.js";
 export * from "./bot-templates.js";
+export * from "./browser-activity.js";
 export * from "./channel-repo.js";
 export * from "./channels.js";
 export * from "./chat.js";

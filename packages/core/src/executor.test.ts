@@ -28,7 +28,7 @@ import {
   pauseAutopilot,
   regateReturned,
 } from "./autopilot-service.js";
-import { browserActivityPageId } from "./browser-activity.js";
+import { browserActivityBlocks, browserActivityPageId } from "./browser-activity.js";
 import {
   enqueueUserMessage,
   getChat,
@@ -42,7 +42,7 @@ import { validateChatImage } from "./chat-images.js";
 import { ensureCmoSlots } from "./cmo-slots.js";
 import { cmoPageId } from "./cmo-structure.js";
 import type { Computer, ComputerAction, ComputerChallenge, ComputerProvider } from "./computer.js";
-import { ComputerChallengeError, sharedMachineId } from "./computer.js";
+import { ComputerChallengeError, ComputerHandsOffError, sharedMachineId } from "./computer.js";
 import type { ComputerBoots } from "./computer-boot.js";
 import { createComputerBoots } from "./computer-boot.js";
 import type { ComputerControl } from "./computer-control.js";
@@ -6375,6 +6375,125 @@ describe("run executor — browser campaign authority", () => {
     const begun = JSON.parse(toolResultText(results[1]!));
     expect(begun.sendAllowed).toBe(false);
     expect(begun.next).toContain("Quiet hours until 08:00");
+  });
+
+  it("asks for a sign-in without ending the run, once per app, blocks the platform and keeps working", async () => {
+    const results: AgentToolResult[] = [];
+    const current = await fixture(
+      scriptedRuntime(async function* (execute) {
+        results.push(
+          await execute("request_app", { appId: "threads", reason: "Threads is signed out." }),
+        );
+        results.push(await execute("computer_observe", {}));
+        results.push(
+          await execute("request_app", { appId: "threads", reason: "Still signed out." }),
+        );
+        results.push(await execute("browser_activity_begin", beginReply));
+        results.push(
+          await execute("request_app", { appId: "discord", reason: "Discord asks to sign in." }),
+        );
+        yield { type: "done", text: "Worked the other channels." };
+      }),
+    );
+    const runId = await run(current);
+    const texts = results.map((result) => toolResultText(result));
+    expect(results[0]?.isError).not.toBe(true);
+    expect(texts[0]).toContain("Continue with the other platforms");
+    // The run went on: a screenshot and a reservation after the request.
+    expect(results[1]?.isError).not.toBe(true);
+    expect(results[2]?.isError).toBe(true);
+    expect(texts[2]).toContain("already waiting for your owner");
+    expect(JSON.parse(texts[3]!).sendAllowed).toBe(true);
+    expect(results[4]?.isError).not.toBe(true);
+    expect(await current.repos.runs.findById(runId)).toMatchObject({ status: "done" });
+    expect(
+      (await current.repos.schedules.findById(current.cmo.id, current.schedule.id))?.lastOutcome,
+    ).toBe("needs_owner");
+    // Two requests in the reply, and the platform blocked in the journal for the day.
+    const apps = (await current.repos.messages.listByBot(current.cmo.id))
+      .flatMap((message) => message.blocks)
+      .flatMap((block) => (block.kind === "app" ? [block.appId] : []))
+      .sort();
+    expect(apps).toEqual(["discord", "threads"]);
+    const blocks = await browserActivityBlocks(current.deps, current.cmo.id, current.deps.now());
+    expect(blocks.map((block) => [block.platform, block.reason])).toEqual([
+      ["threads", "signed_out"],
+      ["discord", "signed_out"],
+    ]);
+    // The next occurrence still runs: x has no request pending, so the slot is not parked.
+    const second = await fixture(
+      scriptedRuntime(async function* () {
+        yield { type: "done", text: "Ran again." };
+      }),
+    );
+    expect(second).toBeDefined();
+  });
+
+  it("parks a browser slot only when every platform it names waits on a sign-in", async () => {
+    const requests: AgentRunRequest[] = [];
+    const current = await fixture(
+      scriptedRuntime(async function* (execute, _signal, request) {
+        requests.push(request);
+        if (requests.length === 1)
+          await execute("request_app", { appId: "x", reason: "X is signed out." });
+        yield { type: "done", text: "Done." };
+      }),
+    );
+    await run(current);
+    expect(requests).toHaveLength(1);
+    // x is the slot's only platform, so its pending sign-in parks the next due occurrence.
+    await current.repos.schedules.update({
+      ...(await current.repos.schedules.findById(current.cmo.id, current.schedule.id))!,
+      nextRunAt: current.deps.now(),
+    });
+    await fireDueSchedules({ ...current.deps, executor: current.executor });
+    expect(requests).toHaveLength(1);
+    expect(
+      (await current.repos.schedules.findById(current.cmo.id, current.schedule.id))?.lastOutcome,
+    ).toBe("needs_owner");
+  });
+
+  it("holds browser slots while publishing is paused, before any boot", async () => {
+    const called = vi.fn();
+    const current = await fixture(
+      scriptedRuntime(async function* () {
+        called();
+        yield { type: "done", text: "Should not run." };
+      }),
+    );
+    const settings = await autopilotSettings(current.deps, current.cmo.id);
+    await current.repos.marketingAutopilot.save(
+      { ...settings, pausedAt: current.deps.now() },
+      settings.version === 0 ? null : settings.version,
+    );
+    const booted = vi.spyOn(current.computer, "ensureRunning");
+    await run(current);
+    expect(called).not.toHaveBeenCalled();
+    expect(booted).not.toHaveBeenCalled();
+    expect(await current.repos.messages.findLatestByBot(current.cmo.id)).toMatchObject({
+      outcome: "paused",
+    });
+  });
+
+  it("ends a browser slot run on an older computer runtime with its own outcome", async () => {
+    const results: AgentToolResult[] = [];
+    const current = await fixture(
+      scriptedRuntime(async function* (execute) {
+        results.push(await execute("computer_observe", {}));
+        results.push(await execute("computer_act", { actions: [{ type: "key", keys: "Return" }] }));
+        results.push(await execute("computer_observe", {}));
+        yield { type: "done", text: "Tried." };
+      }),
+    );
+    vi.spyOn(current.computer, "act").mockRejectedValue(new ComputerHandsOffError());
+    const runId = await run(current);
+    expect(toolResultText(results[1]!)).toContain("older runtime");
+    // Nothing after the refusal reaches the computer: the run is stopping.
+    expect(results[2]?.isError).toBe(true);
+    expect(await current.repos.runs.findById(runId)).toMatchObject({ status: "cancelled" });
+    expect(
+      (await current.repos.schedules.findById(current.cmo.id, current.schedule.id))?.lastOutcome,
+    ).toBe("runtime_outdated");
   });
 
   it("refuses a reservation on a platform the owner's plan did not select, in the slot and its child", async () => {
