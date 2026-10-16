@@ -37,8 +37,6 @@ const NEXT_ACTIONS_MAX_LENGTH = 240;
 /** Lines of Campaign ## Next, Communities ## Watchlist and ## Discord the digest carries, and their length. */
 const STATE_LINES_MAX = 6;
 const STATE_LINE_MAX_LENGTH = 160;
-/** A Blocked line dated this recently still holds; older ones are stale and read as cleared. */
-const BLOCKED_WINDOW_MS = 24 * 3_600_000;
 const DATE_IN_LINE = /\b(20\d{2}-\d{2}-\d{2})\b/;
 const PAGE_ROLES = ["campaign", "voice", "social", "communities", "results"] as const;
 const PAGE_NAMES: Record<(typeof PAGE_ROLES)[number], string> = {
@@ -272,13 +270,9 @@ export async function growthDigest(deps: Deps, input: GrowthDigestInput): Promis
   const journalBlocks = (await browserActivityBlocks(deps, input.bot.id, input.now).catch(() => []))
     .filter((block) => (input.platforms as readonly string[]).includes(block.platform))
     .map((block) => blockWords(block, zone));
+  // A Blocked line on the page holds on the day it is dated, in the owner's zone, as the journal's blocks do.
   const blocked = stateLines(campaign?.body, CMO_PAGE_TITLES.campaign, "## Blocked").filter(
-    (line) => {
-      const dated = DATE_IN_LINE.exec(line)?.[1];
-      if (!dated) return false;
-      const at = Date.parse(`${dated}T00:00:00Z`);
-      return Number.isFinite(at) && now - at <= BLOCKED_WINDOW_MS + 86_400_000;
-    },
+    (line) => DATE_IN_LINE.exec(line)?.[1] === today,
   );
   const skipped = [...journalBlocks, ...blocked];
   if (skipped.length > 0) optional.splice(0, 0, `Blocked (skip today): ${skipped.join(" · ")}`);

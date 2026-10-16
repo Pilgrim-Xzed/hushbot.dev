@@ -208,7 +208,7 @@ describe("growth digest", () => {
     );
     const digest = await context.digest(["x", "threads", "instagram", "discord"]);
     expect(digest).toContain(
-      "- Blocked (skip today): threads signed out until 12:00 · instagram · human check · 2026-10-15",
+      "- Blocked (skip today): threads signed out until 00:00 · instagram · human check · 2026-10-15",
     );
     expect(digest).not.toContain("reddit · signed out");
     expect(digest).toContain(

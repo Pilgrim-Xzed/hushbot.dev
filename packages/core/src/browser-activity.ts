@@ -3,6 +3,7 @@ import {
   BROWSER_DAILY_TOTAL,
   CMO_BROWSER_CHANNELS,
   findSocialPlatform,
+  isPrivateSocialUrl,
   localDateKey,
   PAGE_BODY_MAX_LENGTH,
   PAGES_PER_SPACE_MAX,
@@ -90,8 +91,14 @@ const Journal = z.strictObject({
   blocked: z.partialRecord(Platform, Block).optional(),
 });
 export type BrowserBlockReason = z.infer<typeof BlockReason>;
-/** How long a blocked platform stays skipped unless the owner signs in meanwhile. */
-export const BROWSER_BLOCK_MS = 24 * 3_600_000;
+/**
+ * When a block set at `now` ends: the owner's next local midnight, so the
+ * next day's runs work there again whatever time the block was set.
+ */
+export function endOfLocalDay(now: Date, timeZone: string): number {
+  const at = now.getTime();
+  return at - (at % 60_000) + (1440 - minuteOfDay(now, timeZone)) * 60_000;
+}
 const BLOCK_WORDS: Record<BrowserBlockReason, string> = {
   signed_out: "signed out",
   human_check: "human check",
@@ -121,7 +128,9 @@ const SCHEMAS = {
       .trim()
       .min(1)
       .max(8_000)
-      .describe("Exact proposed copy, or a short action description. Hashed, never saved as text"),
+      .describe(
+        "Exact proposed copy, or a short action description. The words of a post, reply or comment are kept on the Browser copy page (handles redacted); other actions are hashed only",
+      ),
     checkpointPageId: z
       .string()
       .min(1)
@@ -236,10 +245,9 @@ function targetKey(platform: Platform, value: string): string | null {
     if (!HOSTS[platform].includes(url.hostname)) return null;
     let path = decodeURIComponent(url.pathname).replace(/\/+$/, "") || "/";
     if (/[\\?#]/.test(path) || controls(path)) return null;
-    // These are sign-in, private-message or account settings destinations, not public marketing work.
-    if (/^\/(?:login|signin|oauth|settings|accounts|messages|direct|inbox)(?:\/|$)/i.test(path))
-      return null;
-    if (platform === "discord" && /^\/channels\/@me(?:\/|$)/.test(path)) return null;
+    // Sign-in, private-message and account settings destinations are not
+    // public marketing work: the same check computer_read applies.
+    if (isPrivateSocialUrl(url.href)) return null;
     if (platform === "x") {
       const post = /^\/(?:[^/]+\/status|i\/status)\/(\d+)(?:\/.*)?$/.exec(path);
       if (post) path = `/i/status/${post[1]}`;
@@ -285,10 +293,13 @@ function communityOf(platform: Platform, rawUrl: string): string | null {
   }
 }
 
-/** The Discord channel a canonical key names, with or without a message, or null. */
+/**
+ * The Discord channel a message addressed to the channel itself goes to, or
+ * null: a reply to someone's message answers them, and is not crowding.
+ */
 function channelOf(platform: Platform, key: string): string | null {
   if (platform !== "discord") return null;
-  const match = /^discord:(\/channels\/\d+\/\d+)(?:\/\d+)?$/.exec(key);
+  const match = /^discord:(\/channels\/\d+\/\d+)$/.exec(key);
   return match?.[1] ? `discord:${match[1]}` : null;
 }
 
@@ -362,28 +373,86 @@ export function isBrowserActivityOwnedPage(spaceId: string, pageId: string): boo
 
 const COPY_TITLE = "Browser copy";
 const COPY_HEADER =
-  "What the bot posted and replied from the browser, in its exact words, newest last. Kept by the journal; the Space tools do not rewrite it.\n";
-const COPY_ENTRY = "\n### ";
+  "The words the bot reserved to post and reply from the browser, newest last, each marked sent, not sent or unverified once its outcome is recorded; handles are redacted. Kept by the journal for 30 days; the Space tools do not rewrite it.\n";
+/** An entry's heading: "### <UTC stamp> · <platform> · <action> · <place> · ref <id12> · <state>". */
+const COPY_HEADING =
+  /^### (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · [^\n]* · ref ([0-9a-f]{12}) · ([a-z ]+)$/gm;
+const COPY_STATES: Record<z.infer<typeof Status>, string> = {
+  reserved: "reserved",
+  confirmed: "sent",
+  failed: "not sent",
+  uncertain: "unverified",
+};
+
+/** The page never holds who the words were addressed to: handles and mentions become an ellipsis. */
+export function redactHandles(text: string): string {
+  return text
+    .replace(/(^|[^\w@])@[A-Za-z0-9_.]{1,30}/g, "$1@…")
+    .replace(/(^|[^\w/])u\/[A-Za-z0-9_-]{2,30}/g, "$1u/…")
+    .replace(/<@[!&]?\d+>/g, "<@…>");
+}
+
+/** The page's entries in order, each from its heading to the next; anything else is dropped. */
+function copyEntries(body: string | null): { stamp: string; ref: string; text: string }[] {
+  if (!body) return [];
+  const headings = [...body.matchAll(COPY_HEADING)];
+  return headings.map((match, index) => ({
+    stamp: match[1] ?? "",
+    ref: match[2] ?? "",
+    text: body.slice(match.index ?? 0, headings[index + 1]?.index ?? body.length).trimEnd(),
+  }));
+}
+
+function renderCopy(entries: readonly { text: string }[]): string {
+  return `${COPY_HEADER}${entries.map((entry) => `\n${entry.text}\n`).join("")}`;
+}
 
 /**
- * The copy page's body with one more entry: a dated heading naming the
- * platform, the action and the public place (never a handle), then the
- * exact text. Oldest entries give way to the page's length limit.
+ * The copy page's body with one more entry, reserved: a dated heading naming
+ * the platform, the action, the public place (never a handle) and the
+ * journal entry it belongs to, then the words with handles redacted.
+ * Entries past the retention horizon go, then the oldest give way to the
+ * page's length limit.
  */
 function appendCopy(
   body: string | null,
-  entry: { at: Date; platform: string; action: string; place: string; content: string },
+  entry: {
+    at: Date;
+    platform: string;
+    action: string;
+    place: string;
+    ref: string;
+    content: string;
+  },
 ): string {
   const stamp = entry.at.toISOString().slice(0, 16).replace("T", " ");
-  const addition = `${COPY_ENTRY}${stamp} · ${entry.platform} · ${entry.action} · ${entry.place}\n\n${entry.content.trim()}\n`;
-  let entries = (body ?? COPY_HEADER).slice(COPY_HEADER.length).split(COPY_ENTRY).filter(Boolean);
-  entries.push(addition.slice(COPY_ENTRY.length));
-  let rendered = `${COPY_HEADER}${entries.map((part) => `${COPY_ENTRY}${part}`).join("")}`;
+  const horizon = entry.at.getTime() - BROWSER_ACTIVITY_RETENTION_MS;
+  let entries = copyEntries(body).filter(
+    (existing) => Date.parse(`${existing.stamp.replace(" ", "T")}:00.000Z`) >= horizon,
+  );
+  entries.push({
+    stamp,
+    ref: entry.ref,
+    text: `### ${stamp} · ${entry.platform} · ${entry.action} · ${entry.place} · ref ${entry.ref} · ${COPY_STATES.reserved}\n\n${redactHandles(entry.content.trim())}`,
+  });
+  let rendered = renderCopy(entries);
   while (rendered.length > PAGE_BODY_MAX_LENGTH && entries.length > 1) {
     entries = entries.slice(1);
-    rendered = `${COPY_HEADER}${entries.map((part) => `${COPY_ENTRY}${part}`).join("")}`;
+    rendered = renderCopy(entries);
   }
   return rendered;
+}
+
+/** The copy page's body with one entry's state changed, or null when the entry is not there. */
+function markCopy(body: string, ref: string, status: z.infer<typeof Status>): string | null {
+  const entries = copyEntries(body);
+  const found = entries.find((entry) => entry.ref === ref);
+  if (!found) return null;
+  found.text = found.text.replace(
+    / · ref ([0-9a-f]{12}) · [a-z ]+(?=\n|$)/,
+    ` · ref $1 · ${COPY_STATES[status]}`,
+  );
+  return renderCopy(entries);
 }
 
 export type BrowserActivityEntry = Entry;
@@ -800,6 +869,10 @@ export async function executeBrowserActivityTool(
       const at = now.getTime();
       let result: unknown;
       let recordedId: string | undefined;
+      // The copy page's write for a reservation, and its mark for a record:
+      // both after the journal's checks, around its save.
+      let copyWrite: (() => Promise<boolean>) | undefined;
+      let copyMark: { ref: string; status: z.infer<typeof Status> } | undefined;
       // Blocks that ran out are gone from the page at the next write.
       const blocks = currentBlocks(journal, now);
       if (journal.blocked) {
@@ -810,7 +883,7 @@ export async function executeBrowserActivityTool(
       }
       if (name === "browser_activity_block") {
         const data = parsed.data as z.infer<typeof SCHEMAS.browser_activity_block>;
-        const until = at + BROWSER_BLOCK_MS;
+        const until = endOfLocalDay(now, run.timeZone ?? "UTC");
         journal.blocked = { ...journal.blocked, [data.platform]: { reason: data.reason, until } };
         result = {
           blocked: blockWords(
@@ -868,7 +941,17 @@ export async function executeBrowserActivityTool(
             ? contentHash
             : null,
         ]);
-        const previous = journal.entries.find((entry) => entry.id === id);
+        // A channel-level Discord reply journaled before replies there were
+        // told apart by their words carries the older id; while it is
+        // unresolved it still stands in the way of a resend.
+        const legacyId = channelLevel ? hash([data.platform, data.action, targetHash, null]) : null;
+        const previous =
+          journal.entries.find((entry) => entry.id === id) ??
+          journal.entries.find(
+            (entry) =>
+              entry.id === legacyId &&
+              (entry.status === "reserved" || entry.status === "uncertain"),
+          );
         if (previous && (previous.status !== "failed" || !data.retryFailed))
           return text({
             sendAllowed: false,
@@ -881,6 +964,15 @@ export async function executeBrowserActivityTool(
         // The campaign's cadence paces its mandate runs; an owner's own task
         // in chat says what it wants done, and is still journaled and linted.
         const community = communityOf(data.platform, data.targetUrl);
+        if (
+          run.platforms &&
+          data.platform === "reddit" &&
+          (data.action === "post" || data.action === "reply" || data.action === "comment") &&
+          !community
+        )
+          return failure(
+            "Use the thread's full address with its subreddit (https://www.reddit.com/r/<name>/comments/<id>/...) or the subreddit's submit page, so the one-a-day rule per subreddit can apply. Nothing was reserved.",
+          );
         const communityHash = community ? hash(community) : undefined;
         const channel = channelOf(data.platform, key);
         const channelHash = channel ? hash(channel) : undefined;
@@ -966,27 +1058,29 @@ export async function executeBrowserActivityTool(
             platform: data.platform,
             action: data.action,
             place,
+            ref: id.slice(0, 12),
             content: data.content,
           });
-          if (existing) {
-            const saved = await deps.repos.pages.update(
-              {
-                ...existing,
-                body,
-                revision: existing.revision + 1,
-                updatedBy: "bot",
-                updatedAt: now,
-              },
-              existing.revision,
-            );
-            if (!saved)
-              return failure(
-                "The browser copy page changed during the save. Read it again; do not send.",
+          copied = { pageId: copyId, revision: existing ? existing.revision + 1 : 1 };
+          // Written once the journal is known to take the reservation, so a
+          // refused one leaves no words behind.
+          copyWrite = async () => {
+            if (existing) {
+              return Boolean(
+                await deps.repos.pages.update(
+                  {
+                    ...existing,
+                    body,
+                    revision: existing.revision + 1,
+                    updatedBy: "bot",
+                    updatedAt: now,
+                  },
+                  existing.revision,
+                ),
               );
-            copied = { pageId: copyId, revision: existing.revision + 1 };
-          } else {
+            }
             if ((await deps.repos.pages.countBySpace(team.id, spaceId)) >= PAGES_PER_SPACE_MAX)
-              return failure("The product workspace is full. Do not send.");
+              return false;
             const siblings = (await deps.repos.pages.listBySpace(team.id, spaceId)).filter(
               (candidate) => candidate.parentId === parentId,
             );
@@ -1003,8 +1097,8 @@ export async function executeBrowserActivityTool(
               createdAt: now,
               updatedAt: now,
             });
-            copied = { pageId: copyId, revision: 1 };
-          }
+            return true;
+          };
         }
         if (!target && !checkpointPage && !copied)
           return failure(
@@ -1042,7 +1136,8 @@ export async function executeBrowserActivityTool(
           ...(channelHash ? { channelHash } : {}),
           status: "reserved",
           attempt: (previous?.attempt ?? 0) + 1,
-          createdAt: previous?.createdAt ?? at,
+          // A retry is a new send: caps and gaps count it when it goes out.
+          createdAt: at,
           updatedAt: at,
         };
         journal.entries = [...journal.entries.filter((row) => row.id !== id), entry];
@@ -1126,6 +1221,8 @@ export async function executeBrowserActivityTool(
         };
         journal.entries = journal.entries.map((row) => (row.id === data.id ? updated : row));
         recordedId = updated.id;
+        if (entry.checkpoint?.pageId === browserCopyPageId(spaceId))
+          copyMark = { ref: entry.id.slice(0, 12), status: data.status };
         result = { entry: updated, evidence: "browser_observed_not_api_verified" };
       }
       let body = bodyFor(journal);
@@ -1136,6 +1233,10 @@ export async function executeBrowserActivityTool(
           );
         body = bodyFor(journal);
       }
+      if (copyWrite && !(await copyWrite()))
+        return failure(
+          "The browser copy page changed or the workspace is full. Nothing was reserved; read the journal again before acting.",
+        );
       if (page) {
         const saved = await deps.repos.pages.update(
           { ...page, body, revision: page.revision + 1, updatedBy: "bot", updatedAt: now },
@@ -1164,6 +1265,26 @@ export async function executeBrowserActivityTool(
           createdAt: now,
           updatedAt: now,
         });
+      }
+      if (copyMark) {
+        // Best effort: the journal holds the outcome; the page only mirrors it.
+        const copy = await deps.repos.pages
+          .findById(team.id, browserCopyPageId(spaceId))
+          .catch(() => null);
+        const marked = copy ? markCopy(copy.body, copyMark.ref, copyMark.status) : null;
+        if (copy && marked && marked !== copy.body)
+          await deps.repos.pages
+            .update(
+              {
+                ...copy,
+                body: marked,
+                revision: copy.revision + 1,
+                updatedBy: "bot",
+                updatedAt: now,
+              },
+              copy.revision,
+            )
+            .catch(() => null);
       }
       return text(result);
     });

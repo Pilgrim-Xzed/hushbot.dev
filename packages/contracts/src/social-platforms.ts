@@ -59,7 +59,7 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
     cadence: { posts: 2, replies: 8, reactions: 10, follows: 0, gapMinutes: 180 },
     sheet: [
       "Home https://x.com/home · compose https://x.com/compose/post · search https://x.com/search?q=<query>&f=live (Latest) · notifications https://x.com/notifications · a post https://x.com/i/status/<id>.",
-      "280 weighted characters a post (a link counts 23); a thread is at most 6 posts; one hashtag at most; a link costs reach, so it goes in a reply or the last post of a thread.",
+      "280 weighted characters a post (a link counts 23); a thread is at most 6 parts: reserve the first as a post and each next part as a reply to the part before; one hashtag at most; a link costs reach, so it goes in a reply or the last part.",
       "Open a post's /status/ address to read the whole thread and its replies; Reply opens a box under the post, or compose one at https://x.com/intent/post?in_reply_to=<id>&text=<text> and send with ctrl+Return; the Post button sits at the bottom right of the compose box.",
       "Native: one concrete idea a post, plain words, a number or a specific beats an adjective; a reply adds an answer, a how or a counterexample, never praise alone.",
       "Near-identical posts are spam; no bulk follows or likes; verify a post by opening it from your profile and take its /status/ address.",
@@ -73,7 +73,7 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
     cadence: { posts: 2, replies: 8, reactions: 10, follows: 0, gapMinutes: 180 },
     sheet: [
       "Home https://www.threads.com/ · compose: the box at the top of the home feed, or https://www.threads.com/intent/post?text=<text> · search https://www.threads.com/search?q=<query>&serp_type=default · a post https://www.threads.com/@<user>/post/<id>, journaled as https://www.threads.com/t/<id>.",
-      "500 characters a post, up to 10 in a thread, one link; search shows Top first and Recent when offered; Reply sits under each post.",
+      "500 characters a post, one link; a thread is a post and then each next part reserved as a reply to the part before; search shows Top first and Recent when offered; Reply sits under each post.",
       "Native: conversational and a little warmer than X; a question does well; one topic tag at most, no hashtag walls.",
       "Threads shares the Instagram account; a sign-in there covers both.",
     ],
@@ -89,7 +89,7 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
       "old.reddit.com shows the same thread with far less on screen; sort a thread by New to find unanswered questions; a thread older than three days is rarely read.",
       "Titles 300 characters, comments 10,000, markdown; read the subreddit's rules and pinned posts before the first comment there; many subreddits ban self-promotion or AI-written text outright, so skip them.",
       'Native: answer the question completely first; say "I work on <product>" in the one sentence that names it; a link only when the rules allow it and it is the answer; never the same comment in two threads.',
-      "One subreddit a day, at most one post and a handful of comments; a removed comment costs more than a missed one.",
+      "At most one post or comment in each subreddit a day, three comments in all, spread across subreddits; reserve with the thread's full address (https://www.reddit.com/r/<name>/comments/<id>/...) so the subreddit is known; a removed comment costs more than a missed one.",
     ],
   },
   instagram: {
@@ -111,8 +111,8 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
     postMaxLength: 2_000,
     hashtagsMax: 0,
     cadence: {
-      posts: 5,
-      replies: 20,
+      posts: 2,
+      replies: 10,
       reactions: 20,
       follows: 0,
       gapMinutes: 0,
@@ -124,6 +124,7 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
       "The server list is the left rail; an unread channel shows a dot or a bold name; Inbox (top right) lists mentions; read the welcome and rules channels and a channel's pins before posting; scroll up for the day's context.",
       "Stewardship: welcome newcomers in the welcome or general channel, answer in the channel where the question was asked, keep announcements to the announcements channel, note repeated questions for the FAQ; moderate only within the scope your owner granted.",
       "Native: short, friendly, specific, no marketing voice inside the server; never a direct message, never @everyone.",
+      "This is your owner's own Discord account, and Discord forbids automating user accounts: keep to a few human-paced messages a day; heavy stewardship belongs to a Discord bot account your owner sets up.",
     ],
   },
   linkedin: {
@@ -135,7 +136,7 @@ const PLATFORMS: Record<CmoBrowserChannel, Omit<SocialPlatform, "id">> = {
     sheet: [
       "Home https://www.linkedin.com/feed/ · compose: Start a post at the top of the feed · search https://www.linkedin.com/search/results/content/?keywords=<query>&sortBy=%22date_posted%22 · a post https://www.linkedin.com/feed/update/urn:li:activity:<id>/.",
       '3,000 characters; the first 210 show before "see more"; three hashtags at most; the page loads slowly, so verify a post under Recent activity before recording it.',
-      "Native: a lesson or a concrete result in the founder's voice; replies add a perspective.",
+      'Native: a lesson or a concrete result, written for the product ("we"), never a personal story your owner did not tell you; replies add a perspective.',
     ],
   },
   facebook: {
@@ -185,7 +186,7 @@ export function findSocialPlatform(id: string): SocialPlatform | null {
 /** What holds on every platform; appended once after the platform paragraphs. */
 const GENERAL_SHEET = [
   "Everywhere: the caps are ceilings, not targets. One platform at a time; finish and record each action before the next. Two useful replies before one post. Read with computer_read first and take a screenshot only to click or type.",
-  "Record only the address you saw: X https://x.com/i/status/<id>, Reddit https://www.reddit.com/comments/<id>, Threads https://www.threads.com/t/<id>, Instagram https://www.instagram.com/p/<code>/, Discord https://discord.com/channels/<server>/<channel>/<message>, LinkedIn https://www.linkedin.com/feed/update/urn:li:activity:<id>/.",
+  "Record only an address you saw. In your notes, pages and reports write links in these handle-free shapes: X https://x.com/i/status/<id>, Reddit https://www.reddit.com/r/<name>/comments/<id>/, Threads https://www.threads.com/t/<id>, Instagram https://www.instagram.com/p/<code>/, Discord https://discord.com/channels/<server>/<channel>/<message>, LinkedIn https://www.linkedin.com/feed/update/urn:li:activity:<id>/.",
   "Never fetch a social site from the shell: it leaves from another address without your sign-in. A human check belongs to your owner: note the platform as blocked and continue elsewhere.",
 ];
 
@@ -212,7 +213,10 @@ export function socialSheet(ids: readonly CmoBrowserChannel[]): string {
 
 /** Paths that are someone's private messages, account settings or sign-in, on any site. */
 const PRIVATE_PATH =
-  /^\/(?:login|signin|oauth|settings|accounts?|messages|direct|inbox|dm|dms|notifications\/messages)(?:\/|$)/i;
+  /^\/(?:login|logout|signin|sign-in|signup|oauth|settings|psettings|mypreferences|accounts?|messages?|messaging|direct|direct_messages|inbox|dm|dms|chat|uas|checkpoint|i\/flow|i\/chat|i\/direct_messages|i\/oauth2|notifications\/messages)(?:\/|$)/i;
+/** Hosts that are messaging or sign-in as a whole. */
+const PRIVATE_HOST =
+  /(?:^|\.)(?:mail\.google\.com|accounts\.google\.com|messenger\.com|chat\.reddit\.com|login\.[a-z0-9.-]+)$/i;
 
 /**
  * Whether an address is private messaging, account settings or a sign-in
@@ -226,8 +230,9 @@ export function isPrivateSocialUrl(value: string): boolean {
     if (PRIVATE_PATH.test(path)) return true;
     if (/(^|\.)discord\.com$/i.test(url.hostname) && /^\/channels\/@me(?:\/|$)/i.test(path))
       return true;
-    if (/(^|\.)mail\.google\.com$/i.test(url.hostname)) return true;
-    return false;
+    if (/(^|\.)facebook\.com$/i.test(url.hostname) && /^\/messages(?:\/|$)/i.test(path))
+      return true;
+    return PRIVATE_HOST.test(url.hostname);
   } catch {
     return true;
   }

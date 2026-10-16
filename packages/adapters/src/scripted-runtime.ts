@@ -110,10 +110,11 @@ const SCRIPTED_THREADS: Readonly<Record<string, readonly string[]>> = {
     "https://www.threads.com/t/ScriptedThread2",
     "https://www.threads.com/t/ScriptedThread3",
   ],
+  // Under a mandate a Reddit address names its subreddit: one per subreddit a day.
   reddit: [
-    "https://www.reddit.com/comments/scr1pt1",
-    "https://www.reddit.com/comments/scr1pt2",
-    "https://www.reddit.com/comments/scr1pt3",
+    "https://www.reddit.com/r/startups/comments/scr1pt1/scripted_thread/",
+    "https://www.reddit.com/r/SaaS/comments/scr1pt2/scripted_thread/",
+    "https://www.reddit.com/r/Entrepreneur/comments/scr1pt3/scripted_thread/",
   ],
   instagram: [
     "https://www.instagram.com/p/ScriptedPost1/",

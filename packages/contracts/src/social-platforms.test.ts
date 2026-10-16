@@ -46,6 +46,16 @@ describe("social platforms", () => {
       "https://www.reddit.com/settings/",
       "https://www.threads.com/login",
       "https://mail.google.com/mail/u/0/",
+      "https://www.linkedin.com/messaging/thread/2-abc/",
+      "https://www.linkedin.com/uas/login",
+      "https://www.linkedin.com/checkpoint/challenge/abc",
+      "https://www.reddit.com/message/inbox/",
+      "https://chat.reddit.com/room/abc",
+      "https://x.com/i/flow/login",
+      "https://x.com/i/chat/123",
+      "https://www.messenger.com/t/123",
+      "https://www.facebook.com/messages/t/123",
+      "https://accounts.google.com/signin",
       "not a url",
     ].filter((url) => url !== "https://x.com/i/direct_messages"))
       expect(isPrivateSocialUrl(url), url).toBe(true);
@@ -55,6 +65,9 @@ describe("social platforms", () => {
       "https://www.reddit.com/r/startups/new/",
       "https://www.threads.com/search?q=onboarding",
       "https://www.instagram.com/p/abc/",
+      "https://www.linkedin.com/feed/update/urn:li:activity:7000000000000000001/",
+      "https://www.reddit.com/r/startups/comments/abc123/a_title/",
+      "https://x.com/i/status/123",
     ])
       expect(isPrivateSocialUrl(url), url).toBe(false);
   });

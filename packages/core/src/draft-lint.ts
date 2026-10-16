@@ -304,7 +304,7 @@ export function lintBrowserCopy(input: BrowserCopyLintInput): DraftLintResult {
   if (length > platform.postMaxLength) {
     reasons.push(
       platform.id === "x"
-        ? `${length} weighted characters; X allows ${platform.postMaxLength} a post. Post a thread as separate posts, each reserved on its own.`
+        ? `${length} weighted characters; X allows ${platform.postMaxLength} a post. For a thread, reserve the first part as a post and each next part as a reply to the part before.`
         : `${length} characters; ${platform.name} allows ${platform.postMaxLength}.`,
     );
   }

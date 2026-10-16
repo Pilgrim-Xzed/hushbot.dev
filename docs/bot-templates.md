@@ -169,9 +169,10 @@ stays.
 `packages/contracts/src/social-platforms.ts` is the one registry: per platform its hosts
 (the journal accepts no others), post length, hashtag habit and cadence (posts, replies,
 reactions, follows at 0 until the owner raises it, the gap between posts; Reddit one
-community a day; Discord 20 minutes between messages in one channel), the campaign's daily
+post or comment per subreddit a day, on the thread's full address; Discord 20 minutes between
+messages addressed to one channel, while replies to people's messages are not spaced), the campaign's daily
 total of 40 posts and replies across platforms (`BROWSER_DAILY_TOTAL`), and a mechanics
-sheet of addresses and what reads native. The caps are ceilings, not targets. A browser-slot
+sheet of addresses and what reads native. The caps are ceilings, not targets. Discord runs on the owner's own user account, which Discord's terms do not allow to be automated; its caps are kept low (2 messages and 10 replies a day) and its sheet says so, and heavy stewardship belongs to a Discord bot account. Thread parts after the first are reserved as replies to the part before. A browser-slot
 run's system prompt carries the `social_growth` playbook inlined and `socialSheet` for the
 selected platforms (`packages/core/src/instructions.ts`, `browserExecution`) in place of
 the Feed, SEO and chat-tone paragraphs. The digest appended to its message
@@ -196,7 +197,7 @@ the reservation's checkpoint (the Space tools do not rewrite it). A successful r
 returns `sendAllowed: true`; a duplicate, reserved or uncertain action must be inspected,
 never resubmitted. A reply's identity is its target; a Discord channel-level reply is its
 words; a message link is one conversation. `block` marks a platform signed out, behind a
-human check or restricted: the journal skips it for 24 hours, the next digest says so, and
+human check or restricted: the journal skips it until the owner's midnight, the next digest says so, and
 the owner's sign-in lifts it (`unblockPlatform`, from `computer.finishSignIn`). `record`
 writes the observed outcome; browser observations are not API receipts. The journal makes
 no third-party calls and stores no handles or audience profiles.
