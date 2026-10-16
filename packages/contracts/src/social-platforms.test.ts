@@ -56,6 +56,9 @@ describe("social platforms", () => {
       "https://www.messenger.com/t/123",
       "https://www.facebook.com/messages/t/123",
       "https://accounts.google.com/signin",
+      "https://x.com//messages",
+      "https://www.linkedin.com///messaging/",
+      "https://x.com/%2Fmessages",
       "not a url",
     ].filter((url) => url !== "https://x.com/i/direct_messages"))
       expect(isPrivateSocialUrl(url), url).toBe(true);

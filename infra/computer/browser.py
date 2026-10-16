@@ -67,6 +67,10 @@ class BrowserError(Exception):
     """A browser call that did not complete."""
 
 
+class BrowserTimeout(BrowserError):
+    """A browser took a call and did not answer in time: it may still be at it."""
+
+
 def challenge_state(value):
     """A browser's challenge report in its one shape ({"kind", "origin"}), or
     None for no challenge and for anything that is not exactly that."""
@@ -150,7 +154,7 @@ class Peer:
                 self.close()
                 raise BrowserError("browser is gone") from None
             if not pending.done.wait(timeout):
-                raise BrowserError("browser call timed out")
+                raise BrowserTimeout("browser call timed out")
         finally:
             with self._lock:
                 self._calls.pop(call_id, None)

@@ -3461,6 +3461,30 @@ describe("run executor — scheduled runs", () => {
     expect((await harness.repos.runs.findById(runId))?.status).toBe("done");
   });
 
+  it("keeps a failed sub task's failure off its root's schedule when the root run finishes", async () => {
+    const runtime = scriptedRuntime(async function* (executeTool, _signal, request) {
+      if (request.prompt === `${SCHEDULED_PROMPT_PREFIX}Check the harbour.`) {
+        yield* callTool(executeTool, [], "delegate", { task: "Count the boats." });
+        yield { type: "done", text: "Counted the rest myself." };
+        return;
+      }
+      throw new Error("Gateway down.");
+    });
+    const harness = await setup(runtime, null);
+    await seedSchedule(harness.repos, { useComputer: false });
+    const before = (await harness.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome;
+    const runId = await fireAfterChat(harness, "schedule-1");
+    const child = (await harness.repos.bots.listByUserId("user-1")).find(
+      (bot) => bot.parentBotId === "bot-1",
+    )!;
+    expect((await harness.repos.runs.findLatestByBot(child.id))?.status).toBe("failed");
+    expect((await harness.repos.runs.findById(runId))?.status).toBe("done");
+    // The day was not lost: the root finished, and its schedule reads as the root left it.
+    const after = (await harness.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome;
+    expect(after).not.toBe("failed");
+    expect(after).toBe(before);
+  });
+
   it("fails computer tools fast while the owner holds the desktop, never waiting", async () => {
     const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
     const computer = fakeComputer(log);
@@ -8347,7 +8371,12 @@ describe("run executor — browser campaign authority", () => {
     expect(toolResultText(results[1]!)).toContain("older runtime");
     // Nothing after the refusal reaches the computer: the run is stopping.
     expect(results[2]?.isError).toBe(true);
-    expect(await current.repos.runs.findById(runId)).toMatchObject({ status: "cancelled" });
+    // Stopped by the harness for its computer, never recorded as the owner's Stop.
+    expect(await current.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "runtime_outdated",
+    });
     expect(
       (await current.repos.schedules.findById(current.cmo.id, current.schedule.id))?.lastOutcome,
     ).toBe("runtime_outdated");
@@ -8579,12 +8608,61 @@ describe("run executor — browser campaign authority", () => {
               (bot) => bot.parentBotId === current.cmo.id,
             )!
           : current.cmo;
+        // The harness ended it: never recorded as the owner's Stop.
         expect(await current.repos.runs.findLatestByBot(executingBot.id)).toMatchObject({
           status: "cancelled",
+          outcome: "stopped",
+          reason: "paused",
         });
       }
     },
   );
+
+  it("stops a running browser slot once its owner pauses publishing, as paused", async () => {
+    for (const delegated of [false, true]) {
+      const results: AgentToolResult[] = [];
+      const current = await fixture(
+        scriptedRuntime(async function* (execute, _signal, request) {
+          if (delegated && request.tools.some((tool) => tool.name === "delegate")) {
+            await execute("delegate", { task: "Answer product questions." });
+          } else {
+            results.push(await execute("computer_observe", {}));
+            const settings = await autopilotSettings(current.deps, current.cmo.id);
+            await current.repos.marketingAutopilot.save(
+              { ...settings, pausedAt: current.deps.now() },
+              settings.version === 0 ? null : settings.version,
+            );
+            results.push(await execute("browser_activity_begin", beginReply));
+            results.push(
+              await execute("computer_act", { actions: [{ type: "key", keys: "Return" }] }),
+            );
+          }
+          yield { type: "done", text: "Posted." };
+        }),
+      );
+      await run(current);
+      // Nothing reserved or sent after the pause.
+      expect(results.map((result) => result.isError ?? false)).toEqual([false, true, true]);
+      expect(current.log.actions).toEqual([]);
+      const team = (await current.repos.teams.findByOwnerId("user-1"))!;
+      expect(
+        await current.repos.pages.findById(
+          team.id,
+          browserActivityPageId(current.cmo.templateSpaceId!),
+        ),
+      ).toBeNull();
+      const executingBot = delegated
+        ? (await current.repos.bots.listByUserId("user-1")).find(
+            (bot) => bot.parentBotId === current.cmo.id,
+          )!
+        : current.cmo;
+      expect(await current.repos.runs.findLatestByBot(executingBot.id)).toMatchObject({
+        status: "cancelled",
+        outcome: "stopped",
+        reason: "paused",
+      });
+    }
+  });
 
   it("passes the original owner scope to the child without letting its brief expand authority", async () => {
     const requests: AgentRunRequest[] = [];

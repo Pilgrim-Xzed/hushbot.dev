@@ -226,7 +226,8 @@ const PRIVATE_HOST =
 export function isPrivateSocialUrl(value: string): boolean {
   try {
     const url = new URL(value);
-    const path = decodeURIComponent(url.pathname);
+    // "//messages" reaches the same page on a site that folds its slashes.
+    const path = decodeURIComponent(url.pathname).replace(/\/{2,}/g, "/");
     if (PRIVATE_PATH.test(path)) return true;
     if (/(^|\.)discord\.com$/i.test(url.hostname) && /^\/channels\/@me(?:\/|$)/i.test(path))
       return true;

@@ -429,7 +429,10 @@ export type RunOutcome = z.infer<typeof RunOutcomeSchema>;
  * One closed list across outcomes: reply|check|silent (achieved);
  * question|review|app_request|human_check (awaiting_input);
  * budget_exhausted|empty_answer|unverified|process_restart (incomplete);
- * owner_stop|parent_stop|paused (stopped); provider|tool|entitlement|internal (failed).
+ * owner_stop|parent_stop|paused|runtime_outdated (stopped);
+ * provider|tool|entitlement|internal (failed). runtime_outdated: a browser
+ * slot's computer runs an image from before full browser access and refused
+ * its input, so the harness ended the run.
  */
 export const RUN_REASONS = [
   "reply",
@@ -446,6 +449,7 @@ export const RUN_REASONS = [
   "owner_stop",
   "parent_stop",
   "paused",
+  "runtime_outdated",
   "provider",
   "tool",
   "entitlement",
@@ -654,14 +658,18 @@ export type ComputerStatus = z.infer<typeof ComputerStatusSchema>;
 const coordinate = z.number().int().min(0).max(4096);
 
 /** One desktop action; the bot's tools and the owner's own input share it. */
-/** An http(s) address a bot may open: no credentials, no whitespace, at most 2048 characters. */
+/**
+ * An http(s) address a bot may open: no credentials, at most 2048 characters,
+ * and nothing the computer's own check refuses (control.py parse_url): no
+ * whitespace, control, format or separator character anywhere.
+ */
 export const BrowserUrl = z
   .string()
   .trim()
   .min(1)
   .max(2048)
   .refine((value) => {
-    if (/[\s\u0000-\u001f\u007f]/.test(value)) return false;
+    if (/[\s\p{C}\p{Z}]/u.test(value)) return false;
     try {
       const url = new URL(value);
       return (

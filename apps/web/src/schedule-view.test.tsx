@@ -766,6 +766,29 @@ test("a CMO slot wears its badge and keeps its task: no delete, only the switch"
   expect(dialogNamed("Edit task").getByRole("button", { name: "Delete task" })).toBeTruthy();
 });
 
+test("a browser slot's instructions are its approved platforms: read-only, never sent with an edit", async () => {
+  const growth = schedule({
+    id: "schedule-growth",
+    instruction:
+      "Slot Growth. Your owner authorized recurring publishing on these channels only: x.",
+    slot: "growth",
+    time: "10:00",
+  });
+  schedules.list.mockResolvedValue({ schedules: [growth] });
+  schedules.update.mockResolvedValue({ schedule: { ...growth, time: "11:00" } });
+  renderView();
+
+  fireEvent.click(await screen.findByRole("button", { name: growth.instruction }));
+  const dialog = dialogNamed("Edit task");
+  const instruction = dialog.getByLabelText("Instructions") as HTMLTextAreaElement;
+  expect(instruction.readOnly).toBe(true);
+  fireEvent.input(dialog.getByLabelText("Time"), { target: { value: "11:00" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(schedules.update).toHaveBeenCalledTimes(1));
+  expect(schedules.update.mock.calls[0]?.[0]).not.toHaveProperty("instruction");
+  expect(schedules.update.mock.calls[0]?.[0]).toMatchObject({ time: "11:00" });
+});
+
 test("the model choice lists the server's models under Advanced and travels only when it changes", async () => {
   schedules.list.mockResolvedValue({ schedules: [WEEKDAYS] });
   schedules.update.mockResolvedValue({ schedule: { ...WEEKDAYS, model: "sample/fast" } });
