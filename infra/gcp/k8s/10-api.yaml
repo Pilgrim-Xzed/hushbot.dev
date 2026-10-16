@@ -78,9 +78,9 @@ spec:
               value: https://__APP_HOSTNAME__
             # The model every bot runs on by default, and the others an owner may pick.
             - name: HUSH_MODEL
-              value: deepseek/deepseek-v4.1-flash
+              value: xiaomi/mimo-v2.6-pro-ultraspeed
             - name: HUSH_MODELS
-              value: deepseek/deepseek-v4.1-flash,xiaomi/mimo-v2.6-pro
+              value: xiaomi/mimo-v2.6-pro-ultraspeed,deepseek/deepseek-v4.1-flash,xiaomi/mimo-v2.6-pro
             # The desktop app's update feed reads the release store (the
             # bucket terraform/releases.tf makes) server-side; desktop clients
             # only ever talk to this API. The download address redirects there.

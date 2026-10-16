@@ -27,7 +27,7 @@ cp .env.example .env   # paste a key into AI_GATEWAY_API_KEY
 pnpm dev
 ```
 
-`HUSH_MODEL` picks the gateway model (default `deepseek/deepseek-v4.1-flash`); use a
+`HUSH_MODEL` picks the gateway model (default `xiaomi/mimo-v2.6-pro-ultraspeed`); use a
 vision-capable model so the bot can see its screen. Without a key the composer stays
 disabled.
 `HUSH_MODELS` lists more gateway models owners can pick under the composer, comma-separated.

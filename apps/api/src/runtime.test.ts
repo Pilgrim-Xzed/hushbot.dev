@@ -378,11 +378,11 @@ describe("resolveAgentRuntime", () => {
   });
 
   it.each([{}, { HUSH_MODEL: "" }, { HUSH_MODEL: "  " }])(
-    "defaults to DeepSeek V4.1 Flash (%j)",
+    "defaults to MiMo V2.6 Pro UltraSpeed (%j)",
     (env) => {
       const resolved = resolveAgentRuntime({ ...env, AI_GATEWAY_API_KEY: GATEWAY_KEY });
-      expect(resolved?.model).toBe("deepseek/deepseek-v4.1-flash");
-      expect(resolved?.models).toEqual(["deepseek/deepseek-v4.1-flash"]);
+      expect(resolved?.model).toBe("xiaomi/mimo-v2.6-pro-ultraspeed");
+      expect(resolved?.models).toEqual(["xiaomi/mimo-v2.6-pro-ultraspeed"]);
     },
   );
 
@@ -401,7 +401,7 @@ describe("resolveAgentRuntime", () => {
     ]);
     expect(
       resolveAgentRuntime({ AI_GATEWAY_API_KEY: GATEWAY_KEY, HUSH_MODELS: "" })?.models,
-    ).toEqual(["deepseek/deepseek-v4.1-flash"]);
+    ).toEqual(["xiaomi/mimo-v2.6-pro-ultraspeed"]);
   });
 
   it("makes each offered model's runtime once, on first use, and none for any other", () => {
