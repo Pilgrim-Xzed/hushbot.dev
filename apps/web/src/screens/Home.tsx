@@ -152,6 +152,20 @@ type AppConnection = {
 /** What the composer invites while the bot waits for the product's website, or its description. */
 const DESCRIBE_PRODUCT_PLACEHOLDER = "Describe your product…";
 
+const SESSION_LIMIT_COPY = "This bot has reached its sub task limit. Archive a task first.";
+
+/** Task sessions under each parent: open ones (reply threads live in Threads) or shelved ones (threads included, so they stay reachable). */
+function groupSessions(bots: readonly Bot[], archived: boolean): Record<string, Bot[]> {
+  const groups: Record<string, Bot[]> = {};
+  for (const bot of bots) {
+    if (!bot.parentBotId || (bot.archivedAt !== undefined) !== archived) continue;
+    if (!archived && bot.threadSourceMessageId) continue;
+    groups[bot.parentBotId] ??= [];
+    groups[bot.parentBotId]?.push(bot);
+  }
+  return groups;
+}
+
 type HomeProps = {
   /** The signed-in account: its team names the sidebar, its plan gates creating and sending. */
   me: Me;
@@ -186,16 +200,11 @@ export function Home(rawProps: HomeProps) {
   const companionBots = createMemo(() =>
     bots().filter((bot) => !bot.isWorkspaceAssistant && !bot.parentBotId),
   );
-  const sessionsByParent = createMemo(() => {
-    const groups: Record<string, Bot[]> = {};
-    for (const bot of bots()) {
-      if (!bot.parentBotId || bot.threadSourceMessageId) continue;
-      groups[bot.parentBotId] ??= [];
-      groups[bot.parentBotId]?.push(bot);
-    }
-    return groups;
-  });
-  const replyThreads = createMemo(() => bots().filter((bot) => bot.threadSourceMessageId));
+  const sessionsByParent = createMemo(() => groupSessions(bots(), false));
+  const archivedByParent = createMemo(() => groupSessions(bots(), true));
+  const replyThreads = createMemo(() =>
+    bots().filter((bot) => bot.threadSourceMessageId && !bot.archivedAt),
+  );
   const [sourceTarget, setSourceTarget] = createSignal<{ botId: string; messageId: string }>();
   const pendingThreads = new Map<string, Promise<Bot>>();
 
@@ -307,6 +316,7 @@ export function Home(rawProps: HomeProps) {
   const [sessionError, setSessionError] = createSignal<{
     parentId: string;
     message: string;
+    retry: () => void;
   } | null>(null);
   let sessionRequest = false;
   const sessionNonces = new Map<string, string>();
@@ -580,7 +590,11 @@ export function Home(rawProps: HomeProps) {
         });
       }
     },
-    onReconnected: () => session.resnapshot(),
+    onReconnected: () => {
+      session.resnapshot();
+      // Bot frames are live-only: an archive or restore made elsewhere meanwhile is only in the list.
+      setListAttempt((value) => value + 1);
+    },
   });
   // The selected bot's chat is unusable: the snapshot failed or the stream died for good.
   const chatFailed = () => session.snapshotFailed() || account.failed();
@@ -874,6 +888,9 @@ export function Home(rawProps: HomeProps) {
               ...result.bots,
               ...current.filter((bot) => !result.bots.some((saved) => saved.id === bot.id)),
             ]);
+            // Only the first answer picks a chat: a list read again (a reconnect, an archive met
+            // by a send) reconciles the bots and leaves the owner where they are, the overview too.
+            if (listed()) return;
             nav.setListed(true);
             const linked = nav.preferredBotId();
             const preferred = result.bots.some((bot) => bot.id === linked) ? linked : undefined;
@@ -1093,8 +1110,9 @@ export function Home(rawProps: HomeProps) {
     openConversation(botId);
     setSourceTarget({ botId, messageId });
   };
+  // Archived threads included: the reply's thread opens read-only instead of a second one.
   const threadForMessage = (messageId: string) =>
-    replyThreads().find(
+    bots().find(
       (thread) =>
         thread.threadSourceBotId === selectedId() && thread.threadSourceMessageId === messageId,
     );
@@ -1228,12 +1246,75 @@ export function Home(rawProps: HomeProps) {
         parentId,
         message:
           error instanceof ORPCError && error.code === "LIMIT_REACHED"
-            ? "This bot has reached its sub task limit. Continue an existing chat."
+            ? SESSION_LIMIT_COPY
             : "Couldn’t open a sub task. Try again.",
+        retry: () => void createTask(),
       });
     } finally {
       sessionRequest = false;
       setSessionCreating(false);
+    }
+  };
+  /**
+   * A row's Archive or Restore was refused. The bar sits over the open chat of that parent, so a
+   * row under any other parent (or the overview, or another area) opens the task it acted on.
+   */
+  const refuseTaskAction = (
+    botId: string,
+    parentId: string,
+    message: string,
+    retry: () => void,
+  ) => {
+    if (area() !== "bots" || selectedParent()?.id !== parentId) openConversation(botId);
+    setSessionError({ parentId, message, retry });
+  };
+  /** A new Archive or Restore ends the earlier word about the same parent's tasks only. */
+  const clearTaskError = (parentId: string) =>
+    setSessionError((current) => (current?.parentId === parentId ? null : current));
+  /** Shelves an idle task: it leaves the open list, keeps its history, and frees a slot. */
+  const archiveTask = async (botId: string) => {
+    const parentId = store.state.bots[botId]?.parentBotId;
+    if (!parentId) return;
+    clearTaskError(parentId);
+    try {
+      const { bot } = await rpc.bots.archive({ botId });
+      store.apply([{ kind: "bot", bot }]);
+    } catch (error) {
+      refuseTaskAction(
+        botId,
+        parentId,
+        error instanceof ORPCError && error.code === "RUN_ACTIVE"
+          ? "Stop this task before archiving it."
+          : "Couldn’t archive. Try again.",
+        () => void archiveTask(botId),
+      );
+    }
+  };
+  /** Reinstates an archived task, checked like a new one; a send it deferred then goes out. */
+  const restoreTask = async (botId: string) => {
+    const parentId = store.state.bots[botId]?.parentBotId;
+    if (!parentId) return;
+    if (locked()) {
+      props.onPlans();
+      return;
+    }
+    clearTaskError(parentId);
+    try {
+      const { bot } = await rpc.bots.restore({ botId });
+      store.apply([{ kind: "bot", bot }]);
+      // A send refused while the task was archived goes out now, unchanged (unless the restore
+      // effect below already sent it when this answer cleared archivedAt).
+      retryPendingSend(botId);
+    } catch (error) {
+      if (subscriptionRefusal(error)) props.onRefreshMe();
+      refuseTaskAction(
+        botId,
+        parentId,
+        error instanceof ORPCError && error.code === "LIMIT_REACHED"
+          ? SESSION_LIMIT_COPY
+          : "Couldn’t restore. Try again.",
+        () => void restoreTask(botId),
+      );
     }
   };
   createEffect(() => {
@@ -1482,6 +1563,8 @@ export function Home(rawProps: HomeProps) {
     ),
   );
   const attempts = new Map<string, { controller: AbortController; at: number }>();
+  // Bots restored while an attempt of theirs was out; that attempt's end tries once more.
+  const restoredMidAttempt = new Set<string>();
   const durableSeqSeen = new Map<string, number>();
   // Messages this tab saw accepted by an answer: their stream copy, arriving late, never settles a later send.
   const acceptedMessageIds = new Set<string>();
@@ -1596,12 +1679,29 @@ export function Home(rawProps: HomeProps) {
       if (!disposed && outcome === "deferred" && subscriptionRefusal(error)) {
         setSendRefused(true);
         props.onRefreshMe();
+      } else if (
+        !disposed &&
+        outcome === "deferred" &&
+        error instanceof ORPCError &&
+        error.code === "ARCHIVED"
+      ) {
+        // Archived elsewhere: the list says so, and the composer offers Restore, which sends it.
+        setListAttempt((value) => value + 1);
       }
       throw new SendUnsettledError();
     } finally {
       clearTimeout(timer);
-      if (attempts.get(botId) === attempt) attempts.delete(botId);
+      if (attempts.get(botId) === attempt) {
+        attempts.delete(botId);
+        // Restored while this attempt was out: it may have met the archive, so the send goes again.
+        if (restoredMidAttempt.delete(botId)) retryPendingSend(botId);
+      }
     }
+  };
+  /** A task was restored: a send it deferred as archived goes out now, or after the attempt still out. */
+  const retryRestoredSend = (botId: string) => {
+    if (attempts.has(botId)) restoredMidAttempt.add(botId);
+    else retryPendingSend(botId);
   };
   const retryPendingSend = (botId: string) => {
     const stored = pendingSends[botId];
@@ -1631,6 +1731,17 @@ export function Home(rawProps: HomeProps) {
         if (!isLocked) for (const botId of Object.keys(pendingSends)) retryPendingSend(botId);
       },
       { defer: true },
+    ),
+  );
+  // A restore made anywhere (here, another window's bot frame, the list read again) sends what
+  // waited for it. Not deferred: `on` hands a deferred first change no earlier ids.
+  createEffect(
+    on(
+      createMemo(() => bots().flatMap((bot) => (bot.archivedAt === undefined ? [] : [bot.id]))),
+      (archived, before) => {
+        for (const botId of before ?? [])
+          if (!archived.includes(botId) && store.state.bots[botId]) retryRestoredSend(botId);
+      },
     ),
   );
   /** The open chat's send on its way, waiting to retry, or refused: what its composer says. */
@@ -1761,6 +1872,9 @@ export function Home(rawProps: HomeProps) {
         setSendRefused(true);
         props.onRefreshMe();
       }
+      // A send with its own nonce met a task archived elsewhere: the list says so.
+      if (error instanceof ORPCError && error.code === "ARCHIVED")
+        setListAttempt((value) => value + 1);
       throw error;
     }
   };
@@ -2286,6 +2400,9 @@ export function Home(rawProps: HomeProps) {
         orderedBots={orderedBots()}
         pins={pins()}
         sessionsByParent={sessionsByParent()}
+        archivedByParent={archivedByParent()}
+        onArchiveTask={archiveTask}
+        onRestoreTask={restoreTask}
         threads={replyThreads()}
         previews={previews()}
         liveOf={(botId) => store.state.chats[botId]?.live ?? null}
@@ -2571,7 +2688,7 @@ export function Home(rawProps: HomeProps) {
                             type="button"
                             class="text-btn"
                             disabled={sessionCreating()}
-                            onClick={() => void createTask()}
+                            onClick={() => error().retry()}
                           >
                             Try again
                           </button>
@@ -2655,6 +2772,7 @@ export function Home(rawProps: HomeProps) {
                 onIntroRevealed={() => setRevealIntro(undefined)}
                 onStop={() => void stop()}
                 stopPhase={stopPhase()}
+                onRestore={restoreTask}
                 onSubTask={selectedParent() ? () => void createTask() : undefined}
                 subTaskBusy={sessionCreating()}
                 onReplyInThread={openReplyThread}

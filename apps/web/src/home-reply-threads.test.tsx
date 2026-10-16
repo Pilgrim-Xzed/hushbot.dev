@@ -297,6 +297,48 @@ test.each([false, true])("a running source reply cannot open a thread (live=%s)"
   expect(rpc.bots.createSession).not.toHaveBeenCalled();
 });
 
+test("an archived reply thread leaves Threads, sits in the parent's Archived group read-only, and the reply's thread button opens it without createSession", async () => {
+  rpc.bots.list.mockResolvedValue({
+    bots: [{ ...ROOT }, { ...TASK }, { ...THREAD, archivedAt: "2026-01-02T00:00:00.000Z" }],
+  });
+  mount();
+  await screen.findByRole("log", { name: "Conversation with Scout" });
+  // Threads lists open threads only.
+  fireEvent.click(screen.getByRole("button", { name: "Threads" }));
+  expect(await screen.findByRole("heading", { name: "Threads" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Open thread: Preview planning" })).toBeNull();
+  expect(screen.getByText("Reply to a bot’s message to start a thread.")).toBeTruthy();
+  // It waits with the parent's archived tasks instead, never among the open ones.
+  const toggle = screen.getByRole("button", { name: "Archived 1" });
+  fireEvent.click(toggle);
+  const shelf = within(screen.getByRole("group", { name: "Scout archived tasks" }));
+  expect(shelf.getByRole("button", { name: "Preview planning task" })).toBeTruthy();
+  expect(shelf.getByRole("button", { name: "Restore Preview planning" })).toBeTruthy();
+  expect(
+    within(screen.getByRole("group", { name: "Scout tasks" })).queryByRole("button", {
+      name: "Preview planning task",
+    }),
+  ).toBeNull();
+
+  // Back on the source reply: its thread opens as it is, and no second thread is made.
+  fireEvent.click(
+    within(screen.getByRole("navigation", { name: "Bots" })).getByRole("button", {
+      name: ROOT.name,
+    }),
+  );
+  await screen.findByRole("log", { name: "Conversation with Scout" });
+  expect(screen.queryByRole("button", { name: "Reply in thread" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Open thread" }));
+  await screen.findByRole("heading", { name: "Scout / Preview planning" });
+  const composer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Scout" });
+  expect(composer.readOnly).toBe(true);
+  expect(document.getElementById("composer-status")?.textContent).toBe("Archived.");
+  expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(rpc.bots.createSession).not.toHaveBeenCalled();
+  expect(rpc.chat.send).not.toHaveBeenCalled();
+});
+
 test("a thread opened directly fetches missing source context without sending", async () => {
   rpc.bots.list.mockResolvedValue({ bots: [{ ...ROOT }, { ...THREAD }] });
   mount(THREAD.id);

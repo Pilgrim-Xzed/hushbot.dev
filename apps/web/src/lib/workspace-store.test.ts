@@ -978,6 +978,20 @@ test("bots reconcile by id from setBots and upsert from bot frames", () => {
   expect(Object.keys(store.state.chats)).toEqual([]);
 });
 
+test("a bot frame without archivedAt clears a stored one", () => {
+  const store = createWorkspaceStore();
+  const task: Bot = { ...bot("task-a", "Ada"), parentBotId: "bot-a" };
+  store.setBots([{ ...task, archivedAt: "2026-01-02T00:00:00.000Z" }]);
+  const stored = store.state.bots["task-a"];
+  expect(stored?.archivedAt).toBe("2026-01-02T00:00:00.000Z");
+  // Restored elsewhere: the frame simply has no archivedAt, and the record follows it.
+  store.apply([{ kind: "bot", bot: { ...task } }]);
+  expect(store.state.bots["task-a"]).toBe(stored);
+  expect(store.state.bots["task-a"]?.archivedAt).toBeUndefined();
+  expect("archivedAt" in (store.state.bots["task-a"] ?? {})).toBe(false);
+  expect(store.state.bots["task-a"]?.parentBotId).toBe("bot-a");
+});
+
 test("connected follows the stream", () => {
   const store = createWorkspaceStore();
   expect(store.state.connected).toBe(false);

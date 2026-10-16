@@ -631,3 +631,71 @@ test("the voice dialog says Sending… and sends nothing while the composer's se
   );
   expect(onVoiceSend).not.toHaveBeenCalled();
 });
+
+test("archived: the field reads only, nothing sends, settings hide, and Restore calls back", async () => {
+  const onRestore = vi.fn();
+  const retry = vi.fn();
+  const { input, props, setProps } = renderComposer({
+    archived: true,
+    onRestore,
+    onPlans: vi.fn(),
+    settings: { effort: "medium", autoApprove: false },
+    onSettings: vi.fn(),
+    models: ROW_MODELS,
+    pending: { phase: "unsent", retry },
+  });
+  const status = () => document.getElementById("composer-status");
+  expect(input.readOnly).toBe(true);
+  expect(status()?.textContent).toBe("Archived.");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  expect(document.querySelector(".message-composer")?.hasAttribute("data-archived")).toBe(true);
+  // Nothing sends: not Enter, not the button, and no Retry of the send waiting for the restore.
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  expect(send.disabled).toBe(true);
+  fireEvent.click(send);
+  await flush(2);
+  expect(props.onSend).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(retry).not.toHaveBeenCalled();
+  // The reply choices and the tools go while the task is shelved.
+  expect(screen.queryByRole("button", { name: /^Approval:/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Effort:/ })).toBeNull();
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Record voice input" }).disabled,
+  ).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Composer actions" }).disabled).toBe(
+    true,
+  );
+  // Archived outranks the plan's line.
+  setProps({ locked: true });
+  expect(status()?.textContent).toBe("Archived.");
+  setProps({ locked: false });
+
+  const restore = screen.getByRole("button", { name: "Restore" });
+  restore.focus();
+  fireEvent.click(restore);
+  expect(onRestore).toHaveBeenCalledOnce();
+  expect(props.onSend).not.toHaveBeenCalled();
+
+  // A stray run on the shelved task can still be stopped.
+  setProps({ running: true });
+  expect(status()?.textContent).toBe("Archived.");
+  const stop = screen.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+  expect(stop.disabled).toBe(false);
+  fireEvent.click(stop);
+  expect(props.onStop).toHaveBeenCalledOnce();
+  setProps({ running: false });
+
+  // Restored: the field and its choices return, and the waiting send offers Retry again. Focus,
+  // on the Restore button that went, moves on to the field.
+  restore.focus();
+  setProps({ archived: false });
+  expect(document.activeElement).toBe(input);
+  expect(input.readOnly).toBe(false);
+  expect(status()?.textContent).toBe("Sending…");
+  expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Effort: Medium" })).toBeTruthy();
+});

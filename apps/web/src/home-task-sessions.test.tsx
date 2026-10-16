@@ -11,7 +11,7 @@ import { createTestStream, delivered } from "./test-stream";
 import { HOME_PROPS } from "./test-support";
 
 const rpc = vi.hoisted(() => ({
-  bots: { list: vi.fn(), createSession: vi.fn() },
+  bots: { list: vi.fn(), createSession: vi.fn(), archive: vi.fn(), restore: vi.fn() },
   chat: { get: vi.fn(), send: vi.fn(), stop: vi.fn(), previews: vi.fn() },
   events: { subscribe: vi.fn() },
   computer: { status: vi.fn(), start: vi.fn(), returnControl: vi.fn() },
@@ -47,6 +47,15 @@ const FACEBOOK: Bot = {
   name: "Facebook",
   task: "Research Facebook content ideas.",
 };
+const PINTEREST: Bot = {
+  ...ROOT,
+  id: "test-pinterest",
+  parentBotId: ROOT.id,
+  name: "Pinterest",
+  task: "Collect Pinterest board ideas.",
+};
+/** A shelved copy: the store reconciles bots in place, so fixtures are never handed over as they are. */
+const archived = (bot: Bot): Bot => ({ ...bot, archivedAt: "2026-01-02T00:00:00.000Z" });
 const makePreview = (
   bot: Bot,
   status?: "running" | "done",
@@ -158,7 +167,7 @@ test("switches isolated histories and drafts without opening the computer or sto
   });
   fireEvent.click(screen.getByRole("button", { name: "Instagram task" }));
   expect((await conversation(INSTAGRAM)).getByText(`History for ${INSTAGRAM.id}`)).toBeTruthy();
-  expect(screen.queryByRole("log", { name: `Conversation with ${ROOT.name}` })).toBeNull();
+  expect(screen.queryByRole("heading", { name: ROOT.name })).toBeNull();
   const crumb = screen.getByRole("heading", { name: "Scout / Instagram" });
   // The breadcrumb shows the whole name; CSS cuts it only when the header runs out of room.
   const task = crumb.querySelector(".bot-session-breadcrumb > span");
@@ -610,4 +619,430 @@ test("workspace Mailbox remains available without any bots", async () => {
   await screen.findByText("AgentMail needs to be configured for this workspace.");
   expect(rpc.agentMail.get).toHaveBeenCalledExactlyOnceWith();
   expect(rpc.computer.start).not.toHaveBeenCalled();
+});
+
+/** The sub task bar over the stage, found by its words. */
+const sessionAlert = async (words: string) =>
+  (await screen.findByText(words)).closest<HTMLElement>(".sub-task-error") as HTMLElement;
+
+test("an archived task waits behind a collapsed Archived toggle, never working, and restores from its row", async () => {
+  rpc.bots.list.mockResolvedValue({
+    bots: [{ ...ROOT }, { ...INSTAGRAM }, { ...FACEBOOK }, archived(PINTEREST)],
+  });
+  // The server's previews leave archived tasks out.
+  rpc.chat.previews.mockResolvedValue({
+    previews: [makePreview(ROOT), makePreview(INSTAGRAM, "running"), makePreview(FACEBOOK)],
+  });
+  rpc.bots.restore.mockResolvedValue({ bot: { ...PINTEREST } });
+  rpc.bots.archive.mockResolvedValue({ bot: archived(PINTEREST) });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const open = within(await screen.findByRole("group", { name: "Scout tasks" }));
+  await waitFor(() => expect(open.getByText("Working")).toBeTruthy());
+  expect(open.queryByRole("button", { name: "Pinterest task" })).toBeNull();
+  // A stray run on the shelved task: its row shows it, but only open tasks count toward the
+  // parent's work.
+  await emit(PINTEREST.id, { type: "run.started", seq: 1, runId: `run-${PINTEREST.id}` });
+  expect(screen.getByText("1 task working")).toBeTruthy();
+
+  const toggle = screen.getByRole("button", { name: "Archived 1" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  const shelfList = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+  expect(shelfList?.hidden).toBe(true);
+  expect(screen.queryByRole("group", { name: "Scout archived tasks" })).toBeNull();
+
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(shelfList?.hidden).toBe(false);
+  const shelf = within(screen.getByRole("group", { name: "Scout archived tasks" }));
+  const row = shelf.getByRole("button", { name: "Pinterest task" });
+  expect(row.hasAttribute("aria-description")).toBe(false);
+  expect(row.querySelector(".task-state-dot")?.hasAttribute("data-running")).toBe(true);
+  // A shelved row shows no state word, as it carries no description.
+  expect(row.querySelector(".bot-session-state")?.hasAttribute("data-idle")).toBe(true);
+  // A shelved row restores; it offers no Archive.
+  expect(shelf.queryByRole("button", { name: "Archive Pinterest" })).toBeNull();
+  const restore = shelf.getByRole("button", { name: "Restore Pinterest" });
+  expect(restore.title).toBe("Restore");
+  // Stopped, it still shows no word.
+  await emit(PINTEREST.id, {
+    type: "run.cancelled",
+    seq: 2,
+    runId: `run-${PINTEREST.id}`,
+    outcome: "stopped",
+    reason: "owner_stop",
+  });
+  expect(row.querySelector(".task-state-dot")?.hasAttribute("data-running")).toBe(false);
+  expect(row.querySelector(".bot-session-state")?.hasAttribute("data-idle")).toBe(true);
+
+  restore.focus();
+  fireEvent.click(restore);
+  await waitFor(() => expect(open.getByRole("button", { name: "Pinterest task" })).toBeTruthy());
+  expect(rpc.bots.restore).toHaveBeenCalledExactlyOnceWith({ botId: PINTEREST.id });
+  expect(screen.queryByRole("button", { name: /^Archived/ })).toBeNull();
+  // The pressed button went with its row: focus follows the task to its restored row.
+  await waitFor(() =>
+    expect(document.activeElement).toBe(open.getByRole("button", { name: "Pinterest task" })),
+  );
+  const archive = open.getByRole("button", { name: "Archive Pinterest" });
+  // Restoring from the row leaves the open chat where it was, and sends nothing.
+  expect(screen.getByRole("heading", { name: ROOT.name })).toBeTruthy();
+  expect(rpc.chat.send).not.toHaveBeenCalled();
+  expect(rpc.bots.list).toHaveBeenCalledOnce();
+
+  // Shelved again from its row: focus lands on the parent's Archived toggle.
+  archive.focus();
+  fireEvent.click(archive);
+  await waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Archived 1" })),
+  );
+  expect(rpc.bots.archive).toHaveBeenCalledExactlyOnceWith({ botId: PINTEREST.id });
+});
+
+test("an archived chat opens from its id read-only with Restore, and a full parent says so with Try again", async () => {
+  rpc.bots.list.mockResolvedValue({
+    bots: [{ ...ROOT }, { ...INSTAGRAM }, { ...FACEBOOK }, archived(PINTEREST)],
+  });
+  rpc.chat.get.mockImplementation(async ({ botId }: { botId: string }) => ({
+    messages: [message(botId)],
+    cursor: 1,
+    run: null,
+    live: null,
+  }));
+  rpc.bots.restore
+    .mockRejectedValueOnce(
+      new ORPCError("LIMIT_REACHED", { status: 409, data: { limit: "sessions" } }),
+    )
+    .mockResolvedValueOnce({ bot: { ...PINTEREST } });
+  render(() => <Home {...HOME_PROPS} initialBotId={PINTEREST.id} onSignOut={() => {}} />);
+  expect(await screen.findByRole("heading", { name: "Scout / Pinterest" })).toBeTruthy();
+  expect((await conversation(PINTEREST)).getByText(`History for ${PINTEREST.id}`)).toBeTruthy();
+  // Its group opens on its own while it is the open chat; the row carries no status words.
+  const toggle = screen.getByRole("button", { name: "Archived 1" });
+  await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+  const row = within(screen.getByRole("group", { name: "Scout archived tasks" })).getByRole(
+    "button",
+    { name: "Pinterest task" },
+  );
+  expect(row.getAttribute("aria-current")).toBe("page");
+  expect(row.hasAttribute("aria-description")).toBe(false);
+  // Collapsed by the owner, it stays collapsed while other tasks are shelved.
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  await delivered(stream.push({ kind: "bot", bot: archived(FACEBOOK) }));
+  expect(toggle.textContent).toBe("Archived 2");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  const composer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Pinterest" });
+  expect(composer.readOnly).toBe(true);
+  expect(document.getElementById("composer-status")?.textContent).toBe("Archived.");
+
+  // The parent is full: the bar says what to do, and Try again asks once more.
+  fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+  const bar = await sessionAlert("This bot has reached its sub task limit. Archive a task first.");
+  expect(bar.getAttribute("role")).toBe("alert");
+  expect(rpc.bots.restore).toHaveBeenCalledExactlyOnceWith({ botId: PINTEREST.id });
+  expect(composer.readOnly).toBe(true);
+
+  fireEvent.click(within(bar).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(composer.readOnly).toBe(false));
+  expect(rpc.bots.restore).toHaveBeenCalledTimes(2);
+  expect(rpc.bots.restore).toHaveBeenLastCalledWith({ botId: PINTEREST.id });
+  expect(screen.queryByText("This bot has reached its sub task limit. Archive a task first.")).toBe(
+    null,
+  );
+  expect(document.getElementById("composer-status")?.textContent).toBe("");
+  expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+  expect(
+    within(screen.getByRole("group", { name: "Scout tasks" })).getByRole("button", {
+      name: "Pinterest task",
+    }),
+  ).toBeTruthy();
+  expect(rpc.chat.send).not.toHaveBeenCalled();
+});
+
+test("Archive is hidden on a working task, a run under way asks to stop first, and the bar clears once archived", async () => {
+  rpc.bots.list.mockResolvedValue({ bots: [{ ...ROOT }, { ...INSTAGRAM }, { ...FACEBOOK }] });
+  rpc.chat.previews.mockResolvedValue({
+    previews: [makePreview(ROOT), makePreview(INSTAGRAM, "running"), makePreview(FACEBOOK, "done")],
+  });
+  rpc.bots.archive
+    .mockRejectedValueOnce(new ORPCError("RUN_ACTIVE", { status: 409, message: "A run is active" }))
+    .mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValueOnce({ bot: archived(FACEBOOK) });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const open = within(await screen.findByRole("group", { name: "Scout tasks" }));
+  await waitFor(() => expect(open.getByText("Working")).toBeTruthy());
+  expect(open.queryByRole("button", { name: "Archive Instagram" })).toBeNull();
+  const archive = open.getByRole("button", { name: "Archive Facebook" });
+  expect(archive.title).toBe("Archive");
+
+  // A run started meanwhile: nothing is stopped here, the owner is asked to stop it first.
+  fireEvent.click(archive);
+  const busy = await sessionAlert("Stop this task before archiving it.");
+  expect(busy.getAttribute("role")).toBe("alert");
+  expect(rpc.bots.archive).toHaveBeenCalledExactlyOnceWith({ botId: FACEBOOK.id });
+  expect(rpc.chat.stop).not.toHaveBeenCalled();
+  expect(open.getByRole("button", { name: "Facebook task" })).toBeTruthy();
+
+  fireEvent.click(within(busy).getByRole("button", { name: "Try again" }));
+  const failed = await sessionAlert("Couldn’t archive. Try again.");
+  expect(rpc.bots.archive).toHaveBeenCalledTimes(2);
+
+  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(open.queryByRole("button", { name: "Facebook task" })).toBeNull());
+  expect(rpc.bots.archive).toHaveBeenCalledTimes(3);
+  expect(rpc.bots.archive).toHaveBeenLastCalledWith({ botId: FACEBOOK.id });
+  expect(screen.queryByText("Couldn’t archive. Try again.")).toBeNull();
+  expect(screen.queryByText("Stop this task before archiving it.")).toBeNull();
+  const toggle = screen.getByRole("button", { name: "Archived 1" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  // This tab still holds its finished preview, yet the shelved row shows no word.
+  fireEvent.click(toggle);
+  const shelved = within(screen.getByRole("group", { name: "Scout archived tasks" })).getByRole(
+    "button",
+    { name: "Facebook task" },
+  );
+  expect(shelved.querySelector(".bot-session-state")?.textContent).toBe("Finished");
+  expect(shelved.querySelector(".bot-session-state")?.hasAttribute("data-idle")).toBe(true);
+
+  // The working task offers Archive once its run has ended.
+  await emit(INSTAGRAM.id, {
+    type: "run.completed",
+    seq: 1,
+    runId: `run-${INSTAGRAM.id}`,
+    outcome: "achieved",
+    reason: "reply",
+  });
+  expect(open.getByRole("button", { name: "Archive Instagram" })).toBeTruthy();
+  expect(rpc.chat.stop).not.toHaveBeenCalled();
+});
+
+test("a send refused as ARCHIVED refetches the list, keeps the pending send, and sends it unchanged after Restore", async () => {
+  rpc.bots.list
+    .mockResolvedValueOnce({ bots: [{ ...ROOT }, { ...INSTAGRAM }, { ...FACEBOOK }] })
+    .mockResolvedValue({ bots: [{ ...ROOT }, archived(INSTAGRAM), { ...FACEBOOK }] });
+  rpc.chat.get.mockImplementation(async ({ botId }: { botId: string }) => ({
+    messages: [message(botId)],
+    cursor: 1,
+    run: null,
+    live: null,
+  }));
+  rpc.chat.send.mockRejectedValueOnce(
+    new ORPCError("ARCHIVED", { status: 409, message: "Task archived" }),
+  );
+  rpc.bots.restore.mockResolvedValue({ bot: { ...INSTAGRAM } });
+  render(() => <Home {...HOME_PROPS} initialBotId={INSTAGRAM.id} onSignOut={() => {}} />);
+  expect((await conversation(INSTAGRAM)).getByText(`History for ${INSTAGRAM.id}`)).toBeTruthy();
+  const composer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Instagram" });
+  const status = () => document.getElementById("composer-status")?.textContent;
+  fireEvent.input(composer, { target: { value: "Add three captions." } });
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+
+  // Archived in another window: the list is read again and says so.
+  await waitFor(() => expect(rpc.bots.list).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(status()).toBe("Archived."));
+  expect(composer.readOnly).toBe(true);
+  expect(composer.value).toBe("");
+  expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.queryByText("Something went wrong.")).toBeNull();
+  expect(rpc.chat.send).toHaveBeenCalledOnce();
+  const first = rpc.chat.send.mock.calls[0]?.[0];
+  const kept = JSON.parse(sessionStorage.getItem(PENDING_SENDS_KEY) ?? "null");
+  expect(kept?.sends?.[INSTAGRAM.id]).toMatchObject({
+    nonce: first.clientNonce,
+    text: "Add three captions.",
+  });
+
+  // Restored: the kept send goes out once, under the same nonce, and settles.
+  fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+  await waitFor(() => expect(rpc.chat.send).toHaveBeenCalledTimes(2));
+  expect(rpc.bots.restore).toHaveBeenCalledExactlyOnceWith({ botId: INSTAGRAM.id });
+  expect(rpc.chat.send.mock.calls[1]?.[0]).toEqual(first);
+  await waitFor(() => expect(sessionStorage.getItem(PENDING_SENDS_KEY)).toBeNull());
+  expect(composer.readOnly).toBe(false);
+  expect(status()).toBe("");
+  expect(rpc.bots.list).toHaveBeenCalledTimes(2);
+});
+
+test("a reconnect reads the bot list again, so an archive made elsewhere meanwhile shows", async () => {
+  rpc.bots.list
+    .mockResolvedValueOnce({ bots: [{ ...ROOT }, { ...INSTAGRAM }, { ...FACEBOOK }] })
+    .mockResolvedValue({ bots: [{ ...ROOT }, { ...INSTAGRAM }, archived(FACEBOOK)] });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  const open = within(await screen.findByRole("group", { name: "Scout tasks" }));
+  await delivered(stream.push({ kind: "connected" }));
+  expect(open.getByRole("button", { name: "Facebook task" })).toBeTruthy();
+  expect(rpc.bots.list).toHaveBeenCalledOnce();
+
+  // Connected again after a drop: bot frames missed meanwhile are only in the list.
+  await delivered(stream.push({ kind: "connected" }));
+  await waitFor(() => expect(rpc.bots.list).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(open.queryByRole("button", { name: "Facebook task" })).toBeNull());
+  expect(screen.getByRole("button", { name: "Archived 1" })).toBeTruthy();
+  expect(open.getByRole("button", { name: "Instagram task" })).toBeTruthy();
+});
+
+test("a list read again on reconnect leaves the overview open", async () => {
+  rpc.bots.list
+    .mockResolvedValueOnce({ bots: [{ ...ROOT }, { ...INSTAGRAM }, { ...FACEBOOK }] })
+    .mockResolvedValue({ bots: [{ ...ROOT }, { ...INSTAGRAM }, archived(FACEBOOK)] });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  expect(await screen.findByRole("heading", { name: ROOT.name })).toBeTruthy();
+  await delivered(stream.push({ kind: "connected" }));
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  expect(await screen.findByRole("button", { name: "All bots (1)" })).toBeTruthy();
+
+  // Only the first list picks a chat: the one read again reconciles the bots and nothing else.
+  await delivered(stream.push({ kind: "connected" }));
+  await waitFor(() => expect(rpc.bots.list).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Archived 1" })).toBeTruthy());
+  expect(screen.getByRole("button", { name: "All bots (1)" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: ROOT.name })).toBeNull();
+});
+
+test("Archive and Restore refused on a row under another parent open that task, so the bar is seen", async () => {
+  const WRITER: Bot = { ...ROOT, id: "test-writer", name: "Writer" };
+  rpc.bots.list.mockResolvedValue({
+    bots: [{ ...ROOT }, { ...WRITER }, { ...INSTAGRAM }, { ...FACEBOOK }, archived(PINTEREST)],
+  });
+  rpc.bots.restore.mockRejectedValue(
+    new ORPCError("LIMIT_REACHED", { status: 409, data: { limit: "sessions" } }),
+  );
+  rpc.bots.archive.mockRejectedValue(
+    new ORPCError("RUN_ACTIVE", { status: 409, message: "A run is active" }),
+  );
+  render(() => <Home {...HOME_PROPS} initialBotId={WRITER.id} onSignOut={() => {}} />);
+  expect(await screen.findByRole("heading", { name: WRITER.name })).toBeTruthy();
+
+  // Writer's chat is open; the row acted on is Scout's: its task opens with the reason.
+  fireEvent.click(screen.getByRole("button", { name: "Archived 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Restore Pinterest" }));
+  const full = await sessionAlert("This bot has reached its sub task limit. Archive a task first.");
+  expect(full.getAttribute("role")).toBe("alert");
+  expect(screen.getByRole("heading", { name: "Scout / Pinterest" })).toBeTruthy();
+  expect(rpc.bots.restore).toHaveBeenCalledExactlyOnceWith({ botId: PINTEREST.id });
+
+  // From the overview too; the new refusal replaces the earlier one about Scout's tasks.
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  expect(await screen.findByRole("button", { name: "All bots (2)" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Archive Facebook" }));
+  const busy = await sessionAlert("Stop this task before archiving it.");
+  expect(busy.getAttribute("role")).toBe("alert");
+  expect(screen.getByRole("heading", { name: "Scout / Facebook" })).toBeTruthy();
+  expect(
+    screen.queryByText("This bot has reached its sub task limit. Archive a task first."),
+  ).toBeNull();
+  expect(rpc.bots.archive).toHaveBeenCalledExactlyOnceWith({ botId: FACEBOOK.id });
+  expect(rpc.chat.stop).not.toHaveBeenCalled();
+});
+
+test("an archived chat answers nothing: its question card is disabled, and an empty one offers no starters", async () => {
+  rpc.bots.list.mockResolvedValue({
+    bots: [{ ...ROOT }, { ...INSTAGRAM }, archived(FACEBOOK), archived(PINTEREST)],
+  });
+  rpc.chat.get.mockImplementation(async ({ botId }: { botId: string }) =>
+    botId === PINTEREST.id
+      ? {
+          messages: [
+            {
+              ...message(botId),
+              blocks: [
+                { kind: "text", text: `History for ${botId}` },
+                {
+                  kind: "question",
+                  id: "test-question",
+                  question: "Which boards first?",
+                  options: [{ label: "Recipes" }, { label: "Travel" }],
+                },
+              ],
+            },
+          ],
+          cursor: 1,
+          run: null,
+          live: null,
+        }
+      : { messages: [], cursor: 0, run: null, live: null },
+  );
+  render(() => <Home {...HOME_PROPS} initialBotId={PINTEREST.id} onSignOut={() => {}} />);
+  const log = await conversation(PINTEREST);
+  const question = within(log.getByRole("radiogroup", { name: "Which boards first?" }));
+  const recipes = question.getByRole("radio", { name: "Recipes" });
+  expect(recipes.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(recipes);
+  await settle();
+  expect(recipes.getAttribute("aria-checked")).toBe("false");
+  expect(rpc.chat.send).not.toHaveBeenCalled();
+
+  // An open task with nothing said yet offers starters; a shelved one does not.
+  fireEvent.click(screen.getByRole("button", { name: "Instagram task" }));
+  await screen.findByRole("heading", { name: "Scout / Instagram" });
+  expect(await screen.findByRole("region", { name: "Conversation starters" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Facebook task" }));
+  await screen.findByRole("heading", { name: "Scout / Facebook" });
+  await settle();
+  expect(document.getElementById("composer-status")?.textContent).toBe("Archived.");
+  expect(screen.queryByRole("region", { name: "Conversation starters" })).toBeNull();
+  expect(rpc.chat.send).not.toHaveBeenCalled();
+});
+
+test("a send deferred as ARCHIVED goes out when the task is restored elsewhere, or after an attempt the restore overtook", async () => {
+  rpc.bots.list
+    .mockResolvedValueOnce({ bots: [{ ...ROOT }, { ...INSTAGRAM }, { ...FACEBOOK }] })
+    .mockResolvedValue({ bots: [{ ...ROOT }, archived(INSTAGRAM), { ...FACEBOOK }] });
+  rpc.chat.get.mockImplementation(async ({ botId }: { botId: string }) => ({
+    messages: [message(botId)],
+    cursor: 1,
+    run: null,
+    live: null,
+  }));
+  const refusal = () => new ORPCError("ARCHIVED", { status: 409, message: "Task archived" });
+  let refuseHeld: (error: unknown) => void = () => {};
+  rpc.chat.send
+    .mockRejectedValueOnce(refusal())
+    .mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuseHeld = reject;
+        }),
+    )
+    .mockRejectedValueOnce(refusal());
+  rpc.bots.restore.mockResolvedValue({ bot: { ...INSTAGRAM } });
+  render(() => <Home {...HOME_PROPS} initialBotId={INSTAGRAM.id} onSignOut={() => {}} />);
+  expect((await conversation(INSTAGRAM)).getByText(`History for ${INSTAGRAM.id}`)).toBeTruthy();
+  await delivered(stream.push({ kind: "connected" }));
+  const composer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Instagram" });
+  const status = () => document.getElementById("composer-status")?.textContent;
+  fireEvent.input(composer, { target: { value: "Add three captions." } });
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await waitFor(() => expect(status()).toBe("Archived."));
+  const first = rpc.chat.send.mock.calls[0]?.[0];
+
+  // A reconnect tries the send once more and that attempt is still out when Restore lands here:
+  // the attempt meets the archive, and the send goes again right after it.
+  await delivered(stream.push({ kind: "connected" }));
+  await waitFor(() => expect(rpc.chat.send).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(rpc.bots.list).toHaveBeenCalledTimes(3));
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+  await waitFor(() => expect(composer.readOnly).toBe(false));
+  expect(rpc.chat.send).toHaveBeenCalledTimes(2);
+  refuseHeld(refusal());
+  await waitFor(() => expect(rpc.chat.send).toHaveBeenCalledTimes(3));
+  expect(rpc.chat.send.mock.calls[2]?.[0]).toEqual(first);
+
+  // That one met an archive made in another window; the restore there reaches this tab as a
+  // bot frame only, and the send goes out unchanged.
+  await waitFor(() => expect(rpc.bots.list).toHaveBeenCalledTimes(5));
+  await settle();
+  expect(status()).toBe("Archived.");
+  await delivered(stream.push({ kind: "bot", bot: { ...INSTAGRAM } }));
+  await waitFor(() => expect(rpc.chat.send).toHaveBeenCalledTimes(4));
+  expect(rpc.chat.send.mock.calls[3]?.[0]).toEqual(first);
+  await waitFor(() => expect(sessionStorage.getItem(PENDING_SENDS_KEY)).toBeNull());
+  expect(composer.readOnly).toBe(false);
+  expect(status()).toBe("");
 });

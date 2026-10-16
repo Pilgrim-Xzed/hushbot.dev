@@ -123,6 +123,8 @@ type WorkspaceStageProps = {
   onIntroRevealed: () => void;
   onStop: () => void;
   stopPhase?: StopPhase;
+  /** Reinstates the open archived task; its composer offers it. */
+  onRestore: (botId: string) => Promise<void>;
   onSkills: () => void;
   onConnectApps: () => void;
   /** Opens a separate chat with the bot (or its parent). */
@@ -140,6 +142,8 @@ type WorkspaceStageProps = {
 /** The stage: the bot's header over its schedule, skills or chat; the overview without a bot. */
 export function WorkspaceStage(props: WorkspaceStageProps) {
   const waiting = () => !props.chatFailed && props.chat !== null && !hasConversation(props.chat);
+  /** The open task is shelved: its chat reads only until it is restored. */
+  const archived = () => props.bot?.archivedAt !== undefined;
   /** The CMO a chat works for: the bot itself, or a task session's parent. */
   const cmo = () => {
     const root = props.parent ?? props.bot;
@@ -297,24 +301,27 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                             }
                             chat={chat()}
                             // Without a model nothing could answer yet: the question waits.
+                            // An archived task reads only: none of its cards send until restored.
                             onAnswer={
-                              props.system?.modelConnected
+                              props.system?.modelConnected && !archived()
                                 ? (messageId, blockId, answer) =>
                                     props.onAnswer(messageId, blockId, answer)
                                 : undefined
                             }
                             onMarketingResponse={
-                              props.system?.modelConnected ? props.onMarketingResponse : undefined
+                              props.system?.modelConnected && !archived()
+                                ? props.onMarketingResponse
+                                : undefined
                             }
                             onOpenApp={props.onOpenApp}
                             onAppResponse={
-                              props.system?.modelConnected || chat().control.signIn
+                              (props.system?.modelConnected || chat().control.signIn) && !archived()
                                 ? props.onAppResponse
                                 : undefined
                             }
                             // Nothing sends while a run is under way: Try again waits with the composer.
                             onRetryResearch={
-                              props.system?.modelConnected && !isRunActive(chat())
+                              props.system?.modelConnected && !isRunActive(chat()) && !archived()
                                 ? props.onRetryResearch
                                 : undefined
                             }
@@ -400,6 +407,7 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                     when={
                       !props.chatFailed &&
                       !bot().threadSourceMessageId &&
+                      !archived() &&
                       (props.chat ? !hasConversation(props.chat) : props.revealIntro !== bot().id)
                     }
                   >
@@ -446,6 +454,8 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                         running={props.chat ? isRunActive(props.chat) : false}
                         disabled={!props.chat || props.chatFailed}
                         locked={props.locked}
+                        archived={archived()}
+                        onRestore={() => void props.onRestore(botId)}
                         onPlans={() => props.onPlans()}
                         onSend={() => props.onSend()}
                         onStop={() => props.onStop()}
