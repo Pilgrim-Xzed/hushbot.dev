@@ -2253,9 +2253,10 @@ describe("run executor", () => {
     expect(log.actions).toEqual([[{ type: "click", x: 20, y: 40, button: "left", double: false }]]);
   });
 
-  it("offers the model the same seven computer tools, none of them the owner's maintenance", () => {
+  it("offers the model the same eight computer tools, none of them the owner's maintenance", () => {
     const names = computerToolDefs({ local: false }).map((tool) => tool.name);
-    expect(names).toHaveLength(7);
+    expect(names).toHaveLength(8);
+    expect(names).toContain("computer_read");
     expect(names).not.toContain(expect.stringMatching(/restart|sign|reset|destroy/i));
   });
 
