@@ -14,7 +14,7 @@ import {
   computerFrameWidth,
   createComputerStream,
   createMultipartParser,
-  FRAME_DEADLINE_MS,
+  FRAME_HELD_DEADLINE_MS,
   FRAME_INTERVAL_MS,
   FRAME_REQUEST_TIMEOUT_MS,
   FRAME_UNCHANGED_MIN_MS,
@@ -403,7 +403,7 @@ test("a frame request has a bounded capture deadline, not the legacy keepalive d
   show({ botId: "test-bot", options: { fetchImpl, ...fakeDecoder() } });
   await advance(STALL_MS);
   expect(fetchImpl).toHaveBeenCalledOnce();
-  await advance(FRAME_DEADLINE_MS - STALL_MS);
+  await advance(FRAME_REQUEST_TIMEOUT_MS - STALL_MS);
   // Nothing was drawn yet, so it is still connecting rather than reconnecting.
   expect(statusOf()).toBe("connecting");
   await advance(RECONNECT_MIN_MS);
@@ -645,11 +645,15 @@ function frameDecoder() {
 
 test("capture widths follow the pane in four bounded tiers", () => {
   expect(
-    [0, 390, 640, 641, 960, 961, 1440, 1441, 4000].map((width) => computerFrameWidth(width)),
-  ).toEqual([640, 640, 640, 960, 960, 1440, 1440, 1920, 1920]);
-  expect([300, 390, 480, 640, 720, 721, 1200].map((width) => computerFrameWidth(width, 2))).toEqual(
-    [640, 960, 960, 1440, 1440, 1920, 1920],
-  );
+    [0, 390, 640, 641, 960, 961, 1440, 1800, 1801, 4000].map((width) => computerFrameWidth(width)),
+  ).toEqual([640, 640, 640, 960, 960, 1440, 1440, 1440, 1920, 1920]);
+  // A docked pane on a retina laptop stays at 1440; only a view a 1440 frame
+  // would stretch by a quarter gets the screen's own width.
+  expect(
+    [300, 390, 480, 640, 721, 900, 901, 1200].map((width) => computerFrameWidth(width, 2)),
+  ).toEqual([640, 960, 960, 1440, 1440, 1440, 1920, 1920]);
+  // An API from before the 1920 tier caps every view at 1440.
+  expect(computerFrameWidth(4000, 1, 1440)).toBe(1440);
 });
 
 test("frame requests wait for both the response and paint before acknowledging a revision", async () => {
@@ -1160,7 +1164,10 @@ test("pane resize restarts only on a capture tier change and discards the old re
   expect(decoder.decode).toHaveBeenCalledOnce();
   width = 1600;
   resize?.();
-  expect(server.requests[3]?.url.searchParams.toString()).toBe("maxWidth=1920&waitMs=10000");
+  expect(server.requests[3]?.url.searchParams.toString()).toBe("maxWidth=1440&waitMs=10000");
+  width = 2000;
+  resize?.();
+  expect(server.requests[4]?.url.searchParams.toString()).toBe("maxWidth=1920&waitMs=10000");
   view.unmount();
   expect(disconnect).toHaveBeenCalledOnce();
 });
@@ -1186,7 +1193,7 @@ test("a stalled frame request aborts and reconnects without the old revision", a
   server.requests[0]?.answer(frameResponse(fullMeta()));
   await settle();
   await advance(FRAME_INTERVAL_MS);
-  await advance(FRAME_DEADLINE_MS);
+  await advance(FRAME_REQUEST_TIMEOUT_MS);
   expect(server.requests[1]?.init?.signal?.aborted).toBe(true);
   expect(statusOf()).toBe("reconnecting");
   await advance(RECONNECT_MIN_MS);
@@ -1339,16 +1346,25 @@ test("a held request the computer answered unchanged is asked again at once", as
   expect(server.requests).toHaveLength(6);
 });
 
-test("a held request's deadline is the hold on top of the capture's", async () => {
+test("a held request gets the hold's deadline only once the computer has shown it holds", async () => {
   const server = frameServer();
   show({ botId: "test-bot", options: { ...server, ...frameDecoder() } });
   server.requests[0]?.answer(frameResponse(fullMeta()));
   await settle();
   await advance(FRAME_INTERVAL_MS);
-  await advance(FRAME_DEADLINE_MS - 1);
+  // No hold seen yet: the capture's own deadline.
+  await advance(FRAME_REQUEST_TIMEOUT_MS - 1);
   expect(server.requests[1]?.init?.signal?.aborted).toBe(false);
+  server.requests[1]?.answer(
+    new Response(null, { status: 204, headers: { "x-hush-frame-waited": "1" } }),
+  );
+  await settle();
+  await advance(0);
+  await advance(FRAME_HELD_DEADLINE_MS - 1);
+  expect(server.requests[2]?.init?.signal?.aborted).toBe(false);
   await advance(1);
-  expect(server.requests[1]?.init?.signal?.aborted).toBe(true);
+  expect(server.requests[2]?.init?.signal?.aborted).toBe(true);
+  expect(FRAME_HELD_DEADLINE_MS).toBeLessThan(FRAME_REQUEST_TIMEOUT_MS);
 });
 
 test("the screen has no size until a frame shows it, then names the desktop for pointer input", async () => {
@@ -1361,25 +1377,32 @@ test("the screen has no size until a frame shows it, then names the desktop for 
   expect(screenOf()).toBe("1280x800");
 });
 
-test("an API from before holds refuses the wait once; the viewer then asks without it", async () => {
+test("an API from before the 1920 tier refuses it once; the viewer then asks for 1440", async () => {
   const server = frameServer();
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    width: 2000,
+  } as DOMRect);
   show({ botId: "test-bot", options: { ...server, ...frameDecoder() } });
-  expect(server.requests[0]?.url.searchParams.get("waitMs")).toBe(String(FRAME_WAIT_MS));
+  expect(server.requests[0]?.url.searchParams.toString()).toBe("maxWidth=1920&waitMs=10000");
   server.requests[0]?.answer(new Response(null, { status: 400 }));
   await settle();
   await advance(0);
   expect(server.requests).toHaveLength(2);
-  expect(server.requests[1]?.url.searchParams.has("waitMs")).toBe(false);
+  expect(server.requests[1]?.url.searchParams.toString()).toBe("maxWidth=1440&waitMs=10000");
   expect(statusOf()).toBe("connecting");
   server.requests[1]?.answer(frameResponse(fullMeta()));
   await settle();
   expect(statusOf()).toBe("live");
   await advance(FRAME_INTERVAL_MS);
-  expect(server.requests[2]?.url.searchParams.toString()).toBe("maxWidth=640&after=first");
-  // A second refusal is a real failure, reported and retried with backoff.
+  expect(server.requests[2]?.url.searchParams.get("maxWidth")).toBe("1440");
+  // A pane resize keeps the cap.
+  window.dispatchEvent(new Event("resize"));
+  expect(server.requests).toHaveLength(3);
+  // A refusal at 1440 is a real failure, reported and retried with backoff.
   server.requests[2]?.answer(new Response(null, { status: 400 }));
   await settle();
   expect(statusOf()).toBe("reconnecting");
   await advance(RECONNECT_MIN_MS);
   expect(server.requests).toHaveLength(4);
+  expect(server.requests[3]?.url.searchParams.get("maxWidth")).toBe("1440");
 });

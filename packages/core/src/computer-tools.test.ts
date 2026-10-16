@@ -31,7 +31,8 @@ function fakeComputer(log: { observes: unknown[]; actions: ComputerAction[][] })
       log.observes.push(options);
       return {
         base64: "aGVsbG8=",
-        mediaType: "image/png",
+        // Like the control server: the image comes in the format asked for.
+        mediaType: options?.format === "jpeg" ? "image/jpeg" : "image/png",
         width: 1280,
         height: 800,
         screen: { width: 1920, height: 1200 },
@@ -89,7 +90,7 @@ describe("computer tools", () => {
     expect(log.observes).toEqual([{ maxWidth: OBSERVE_MAX_WIDTH, format: "jpeg" }]);
     expect(observed.isError).toBeUndefined();
     expect(observed.parts).toEqual([
-      { type: "image", base64: "aGVsbG8=", mediaType: "image/png", width: 1280, height: 800 },
+      { type: "image", base64: "aGVsbG8=", mediaType: "image/jpeg", width: 1280, height: 800 },
       { type: "text", text: "Screenshot 1280x800." },
     ]);
     expect(session.scale).toBe(1.5);
@@ -126,12 +127,18 @@ describe("computer tools", () => {
       settleMs: OBSERVE_SETTLE_MS,
     });
     // A screenshot the owner asked to see is taken lossless.
-    await executeComputerTool(computer, "computer_observe", { share: true }, session);
+    const shared = await executeComputerTool(
+      computer,
+      "computer_observe",
+      { share: true },
+      session,
+    );
     expect(log.observes[2]).toEqual({ maxWidth: OBSERVE_MAX_WIDTH, format: "png" });
+    expect(shared.parts[0]).toMatchObject({ type: "image", mediaType: "image/png" });
     expect(acted.parts).toContainEqual({
       type: "image",
       base64: "aGVsbG8=",
-      mediaType: "image/png",
+      mediaType: "image/jpeg",
       width: 1280,
       height: 800,
     });

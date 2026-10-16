@@ -22,12 +22,14 @@ import {
   LooseResponseSchema,
   MAX_EGRESS_ROUTES,
   ObserveResponseSchema,
+  observeRequestBody,
   PAGE_REQUEST_TIMEOUT_MS,
   REQUEST_TIMEOUT_MS,
   ReadFileResponseSchema,
   relayDesktopPasswordFor,
   relaySandboxPasswordFor,
   ShellResponseSchema,
+  screenshotOf,
   shellRequestBody,
 } from "./computer-control-client.js";
 import { createFakeComputerProvider } from "./fake-computer.js";
@@ -831,5 +833,145 @@ describe("incremental computer frames", () => {
       name: "AbortError",
     });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe("frame holds and screenshots", () => {
+  const meta = {
+    revision: "boot_2",
+    width: 960,
+    height: 600,
+    screen: { width: 1920, height: 1200 },
+  };
+
+  function holdingFetch(reply: () => Response) {
+    const sent: { url: string; wait: string | null }[] = [];
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      sent.push({ url: String(input), wait: new Headers(init?.headers).get("x-hush-frame-wait") });
+      return reply();
+    }) as typeof fetch;
+    return { sent, fetchImpl };
+  }
+
+  it("sends the hold as a header, never a query key, and reads whether it was honoured", async () => {
+    const { sent, fetchImpl } = holdingFetch(
+      () => new Response(null, { status: 204, headers: { "x-hush-frame-waited": "1" } }),
+    );
+    const client = createComputerControlClient({ baseUrl: BASE_URL, token: TOKEN, fetchImpl });
+    expect(
+      await client.frame(
+        { after: "boot_1", maxWidth: 960, waitMs: 10_000 },
+        new AbortController().signal,
+      ),
+    ).toEqual({ frame: null, waited: true });
+    expect(sent[0]?.wait).toBe("10000");
+    expect([...new URL(sent[0]?.url ?? "").searchParams.keys()]).toEqual(["after", "maxWidth"]);
+    await client.frame({ after: "boot_1" }, new AbortController().signal);
+    expect(sent[1]?.wait).toBeNull();
+  });
+
+  it("marks a held full frame as held, and an unmarked one as not", async () => {
+    const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    const headers = { "content-type": "image/jpeg", "x-hush-frame": JSON.stringify(meta) };
+    const held = holdingFetch(
+      () => new Response(bytes, { headers: { ...headers, "x-hush-frame-waited": "1" } }),
+    );
+    const client = createComputerControlClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetchImpl: held.fetchImpl,
+    });
+    expect(await client.frame({ waitMs: 10_000 }, new AbortController().signal)).toEqual({
+      frame: { meta, contentType: "image/jpeg", bytes },
+      waited: true,
+    });
+    const plain = createComputerControlClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetchImpl: holdingFetch(() => new Response(bytes, { headers })).fetchImpl,
+    });
+    expect((await plain.frame({}, new AbortController().signal)).waited).toBe(false);
+  });
+
+  it("gives a held request its hold on top of the capture's deadline", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const { fetchImpl } = holdingFetch(() => new Response(null, { status: 204 }));
+    const client = createComputerControlClient({ baseUrl: BASE_URL, token: TOKEN, fetchImpl });
+    await client.frame({ waitMs: 10_000 }, new AbortController().signal);
+    expect(timeout).toHaveBeenLastCalledWith(REQUEST_TIMEOUT_MS + 10_000);
+    await client.frame({}, new AbortController().signal);
+    expect(timeout).toHaveBeenLastCalledWith(REQUEST_TIMEOUT_MS);
+    timeout.mockRestore();
+  });
+
+  it("maps the control server's screenshot to one image and its type", () => {
+    const geometry = { width: 2, height: 1, screen: { width: 4, height: 2 } };
+    expect(
+      screenshotOf(
+        ObserveResponseSchema.parse({ ...geometry, jpegBase64: "/9j/", mediaType: "image/jpeg" }),
+      ),
+    ).toEqual({ base64: "/9j/", mediaType: "image/jpeg", ...geometry });
+    // An image from before the format option: a PNG, typed by its field.
+    expect(screenshotOf(ObserveResponseSchema.parse({ ...geometry, pngBase64: "iVBO" }))).toEqual({
+      base64: "iVBO",
+      mediaType: "image/png",
+      ...geometry,
+    });
+    // The field that carries the image decides, never a declared type.
+    expect(
+      screenshotOf(
+        ObserveResponseSchema.parse({ ...geometry, pngBase64: "iVBO", mediaType: "image/jpeg" }),
+      ).mediaType,
+    ).toBe("image/png");
+    expect(ObserveResponseSchema.safeParse(geometry).success).toBe(false);
+  });
+
+  it("asks for a format and a settle only when the caller does", () => {
+    expect(observeRequestBody()).toEqual({});
+    expect(observeRequestBody({ format: "png" })).toEqual({});
+    expect(observeRequestBody({ maxWidth: 1280, format: "jpeg", settleMs: 300 })).toEqual({
+      maxWidth: 1280,
+      format: "jpeg",
+      settleMs: 300,
+    });
+  });
+});
+
+describe("the fake computer's frames", () => {
+  it("answers a new viewer at once, holds a known screen until input, and ends a hold on abort or deadline", async () => {
+    const computer = createFakeComputerProvider().computer({ machineId: "m1", screenId: "s1" });
+    await computer.ensureRunning();
+    const frame = computer.frame?.bind(computer);
+    if (!frame) throw new Error("the fake computer serves frames");
+    const first = await frame({ maxWidth: 640 }, new AbortController().signal);
+    expect(first.waited).toBe(false);
+    const revision = first.frame?.meta.revision;
+    expect(revision).toBeTruthy();
+    // A zero hold is no hold.
+    expect(await frame({ after: revision, waitMs: 0 }, new AbortController().signal)).toEqual({
+      frame: null,
+      waited: false,
+    });
+    // Input ends a hold with the changed screen.
+    const held = frame({ after: revision, waitMs: 10_000 }, new AbortController().signal);
+    await computer.act([{ type: "move", x: 1, y: 2 }]);
+    const woken = await held;
+    expect(woken.waited).toBe(true);
+    expect(woken.frame?.meta.revision).not.toBe(revision);
+    const next = woken.frame?.meta.revision;
+    // The viewer going away ends a hold with nothing, whenever it goes.
+    const controller = new AbortController();
+    const aborted = frame({ after: next, waitMs: 10_000 }, controller.signal);
+    controller.abort();
+    expect(await aborted).toEqual({ frame: null, waited: true });
+    expect(await frame({ after: next, waitMs: 10_000 }, AbortSignal.abort())).toEqual({
+      frame: null,
+      waited: true,
+    });
+    // An unchanged screen answers at the deadline.
+    expect(await frame({ after: next, waitMs: 20 }, new AbortController().signal)).toEqual({
+      frame: null,
+      waited: true,
+    });
   });
 });

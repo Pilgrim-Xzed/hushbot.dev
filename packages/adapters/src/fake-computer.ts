@@ -238,10 +238,11 @@ function createFakeComputer(
     async frame(options: ComputerFrameRequest, signal) {
       assertRunning();
       const view = viewOf(screen);
-      const waited = options.waitMs !== undefined;
+      // Like the control server: only a hold of some length is one.
+      const waited = (options.waitMs ?? 0) > 0;
       const revision = () => `fake_${record.generation}_${view.revision}`;
       if (options.after !== revision()) return { frame: fullFrame(revision()), waited };
-      if (!options.waitMs) return { frame: null, waited };
+      if (!waited || signal.aborted) return { frame: null, waited };
       // Hold like the control server: input on this screen, the deadline or
       // the viewer going away ends it.
       await new Promise<void>((resolve) => {

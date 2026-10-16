@@ -281,12 +281,23 @@ export type DecodedFrame = {
 export type FrameRegion = { x: number; y: number; width: number; height: number };
 
 /**
- * Capture tiers preserve the pane's pixel density, bounded by the server's
- * maximum: a view wider than 1440 device pixels gets the screen's own pixels.
+ * A view this many device pixels wide gets the screen's own 1920 pixels: a
+ * 1440 frame would be stretched by a quarter. Narrower views stay at 1440,
+ * whose full frames are half the bytes of the screen's own.
  */
-export function computerFrameWidth(width: number, pixelRatio = 1): 640 | 960 | 1440 | 1920 {
+const FRAME_FULL_TIER_PIXELS = 1800;
+/** The widest tier an API from before the 1920 tier accepts. */
+const FRAME_LEGACY_MAX_WIDTH = 1440;
+
+/** Capture tiers preserve the pane's pixel density, bounded by `widest`. */
+export function computerFrameWidth(
+  width: number,
+  pixelRatio = 1,
+  widest: 1440 | 1920 = 1920,
+): 640 | 960 | 1440 | 1920 {
   const pixels = width * Math.max(1, pixelRatio);
-  return pixels > 1440 ? 1920 : pixels > 960 ? 1440 : pixels > 640 ? 960 : 640;
+  if (pixels > FRAME_FULL_TIER_PIXELS) return widest;
+  return pixels > 960 ? 1440 : pixels > 640 ? 960 : 640;
 }
 
 export const FRAME_INTERVAL_MS = 34;
@@ -299,8 +310,11 @@ export const FRAME_UNCHANGED_MAX_MS = 250;
  * by omitting the waited header; the request then backs off as before.
  */
 export const FRAME_WAIT_MS = 10_000;
-/** A held request's deadline: the hold, then the capture itself. */
-export const FRAME_DEADLINE_MS = FRAME_REQUEST_TIMEOUT_MS + FRAME_WAIT_MS;
+/**
+ * Once the computer has shown it holds, a held request's deadline: the hold,
+ * then a slow round trip. Until then requests keep the capture's deadline.
+ */
+export const FRAME_HELD_DEADLINE_MS = FRAME_WAIT_MS + 15_000;
 
 class InvalidComputerFrame extends Error {}
 
@@ -459,13 +473,15 @@ export function createComputerStream(
         let unchangedDelay = FRAME_UNCHANGED_MIN_MS;
         let inFlight: number | undefined;
         let wakePending = false;
-        // Whether requests ask the computer to hold for a change; an API from
-        // before holds refuses the field, and is then asked without it.
-        let holds = true;
+        // The computer has answered a hold: held requests get the hold's deadline.
+        let holdsProven = false;
+        // An API from before the 1920 tier refuses it; this viewer then asks for 1440.
+        let widest: 1440 | 1920 = 1920;
         const viewport = canvas?.parentElement ?? canvas;
         let maxWidth = computerFrameWidth(
           viewport?.getBoundingClientRect().width ?? 0,
           window.devicePixelRatio,
+          widest,
         );
 
         const isCurrent = (from: number) => !cancelled && !paused && from === generation;
@@ -563,9 +579,13 @@ export function createComputerStream(
           const after = revision;
           const query = new URLSearchParams({ maxWidth: String(maxWidth) });
           if (after !== undefined) query.set("after", after);
-          if (holds) query.set("waitMs", String(FRAME_WAIT_MS));
+          query.set("waitMs", String(FRAME_WAIT_MS));
           if (surface === "local") query.set("surface", "local");
-          arm(current, holds ? FRAME_DEADLINE_MS : FRAME_REQUEST_TIMEOUT_MS);
+          // A first frame may wait on a starting desktop; a held one on the hold.
+          arm(
+            current,
+            after !== undefined && holdsProven ? FRAME_HELD_DEADLINE_MS : FRAME_REQUEST_TIMEOUT_MS,
+          );
           try {
             const response = await (options.fetchImpl ?? globalFetch)(
               `/computers/${encodeURIComponent(botId)}/frame?${query}`,
@@ -582,10 +602,11 @@ export function createComputerStream(
               connectLegacy(current);
               return;
             }
-            if (response.status === 400 && holds) {
-              // An API from before holds refuses the field: ask without it from now on.
+            if (response.status === 400 && maxWidth > FRAME_LEGACY_MAX_WIDTH) {
+              // An API from before the 1920 tier refuses it: ask for 1440 from now on.
               await response.body?.cancel().catch(() => {});
-              holds = false;
+              widest = FRAME_LEGACY_MAX_WIDTH;
+              maxWidth = FRAME_LEGACY_MAX_WIDTH;
               clearTimeout(watchdog);
               scheduleFrame(current, 0);
               return;
@@ -594,6 +615,8 @@ export function createComputerStream(
               await response.body?.cancel().catch(() => {});
               throw new ComputerStreamError(response.status);
             }
+            const waited = response.headers.get("x-hush-frame-waited") === "1";
+            if (waited) holdsProven = true;
             if (response.status === 204) {
               if (!after) throw new InvalidComputerFrame();
               clearTimeout(watchdog);
@@ -601,7 +624,7 @@ export function createComputerStream(
               // A computer that held the request already waited for a change:
               // ask again at once. One that answered at once is from before
               // holds: pace the polls as before.
-              if (response.headers.get("x-hush-frame-waited") === "1") {
+              if (waited) {
                 unchangedDelay = FRAME_UNCHANGED_MIN_MS;
                 scheduleFrame(current, 0);
                 return;
@@ -742,6 +765,7 @@ export function createComputerStream(
           const next = computerFrameWidth(
             viewport.getBoundingClientRect().width,
             window.devicePixelRatio,
+            widest,
           );
           if (next === maxWidth || legacy) return;
           maxWidth = next;

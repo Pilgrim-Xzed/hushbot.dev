@@ -499,12 +499,13 @@ export function createApp(options: AppOptions): Hono {
     c: Context,
     botId: string,
     surface: ComputerSurface,
-  ): Promise<{ computer: Computer; own: BotComputer | null } | Response> => {
+  ): Promise<{ computer: Computer; own: BotComputer | null; userId: string } | Response> => {
     c.header("cache-control", "no-store");
     const session = await sessionOf(c);
     if (!session) return c.json({ error: "unauthorized" }, 401);
     const bot = await options.repos.bots.findById(botId);
     if (!bot || bot.userId !== session.user.id) return c.json({ error: "not found" }, 404);
+    const userId = session.user.id;
     let computer: Computer | null;
     let own: BotComputer | null = null;
     if (surface === "local") {
@@ -515,7 +516,7 @@ export function createApp(options: AppOptions): Hono {
       computer = own?.computer ?? null;
     }
     if (!computer) return c.json({ error: "off" }, 404);
-    return { computer, own };
+    return { computer, own, userId };
   };
 
   const runningScreen = async (c: Context, botId: string, surface: ComputerSurface) => {
@@ -713,7 +714,7 @@ export function createApp(options: AppOptions): Hono {
     // proves reachability: no extra provider/CLI status round trip per frame.
     const screen = await ownedScreen(c, botId, surface);
     if (screen instanceof Response) return screen;
-    const { computer, own } = screen;
+    const { computer, own, userId } = screen;
     const after = c.req.query("after");
     const maxWidth = c.req.query("maxWidth");
     const waitMs = c.req.query("waitMs");
@@ -733,6 +734,11 @@ export function createApp(options: AppOptions): Hono {
       const token = readSessionToken(c.req.header("cookie"), cookie.name);
       if (!token || !(await isSessionValid(services, token))) {
         return c.json({ error: "unauthorized" }, 401);
+      }
+      // Nor a bot deleted meanwhile; a hold can last seconds.
+      if (request.data.waitMs) {
+        const current = await options.repos.bots.findById(botId);
+        if (!current || current.userId !== userId) return c.json({ error: "not found" }, 404);
       }
       if (surface === "local") {
         const grant = await options.repos.localGrants.findByBot(botId).catch(() => null);
