@@ -5942,6 +5942,74 @@ describe("run executor — the research workflow", () => {
     expect((await fixture.repos.pages.findById(brief.teamId, brief.id))?.revision).toBe(2);
   });
 
+  it("keeps the review step once its card is up, even when the card ran before its call was read", async () => {
+    const results: AgentToolResult[] = [];
+    let pageId = "";
+    const card = {
+      intro: "The brief from your site.",
+      card: {
+        type: "brief",
+        product: "Fictional garden planner",
+        audience: "Community gardens",
+        promise: "Plan weekly jobs",
+        facts: [{ claim: "Plans from nine dollars", evidence: "/ (2026-01-02)" }],
+        voice: "Clear",
+        constraints: [],
+        assumptions: [],
+      },
+    };
+    const fixture = await setup(
+      scriptedRuntime(async function* (executeTool) {
+        yield* callTool(executeTool, results, "page_write", {
+          pageId,
+          revision: 1,
+          body: "## Summary\n\nA fictional planner for community gardens (/, 2026-01-02).",
+        });
+        // The model's first card fails its schema: the SDK refuses it without running it.
+        yield { type: "tool.called", name: "present_marketing", callId: "p1" };
+        yield {
+          type: "tool.completed",
+          name: "present_marketing",
+          callId: "p1",
+          outcome: "error",
+          durationMs: 0,
+        };
+        yield { type: "step.finished" };
+        // The fixed card runs as soon as it is parsed, before its call is read here.
+        const result = await executeTool("present_marketing", card);
+        results.push(result);
+        yield { type: "tool.called", name: "present_marketing", callId: "p2" };
+        // The model may write on before the call's result arrives; none of it is shown.
+        yield { type: "text", delta: "Anything else?" };
+        yield {
+          type: "tool.completed",
+          name: "present_marketing",
+          callId: "p2",
+          outcome: result.isError ? "error" : "ok",
+          durationMs: 1,
+        };
+        yield { type: "done", text: "" };
+      }),
+      null,
+      { fetch: createFakeSafeFetch(siteRoutes()) },
+    );
+    const cmo = await cmoBot(fixture);
+    pageId = (await briefPageOf(fixture, cmo)).id;
+    const runId = await research(fixture, cmo.id);
+
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "done" });
+    expect(results.map((result) => result.isError ?? false)).toEqual([false, false]);
+    const blocks = await latestReply(fixture.repos, cmo.id);
+    expect(workflowOf(blocks)?.phases[1]?.steps).toEqual([
+      { id: "tool-1", label: "Writing the brief", status: "done", durationMs: 1 },
+      { id: "tool-2", label: "Preparing the review", status: "done", count: 2, durationMs: 1 },
+    ]);
+    // The late call is the workflow's to record: the reply keeps the write and the failed try only.
+    expect(blocks.filter((block) => block.kind === "tool")).toHaveLength(2);
+    expect(blocks.at(-1)?.kind).toBe("marketing");
+    expect(JSON.stringify(blocks)).not.toContain("Anything else?");
+  });
+
   it("has a brief the owner already touched read first, and names no page to a run without review cards", async () => {
     const requests: AgentRunRequest[] = [];
     const fixture = await setup(

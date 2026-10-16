@@ -377,6 +377,9 @@ const duration = (ms: number): number => (Number.isFinite(ms) ? Math.max(0, Math
 interface BriefCall {
   status: "running" | "done" | "error";
   durationMs?: number;
+  /** When it began and, once settled, ended, on the mirror's own count of calls and settlements. */
+  began: number;
+  ended?: number;
 }
 
 /** The Brief phase's mirror of the model's tool calls, keyed by each call's tool block id. */
@@ -391,21 +394,29 @@ export interface BriefMirror {
  * Mirrors the model's tool calls into `phase` as steps. A call whose label
  * equals the phase's last step's folds into that step (A, A, B, A becomes
  * A ×2, B, A): its count grows (absent for one call), it is running while
- * any of its calls runs, then an error if any failed, else done, and its
- * duration is its finished calls' summed. Any other call starts a step, up
- * to WORKFLOW_STEPS_MAX rows; a call that would start one more is not shown.
+ * any of its calls runs, then an error if a call failed and no call begun
+ * after that failure succeeded, else done (a retry that worked is done; a
+ * failure beside calls already under way is not), and its duration is its
+ * finished calls' summed. Any other call starts a step, up to
+ * WORKFLOW_STEPS_MAX rows; a call that would start one more is not shown.
  */
 export function createBriefMirror(phase: WorkflowPhase): BriefMirror {
   const calls = new Map<string, { step: WorkflowStep; call: BriefCall }>();
   const held = new Map<WorkflowStep, BriefCall[]>();
   // Ids count the steps ever made: one `sanitizeWorkflow` dropped never comes back as a twin.
   let made = phase.steps.length;
+  let clock = 0;
   const fold = (step: WorkflowStep): void => {
     const all = held.get(step) ?? [];
     if (all.length > 1) step.count = Math.min(all.length, WORKFLOW_STEP_COUNT_MAX);
+    const retried = (failed: BriefCall) =>
+      all.some(
+        (later) =>
+          later.status === "done" && failed.ended !== undefined && later.began > failed.ended,
+      );
     step.status = all.some((call) => call.status === "running")
       ? "running"
-      : all.some((call) => call.status === "error")
+      : all.some((call) => call.status === "error" && !retried(call))
         ? "error"
         : "done";
     const timed = all.flatMap((call) => (call.durationMs === undefined ? [] : [call.durationMs]));
@@ -425,7 +436,8 @@ export function createBriefMirror(phase: WorkflowPhase): BriefMirror {
       phase.steps.push(step);
       held.set(step, []);
     }
-    const entry: BriefCall = { status: "running" };
+    clock += 1;
+    const entry: BriefCall = { status: "running", began: clock };
     calls.set(id, { step, call: entry });
     held.get(step)?.push(entry);
     fold(step);
@@ -435,6 +447,8 @@ export function createBriefMirror(phase: WorkflowPhase): BriefMirror {
     const known = calls.get(id);
     if (known?.call.status !== "running") return;
     known.call.status = ok ? "done" : "error";
+    clock += 1;
+    known.call.ended = clock;
     if (durationMs !== undefined) known.call.durationMs = durationMs;
     fold(known.step);
   };
