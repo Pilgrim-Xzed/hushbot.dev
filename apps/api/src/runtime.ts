@@ -30,9 +30,9 @@ import type {
 } from "@hush/core";
 import { COMPUTER_IDLE_MS, JOB_HANDLERS } from "@hush/core";
 
-const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash";
+const DEFAULT_MODEL = "xiaomi/mimo-v2.6-pro-ultraspeed";
 const SCRIPTED_MODEL = "scripted";
-/** A gateway model id: "creator/model", e.g. "deepseek/deepseek-v4.1-flash". */
+/** A gateway model id: "creator/model", e.g. "xiaomi/mimo-v2.6-pro-ultraspeed". */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 const DEFAULT_E2B_TEMPLATE = "hush-computer";
 const DEFAULT_DAYTONA_SNAPSHOT = "hush-computer";
@@ -140,7 +140,7 @@ function modelId(name: "HUSH_MODEL" | "HUSH_MODELS", id: string): string {
     const shape =
       name === "HUSH_MODEL" ? "a gateway model id" : "comma-separated gateway model ids";
     throw new Error(
-      `${name} must be ${shape} such as "deepseek/deepseek-v4.1-flash", at most ${MODEL_ID_MAX_LENGTH} characters each`,
+      `${name} must be ${shape} such as "xiaomi/mimo-v2.6-pro-ultraspeed", at most ${MODEL_ID_MAX_LENGTH} characters each`,
     );
   }
   return id;
