@@ -857,15 +857,16 @@ describe("space tools in a product Space", () => {
       "page_section_write",
       {
         pageId: campaign.id,
-        heading: "## Blocked",
+        heading: "## Owner questions",
         lines: ["- waiting on the owner's budget answer"],
         revision: campaign.revision + 1,
       },
       f.helper,
     );
     expect(helped.isError).toBeFalsy();
+    // A heading the kit lacks lands at the end; the kit's own sections stay where they are.
     expect((await f.pageOf(campaign.id)).body).toBe(
-      `${campaign.body.replace("Not started.", line).trimEnd()}\n\n## Blocked\n\n- waiting on the owner's budget answer\n`,
+      `${campaign.body.replace("Not started.", line).trimEnd()}\n\n## Owner questions\n\n- waiting on the owner's budget answer\n`,
     );
   });
 });

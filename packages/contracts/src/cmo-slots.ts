@@ -240,6 +240,60 @@ export const CMO_DIGEST_HEADING = "Since your last run";
 export const CMO_NOTHING_DUE = "Nothing is due.";
 
 /**
+ * The browser-slot sentences that did not change between the instruction
+ * versions below: the first sentence is the scope `slotInstructionChannels`
+ * parses, so it stays byte for byte.
+ */
+const browserScopeSentence = (slot: CmoSlot, browserChannels: readonly CmoBrowserChannel[]) =>
+  `Slot ${slot.name}. Your owner authorized recurring publishing and replies for the approved campaign on these channels only: ${browserChannels.join(", ")}.`;
+const browserPrioritySentence = (slot: CmoSlot) =>
+  slot.id === "engagement"
+    ? "Prioritize comments on our posts, unanswered product questions, and Discord community support. Resume pending conversations before discovering new ones."
+    : "Prioritize qualified demand, relevant communities, useful native posts, product demonstrations and conversations that help people try the product.";
+const BROWSER_RESERVE_SENTENCE =
+  "Reserve each external submission with browser_activity_begin; submit only when sendAllowed is true. Verify the visible result and record it with browser_activity_record. Reconcile uncertain submissions before doing more; never blindly retry.";
+const BROWSER_HONESTY_SENTENCE =
+  "Respect current community rules and the owner's campaign constraints. Identify our product affiliation honestly; never invent customers, experiences or results. No paid spend or unsolicited bulk messages is authorized by this schedule.";
+const BROWSER_FEED_SENTENCE =
+  "The Feed is a separate workflow: never bypass its approvals or resend a queued item. Save a short checkpoint and aggregate outcomes in Campaign and Results; no audience profiles or personal details.";
+
+function browserSlotInstruction(
+  slot: CmoSlot,
+  browserChannels: readonly CmoBrowserChannel[],
+  read: string,
+  blocked: string,
+): string {
+  if (browserChannels.length === 0)
+    return `Slot ${slot.name}. No browser publishing is authorized; end the run.`;
+  return [
+    browserScopeSentence(slot, browserChannels),
+    read,
+    browserPrioritySentence(slot),
+    BROWSER_RESERVE_SENTENCE,
+    BROWSER_HONESTY_SENTENCE,
+    `${BROWSER_FEED_SENTENCE} ${blocked}`,
+  ].join(" ");
+}
+
+/**
+ * The browser-slot instruction as `slotInstruction` wrote it before the
+ * playbook and platform sheets moved into the system prompt and the digest
+ * took over the journal reading, verbatim: core upgrades a stored schedule
+ * whose instruction still equals this text and leaves an owner's edit alone.
+ */
+export function priorBrowserSlotInstruction(
+  slot: CmoSlot,
+  browserChannels: readonly CmoBrowserChannel[],
+): string {
+  return browserSlotInstruction(
+    slot,
+    browserChannels,
+    "Read skill_read social_growth, then Product brief, Campaign, Voice and the browser activity journal before acting. Use the signed-in browser to carry out the campaign without per-action approval.",
+    "Stay quiet when nothing useful changed. Stop on lost access or human checks and request the needed app once.",
+  );
+}
+
+/**
  * Preparation slots follow the digest and propose into the Feed. Browser
  * execution slots carry owner-selected platform scope and use the journal.
  * At most 4000 characters, the schedule instruction cap.
@@ -250,18 +304,12 @@ export function slotInstruction(
   browserChannels: readonly CmoBrowserChannel[] = [],
 ): string {
   if (slot.browserExecution) {
-    if (browserChannels.length === 0)
-      return `Slot ${slot.name}. No browser publishing is authorized; end the run.`;
-    return [
-      `Slot ${slot.name}. Your owner authorized recurring publishing and replies for the approved campaign on these channels only: ${browserChannels.join(", ")}.`,
-      "Read skill_read social_growth, then Product brief, Campaign, Voice and the browser activity journal before acting. Use the signed-in browser to carry out the campaign without per-action approval.",
-      slot.id === "engagement"
-        ? "Prioritize comments on our posts, unanswered product questions, and Discord community support. Resume pending conversations before discovering new ones."
-        : "Prioritize qualified demand, relevant communities, useful native posts, product demonstrations and conversations that help people try the product.",
-      "Reserve each external submission with browser_activity_begin; submit only when sendAllowed is true. Verify the visible result and record it with browser_activity_record. Reconcile uncertain submissions before doing more; never blindly retry.",
-      "Respect current community rules and the owner's campaign constraints. Identify our product affiliation honestly; never invent customers, experiences or results. No paid spend or unsolicited bulk messages is authorized by this schedule.",
-      "The Feed is a separate workflow: never bypass its approvals or resend a queued item. Save a short checkpoint and aggregate outcomes in Campaign and Results; no audience profiles or personal details. Stay quiet when nothing useful changed. Stop on lost access or human checks and request the needed app once.",
-    ].join(" ");
+    return browserSlotInstruction(
+      slot,
+      browserChannels,
+      "Your instructions carry the social_growth playbook and each platform's sheet; the digest at the end of this message carries your page ids, today's use against the caps, what to reconcile and where to follow up. Use the signed-in browser to carry out the campaign without per-action approval.",
+      "If a platform is signed out or shows a human check, write it under Campaign ## Blocked and continue with the others; request the needed app once, at the end of the run.",
+    );
   }
   const skills = slot.skills.filter((skill) => enabledSkills.includes(skill));
   if (slot.skills.length === 0) {

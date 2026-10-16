@@ -24,9 +24,18 @@ Every page body opens with a one-line purpose and keeps stable H2 headings that 
 slots and jobs rely on (`CMO_CHANGED_HEADING`, `CMO_PROPOSALS_HEADING`): the Product brief's
 `## Summary`, Voice's `## Learned from your edits` and `## Never say`, Site snapshot's
 `## Changed since last run` and `## Pages`, Experiments' `## Running` and `## Done`, and on
-each skill page `## Changed since last run`, `## Instructions` and `## Proposals`. No
-schedules exist until the owner’s Autopilot setup saves its initial plan, the owner confirms
-recurring work, or the owner explicitly enables SEO autopilot.
+each skill page `## Changed since last run`, `## Instructions` and `## Proposals`. The browser
+slots write their state under headings of their own: Campaign's `## Checkpoint` (where the
+run stopped), `## Next` (threads and comments to revisit, with links and dates) and
+`## Blocked` (platforms signed out or behind a human check, dated, cleared when the owner
+signs in again); Communities' `## Watchlist`, `## Rules`, `## Cooldowns` and `## Discord`
+(the server, the channels the bot may post in, the announcements and welcome channels and
+the moderation scope, none until the owner writes it); Social's `## Channels`,
+`## Next actions` and `## Learned` (what got replies and what did not, dated). A Space made
+by an earlier kit keeps its bodies; `CMO_PRIOR_KIT_BODIES` lists every body a kit once
+wrote, so an untouched older page still reads as the template. No schedules exist until the
+owner’s Autopilot setup saves its initial plan, the owner confirms recurring work, or the
+owner explicitly enables SEO autopilot.
 
 Code finds sections and fixed pages by **role**, never by title: a fixed page's id is
 `sha256(["hush-template-page", spaceId, slot])` with its slot in `CMO_ROLES`
@@ -146,13 +155,22 @@ answers, one-off plans and delegated initial setup do not grant it.
 
 Confirmation enables `social_growth` and adds **Growth** at 10:00 and **Follow-up** at
 16:00, daily in the plan's time zone with the existing owner offset. Both use a computer,
-fresh context and high effort. Their saved instructions contain the selected platforms.
-They read the campaign, voice, checkpoints and action journal, then research demand,
-publish useful native content, answer product questions and maintain the approved
-community. They are independent of Feed fullness and site-change digests. They do not
-authorize paid spend, unsolicited bulk messaging, or fabricated endorsements. The skill
-prioritizes aggregate adoption evidence over follower counts and reads current community
-rules before participating. Discord uses the browser, not a real-time gateway.
+fresh context and high effort. Their saved instructions contain the selected platforms
+(`slotInstruction`; `slotInstructionChannels` reads them back, and
+`priorBrowserSlotInstruction` is the earlier wording, so core can upgrade a stored schedule
+that still carries it and leave an owner's edit alone). The run's system prompt carries the
+`social_growth` playbook and each selected platform's sheet; the digest code appends to the
+message carries the page ids, today's use against the caps, what to reconcile and where to
+follow up. The run follows up on its own posts, searches each platform for the buyer's
+problem, replies, posts once natively per platform, stewards the owner's Discord server, and
+writes its checkpoint, what to revisit and what is blocked back to the Campaign page. A
+platform that is signed out or shows a human check goes under Campaign `## Blocked` while
+the others continue; the app request comes once, at the end of the run. They are
+independent of Feed fullness and site-change digests. They do not authorize paid spend,
+unsolicited bulk messaging, or fabricated endorsements. The skill aims for qualified
+conversations first and honest follower growth within the journal's caps, and reads
+current community rules before participating. Discord uses the browser, not a real-time
+gateway.
 
 `browser_activity_list`, `browser_activity_begin` and `browser_activity_record` keep a
 bounded journal in the existing product Space. A successful new reservation returns

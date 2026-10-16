@@ -79,12 +79,18 @@ describe("first-party bot templates", () => {
     }
     const body = (title: string) => template.pages.find((page) => page.title === title)!.body;
     expect(body("Product brief")).toContain("## Summary");
+    // The browser slots' sections: a checkpoint, what to revisit and what is blocked, before the plan.
+    expect(body("Campaign")).toContain(
+      "## Checkpoint\n\nNot started.\n\n## Next\n\nThreads, comments and conversations to revisit, with links and dates.\n\n## Blocked\n\nPlatforms signed out or behind a human check, with the date; cleared when the owner signs in again.\n\n## Goal and plan\n",
+    );
     expect(body("Voice")).toContain("## Learned from your edits\n\n## Never say\n");
     expect(body("Site snapshot")).toContain("## Changed since last run\n\n## Pages\n");
     expect(body("Communities")).toContain(
-      "## Instructions\n\n## Watchlist\n\n## Rules\n\n## Cooldowns\n",
+      "## Instructions\n\n## Watchlist\n\n## Rules\n\n## Cooldowns\n\n## Discord\n\nThe server link, the channels the bot may post in, the announcements and welcome channels, and the moderation scope; none until the owner writes it.\n\n## Proposals\n",
     );
-    expect(body("Social")).toContain("## Instructions\n");
+    expect(body("Social")).toContain(
+      "## Instructions\n\n## Channels\n\n## Next actions\n\n## Learned\n\nWhat got replies and what did not, dated.\n\n## Proposals\n",
+    );
     expect(body("Creators")).toContain("## Sender\n\n## Do not contact\n\n## Shortlist\n");
     expect(body("Experiments")).toBe(
       "One change at a time: the bet, how it is measured, and what happened.\n\n## Running\n\n## Done\n",
@@ -109,16 +115,36 @@ describe("first-party bot templates", () => {
     expect(BOT_TEMPLATE_IDS).toEqual(["cmo"]);
   });
 
-  it("keeps the first kit's bodies, which no longer match today's, as written by the template", () => {
+  it("keeps the earlier kits' bodies, which no longer match today's, as written by the template", () => {
     const template = findBotTemplate("cmo")!;
-    expect(CMO_PRIOR_KIT_BODIES).toHaveLength(3);
+    expect(CMO_PRIOR_KIT_BODIES).toHaveLength(6);
+    expect(new Set(CMO_PRIOR_KIT_BODIES).size).toBe(CMO_PRIOR_KIT_BODIES.length);
     for (const body of CMO_PRIOR_KIT_BODIES) {
       expect(template.pages.map((page) => page.body)).not.toContain(body);
       expect(body.endsWith("\n")).toBe(true);
     }
+    // The first kit's three pages, by the slot index core and the API tests address them with.
     expect(CMO_PRIOR_KIT_BODIES[0]).toContain("## Supported claims and sources");
     expect(CMO_PRIOR_KIT_BODIES[1]).toContain("## Drafts and review");
     expect(CMO_PRIOR_KIT_BODIES[2]).toContain("## Next experiment");
+    // The kit before the browser slots' sections: the same pages minus the new headings.
+    const [campaign, communities, social] = CMO_PRIOR_KIT_BODIES.slice(3);
+    expect(campaign).toContain("## Checkpoint\n\nNot started.\n\n## Goal and plan\n");
+    expect(campaign).not.toContain("## Next\n");
+    expect(campaign).not.toContain("## Blocked");
+    expect(communities).toContain("## Rules\n\n## Cooldowns\n\n## Proposals\n");
+    expect(communities).not.toContain("## Discord");
+    expect(social).toContain("## Channels\n\n## Next actions\n\n## Proposals\n");
+    expect(social).not.toContain("## Learned");
+    const body = (title: string) => template.pages.find((page) => page.title === title)!.body;
+    const withoutNew = (text: string, headings: readonly string[]) =>
+      headings.reduce(
+        (kept, heading) => kept.replace(new RegExp(`## ${heading}\\n\\n[^\\n]*\\n\\n`), ""),
+        text,
+      );
+    expect(withoutNew(body("Campaign"), ["Next", "Blocked"])).toBe(campaign);
+    expect(withoutNew(body("Communities"), ["Discord"])).toBe(communities);
+    expect(withoutNew(body("Social"), ["Learned"])).toBe(social);
   });
 
   it("accepts only known template identity and bounded opaque creation retry keys", () => {

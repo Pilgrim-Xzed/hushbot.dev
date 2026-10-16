@@ -87,6 +87,14 @@ Keep assumptions separate from confirmed facts.
 
 Not started.
 
+## Next
+
+Threads, comments and conversations to revisit, with links and dates.
+
+## Blocked
+
+Platforms signed out or behind a human check, with the date; cleared when the owner signs in again.
+
 ## Goal and plan
 
 Record the outcome, selected channels, rationale, next action and time/cost limits. External spend starts at zero.
@@ -155,6 +163,7 @@ Choose one change and a success measure after reviewing the results.
       "## Watchlist",
       "## Rules",
       "## Cooldowns",
+      "## Discord\n\nThe server link, the channels the bot may post in, the announcements and welcome channels, and the moderation scope; none until the owner writes it.",
     ),
   },
   {
@@ -163,6 +172,7 @@ Choose one change and a success measure after reviewing the results.
       "Social channels: native posts, product demonstrations, comments and follow-up across the owner's approved platforms.",
       "## Channels",
       "## Next actions",
+      "## Learned\n\nWhat got replies and what did not, dated.",
     ),
   },
   {
@@ -225,9 +235,10 @@ export const CMO_PAGE_ROLES: readonly CmoRole[] = [
 ];
 
 /**
- * Bodies the kit once gave the Product brief, Campaign and Results pages: a
- * page still reading as one of these holds nothing anyone wrote. Append a
- * body here whenever the kit's changes; never remove one.
+ * Bodies the kit once gave its pages: a page still reading as one of these
+ * holds nothing anyone wrote (core compares the Product brief, Campaign and
+ * Results pages). Append a body here whenever the kit's changes; never
+ * remove or reorder one, since tests and core address them by index.
  */
 export const CMO_PRIOR_KIT_BODIES: readonly string[] = [
   // The first kit's three pages (330d55f).
@@ -280,6 +291,51 @@ Separate observations from hypotheses and note missing evidence.
 ## Next experiment
 
 Choose one change and a success measure after reviewing the results.
+`,
+  // The kit before the browser slots' ## Next, ## Blocked, ## Discord and ## Learned: Campaign, Communities, Social.
+  `The current campaign: its goal, the plan, drafts under review and what was handed off.
+
+## Checkpoint
+
+Not started.
+
+## Goal and plan
+
+Record the outcome, selected channels, rationale, next action and time/cost limits. External spend starts at zero.
+
+## Drafts and review
+
+No drafts yet. Keep the draft id, version, exact text and review decision together. Mark affected approvals stale when the goal, brief, channels or content changes.
+
+## Handoff
+
+Nothing authorized, scheduled or published. Record execution permission separately from draft review.
+`,
+  `Reddit, Discord and other approved communities: useful conversations, local rules, support and follow-up. Hacker News preparation follows its own skill.
+
+## Changed since last run
+
+## Instructions
+
+## Watchlist
+
+## Rules
+
+## Cooldowns
+
+## Proposals
+`,
+  `Social channels: native posts, product demonstrations, comments and follow-up across the owner's approved platforms.
+
+## Changed since last run
+
+## Instructions
+
+## Channels
+
+## Next actions
+
+## Proposals
 `,
 ];
 
