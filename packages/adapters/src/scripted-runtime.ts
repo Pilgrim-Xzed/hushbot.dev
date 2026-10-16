@@ -308,6 +308,8 @@ async function* defaultRun(request: AgentRunRequest): AsyncGenerator<AgentRuntim
   }
   const shellResult = yield* callTool(request, "shell", { command: "echo hush" });
   if (request.signal.aborted) return;
+  // A working note between calls, as a model writes one: the chat folds it into the steps.
+  yield { type: "text", delta: "The command ran; one look at the screen to be sure." };
   yield* callTool(request, "computer_observe", {});
   if (request.signal.aborted) return;
   const exitCode = /exit code: (-?\d+)/.exec(joinText(shellResult.parts))?.[1] ?? "unknown";

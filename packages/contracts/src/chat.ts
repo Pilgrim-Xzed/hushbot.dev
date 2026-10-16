@@ -284,11 +284,14 @@ const INTERACTION_TOOLS = new Set([
   "present_coding",
 ]);
 
+/** A call that does the bot's own work, not one that hands the reply to its owner. */
+export function isWorkingTool(block: MessageBlock): block is ToolBlock {
+  return block.kind === "tool" && !INTERACTION_TOOLS.has(block.name);
+}
+
 /** Last working tool call: earlier prose is narration, later prose is the visible answer. */
 export function narrationBoundary(blocks: readonly MessageBlock[]): number {
-  return blocks.findLastIndex(
-    (block) => block.kind === "tool" && !INTERACTION_TOOLS.has(block.name),
-  );
+  return blocks.findLastIndex(isWorkingTool);
 }
 export type TextBlock = z.infer<typeof TextBlockSchema>;
 export type ToolBlock = z.infer<typeof ToolBlockSchema>;

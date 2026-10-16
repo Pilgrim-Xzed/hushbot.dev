@@ -20,24 +20,59 @@ describe("agentInstructions register", () => {
     { computer: true, ask: true },
     { computer: true, autoApprove: true },
     { computer: true, scheduled: true },
-  ])("keeps conversation natural without compulsory narration (%o)", (options) => {
+  ])("talks like a colleague in Slack, not an agent narrating its work (%o)", (options) => {
     const system = agentInstructions(bot, options);
-    expect(system).toContain("Talk with your owner like a familiar teammate");
-    expect(system).toContain("match their tone naturally");
+    expect(system).toContain("Talk with your owner the way a capable colleague messages in Slack");
+    expect(system).toContain("lead with what matters");
     expect(system).toContain("without forced slang or pretending to be human");
-    expect(system).toContain("it does not need a plan, a tool call or a saved document");
-    expect(system).toContain("Routine clicks, retries, counts and tool choices belong in activity");
-    expect(system).toContain("Ask a question only when the answer is needed");
+    expect(system).toContain("not a plan, a tool call or a saved document");
+    expect(system).toContain("Ask at most one question, at the end");
     expect(system).toContain("Length alone is not a reason to create a Space page");
     expect(system).not.toContain("say what you did first");
     expect(system).not.toContain("anything long goes on a Space page");
+    expect(system).not.toContain("familiar teammate");
+  });
+
+  it("keeps ordinary replies in prose: no lists, headings or dashes unless the content is a list", () => {
+    const system = agentInstructions(bot, { computer: true });
+    expect(system).toContain(
+      "Write ordinary replies as prose: no headings, bold labels, bullet or numbered lists, and no em or en dashes",
+    );
+    expect(system).toContain(
+      "Use a short list only when your owner asks for options or variants, or the content really is a list",
+    );
+    expect(system).toContain(
+      "Leave out inventories, logs, file paths, sizes and command names unless your owner needs them to act",
+    );
+    expect(system).toContain("A playbook's How to reply says what to cover, not a layout");
+    // The old allowance let a reply grow into a structured report.
+    expect(system).not.toContain("use structure when it helps with substantial work");
+  });
+
+  it("keeps process, thinking and its own context out of the reply", () => {
+    const system = agentInstructions(bot, { computer: true });
+    expect(system).toContain(
+      "Before longer work you may send one short line on what you're about to do",
+    );
+    expect(system).toContain(
+      "words you write between tool calls are folded away as working notes, so your reply to your owner comes after your last tool call",
+    );
+    expect(system).toContain("Never narrate your process or your own state");
+    expect(system).toContain("nothing about your context, memory or what you can or can't see");
+    expect(system).toContain(
+      "If you need something you no longer have, check again and say what you found",
+    );
+    expect(system).toContain("not the diagnostic trail");
+    expect(system).not.toContain("Give a brief update only for a meaningful finding");
   });
 
   it.each(["hush", "lens", "scout", "patch"] as const)(
     "keeps %s personable without a reasoning monologue",
     (character) => {
       const system = agentInstructions({ ...bot, character }, { computer: false });
-      expect(system).toContain("Talk with your owner like a familiar teammate");
+      expect(system).toContain(
+        "Talk with your owner the way a capable colleague messages in Slack",
+      );
       expect(system).not.toContain("show your reasoning");
     },
   );
@@ -67,6 +102,18 @@ describe("agentInstructions grounded conversation", () => {
     expect(system).toContain("check current state safely without repeating an irreversible action");
     expect(system).toContain("Correct the specific error briefly when evidence establishes it");
     expect(system).toContain("Do not invent a confession or motive");
+  });
+
+  it("keeps the grounding rules out of the prose: what was found, never what is in context", () => {
+    const system = agentInstructions(bot, { computer: true });
+    const grounding =
+      system.split("\n\n").find((part) => part.startsWith("Ground claims about actions")) ?? "";
+    expect(grounding).toContain(
+      "All of this decides what you check and what you claim, not what you talk about: never tell your owner what is or isn't in your context, only what you found.",
+    );
+    // A limitation is stated as far as evidence goes, never explained as a story.
+    expect(grounding).not.toContain("Explain a limitation");
+    expect(grounding).not.toContain("acknowledge what remains unknown");
   });
 });
 
@@ -289,7 +336,8 @@ describe("agentInstructions scheduled sub tasks and granted drafts", () => {
     expect(browser).not.toContain("For repository SEO work");
     expect(browser).not.toContain("The built-in LinkedIn Feed workflow");
     expect(browser).not.toContain("For Feed social and mail items");
-    expect(browser).not.toContain("Talk with your owner like a familiar teammate");
+    expect(browser).not.toContain("Talk with your owner the way a capable colleague");
+    expect(browser).not.toContain("Write ordinary replies as prose");
     expect(browser).toContain("Nobody is reading along");
     expect(browser).toContain("- X (x): Posts.");
     expect(browser).not.toContain("- Social growth (social_growth)");

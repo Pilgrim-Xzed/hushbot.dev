@@ -55,6 +55,86 @@
   animation: activity-leave 120ms var(--ease-out) forwards;
 }
 
+/* A settled reply's own work, kept out of the conversation: one quiet line
+   that opens to its calls and the notes the bot wrote between them. */
+.msg-steps {
+  max-inline-size: 100%;
+  color: var(--muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+.msg-steps > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 22px;
+  border-radius: 4px;
+  list-style: none;
+  cursor: pointer;
+}
+.msg-steps > summary::-webkit-details-marker {
+  display: none;
+}
+.msg-steps > summary:hover {
+  color: var(--ink);
+}
+.msg-steps > summary:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.msg-steps-chevron {
+  flex: none;
+  inline-size: 12px;
+  block-size: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: rotate 120ms var(--ease-out);
+}
+.msg-steps[open] .msg-steps-chevron {
+  rotate: 90deg;
+}
+.msg-steps > ol {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 8px 5px;
+  padding: 0 0 0 12px;
+  border-inline-start: 1px solid var(--line);
+  list-style: none;
+}
+.msg-steps > ol > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+.msg-steps > ol > li > span:nth-child(2) {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.msg-steps-mark {
+  flex: none;
+  inline-size: 4px;
+  block-size: 4px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+.msg-steps > ol > li > small {
+  font-size: 11px;
+}
+.msg-steps > ol > .msg-steps-note {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.msg-steps-note .markdown {
+  font-family: var(--font);
+}
+.msg-steps-note .markdown :is(p, ul, ol) {
+  margin: 0;
+}
+
 @keyframes activity-breathe {
   0%,
   100% {
@@ -82,6 +162,9 @@
   .activity-mark i,
   .activity-label {
     animation: none;
+  }
+  .msg-steps-chevron {
+    transition: none;
   }
   .activity-label {
     background: none;

@@ -255,7 +255,7 @@ export function modelHistoryText(message: Pick<Message, "role" | "blocks">): str
   if (activity.size === 0) return answer;
   return [
     answer,
-    `Recorded tool activity: ${JSON.stringify([...activity.values()])}. A complete status means the tool returned without a reported error, not that an external outcome was verified. Tool inputs, results and screenshots are not retained in this history; their absence does not show that past work was invented.`,
+    `Recorded tool activity: ${JSON.stringify([...activity.values()])}. A complete status means the tool returned without a reported error, not that an external outcome was verified. Tool inputs, results and screenshots are not retained in this history; their absence does not show that past work was invented. This record was never shown to the owner: when you need a result again, check again instead of mentioning that it is missing.`,
   ]
     .filter(Boolean)
     .join("\n\n");

@@ -72,13 +72,20 @@ function startRun(frames: StreamFrame[] = []): {
   return { store, view };
 }
 
+/** Opens a reply's folded steps, as a click on its summary does. */
+function openSteps(details: HTMLDetailsElement | null | undefined): void {
+  if (!details) throw new Error("No steps line");
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+}
+
 afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
-test("thinking transitions to the live tool status and a reply without a working sentence, empty bubble or activity", () => {
+test("thinking transitions to the live tool status, and the answer after a call lands with the run, its step folded", () => {
   vi.useFakeTimers();
   const store = createWorkspaceStore();
   store.apply([event({ type: "run.started", seq: 1, runId: "active-run" })]);
@@ -127,22 +134,17 @@ test("thinking transitions to the live tool status and a reply without a working
   expect(reply.querySelector("details")).toBeNull();
   expect(reply.querySelector(".msg-bubble")).toBeNull();
 
-  // An open text block is the bot typing: the line says so, and not a word shows until it closes.
+  // Words after a call may be notes another call folds away, so the bot is
+  // still at work, not typing to the owner, and not a word shows yet.
   store.apply([block({ kind: "text", id: "t1", text: "", status: "streaming" })]);
-  expect(within(reply).getByRole("status").textContent).toBe("Typing");
+  expect(within(reply).getByRole("status").textContent).toBe("Thinking");
   expect(reply.querySelector(".msg-bubble")).toBeNull();
   store.apply([delta("t1", "Your browser is open.")]);
   expect(reply.querySelector(".msg-bubble")).toBeNull();
   expect(screen.queryByText("Your browser is open.")).toBeNull();
   store.apply([block({ kind: "text", id: "t1", text: "Your browser is open.", status: "done" })]);
-  expect(screen.getByText("Your browser is open.")).toBeTruthy();
-  // The line sits under the words that arrived while the run goes on.
-  const order = [...(reply.querySelector(".msg-body")?.children ?? [])].map(
-    (child) => child.className,
-  );
-  expect(order.indexOf("chat-activity")).toBe(order.indexOf("msg-bubble") + 1);
-  const paragraph = reply.querySelector(".msg-bubble p");
-  expect(paragraph).toBeTruthy();
+  expect(screen.queryByText("Your browser is open.")).toBeNull();
+  expect(within(reply).getByRole("status").textContent).toBe("Thinking");
   expect(work.markdown).not.toHaveBeenCalled();
 
   const settled: Message = {
@@ -166,9 +168,17 @@ test("thinking transitions to the live tool status and a reply without a working
   ]);
   expect(view.container.querySelector(".activity-mark")).toBeNull();
   expect(screen.queryByText(/is working/)).toBeNull();
+  // The answer lands with the run; the call is one quiet, closed line above it.
   expect(screen.getByText("Your browser is open.")).toBeTruthy();
-  expect(reply.querySelector(".msg-bubble p")).toBe(paragraph);
-  expect(reply.querySelector("details")).toBeNull();
+  const order = [...(reply.querySelector(".msg-body")?.children ?? [])].map(
+    (child) => child.className,
+  );
+  expect(order.indexOf("msg-bubble")).toBe(order.indexOf("msg-steps") + 1);
+  expect(reply.querySelectorAll("details")).toHaveLength(1);
+  expect(reply.querySelector(".msg-steps summary")?.textContent).toBe("1 step");
+  expect(reply.querySelector(".msg-steps")?.hasAttribute("open")).toBe(false);
+  expect(screen.queryByText("computer_observe")).toBeNull();
+  expect(screen.queryByText("Look at screen")).toBeNull();
   expect(work.markdown).not.toHaveBeenCalled();
 });
 
@@ -253,13 +263,20 @@ test("parallel calls show one live status, and the finished reply shows only its
     event({ type: "message.updated", seq: 3, message }),
     event({ type: "run.completed", seq: 4, runId: "active-run" }),
   ]);
-  // The calls, even the failed one, are the bot's own work: only the answer shows.
+  // The calls, even the failed one, are the bot's own work: only the answer
+  // is a message, and the calls fold into one closed line that opens to them.
   const reply = screen.getByRole("article", { name: "Scout's message" });
-  expect(reply.querySelector("details")).toBeNull();
-  expect(within(reply).queryByText("Activity")).toBeNull();
-  expect(within(reply).queryByText("Failed")).toBeNull();
   expect([...reply.querySelectorAll(".msg-bubble")].map((bubble) => bubble.textContent)).toEqual([
     "The result is ready.",
+  ]);
+  const steps = reply.querySelector<HTMLDetailsElement>(".msg-steps");
+  expect(steps?.querySelector("summary")?.textContent).toBe("2 steps");
+  expect(within(reply).queryByText("Shell")).toBeNull();
+  expect(within(reply).queryByText("failed")).toBeNull();
+  openSteps(steps);
+  expect([...(steps?.querySelectorAll("li") ?? [])].map((item) => item.textContent)).toEqual([
+    "Shell",
+    "Shellfailed",
   ]);
 });
 
@@ -291,14 +308,14 @@ test("the thinking line shows while the last block is a running tool", () => {
   vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
   expect(within(reply).getByRole("status").textContent).toBe("Thinking");
   store.apply([block({ kind: "text", id: "t2", text: "", status: "streaming" })]);
-  // It writes its answer and the line says so, until the run ends.
-  expect(within(reply).getByRole("status").textContent).toBe("Typing");
+  // It writes after a call: still at work until the run ends with its answer.
+  expect(within(reply).getByRole("status").textContent).toBe("Thinking");
   store.apply([event({ type: "run.completed", seq: 3, runId: "active-run" })]);
   // Nothing settled into the reply here, so its empty row goes with the line.
   expect(screen.queryByRole("status")).toBeNull();
 });
 
-test("a run reads Thinking, then its tool, then Typing, and words before a tool still get their turn", () => {
+test("a run reads Thinking, Typing for its first words, then its tool, and Thinking while it writes after a call", () => {
   vi.useFakeTimers();
   const { store } = startRun();
   const reply = screen.getByRole("article", { name: "Scout's message" });
@@ -320,7 +337,12 @@ test("a run reads Thinking, then its tool, then Typing, and words before a tool 
     block({ kind: "text", id: "t2", text: "", status: "streaming" }),
   ]);
   vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
-  expect(status()).toBe("Typing");
+  expect(status()).toBe("Thinking");
+  // The words before the call were a message; the ones after it wait for the run.
+  store.apply([block({ kind: "text", id: "t2", text: "Found it.", status: "done" })]);
+  expect([...reply.querySelectorAll(".msg-bubble")].map((bubble) => bubble.textContent)).toEqual([
+    "Let me check.",
+  ]);
   store.apply([event({ type: "run.completed", seq: 3, runId: "active-run" })]);
   expect(screen.queryByRole("status")).toBeNull();
 });
@@ -341,14 +363,19 @@ test("a bubble that lands clears the labels still waiting their turn", () => {
     block({ kind: "text", id: "t1", text: "", status: "streaming" }),
   ]);
   expect(status()).toBe("Reviewing spaces");
-  // The bubble lands before the dwell is up: the queued Typing is dropped with the rest.
-  store.apply([block({ kind: "text", id: "t1", text: "Done.", status: "done" })]);
-  expect(reply.querySelector(".msg-bubble")?.textContent).toBe("Done.");
-  expect(status()).toBe("Thinking");
+  // Words after a call that only land are held: no bubble, nothing dropped.
+  store.apply([block({ kind: "text", id: "t1", text: "Two pages fit.", status: "done" })]);
+  expect(reply.querySelector(".msg-bubble")).toBeNull();
+  expect(status()).toBe("Reviewing spaces");
+  // A question closes the reply, so its lead-in is a message: it lands before
+  // the dwell is up, and the queued Thinking is dropped with the rest.
+  store.apply([block({ kind: "tool", id: "k2", name: "ask", callId: "c2", status: "running" })]);
+  expect(reply.querySelector(".msg-bubble")?.textContent).toBe("Two pages fit.");
+  expect(status()).toBe("Waiting for you");
   expect(leaving()?.textContent).toBe("Reviewing spaces");
   expect(leaving()?.getAttribute("aria-hidden")).toBe("true");
   vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
-  expect(status()).toBe("Thinking");
+  expect(status()).toBe("Waiting for you");
   expect(leaving()).toBeNull();
 });
 
@@ -504,7 +531,7 @@ test("a reply claimed before its run.started arrives still fills in place", () =
   expect(work.markdown).not.toHaveBeenCalled();
 });
 
-test("recorded steps and stored tool calls, finished or interrupted, never show in the reply", () => {
+test("recorded steps never show, and a stored call, interrupted or not, is one closed line before the answer", () => {
   const message: Message = {
     ...REPLY,
     blocks: [
@@ -524,14 +551,22 @@ test("recorded steps and stored tool calls, finished or interrupted, never show 
     <ChatThread bot={BOT} chat={{ ...emptyBotChat(), messages: [message], cursor: 3 }} />
   ));
   const article = screen.getByRole("article");
-  expect(article.querySelector("details")).toBeNull();
-  for (const word of ["Activity", "Recorded", "Failed", "Stopped", "Running"]) {
+  for (const word of ["Activity", "Recorded", "Failed", "Stopped", "Running", "Shell"]) {
     expect(within(article).queryByText(word)).toBeNull();
   }
   expect(within(article).queryByRole("status")).toBeNull();
   expect([...article.querySelectorAll(".msg-bubble")].map((bubble) => bubble.textContent)).toEqual([
     "Here is what I found.",
   ]);
+  const steps = article.querySelector<HTMLDetailsElement>(".msg-steps");
+  expect(article.querySelectorAll("details")).toHaveLength(1);
+  expect(steps?.querySelector("summary")?.textContent).toBe("1 step");
+  openSteps(steps);
+  // The call, never the old recorded steps.
+  expect([...(steps?.querySelectorAll("li") ?? [])].map((item) => item.textContent)).toEqual([
+    "Shell",
+  ]);
+  expect(within(article).queryByText("Old activity")).toBeNull();
 });
 
 test("25 stray deltas do no work with 480 stored messages, and the closing block renders once", () => {
@@ -672,7 +707,7 @@ test("final text bubbles and standalone images preserve order, with recorded ste
   expect(fetchImage).not.toHaveBeenCalled();
 });
 
-test("blocks render in order with tool calls hidden: text, text, image", () => {
+test("blocks render in order with tool calls folded: text, steps, text, image", () => {
   vi.stubGlobal("fetch", vi.fn());
   vi.stubGlobal(
     "IntersectionObserver",
@@ -718,17 +753,91 @@ test("blocks render in order with tool calls hidden: text, text, image", () => {
     <ChatThread bot={BOT} chat={{ ...emptyBotChat(), messages: [message], cursor: 3 }} />
   ));
   const article = screen.getByRole("article");
-  const content = article.querySelectorAll(".msg-body > :is(.msg-bubble, .chat-image)");
+  const content = article.querySelectorAll(".msg-body > :is(.msg-bubble, .msg-steps, .chat-image)");
   expect([...content].map((child) => child.className)).toEqual([
     "msg-bubble",
+    "msg-steps",
     "msg-bubble",
     "chat-image",
   ]);
   expect(content[0]?.textContent).toBe("Let me look.");
-  expect(content[1]?.textContent).toBe("Here it is.");
-  expect(article.querySelector("details")).toBeNull();
+  expect(content[1]?.querySelector("summary")?.textContent).toBe("2 steps");
+  expect(content[2]?.textContent).toBe("Here it is.");
   expect(screen.queryByText("computer_observe")).toBeNull();
   expect(within(article).getByRole("button", { name: "Copy response" })).toBeTruthy();
+});
+
+test("notes between calls stay out of the conversation, live and settled, and open from the steps line", () => {
+  vi.useFakeTimers();
+  const ack = "Checking the box now.";
+  const note = "Let me look — that command's output isn't in my context anymore.";
+  const answer = "The report is ready: three pages, built from the notes you pasted.";
+  const { store } = startRun([block({ kind: "text", id: "t1", text: "", status: "streaming" })]);
+  const reply = screen.getByRole("article", { name: "Scout's message" });
+  const status = () => within(reply).getByRole("status").textContent;
+  const bubbles = () =>
+    [...reply.querySelectorAll(".msg-bubble")].map((bubble) => bubble.textContent);
+  // The line before the work is typed and lands as a message, as a colleague's would.
+  expect(status()).toBe("Typing");
+  store.apply([
+    block({ kind: "text", id: "t1", text: ack, status: "done" }),
+    block({ kind: "tool", id: "k1", name: "shell", callId: "c1", status: "running" }),
+  ]);
+  expect(bubbles()).toEqual([ack]);
+  expect(status()).toBe("Running a command");
+  // The note the model writes between calls never becomes a message.
+  store.apply([
+    block({ kind: "tool", id: "k1", name: "shell", callId: "c1", status: "error" }),
+    block({ kind: "text", id: "t2", text: "", status: "streaming" }),
+  ]);
+  vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
+  expect(status()).toBe("Thinking");
+  store.apply([
+    block({ kind: "text", id: "t2", text: note, status: "done" }),
+    block({ kind: "tool", id: "k2", name: "computer_observe", callId: "c2", status: "running" }),
+  ]);
+  expect(bubbles()).toEqual([ack]);
+  expect(within(reply).queryByText(/in my context/)).toBeNull();
+  expect(reply.querySelector(".msg-steps")).toBeNull();
+  store.apply([
+    block({ kind: "tool", id: "k2", name: "computer_observe", callId: "c2", status: "complete" }),
+    block({ kind: "text", id: "t3", text: answer, status: "done" }),
+  ]);
+  expect(bubbles()).toEqual([ack]);
+
+  const settled: Message = {
+    ...REPLY,
+    blocks: [
+      { kind: "text", id: "t1", text: ack },
+      { kind: "tool", id: "k1", name: "shell", callId: "c1", status: "error" },
+      { kind: "text", id: "t2", text: note },
+      { kind: "tool", id: "k2", name: "computer_observe", callId: "c2", status: "complete" },
+      { kind: "text", id: "t3", text: answer },
+    ],
+  };
+  store.apply([
+    event({ type: "message.updated", seq: 3, message: settled }),
+    event({ type: "run.completed", seq: 4, runId: "active-run" }),
+  ]);
+  // Two messages, one quiet line between them, closed.
+  expect(bubbles()).toEqual([ack, answer]);
+  const content = reply.querySelectorAll(".msg-body > :is(.msg-bubble, .msg-steps)");
+  expect([...content].map((child) => child.className)).toEqual([
+    "msg-bubble",
+    "msg-steps",
+    "msg-bubble",
+  ]);
+  const steps = reply.querySelector<HTMLDetailsElement>(".msg-steps");
+  expect(steps?.querySelector("summary")?.textContent).toBe("2 steps");
+  expect(within(reply).queryByText(/in my context/)).toBeNull();
+  expect(work.markdown).not.toHaveBeenCalled();
+  // Opened, it shows the work in order: the calls by name and the note, muted.
+  openSteps(steps);
+  expect(
+    [...(steps?.querySelectorAll(":scope > ol > li") ?? [])].map((item) => item.textContent),
+  ).toEqual(["Shellfailed", note, "Look at screen"]);
+  expect(steps?.querySelector(".msg-steps-note")?.textContent).toBe(note);
+  expect(work.markdown).toHaveBeenCalledWith(note);
 });
 
 test("a screenshot fetched while live keeps its bytes and nodes when the stored reply takes over", async () => {

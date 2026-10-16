@@ -498,7 +498,8 @@ test("the heading says what the bot is doing while it works, in the reply row's 
   expect(status()?.querySelector("[role='status']")).toBeNull();
   expect(status()?.querySelector("[aria-hidden='true']")).toBeTruthy();
 
-  // Writing: the heading says so until the words arrive.
+  // Writing after a call: those words wait for the run (they may be notes the
+  // steps fold), so the heading, like the row, says the bot is still at work.
   setProps({
     chat: {
       ...working,
@@ -516,7 +517,7 @@ test("the heading says what the bot is doing while it works, in the reply row's 
   });
   // Each state is shown long enough to read before the next takes its place.
   vi.advanceTimersByTime(ACTIVITY_DWELL_MS);
-  expect(now()).toBe("Typing");
+  expect(now()).toBe("Thinking");
 
   // Settled: nothing under the name.
   setProps({ chat: { ...working, run: { ...working.run!, status: "done" }, live: null } });

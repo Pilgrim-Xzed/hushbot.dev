@@ -611,4 +611,14 @@ describe("playbook replies", () => {
       expect(reply, id).toMatch(/link/);
     }
   });
+
+  it("say what to cover in sentences, never a report of counts and one-line items", () => {
+    for (const skill of SKILLS) {
+      const reply = skill.playbook.split("## How to reply")[1] ?? "";
+      expect(reply.trim().length, skill.id).toBeGreaterThan(0);
+      for (const shape of ["Counts first", "Totals first", "one line each", "bullets"]) {
+        expect(reply, `${skill.id}: ${shape}`).not.toContain(shape);
+      }
+    }
+  });
 });

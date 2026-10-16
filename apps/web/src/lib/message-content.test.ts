@@ -1,7 +1,13 @@
 import type { Message, MessageBlock, ToolBlock } from "@hush/contracts";
 import { expect, test } from "vitest";
 import { MARKETING_BRIEF } from "../test-marketing";
-import { isSilent, lastSpoken, narrationBoundary, visibleMessageBlocks } from "./message-content";
+import {
+  isSilent,
+  lastSpoken,
+  narrationBoundary,
+  replyLayout,
+  visibleMessageBlocks,
+} from "./message-content";
 
 const text = (value: string): MessageBlock => ({ kind: "text", text: value });
 const tool = (name: string, status: ToolBlock["status"] = "complete"): ToolBlock => ({
@@ -142,6 +148,72 @@ test("the narration boundary is the last working tool; interaction tools and no 
     ]),
   ).toBe(1);
   expect(narrationBoundary([tool("shell", "error"), tool("present_marketing")])).toBe(0);
+});
+
+/** The layout as indices, for the readable assertions below. */
+const layoutOf = (blocks: readonly MessageBlock[], active = false) => {
+  const layout = replyLayout(blocks, active);
+  return {
+    said: [...layout.said].sort((a, b) => a - b),
+    stepsAt: layout.stepsAt,
+    steps: layout.steps,
+  };
+};
+
+test("a reply that did no work is all messages, with no steps", () => {
+  expect(layoutOf([text("Sure, Thursday works."), image])).toEqual({
+    said: [0],
+    stepsAt: -1,
+    steps: [],
+  });
+  // Handing the reply to the owner is not work: the lead-in stays a message.
+  expect(layoutOf([text("Two ways to go."), tool("ask"), question])).toEqual({
+    said: [0],
+    stepsAt: -1,
+    steps: [],
+  });
+});
+
+test("words before the first call and after the last are messages; notes between fold with the calls", () => {
+  const blocks = [
+    text("Reading your site first, then I'll come back with a plan."),
+    tool("computer_observe"),
+    text("Let me look — I don't have that output in front of me anymore."),
+    tool("shell", "error"),
+    text("wkhtmltopdf, pandoc — MISSING"),
+    tool("shell"),
+    text("The report is ready: three pages, built from the notes you pasted."),
+    image,
+  ];
+  expect(layoutOf(blocks)).toEqual({ said: [0, 6], stepsAt: 1, steps: [1, 2, 3, 4, 5] });
+});
+
+test("live, the words after a call wait for the run, unless a card already closes the reply", () => {
+  const working = [text("On it."), tool("page_read"), text("Possibly final")];
+  expect(layoutOf(working, true)).toEqual({ said: [0], stepsAt: 1, steps: [1] });
+  expect(layoutOf(working)).toEqual({ said: [0, 2], stepsAt: 1, steps: [1] });
+  const asking = [text("On it."), tool("page_read"), text("Two versions fit."), tool("ask")];
+  expect(layoutOf(asking, true)).toEqual({ said: [0, 2], stepsAt: 1, steps: [1] });
+  expect(layoutOf([...asking, question], true).said).toEqual([0, 2]);
+});
+
+test("a settled reply with no answer keeps its last note as one, never live", () => {
+  const blocks = [
+    text("Checking."),
+    tool("shell"),
+    text("The build works."),
+    tool("shell"),
+    text("Saved it to your Campaign page."),
+    tool("page_write"),
+  ];
+  expect(layoutOf(blocks)).toEqual({ said: [0, 4], stepsAt: 1, steps: [1, 2, 3, 5] });
+  expect(layoutOf(blocks, true)).toEqual({ said: [0], stepsAt: 1, steps: [1, 2, 3, 4, 5] });
+  // Calls alone: nothing to promote, nothing invented.
+  expect(layoutOf([tool("shell"), tool("shell", "stopped")])).toEqual({
+    said: [],
+    stepsAt: 0,
+    steps: [0, 1],
+  });
 });
 
 test("a silent occurrence's messages are told apart, and the last that spoke found past them", () => {

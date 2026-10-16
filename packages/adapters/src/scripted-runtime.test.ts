@@ -40,6 +40,29 @@ describe("the default scripted run", () => {
     expect(calls).toEqual([]);
   });
 
+  it("with a computer, says what it is doing, works with a note between calls, then answers", async () => {
+    const tools = ["spaces_list", "shell", "computer_observe"].map((name) => ({
+      name,
+      description: "",
+      inputSchema: z.object({}),
+    }));
+    const { request: run, calls } = request({ tools });
+    const order: string[] = [];
+    for await (const event of createScriptedRuntime().run(run)) {
+      if (event.type === "text") order.push(`text:${event.delta}`);
+      if (event.type === "tool.called") order.push(`call:${event.name}`);
+    }
+    expect(order).toEqual([
+      "text:Checking the computer.",
+      "call:spaces_list",
+      "call:shell",
+      "text:The command ran; one look at the screen to be sure.",
+      "call:computer_observe",
+      "text:Ran a shell check (exit code unknown) and took a look at the screen.",
+    ]);
+    expect(calls.map((call) => call.name)).toEqual(["spaces_list", "shell", "computer_observe"]);
+  });
+
   it("proposes one X post in the Social slot, a different one each run", async () => {
     const tools = [{ name: "propose_post", description: "", inputSchema: z.object({}) }];
     const runtime = createScriptedRuntime();
