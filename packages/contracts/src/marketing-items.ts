@@ -110,7 +110,7 @@ export function isOwnSiteChannel(channel: string): boolean {
   return OWN_SITE.has(channel);
 }
 
-/** Social networks: their sites ban scripted posting, so items reach them by API or the owner's hands, never the bot's browser. */
+/** Social networks: Feed items on these channels go by API or owner handoff; separately authorized browser work uses the journal, never this ledger. */
 export const SOCIAL_CHANNELS = ["x", "linkedin", "reddit", "hacker_news"] as const;
 const SOCIAL: ReadonlySet<string> = new Set(SOCIAL_CHANNELS);
 export function isSocialChannel(channel: string): boolean {
@@ -118,9 +118,10 @@ export function isSocialChannel(channel: string): boolean {
 }
 
 /**
- * Channels the bot's browser never posts to: the social networks and mail. A
- * publish item on one with path "browser" is refused at tool input and, from
- * a stored card, becomes the owner's handoff.
+ * Channels whose Feed items go by API or owner handoff: the social networks
+ * and mail. A publish item on one with path "browser" is refused at tool
+ * input and, from a stored card, becomes the owner's handoff. Separately
+ * authorized browser work on the social networks uses the journal instead.
  */
 export function isOwnerPostedChannel(channel: string): boolean {
   return isSocialChannel(channel) || channel === "mail";

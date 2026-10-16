@@ -148,45 +148,83 @@ API receipt or bypass an existing Feed item's approval, stop decision or limits.
 
 On a recurring plan, the owner can select **Publish and reply**. This sets
 `executionMode: "publish_and_reply"` on the structured owner answer, not on the model's
-plan. The immutable selected channel snapshot supplies the scope. Recognized platforms
-are X (or Twitter), LinkedIn, Reddit, Threads, Instagram, Discord, Facebook, TikTok and
-YouTube; unknown or non-social selections cannot grant browser publishing. Legacy
-answers, one-off plans and delegated initial setup do not grant it.
+plan. The immutable selected channel snapshot supplies the scope: X (or Twitter), LinkedIn,
+Reddit, Threads, Instagram, Discord, Facebook, TikTok and YouTube (`CMO_BROWSER_CHANNELS`);
+unknown or non-social selections grant nothing. Legacy answers, one-off plans and delegated
+initial setup do not grant it. Until 2026-10-16 this document said the bot would never post
+from its browser on social sites (the hands-off gate); PRs #46 and #49 reversed that and
+this lane completes it. The X and LinkedIn Feed items keep their API and handoff paths and
+autopilot mandates; nothing in the browser lane touches the Feed ledger.
 
 Confirmation enables `social_growth` and adds **Growth** at 10:00 and **Follow-up** at
-16:00, daily in the plan's time zone with the existing owner offset. Both use a computer,
-fresh context and high effort. Their saved instructions contain the selected platforms
-(`slotInstruction`; `slotInstructionChannels` reads them back, and
-`priorBrowserSlotInstruction` is the earlier wording, so core can upgrade a stored schedule
-that still carries it and leave an owner's edit alone). The run's system prompt carries the
-`social_growth` playbook and each selected platform's sheet; the digest code appends to the
-message carries the page ids, today's use against the caps, what to reconcile and where to
-follow up. The run follows up on its own posts, searches each platform for the buyer's
-problem, replies, posts once natively per platform, stewards the owner's Discord server, and
-writes its checkpoint, what to revisit and what is blocked back to the Campaign page. A
-platform that is signed out or shows a human check goes under Campaign `## Blocked` while
-the others continue; the app request comes once, at the end of the run. They are
-independent of Feed fullness and site-change digests. They do not authorize paid spend,
-unsolicited bulk messaging, or fabricated endorsements. The skill aims for qualified
-conversations first and honest follower growth within the journal's caps, and reads
-current community rules before participating. Discord uses the browser, not a real-time
-gateway.
+16:00, daily in the plan's time zone with the existing owner offset, each with a computer,
+fresh context and high effort. The saved instruction names the platforms ("on these
+channels only: x, threads."); `slotInstructionChannels`
+(`packages/contracts/src/cmo-slots.ts`) reads them back and the journal refuses any other
+platform, so the schedule's text is the authority, not the model's reading of it.
+`priorBrowserSlotInstruction` is the earlier wording: a stored schedule that still carries
+it is brought up to date when it next fires (`refreshedSlotFields`), and an owner's edit
+stays.
 
-`browser_activity_list`, `browser_activity_begin` and `browser_activity_record` keep a
-bounded journal in the existing product Space. A successful new reservation returns
-`sendAllowed: true`; duplicate or uncertain work must be inspected rather than blindly
-submitted again. Original posts need a saved copy checkpoint. Browser observations are
-explicitly not independent API verification. The journal uses hashes, opaque references
-and recoverable content links rather than audience profiles. It makes no third-party
-calls, adds no credential storage and uses the same memory/Prisma page persistence.
-Memory mode still loses all data on restart.
+`packages/contracts/src/social-platforms.ts` is the one registry: per platform its hosts
+(the journal accepts no others), post length, hashtag habit and cadence (posts, replies,
+reactions, follows at 0 until the owner raises it, the gap between posts; Reddit one
+community a day; Discord 20 minutes between messages in one channel), the campaign's daily
+total of 40 posts and replies across platforms (`BROWSER_DAILY_TOTAL`), and a mechanics
+sheet of addresses and what reads native. The caps are ceilings, not targets. A browser-slot
+run's system prompt carries the `social_growth` playbook inlined and `socialSheet` for the
+selected platforms (`packages/core/src/instructions.ts`, `browserExecution`) in place of
+the Feed, SEO and chat-tone paragraphs. The digest appended to its message
+(`packages/core/src/growth-digest.ts`, at most 2,400 characters) gives, per platform, what
+went out since the last run and today against the caps, then Reconcile first, Follow up
+links, Blocked (skip today), the page ids including the Browser copy page, the Checkpoint,
+Campaign `## Next`, the Watchlist, the Discord scope when Discord is selected, and Social
+`## Next actions`. Scheduled runs are told their step budget and the runtime says when six
+steps remain (`STEP_BUDGET_NOTICE`).
 
-Reconfirming with narrower channels replaces scope; choosing review-only recurring work
-disables existing browser slots. Work pause and changed or disabled schedules stop
-subsequent tool actions. Existing browser instructions are not silently rewritten during
-template refresh. The owner can adjust the schedules, and custom scheduled tasks keep
-their own task instructions instead of mandatory Feed-only guidance. Runtime screenshot
-history keeps the latest two images per computer surface while retaining text results.
+The journal (`packages/core/src/browser-activity.ts`) is a bounded, hashed record in the
+product Space: `browser_activity_list` (filters: platform, targetUrl, status, action,
+since), `browser_activity_begin`, `browser_activity_block` and `browser_activity_record`.
+`begin` reserves one action: it checks the scope, lints the copy (`lintBrowserCopy`:
+length, hashtags, links, the Voice page's never-say phrases, no claim to be human,
+Reddit's affiliation clause), applies the cadence (the day's caps, the gap since the last
+post, the owner's quiet hours from the autopilot settings, one community a day, the
+Discord channel gap, the daily total), refuses a post that opens like one from the last
+week and a reply already said in another conversation, and writes the exact text of a
+post, reply or comment to the code-owned **Browser copy** page under Social, which is then
+the reservation's checkpoint (the Space tools do not rewrite it). A successful reservation
+returns `sendAllowed: true`; a duplicate, reserved or uncertain action must be inspected,
+never resubmitted. A reply's identity is its target; a Discord channel-level reply is its
+words; a message link is one conversation. `block` marks a platform signed out, behind a
+human check or restricted: the journal skips it for 24 hours, the next digest says so, and
+the owner's sign-in lifts it (`unblockPlatform`, from `computer.finishSignIn`). `record`
+writes the observed outcome; browser observations are not API receipts. The journal makes
+no third-party calls and stores no handles or audience profiles.
+
+The run follows up on its own posts, searches each platform for the buyer's problem,
+replies, posts natively within the caps, stewards the owner's Discord server, and writes
+its state back with `page_section_write` (one H2 section, with the page's revision):
+Campaign `## Checkpoint`, `## Next` and `## Blocked`, Communities `## Watchlist` and
+`## Discord`, Social `## Learned`. `computer_read` reads the browser's active tab as text
+through the hush extension (not DevTools), opening an address first when asked, and
+`computer_act` takes an `open` action; private messaging, settings and sign-in pages are
+never read. A computer on the published v0.0.8 image answers those with a fixed
+explanation, and screenshots still work. `hush-card` on the computer renders a text card
+for an Instagram post.
+
+In a browser slot `request_app` is not terminal: the request is shown once per app, the
+platform is blocked for the day and the run continues with the others; the schedule parks
+only when every platform it names waits on a sign-in. **Pause publishing** holds the
+browser slots. A failed run writes `failed` on its schedule; a browser slot that meets an
+older computer runtime writes `runtime_outdated`. The slots are independent of Feed
+fullness and site-change digests, and do not authorize paid spend, unsolicited bulk
+messaging or fabricated endorsements. Reconfirming with narrower channels replaces scope;
+choosing review-only recurring work disables existing browser slots. Work pause and
+changed or disabled schedules stop subsequent tool actions. `HUSH_COMPUTER_CLOUD=fake`
+serves in-memory machines, so the slots run offline with the scripted model (the
+`hush-dev-growth` launch entry). Runtime screenshot history keeps the latest two images
+per computer surface while retaining text results. Memory mode still loses all data on
+restart.
 
 ## Preparation schedules
 
