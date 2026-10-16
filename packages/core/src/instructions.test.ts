@@ -248,6 +248,19 @@ describe("agentInstructions scheduled sub tasks and granted drafts", () => {
     );
   });
 
+  it("tells a scheduled run its step budget and when the runtime warns it", () => {
+    const system = agentInstructions(bot, { computer: false, scheduled: true, stepBudget: 80 });
+    expect(system).toContain("This run has 80 model steps");
+    expect(system).toContain("tells you when 6 are left");
+    expect(agentInstructions(bot, { computer: false, scheduled: true })).not.toContain(
+      "model steps",
+    );
+    // An owner's reply has a budget too, but it is theirs to feel, not a paragraph.
+    expect(agentInstructions(bot, { computer: false, stepBudget: 80 })).not.toContain(
+      "model steps",
+    );
+  });
+
   it("names the connected destinations with their ids and channels", () => {
     const system = agentInstructions(bot, {
       computer: false,

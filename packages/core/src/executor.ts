@@ -191,6 +191,20 @@ export const SILENT_SENTENCES: Readonly<Record<SilentOutcome, string>> = {
 };
 
 /**
+ * What a run's end writes on its schedule: a silent outcome, a stop on the
+ * computer, else "failed" for a run that failed, else nothing (the firing's
+ * "ran" stands). A function, so the union is not narrowed by what the
+ * closures above assign out of the type checker's sight.
+ */
+function scheduleOutcomeOf(
+  silent: SilentOutcome | null,
+  blocked: "human_check" | "needs_owner" | null,
+  failed: boolean,
+): ScheduleOutcome | null {
+  return silent ?? blocked ?? (failed ? "failed" : null);
+}
+
+/**
  * A run's step budget per effort: a scheduled run's own, or the one its owner
  * picked for a reply. Owner runs without one use the runtime's default.
  */
@@ -753,6 +767,8 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     let humanCheckHandoffs = 0;
     // What stopped a scheduled run for its owner, written on its schedule once the run is over.
     let blocked: "human_check" | "needs_owner" | null = null;
+    // The run itself failed (a model or computer error): its schedule says so.
+    let failed = false;
     // Why a scheduled run had nothing to say; recorded, never spoken.
     let silent: SilentOutcome | null = null;
     // What the critic said this run, by copy: each is judged once, and only a PASS vouches.
@@ -1921,6 +1937,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           mail: Boolean(deps.mailProvider) && !seoScheduled,
           delegate: delegation,
           ...(scheduled ? { scheduled } : {}),
+          ...(scheduled && budget !== undefined ? { stepBudget: budget } : {}),
           ...(drafts.length > 0 ? { drafts } : {}),
           ...(propose && feedPreparation ? { propose: true } : {}),
           ...(propose && autopilot ? { autopilot } : {}),
@@ -2084,6 +2101,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
         await finalize("cancelled");
         return;
       }
+      failed = true;
       await finalize("failed", "", errorText(error));
     } finally {
       // Whatever finalize managed, nothing live outlives the run.
@@ -2092,7 +2110,7 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
       // Written once the run is over, so the "ran" its firing wrote never
       // hides it; a sub task writes on its root's schedule, whose id it
       // carries, and a human check one of them met outranks needing the owner.
-      const outcome: ScheduleOutcome | null = silent ?? blocked;
+      const outcome = scheduleOutcomeOf(silent, blocked, failed);
       if (outcome && scheduleId !== undefined) {
         await (async () => {
           const current = await deps.repos.schedules.findById(bot.parentBotId ?? botId, scheduleId);

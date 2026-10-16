@@ -82,6 +82,7 @@ describe("outcome", () => {
   it("says a run stopped on the computer, and nothing for a code a newer server sends", () => {
     expect(outcomeLabel("human_check")).toBe("Stopped: a human check");
     expect(outcomeLabel("needs_owner")).toBe("Stopped: needs you on the computer");
+    expect(outcomeLabel("failed")).toBe("Failed. It runs again at the next time.");
     expect(outcomeLabel("some_new_code" as ScheduleOutcome)).toBeNull();
   });
 

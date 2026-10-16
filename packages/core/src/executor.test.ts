@@ -2677,6 +2677,39 @@ describe("run executor", () => {
     ]);
     expect(privateModel.touched).toContain("run");
   });
+
+  it("writes failed on the schedule of a scheduled run the model failed, never leaving 'ran'", async () => {
+    const model = trackedRuntime("standard", [{ type: "error", message: "Gateway down." }]);
+    const { repos, executor, deps } = await setup(model.runtime, null);
+    const at = new Date("2026-01-02T03:04:05.000Z");
+    await repos.schedules.create({
+      id: "schedule-1",
+      botId: "bot-1",
+      instruction: "Check the harbour.",
+      days: ["mon"],
+      time: "09:00",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: at,
+      lastOutcome: "ran",
+      ...SCHEDULE_OPTION_DEFAULTS,
+      useComputer: false,
+      createdAt: at,
+      updatedAt: at,
+    });
+    const { runId } = await enqueueUserMessage(deps, {
+      bot: (await repos.bots.findById("bot-1")) as Bot,
+      text: "Check the harbour.",
+      clientNonce: "sched:schedule-1:1",
+      scheduleId: "schedule-1",
+    });
+    executor.start(runId);
+    await executor.wait(runId);
+
+    expect((await repos.runs.findById(runId))?.status).toBe("failed");
+    expect((await repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe("failed");
+  });
 });
 
 function fakeHost(log: { actions: ComputerAction[][] }): Computer {
@@ -6290,6 +6323,7 @@ describe("run executor — browser campaign authority", () => {
       expect(request.tools.map((tool) => tool.name)).not.toContain("propose_post");
       expect(request.tools.map((tool) => tool.name)).not.toContain("propose_article");
       expect(request.system).not.toContain("propose_post for each post");
+      expect(request.system).toContain("This run has 80 model steps");
       expect(request.prompt).toContain("these channels only: x.");
       expect(request.prompt).not.toContain("Since your last run:");
       expect(await current.repos.marketingItems.listByBot(current.cmo.id)).toEqual([]);

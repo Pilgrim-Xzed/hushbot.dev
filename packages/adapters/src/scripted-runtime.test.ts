@@ -50,8 +50,65 @@ describe("the default scripted run", () => {
     expect(first.calls).toEqual([
       { name: "propose_post", input: expect.objectContaining({ channel: "x", kind: "post" }) },
     ]);
-    const bodyOf = (calls: { input: unknown }[]) => (calls[0]?.input as { body: string }).body;
+    const bodyOf = (calls: { input: unknown }[]) =>
+      (calls[0]?.input as { body: string } | undefined)?.body;
     expect(bodyOf(second.calls)).not.toBe(bodyOf(first.calls));
+  });
+
+  it("replies once in a Growth slot through the journal, and leaves a thread it already answered", async () => {
+    const names = [
+      "skill_read",
+      "computer_observe",
+      "computer_act",
+      "browser_activity_begin",
+      "browser_activity_record",
+    ];
+    const tools = names.map((name) => ({ name, description: "", inputSchema: z.object({}) }));
+    const prompt =
+      "Scheduled task. Instruction:\nSlot Growth. Your owner authorized recurring publishing and replies for the approved campaign on these channels only: threads, discord. Read skill_read social_growth.";
+    const journal = new Map<string, number>();
+    const order: string[] = [];
+    const executeTool: AgentRunRequest["executeTool"] = async (name, input) => {
+      order.push(name);
+      if (name !== "browser_activity_begin") return { parts: [{ type: "text", text: "ok" }] };
+      const { targetUrl } = input as { targetUrl: string };
+      const attempt = journal.get(targetUrl);
+      journal.set(targetUrl, 1);
+      return {
+        parts: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              attempt
+                ? { sendAllowed: false, entry: { id: "e1", attempt } }
+                : { sendAllowed: true, entry: { id: "e1", attempt: 1 } },
+            ),
+          },
+        ],
+      };
+    };
+    const runtime = createScriptedRuntime();
+    const first = request({ prompt, tools, executeTool });
+    expect(await drain(runtime.run(first.request))).toBe(
+      "Replied in one threads thread and recorded it. Nothing else was due this run.",
+    );
+    expect(order).toEqual([
+      "skill_read",
+      "computer_observe",
+      "browser_activity_begin",
+      "computer_act",
+      "browser_activity_record",
+    ]);
+    const seen = [...journal.keys()];
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatch(/^https:\/\/www\.threads\.com\/t\//);
+    // The scripted threads rotate, so the fourth run meets the first thread again.
+    for (let i = 0; i < 2; i += 1)
+      await drain(runtime.run(request({ prompt, tools, executeTool }).request));
+    const again = request({ prompt, tools, executeTool });
+    expect(await drain(runtime.run(again.request))).toBe(
+      "I had already replied in that threads thread, so I left it alone this run.",
+    );
   });
 
   it("leaves other slots and chats to the usual run", async () => {

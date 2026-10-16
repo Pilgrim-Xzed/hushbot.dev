@@ -94,6 +94,7 @@ export function outcomeLabel(outcome: ScheduleOutcome | null): string | null {
   if (outcome === "missed") return "Missed";
   if (outcome === "human_check") return "Stopped: a human check";
   if (outcome === "needs_owner") return "Stopped: needs you on the computer";
+  if (outcome === "failed") return "Failed. It runs again at the next time.";
   if (outcome === "nothing_due") return "Nothing due. No model or computer used.";
   if (outcome === "paused") return "Recurring work is paused. Nothing ran.";
   if (outcome === "changed") return "This task changed. No model or computer used.";

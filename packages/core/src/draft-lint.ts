@@ -59,6 +59,8 @@ const FIGURE = /\d[\d,]*(?:\.\d+)?\s?(?:%|percent\b|x\b)|\b\d{1,3}(?:,\d{3})+\b|
 const YEAR = /^(?:19|20)\d{2}$/;
 /** The product name as a plug: capitalised or shouted, outside double quotes. "hush now" is not one. */
 const VENDOR = /\b(?:Hush|HUSH)\b/;
+/** A brand whose product is Hush itself, by name or by site: naming it is the subject, not a plug. */
+const HUSH_BRAND = /\bhush/i;
 const QUOTED = /"[^"]*"|“[^”]*”/g;
 
 interface Entry {
@@ -153,6 +155,11 @@ function names(text: string, name: string): boolean {
   );
 }
 
+/** The owner markets Hush itself (the product's name or its site says so), so its name is no vendor plug. */
+function marketsHush(brand: DraftLintBrand | undefined): boolean {
+  return HUSH_BRAND.test(brand?.product ?? "") || HUSH_BRAND.test(brand?.host ?? "");
+}
+
 /** X: each post of the thread the body becomes, by X's own weighting, and the thread's length. */
 function xReasons(id: string, body: string): string[] {
   const parts = splitXThread(body);
@@ -244,7 +251,7 @@ export function lintMarketingCard(
         reasons.push(`${id}: says "${quote(phrase)}", listed under Never say on the Voice page.`);
       }
     }
-    if (VENDOR.test(body.replace(QUOTED, ""))) {
+    if (!marketsHush(brand) && VENDOR.test(body.replace(QUOTED, ""))) {
       reasons.push(`${id}: names Hush outside quotes; the owner's product is the subject.`);
     }
     if (known) {
