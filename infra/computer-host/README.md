@@ -17,7 +17,7 @@ to) for the endpoints the local surface uses — and nothing more:
 | Endpoint | Request → response | Notes |
 |---|---|---|
 | `GET /healthz` | → `{ ok }` | Unauthenticated; also checks TCC grants. |
-| `POST /v1/observe` | `{ maxWidth? }` → `{ pngBase64, width, height, screen:{width,height} }` | **Full-display** capture; `screen` is the display's **logical** size. |
+| `POST /v1/observe` | `{ maxWidth?, format?: "png" \| "jpeg", settleMs? }` → `{ pngBase64 \| jpegBase64, mediaType, width, height, screen:{width,height} }` | **Full-display** capture; `screen` is the display's **logical** size. The bot asks for `format: "jpeg"` and, after input, `settleMs` (wait up to that long for two equal reads); a daemon that ignores both and answers `pngBase64` still works. |
 | `POST /v1/act` | `{ actions:[…] }` → `{ ok }` | **Absolute** display-coordinate mouse/keyboard, serialized under a lock. |
 | `GET /v1/stream` | → `multipart/x-mixed-replace; boundary=hushframe` | ~12fps JPEG. |
 

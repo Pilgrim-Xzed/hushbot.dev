@@ -21,7 +21,9 @@ This checkout makes the live view quicker and sharper and the bot's own look che
 `GET /v1/frame` holds for up to `X-Hush-Frame-Wait` ms (10 s at most) until the screen
 differs from `after`, answering 204 only at the deadline, and marks an honoured hold with
 `X-Hush-Frame-Waited: 1`; input on the screen ends a hold at once, and an unchanged screen
-is told from the raw grab before any resize. Frames are LANCZOS-scaled JPEGs at quality 80
+is told from a raw grab that every viewer's revision of the same pixels shares, before any
+resize. Four requests may hold per screen; a fifth answers at once, unmarked. A hold ends
+early once its client has closed the connection. Frames are LANCZOS-scaled JPEGs at quality 80
 with full chroma, in a 1920 tier as well as 640, 960 and 1440. A single click no longer
 sleeps 100 ms inside xdotool; a double click's two clicks are 60 ms apart. `POST /v1/observe`
 takes `format: "jpeg"` (quality 90, full chroma, returned as `jpegBase64`) and `settleMs`
