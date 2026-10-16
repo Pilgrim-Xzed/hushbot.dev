@@ -21,6 +21,7 @@ import {
   INTRO_QUESTION_BLOCK_ID,
   introductionBlocks,
   SCHEDULE_OPTION_DEFAULTS,
+  validateMarketingAnswer,
 } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
@@ -33,7 +34,7 @@ import { SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_STEP } from "./
 import type { ChatGetOutput } from "./lib/workspace-store";
 import { Home } from "./screens/Home";
 import { AUTOPILOT_OFF, ROW_X_OFF } from "./test-autopilot";
-import { MARKETING_DRAFTS } from "./test-marketing";
+import { MARKETING_DRAFTS, MARKETING_PLAN } from "./test-marketing";
 import { flush, renderWithProps } from "./test-solid";
 import { createTestStream, delivered } from "./test-stream";
 import { ENTITLED_ME, HOME_PROPS } from "./test-support";
@@ -2872,6 +2873,37 @@ test("a marketing approval sends its structured selection without replacing the 
     autoApprove: false,
   });
   expect(input.value).toBe("A thought for later.");
+});
+
+test("a confirmed publish-and-reply plan's sign-in chip opens the app on the chat's bot computer", async () => {
+  bots.list.mockResolvedValue({ bots: [EXISTING_BOT] });
+  computer.status.mockResolvedValue({ status: { state: "off" }, control: BOT_CONTROL });
+  computer.openApp.mockResolvedValue({ status: { state: "running" }, control: BOT_CONTROL });
+  const response = validateMarketingAnswer(MARKETING_PLAN, {
+    blockId: MARKETING_PLAN.id,
+    version: MARKETING_PLAN.version,
+    action: "confirm",
+    selectedIds: ["linkedin"],
+    workMode: "recurring",
+    executionMode: "publish_and_reply",
+  });
+  if (!response) throw new Error("invalid confirmation");
+  chat.get.mockResolvedValue({
+    messages: [{ ...structuredClone(ASKING), blocks: [{ ...MARKETING_PLAN, response }] }],
+    cursor: 2,
+    run: null,
+    live: null,
+  });
+  render(() => <Home {...HOME_PROPS} onSignOut={() => {}} />);
+  await findComputerToggle("Off");
+  fireEvent.click(await screen.findByRole("button", { name: "LinkedIn" }));
+  await settle();
+  // The same flow as Connect apps, for the bot whose chat holds the plan.
+  expect(computer.openApp).toHaveBeenCalledExactlyOnceWith({
+    botId: EXISTING_BOT.id,
+    appId: "linkedin",
+  });
+  expect(screen.getByRole("complementary", { name: "Computer" })).toBeTruthy();
 });
 
 test("retrying a marketing response does not answer a newer question", async () => {

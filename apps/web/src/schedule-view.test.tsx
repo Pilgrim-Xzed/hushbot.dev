@@ -719,6 +719,27 @@ test("Run now needs a plan, and a refusal shows the gate", async () => {
   expect(await screen.findByText("Subscribe to run schedules.")).toBeTruthy();
 });
 
+test("a browser slot that needs the owner asks for a sign-in; a plain task asks for them", async () => {
+  const growth = schedule({
+    id: "schedule-growth",
+    instruction: "Slot Growth. Post and reply on the signed-in channels.",
+    slot: "growth",
+    time: "10:00",
+    lastOutcome: "needs_owner",
+  });
+  schedules.list.mockResolvedValue({
+    schedules: [growth, schedule({ lastOutcome: "needs_owner" })],
+  });
+  renderView();
+  await screen.findByRole("button", { name: growth.instruction });
+  expect(
+    rowOf(growth.instruction).getByText("Needs a sign-in on the computer; the other channels ran."),
+  ).toBeTruthy();
+  expect(
+    rowOf("Summarize the sample inbox.").getByText("Stopped: needs you on the computer"),
+  ).toBeTruthy();
+});
+
 test("a CMO slot wears its badge and keeps its task: no delete, only the switch", async () => {
   const slot = schedule({
     id: "schedule-measure",

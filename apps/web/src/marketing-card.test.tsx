@@ -123,6 +123,79 @@ test("recurring browser publishing is an explicit owner choice scoped to selecte
   expect(validateMarketingAnswer(block, onRespond.mock.calls[0]?.[0])).not.toBeNull();
 });
 
+/** A plan whose channels are mostly browser platforms, listed out of channel order. */
+const SOCIAL_PLAN: MarketingBlock = {
+  ...MARKETING_PLAN,
+  card: {
+    type: "plan",
+    objective: "Find product users",
+    metric: "Aggregate activations",
+    budget: "No spend",
+    channels: [
+      { id: "discord", label: "Discord", rationale: "Community", deliverable: "Support" },
+      { id: "article", label: "Article", rationale: "Explain", deliverable: "One guide" },
+      { id: "threads", label: "Threads", rationale: "Conversations", deliverable: "Replies" },
+      { id: "x", label: "X", rationale: "Reach", deliverable: "Posts" },
+    ],
+  },
+};
+const SIGN_IN = "Sign in on the bot’s computer";
+
+/** The social plan confirmed to keep working, publishing from the browser unless told otherwise. */
+function confirmedSocialPlan(executionMode?: "review" | "publish_and_reply"): MarketingBlock {
+  const response = validateMarketingAnswer(SOCIAL_PLAN, {
+    blockId: SOCIAL_PLAN.id,
+    version: SOCIAL_PLAN.version,
+    action: "confirm",
+    selectedIds: ["discord", "threads", "x"],
+    workMode: "recurring",
+    ...(executionMode ? { executionMode } : {}),
+  });
+  if (!response) throw new Error("invalid confirmation");
+  return { ...SOCIAL_PLAN, response };
+}
+
+test("a confirmed publish-and-reply plan offers each browser channel's sign-in, in channel order", () => {
+  const onConnectApp = vi.fn();
+  show(confirmedSocialPlan("publish_and_reply"), { state: "answered", onConnectApp });
+  const plan = within(screen.getByRole("region", { name: "Campaign plan" }));
+  const row = plan.getByText(SIGN_IN).closest("div");
+  if (!row) throw new Error("no sign-in row");
+  const chips = within(row).getAllByRole<HTMLButtonElement>("button");
+  expect(chips.map((chip) => chip.textContent)).toEqual(["X", "Threads", "Discord"]);
+  expect(chips.some((chip) => chip.disabled)).toBe(false);
+  expect(chips[0]?.getAttribute("aria-describedby")).toBe(plan.getByText(SIGN_IN).id);
+  expect(
+    within(row).getByText("Each opens a private sign-in. Choose Done when you’re in."),
+  ).toBeTruthy();
+  fireEvent.click(within(row).getByRole("button", { name: "Threads" }));
+  expect(onConnectApp).toHaveBeenCalledExactlyOnceWith("threads");
+  // The review pane shows the same row under the work mode.
+  openReview("plan");
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "X" }));
+  expect(onConnectApp).toHaveBeenLastCalledWith("x");
+});
+
+test("sign-in chips wait for a confirmed publish-and-reply plan with somewhere to connect", () => {
+  const onConnectApp = vi.fn();
+  // Confirmed in review mode: the bot prepares, and publishes only with permission.
+  const reviewed = show(confirmedSocialPlan(), { state: "answered", onConnectApp });
+  expect(screen.queryByText(SIGN_IN)).toBeNull();
+  reviewed.unmount();
+  // Before confirmation, even once the box is ticked.
+  const open = show(SOCIAL_PLAN, { onConnectApp });
+  const plan = within(screen.getByRole("region", { name: "Campaign plan" }));
+  fireEvent.click(plan.getByRole("radio", { name: "Keep working" }));
+  fireEvent.click(plan.getByRole("checkbox", { name: "Publish and reply" }));
+  expect(screen.queryByText(SIGN_IN)).toBeNull();
+  open.unmount();
+  // Confirmed, but rendered where nothing can connect.
+  show(confirmedSocialPlan("publish_and_reply"), { state: "answered" });
+  expect(screen.queryByText(SIGN_IN)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Threads" })).toBeNull();
+  expect(onConnectApp).not.toHaveBeenCalled();
+});
+
 test.each([
   MARKETING_BRIEF,
   MARKETING_DRAFTS,
@@ -1551,13 +1624,17 @@ test("a newly saved recurring plan refreshes its root bot's work counts once", (
 test("the durable setup preference carries into a visible recurring plan choice", async () => {
   const onRespond = vi.fn(async () => true);
   render(() => (
-    <MarketingReviewProvider scope="test" identity={{ setupIntent: "autopilot" }}>
+    <MarketingReviewProvider scope="test" identity={{ setupIntent: "review" }}>
       <MarketingCard block={structuredClone(MARKETING_PLAN)} state="open" onRespond={onRespond} />
       <MarketingTray />
     </MarketingReviewProvider>
   ));
   const plan = within(screen.getByRole("region", { name: "Campaign plan" }));
   expect(plan.getByRole<HTMLInputElement>("radio", { name: "Keep working" }).checked).toBe(true);
+  // A review setup keeps publishing in the owner's hands until they tick it.
+  expect(plan.getByRole<HTMLInputElement>("checkbox", { name: "Publish and reply" }).checked).toBe(
+    false,
+  );
   expect(plan.getByText(/Measure: daily/).textContent).toContain("Content: Tue, Thu, Sat");
   expect(plan.getByText(/Use plan sets recurring preparation/)).toBeTruthy();
   expect(plan.getByText(/Paused work stays paused/)).toBeTruthy();
@@ -1567,6 +1644,39 @@ test("the durable setup preference carries into a visible recurring plan choice"
   await flush(2);
   expect(onRespond).toHaveBeenCalledWith(
     expect.objectContaining({ workMode: "once" }),
+    expect.any(String),
+  );
+});
+
+test("an autopilot setup preselects publishing from the browser on a plan with browser channels", async () => {
+  const onRespond = vi.fn(async () => true);
+  render(() => (
+    <MarketingReviewProvider scope="test" identity={{ setupIntent: "autopilot" }}>
+      <MarketingCard block={structuredClone(MARKETING_PLAN)} state="open" onRespond={onRespond} />
+      <MarketingTray />
+    </MarketingReviewProvider>
+  ));
+  const plan = within(screen.getByRole("region", { name: "Campaign plan" }));
+  expect(plan.getByRole<HTMLInputElement>("radio", { name: "Keep working" }).checked).toBe(true);
+  const execution = plan.getByRole<HTMLInputElement>("checkbox", { name: "Publish and reply" });
+  expect(execution.checked).toBe(true);
+  expect(plan.getByText(/Growth: daily.*Follow-up: daily/)).toBeTruthy();
+  expect(plan.getByText(/Use plan starts daily Growth and Follow-up/)).toBeTruthy();
+  // Nothing to sign in to until the plan is confirmed.
+  expect(plan.queryByText(SIGN_IN)).toBeNull();
+  // The owner can still untick it.
+  fireEvent.click(execution);
+  expect(execution.checked).toBe(false);
+  expect(plan.getByText(/Use plan sets recurring preparation/)).toBeTruthy();
+  fireEvent.click(execution);
+  fireEvent.click(screen.getByRole("button", { name: "Use plan" }));
+  await flush(2);
+  expect(onRespond).toHaveBeenCalledWith(
+    expect.objectContaining({
+      workMode: "recurring",
+      executionMode: "publish_and_reply",
+      selectedIds: ["linkedin", "article"],
+    }),
     expect.any(String),
   );
 });

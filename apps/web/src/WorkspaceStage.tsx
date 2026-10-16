@@ -1,6 +1,7 @@
 import type {
   Bot,
   ChatPreview,
+  ComputerAppId,
   ConnectionProvider,
   MarketingItem,
   Me,
@@ -103,6 +104,8 @@ type WorkspaceStageProps = {
   onRequestSeo?: ((botId: string, clientNonce: string) => Promise<void>) | undefined;
   onAnswer: AnswerQuestion;
   onMarketingResponse: RespondToMarketing;
+  /** Opens an app's private sign-in on a bot's computer, as Connect apps does. */
+  onConnectApp?: ((botId: string, appId: ComputerAppId) => void) | undefined;
   onOpenApp: OpenRequestedApp;
   onAppResponse: RespondToAppRequest;
   /** Hands the bot its owner's website again after a research run stopped short. */
@@ -295,6 +298,12 @@ export function WorkspaceStage(props: WorkspaceStageProps) {
                             }
                             onMarketingResponse={
                               props.system?.modelConnected ? props.onMarketingResponse : undefined
+                            }
+                            // The chat's own bot signs in; a chat with no computer offers no chips.
+                            onConnectApp={
+                              props.onConnectApp && chat().computer !== "unavailable"
+                                ? (appId) => props.onConnectApp?.(bot().id, appId)
+                                : undefined
                             }
                             onOpenApp={props.onOpenApp}
                             onAppResponse={

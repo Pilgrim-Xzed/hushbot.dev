@@ -376,7 +376,7 @@ function ScheduleRow(props: ScheduleRowProps) {
   const id = createUniqueId();
   const repeat = createMemo(() => recurrenceLabel(props.schedule));
   const next = createMemo(() => nextRunLabel(props.schedule, { now: props.now }));
-  const outcome = createMemo(() => outcomeLabel(props.schedule.lastOutcome));
+  const outcome = createMemo(() => outcomeLabel(props.schedule.lastOutcome, props.schedule.slot));
   // A template-owned slot: the CMO's own daily task, named after its slot.
   const slot = () => (props.schedule.slot ? findCmoSlot(props.schedule.slot) : null);
   return (

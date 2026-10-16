@@ -87,6 +87,16 @@ describe("outcome", () => {
     expect(outcomeLabel("some_new_code" as ScheduleOutcome)).toBeNull();
   });
 
+  it("says a browser slot that needs the owner needs a sign-in; the other channels ran", () => {
+    const signIn = "Needs a sign-in on the computer; the other channels ran.";
+    expect(outcomeLabel("needs_owner", "growth")).toBe(signIn);
+    expect(outcomeLabel("needs_owner", "engagement")).toBe(signIn);
+    expect(outcomeLabel("needs_owner", "measure")).toBe("Stopped: needs you on the computer");
+    expect(outcomeLabel("needs_owner", null)).toBe("Stopped: needs you on the computer");
+    expect(outcomeLabel("human_check", "growth")).toBe("Stopped: a human check");
+    expect(outcomeLabel("ran", "growth")).toBeNull();
+  });
+
   it("says here what a silent occurrence never says in the chat", () => {
     expect(outcomeLabel("nothing_due")).toBe("Nothing due. No model or computer used.");
     expect(outcomeLabel("paused")).toBe("Recurring work is paused. Nothing ran.");

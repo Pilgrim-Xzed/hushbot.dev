@@ -2,6 +2,7 @@ import type {
   AppRequestBlock,
   Bot,
   CodingBlock,
+  ComputerAppId,
   MarketingBlock,
   MarketingResponse,
   Message,
@@ -69,6 +70,8 @@ type ChatThreadProps = {
   /** Without it a question shows, but nothing can answer it from the card. */
   onAnswer?: AnswerQuestion;
   onMarketingResponse?: RespondToMarketing;
+  /** Opens an app's private sign-in on this bot's computer, from a confirmed plan's chips. */
+  onConnectApp?: ((appId: ComputerAppId) => void) | undefined;
   onOpenApp?: OpenRequestedApp;
   onAppResponse?: RespondToAppRequest;
   /**
@@ -407,6 +410,7 @@ export function ChatThread(props: ChatThreadProps) {
                   site={siteBefore(index())}
                   onAnswer={props.onAnswer}
                   onMarketingResponse={props.onMarketingResponse}
+                  onConnectApp={props.onConnectApp}
                   onOpenApp={props.onOpenApp}
                   onAppResponse={props.onAppResponse}
                   onRetryResearch={props.onRetryResearch}
@@ -576,6 +580,7 @@ function MessageRow(props: {
   site: string | undefined;
   onAnswer: AnswerQuestion | undefined;
   onMarketingResponse: RespondToMarketing | undefined;
+  onConnectApp: ((appId: ComputerAppId) => void) | undefined;
   onOpenApp: OpenRequestedApp | undefined;
   onAppResponse: RespondToAppRequest | undefined;
   onRetryResearch: ((url: string) => void | Promise<void>) | undefined;
@@ -821,6 +826,7 @@ function MessageRow(props: {
                                 ? props.onMarketingResponse(props.message.id, answer, nonce)
                                 : Promise.resolve(false)
                             }
+                            onConnectApp={props.onConnectApp}
                           />
                         </Match>
                         <Match when={segment().kind === "app"}>
