@@ -468,6 +468,8 @@ function TaskDialog(props: TaskDialogProps) {
   let wasConfirming = false;
   // The task this dialog opened on; a new key remounts it, so these are read once.
   const schedule = props.schedule;
+  // A browser slot's text holds the platforms its owner approved: a new plan changes it, not this dialog.
+  const fixedText = Boolean(schedule?.slot && findCmoSlot(schedule.slot)?.browserExecution);
   const [instruction, setInstruction] = createSignal(schedule?.instruction ?? "");
   const [repeat, setRepeat] = createSignal<Repeat>(schedule ? repeatOf(schedule.days) : "daily");
   const [day, setDay] = createSignal<ScheduleDay>(
@@ -586,10 +588,12 @@ function TaskDialog(props: TaskDialogProps) {
     const picked = model();
     try {
       if (schedule) {
+        const { instruction: edited, ...rest } = fields;
         const { schedule: saved } = await rpc.schedules.update({
           botId: props.bot.id,
           scheduleId: schedule.id,
-          ...fields,
+          ...(fixedText ? {} : { instruction: edited }),
+          ...rest,
           ...(picked !== listedModel(schedule.model) ? { model: picked || null } : {}),
         });
         props.onSaved(saved, false);
@@ -650,7 +654,7 @@ function TaskDialog(props: TaskDialogProps) {
               placeholder="Instructions…"
               maxlength={SCHEDULE_INSTRUCTION_MAX_LENGTH}
               rows={4}
-              readonly={busy()}
+              readonly={busy() || fixedText}
               value={instruction()}
               onInput={(event) => {
                 setInstruction(event.currentTarget.value);

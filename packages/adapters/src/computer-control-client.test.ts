@@ -5,6 +5,7 @@ import {
   ComputerChallengeError,
   ComputerFrameUnsupportedError,
   ComputerHandsOffError,
+  ComputerPageUnsupportedError,
 } from "@hush/core";
 import { describe, expect, it, vi } from "vitest";
 import type { ComputerControlClientOptions } from "./computer-control-client.js";
@@ -21,6 +22,7 @@ import {
   LooseResponseSchema,
   MAX_EGRESS_ROUTES,
   ObserveResponseSchema,
+  PAGE_REQUEST_TIMEOUT_MS,
   REQUEST_TIMEOUT_MS,
   ReadFileResponseSchema,
   relayDesktopPasswordFor,
@@ -303,6 +305,71 @@ describe("computer control client: runs nobody watches", () => {
       expect(other).not.toBeInstanceOf(ComputerHandsOffError);
       expect((other as Error).message).toContain("failed (409)");
     }
+  });
+});
+
+describe("computer control client page", () => {
+  const URL_READ = "https://forum.example.test/t/42?ref=private-ref";
+  const PAGE = { url: URL_READ, title: "Thread 42", total: 5, text: "hello" };
+
+  function pageClient(reply: () => Response) {
+    const recorder = recordingFetch(reply);
+    const client = createComputerControlClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetchImpl: recorder.fetchImpl,
+      screenId: "bot-1",
+    });
+    return { client, sent: recorder.sent };
+  }
+
+  it("sends only what was asked, on the bot's screen, and returns the page with its check", async () => {
+    const challenge = { kind: "cloudflare", origin: "https://forum.example.test" };
+    const { client, sent } = pageClient(() => Response.json({ page: PAGE, challenge }));
+    expect(await client.page({ url: URL_READ, offset: 3, limit: 200, links: true })).toEqual({
+      ...PAGE,
+      challenge,
+    });
+    // No address, no open: newTab travels only with one.
+    await client.page({});
+    expect(sent.map((request) => [new URL(request.url).pathname, request.body])).toEqual([
+      [
+        "/v1/page",
+        { url: URL_READ, newTab: false, offset: 3, limit: 200, links: true, screen: "bot-1" },
+      ],
+      ["/v1/page", { screen: "bot-1" }],
+    ]);
+    expect(PAGE_REQUEST_TIMEOUT_MS).toBeGreaterThan(REQUEST_TIMEOUT_MS);
+    const empty = pageClient(() => Response.json({ page: null }));
+    expect(await empty.client.page({})).toBeNull();
+  });
+
+  it("maps the computer's answers: 404 an older runtime, 409 a human check, 503 no browser", async () => {
+    const refusal = async (response: Response) =>
+      pageClient(() => response)
+        .client.page({ url: URL_READ })
+        .then(
+          () => undefined,
+          (cause: unknown) => cause,
+        );
+    expect(await refusal(Response.json({ error: "not found" }, { status: 404 }))).toBeInstanceOf(
+      ComputerPageUnsupportedError,
+    );
+    const challenge = { kind: "hcaptcha", origin: "https://forum.example.test" };
+    const checked = await refusal(
+      Response.json({ error: "challenge", challenge, performed: 0 }, { status: 409 }),
+    );
+    expect(checked).toBeInstanceOf(ComputerChallengeError);
+    expect((checked as ComputerChallengeError).challenge).toEqual(challenge);
+    const missing = await refusal(Response.json({ error: "no browser" }, { status: 503 }));
+    expect((missing as Error).message).toBe(
+      "The screen's browser did not answer. Open it and try again.",
+    );
+    const invalid = await refusal(Response.json({ error: "invalid url" }, { status: 400 }));
+    expect((invalid as Error).message).toContain("failed (400)");
+    // No answer ever carries the address the bot asked for.
+    for (const error of [checked, missing, invalid])
+      expect((error as Error).message).not.toContain("private-ref");
   });
 });
 

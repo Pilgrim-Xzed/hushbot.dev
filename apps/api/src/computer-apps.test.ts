@@ -15,9 +15,11 @@ import type {
 } from "@hush/core";
 import {
   botScreen,
+  browserActivityBlocks,
   computerOwnerLock,
   createBotLocks,
   createMemoryRepos,
+  executeBrowserActivityTool,
   IDLE_SWEEP_MS,
   PRIVATE_SIGN_IN_NOTICE,
   SIGN_IN_TOUCH_MS,
@@ -93,7 +95,7 @@ function harness(
           // A browser (an app or a composer) launches only once the owner holds
           // that screen; a bot's own shell runs on its own desktop.
           if (command.includes('["chromium", "--new-window"')) {
-            const events = await repos.events.listSince("test-bot", 0);
+            const events = await repos.events.listSince(screen.screenId ?? "test-bot", 0);
             expect(
               events.findLast(
                 (event) => event.type === "computer.control" && event.surface === "own",
@@ -175,6 +177,33 @@ async function expire(repos: Repos, teamId: string) {
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+describe("computer.finishSignIn", () => {
+  it("lifts the CMO journal's skip on the platform the owner just signed in to, and only that one", async () => {
+    const h = harness();
+    await h.setup();
+    const { bot } = await h.client.bots.create({
+      name: "CMO",
+      templateId: "cmo",
+      clientNonce: "cmo-sign-in",
+    });
+    const cmo = (await h.repos.bots.findById(bot.id))!;
+    const deps = { repos: h.repos, locks: createBotLocks(), now: () => NOW };
+    for (const platform of ["x", "reddit"])
+      await executeBrowserActivityTool(
+        deps,
+        { botId: cmo.id, userId: cmo.userId, runId: "sample-run" },
+        "browser_activity_block",
+        { platform, reason: "signed_out" },
+      );
+    const blocked = async () =>
+      (await browserActivityBlocks(deps, cmo.id, NOW)).map((block) => block.platform).sort();
+    expect(await blocked()).toEqual(["reddit", "x"]);
+    const opened = await h.client.computer.openApp({ botId: cmo.id, appId: "x" });
+    await h.client.computer.finishSignIn({ botId: cmo.id, signInId: opened.control.signIn!.id });
+    expect(await blocked()).toEqual(["reddit"]);
+  });
+});
 
 describe("computer.openApp", () => {
   it("boots the selected bot's screen, takes control, then opens only the chosen app", async () => {

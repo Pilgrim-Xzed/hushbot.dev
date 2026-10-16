@@ -1485,6 +1485,49 @@ class PageTests(unittest.TestCase):
         with patch.object(control.BRIDGE_SERVER, "peers", return_value=[]):
             self.assertFalse(control.await_browser("bot-one", 0))
 
+    def test_a_browser_the_open_started_is_read_again_until_its_page_shows(self):
+        """A started browser's extension connects before its first page has
+        committed (no web page yet) or drawn (no text yet): the read waits
+        for the page rather than report an empty screen."""
+        self.open_call.side_effect = control.BrowserError("no browser")
+        loading = {**self.PAGE, "total": 0, "text": ""}
+        self.page_read.side_effect = [{"page": None}, {"page": loading}, {"page": self.PAGE}]
+        with patch.object(control.BRIDGE_SERVER, "peers", return_value=[SimpleNamespace(screen="bot-one")]), \
+             patch.object(control.time, "sleep") as slept:
+            status, answer, _ = self.page({"url": self.URL})
+        self.assertEqual((status, answer), (200, {"page": self.PAGE, "challenge": None}))
+        self.assertEqual(self.page_read.call_count, 3)
+        self.assertEqual(slept.call_count, 2)
+        # Bounded: a page that never shows text answers as it is once the wait is up.
+        self.page_read.reset_mock(side_effect=True)
+        self.page_read.return_value = {"page": None}
+        with patch.object(control.BRIDGE_SERVER, "peers", return_value=[SimpleNamespace(screen="bot-one")]), \
+             patch.object(control, "PAGE_LOAD_WAIT_SEC", 0):
+            self.assertEqual(self.page({"url": self.URL})[1], {"page": None, "challenge": None})
+        self.page_read.assert_called_once()
+        # A page the extension opened itself was waited for there: one read.
+        self.open_call.side_effect = None
+        self.page_read.reset_mock()
+        self.page({"url": self.URL})
+        self.page_read.assert_called_once()
+
+    def test_an_open_the_browser_is_still_loading_starts_no_second_browser(self):
+        """The extension took the address but its answer came late: it is
+        loading it, so nothing starts another browser at the same address."""
+        self.open_call.side_effect = control.BrowserTimeout("browser call timed out")
+        status, answer, raw = self.page({"url": self.URL})
+        self.assertEqual((status, answer), (200, {"page": self.PAGE, "challenge": None}))
+        self.assertNotIn(b"timed out", raw)
+        status, raw = _post("/v1/act", {"screen": "bot-one", "actions": [{"type": "open", "url": self.URL}]})
+        self.assertEqual((status, json.loads(raw)), (200, {"ok": True}))
+        self.assertEqual(self.open_call.call_count, 2)
+        self.screen.open_browser.assert_not_called()
+        # A browser that refused the op (one from before it) still gets the address.
+        self.open_call.side_effect = control.BrowserError("browser refused a call")
+        with patch.object(control.BRIDGE_SERVER, "peers", return_value=[SimpleNamespace(screen="bot-one")]):
+            self.page({"url": self.URL})
+        self.screen.open_browser.assert_called_once_with(self.URL)
+
     def test_page_names_its_screen_like_the_other_routes(self):
         status, raw = _post("/v1/page", {})
         self.assertEqual(status, 200)
@@ -1547,6 +1590,21 @@ class PageTests(unittest.TestCase):
             "links": [{"text": "l", "href": "https://x.test/"}] * (control.MAX_PAGE_LINKS + 5),
         }})
         self.assertEqual((len(big["text"]), len(big["links"])), (control.MAX_PAGE_TEXT, control.MAX_PAGE_LINKS))
+        # A page's own title, address and links are bounded too: a hostile
+        # page cannot fill the answer (or the model's context) through them.
+        long_href = "https://x.test/" + "a" * control.MAX_URL_LEN
+        hostile = control.page_answer({"page": {
+            **bare,
+            "url": long_href,
+            "title": "t" * 1_000_000,
+            "links": [
+                {"text": "w" * 5_000, "href": "https://x.test/ok"},
+                {"text": "long", "href": long_href},
+            ],
+        }})
+        self.assertEqual(len(hostile["title"]), control.MAX_PAGE_TITLE)
+        self.assertEqual(len(hostile["url"]), control.MAX_URL_LEN)
+        self.assertEqual(hostile["links"], [{"text": "w" * control.MAX_LINK_TEXT, "href": "https://x.test/ok"}])
 
 
 class ComputerInstallationTests(unittest.TestCase):

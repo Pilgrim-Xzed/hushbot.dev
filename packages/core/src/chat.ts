@@ -775,10 +775,10 @@ export async function introduceBot(deps: ChatDeps, bot: Bot): Promise<Message | 
 const leftRunning = (block: MessageBlock): boolean =>
   (block.kind === "tool" || block.kind === "workflow") && block.status === "running";
 
-/** Why a run with no driver in this process is closed out: somebody's Stop (the owner, a parent, paused work) or a restart. Codes only. */
+/** Why a run with no driver in this process is closed out: somebody's Stop (the owner, a parent, paused work, an outdated computer) or a restart. Codes only. */
 export type StrandedCause = Extract<
   RunReason,
-  "owner_stop" | "parent_stop" | "paused" | "process_restart"
+  "owner_stop" | "parent_stop" | "paused" | "runtime_outdated" | "process_restart"
 >;
 
 /**

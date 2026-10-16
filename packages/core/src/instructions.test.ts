@@ -322,10 +322,14 @@ describe("agentInstructions scheduled sub tasks and granted drafts", () => {
       scheduled: true,
       stepBudget: 80,
       seo: true,
+      appRequests: true,
       template,
       skills,
       browserExecution: { channels: ["x", "threads", "discord"] },
     });
+    // A sign-in request does not end a browser slot's run (app-request-tool.ts).
+    expect(browser).toContain("while you continue with the other platforms");
+    expect(browser).not.toContain("immediately ends your reply");
     expect(browser).toContain(
       "Browser posts, replies and community work on X, Threads and Discord are authorized by your owner's saved schedule, within the caps the journal enforces",
     );
@@ -351,12 +355,20 @@ describe("agentInstructions scheduled sub tasks and granted drafts", () => {
         scheduled: true,
         stepBudget: 80,
         seo: true,
+        appRequests: true,
         template,
         skills,
         browserExecution: { channels: ["x", "threads", "discord"] },
       }),
     ).toBe(browser);
-    const plain = agentInstructions(bot, { computer: true, scheduled: true, template, skills });
+    const plain = agentInstructions(bot, {
+      computer: true,
+      scheduled: true,
+      appRequests: true,
+      template,
+      skills,
+    });
+    expect(plain).toContain("immediately ends your reply");
     expect(plain).toContain("For signed-in social work read social_growth.");
     expect(plain).toContain("The built-in LinkedIn Feed workflow");
     expect(plain).not.toContain("# Social growth");

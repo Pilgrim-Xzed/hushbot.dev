@@ -21,6 +21,7 @@ import {
   BootProgressSchema,
   BotEventSchema,
   BotSchema,
+  BrowserUrl,
   ChatPreviewSchema,
   CheckoutResultSchema,
   COMPUTER_HANDOFF_REASON_MAX_LENGTH,
@@ -741,6 +742,31 @@ describe("computer surface", () => {
     expect(ComputerInputInput.safeParse({ botId: "b1", surface: "mac", actions }).success).toBe(
       false,
     );
+  });
+
+  it("takes an open address only when the computer would (control.py parse_url)", () => {
+    for (const url of [
+      "https://x.com/home",
+      "http://example.test/a?b=c#d",
+      "https://example.test/caf\u00e9",
+      ` https://example.test/trimmed `,
+    ])
+      expect(BrowserUrl.safeParse(url).success, url).toBe(true);
+    // Whitespace, control, format and separator characters, as the computer refuses them.
+    for (const url of [
+      "https://example.test/a b",
+      "https://example.test/a\tb",
+      "https://example.test/\u0085",
+      "https://example.test/a\u200bb",
+      "https://example.test/a\u2028b",
+      "https://example.test/a\u00a0b",
+      "https://example.test/a\ufeffb",
+      "https://user:secret@example.test/",
+      "javascript:alert(1)",
+      "ftp://example.test/",
+      `https://example.test/${"a".repeat(2048)}`,
+    ])
+      expect(BrowserUrl.safeParse(url).success, url).toBe(false);
   });
 
   it("defaults a stored computer event with no surface to own (backward-compatible)", () => {
@@ -1646,12 +1672,13 @@ describe("run outcomes", () => {
       "owner_stop",
       "parent_stop",
       "paused",
+      "runtime_outdated",
       "provider",
       "tool",
       "entitlement",
       "internal",
     ]);
-    expect(RUN_REASONS).toHaveLength(18);
+    expect(RUN_REASONS).toHaveLength(19);
     expect(STOP_STATES).toEqual(["idle", "stopping", "stopped"]);
   });
 
