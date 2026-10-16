@@ -459,6 +459,9 @@ export function createComputerStream(
         let unchangedDelay = FRAME_UNCHANGED_MIN_MS;
         let inFlight: number | undefined;
         let wakePending = false;
+        // Whether requests ask the computer to hold for a change; an API from
+        // before holds refuses the field, and is then asked without it.
+        let holds = true;
         const viewport = canvas?.parentElement ?? canvas;
         let maxWidth = computerFrameWidth(
           viewport?.getBoundingClientRect().width ?? 0,
@@ -560,9 +563,9 @@ export function createComputerStream(
           const after = revision;
           const query = new URLSearchParams({ maxWidth: String(maxWidth) });
           if (after !== undefined) query.set("after", after);
-          query.set("waitMs", String(FRAME_WAIT_MS));
+          if (holds) query.set("waitMs", String(FRAME_WAIT_MS));
           if (surface === "local") query.set("surface", "local");
-          arm(current, FRAME_DEADLINE_MS);
+          arm(current, holds ? FRAME_DEADLINE_MS : FRAME_REQUEST_TIMEOUT_MS);
           try {
             const response = await (options.fetchImpl ?? globalFetch)(
               `/computers/${encodeURIComponent(botId)}/frame?${query}`,
@@ -577,6 +580,14 @@ export function createComputerStream(
               legacy = true;
               clearTimeout(watchdog);
               connectLegacy(current);
+              return;
+            }
+            if (response.status === 400 && holds) {
+              // An API from before holds refuses the field: ask without it from now on.
+              await response.body?.cancel().catch(() => {});
+              holds = false;
+              clearTimeout(watchdog);
+              scheduleFrame(current, 0);
               return;
             }
             if (!response.ok) {

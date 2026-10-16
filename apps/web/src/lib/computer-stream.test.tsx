@@ -1360,3 +1360,26 @@ test("the screen has no size until a frame shows it, then names the desktop for 
   expect([canvasOf().width, canvasOf().height]).toEqual([640, 400]);
   expect(screenOf()).toBe("1280x800");
 });
+
+test("an API from before holds refuses the wait once; the viewer then asks without it", async () => {
+  const server = frameServer();
+  show({ botId: "test-bot", options: { ...server, ...frameDecoder() } });
+  expect(server.requests[0]?.url.searchParams.get("waitMs")).toBe(String(FRAME_WAIT_MS));
+  server.requests[0]?.answer(new Response(null, { status: 400 }));
+  await settle();
+  await advance(0);
+  expect(server.requests).toHaveLength(2);
+  expect(server.requests[1]?.url.searchParams.has("waitMs")).toBe(false);
+  expect(statusOf()).toBe("connecting");
+  server.requests[1]?.answer(frameResponse(fullMeta()));
+  await settle();
+  expect(statusOf()).toBe("live");
+  await advance(FRAME_INTERVAL_MS);
+  expect(server.requests[2]?.url.searchParams.toString()).toBe("maxWidth=640&after=first");
+  // A second refusal is a real failure, reported and retried with backoff.
+  server.requests[2]?.answer(new Response(null, { status: 400 }));
+  await settle();
+  expect(statusOf()).toBe("reconnecting");
+  await advance(RECONNECT_MIN_MS);
+  expect(server.requests).toHaveLength(4);
+});
