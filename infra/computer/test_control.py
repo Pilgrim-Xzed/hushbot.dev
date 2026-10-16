@@ -13,6 +13,7 @@ import json
 import os
 import queue
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -585,11 +586,13 @@ class FrameHoldTests(unittest.TestCase):
         return handler
 
     def test_input_wakes_a_held_request_at_once(self):
-        answer = self.hold(5.0)
-        time.sleep(0.05)
-        self.change()
-        self.frames.wake()
-        (status, _mime, metadata, _payload), elapsed = answer()
+        # A minute's tick: only the wake can end this hold in time.
+        with patch.object(control, "FRAME_WAIT_TICKS_SEC", ((None, 60.0),)):
+            answer = self.hold(5.0)
+            time.sleep(0.05)
+            self.change()
+            self.frames.wake()
+            (status, _mime, metadata, _payload), elapsed = answer()
         self.assertEqual(status, 200)
         self.assertEqual(metadata["patch"]["base"], self.base)
         self.assertLess(elapsed, 1.0)
@@ -619,13 +622,80 @@ class FrameHoldTests(unittest.TestCase):
         self.assertEqual(answer()[0][0], 204)
 
     def test_a_reset_wakes_held_requests_into_a_full_frame(self):
-        answer = self.hold(5.0)
-        time.sleep(0.05)
-        self.frames.reset()
-        (status, _mime, metadata, _payload), elapsed = answer()
+        with patch.object(control, "FRAME_WAIT_TICKS_SEC", ((None, 60.0),)):
+            answer = self.hold(5.0)
+            time.sleep(0.05)
+            self.frames.reset()
+            (status, _mime, metadata, _payload), elapsed = answer()
         self.assertEqual(status, 200)
         self.assertNotIn("patch", metadata)
         self.assertLess(elapsed, 1.0)
+
+    def test_the_tick_slows_with_time_since_input_and_a_change_alone_never_speeds_it(self):
+        now = time.monotonic()
+        for quiet, tick in ((0.5, 1 / 24), (5.0, 1 / 8), (50.0, 1 / 4)):
+            with self.subTest(quiet=quiet):
+                self.frames._last_change = now - quiet
+                self.assertEqual(self.frames._tick(now), tick)
+        # A blinking caret is a change, not input: it leaves the tick alone.
+        self.frames._last_change = now - 50.0
+        self.change()
+        self.assertEqual(self.frames.capture(self.base, 640)[0], 200)
+        self.assertEqual(self.frames._tick(time.monotonic()), 1 / 4)
+
+    def test_two_viewers_and_every_tier_skip_the_resize_on_an_unchanged_screen(self):
+        other = self.frames.capture(None, 640)[2]["revision"]
+        wide = self.frames.capture(None, 1280)[2]["revision"]
+        with patch.object(Image.Image, "resize", autospec=True, side_effect=Image.Image.resize) as resize, \
+             patch.object(control.ImageChops, "difference", wraps=control.ImageChops.difference) as diff:
+            for _ in range(3):
+                for revision, width in ((self.base, 640), (other, 640), (wide, 1280)):
+                    self.assertEqual(self.frames.capture(revision, width)[0], 204)
+            resize.assert_not_called()
+            diff.assert_not_called()
+            # After a change each viewer gets its frame once, then shares the grab again.
+            self.change()
+            first = self.frames.capture(self.base, 640)[2]["revision"]
+            second = self.frames.capture(other, 640)[2]["revision"]
+            resize.reset_mock()
+            diff.reset_mock()
+            for revision in (first, second):
+                self.assertEqual(self.frames.capture(revision, 640)[0], 204)
+            resize.assert_not_called()
+            diff.assert_not_called()
+        raws = {id(entry["raw"]) for entry in self.frames._entries.values() if entry.get("raw") is not None}
+        self.assertEqual(len(raws), 1)
+
+    def test_holds_past_the_cap_answer_at_once_without_holding(self):
+        with patch.object(control, "MAX_FRAME_HOLDS", 1), \
+             patch.object(control, "FRAME_WAIT_TICKS_SEC", ((None, 60.0),)):
+            answer = self.hold(5.0)
+            time.sleep(0.05)
+            started = time.monotonic()
+            result, held = self.frames.capture_held(self.base, 640, 5.0)
+            self.assertLess(time.monotonic() - started, 0.5)
+            self.assertEqual((result[0], held), (204, False))
+            self.change()
+            self.frames.wake()
+            self.assertEqual(answer()[0][0], 200)
+        # The first hold has ended: the next one may hold again.
+        self.assertTrue(self.frames.capture_held(None, 640, 0.05)[1])
+
+    def test_a_hold_whose_client_has_gone_ends_at_the_next_read(self):
+        with patch.object(control, "FRAME_WAIT_TICKS_SEC", ((None, 0.02),)):
+            started = time.monotonic()
+            result, held = self.frames.capture_held(self.base, 640, 5.0, alive=lambda: False)
+        self.assertEqual((result[0], held), (204, True))
+        self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_a_closed_connection_reads_as_a_departed_client(self):
+        server, client = socket.socketpair()
+        self.addCleanup(server.close)
+        handler = object.__new__(control.Handler)
+        handler.connection = server
+        self.assertTrue(handler._client_present())
+        client.close()
+        self.assertFalse(handler._client_present())
 
     def test_an_unchanged_screen_is_told_from_the_raw_grab_before_any_resize(self):
         with patch.object(Image.Image, "resize", autospec=True, side_effect=Image.Image.resize) as resize:
@@ -653,8 +723,10 @@ class FrameHoldTests(unittest.TestCase):
         self.assertEqual((metadata["width"], metadata["height"]), (1920, 1200))
         resize.assert_not_called()
         revisions = [metadata["revision"]] + [self.frames.capture(None, 1920)[2]["revision"] for _ in range(2)]
-        for revision in revisions:
-            self.assertEqual(self.frames.capture(revision, 1920)[0], 204)
+        with patch.object(control.ImageChops, "difference", wraps=control.ImageChops.difference) as diff:
+            for revision in revisions:
+                self.assertEqual(self.frames.capture(revision, 1920)[0], 204)
+        diff.assert_not_called()
 
     def test_frame_wait_is_bounded_and_absent_for_older_clients(self):
         self.assertIsNone(control.frame_wait(None))
@@ -666,12 +738,17 @@ class FrameHoldTests(unittest.TestCase):
 
     def test_endpoint_honours_a_bounded_hold_and_says_so(self):
         with patch.object(control.SCREENS, "get", return_value=SimpleNamespace(frames=self.frames)):
-            first = self.handler("screen=bot-one&maxWidth=640", wait="0")
+            first = self.handler("screen=bot-one&maxWidth=640", wait="10")
             first.do_GET()
             first.send_response.assert_called_once_with(200)
             headers = dict(call.args for call in first.send_header.call_args_list)
             self.assertEqual(headers[control.FRAME_WAITED_HEADER], "1")
             revision = json.loads(headers["X-Hush-Frame"])["revision"]
+            # A zero hold is no hold: its 204 is not one to ask again at once.
+            zero = self.handler("screen=bot-one&maxWidth=640&after=" + revision, wait="0")
+            zero.do_GET()
+            zero.send_response.assert_called_once_with(204)
+            self.assertNotIn(control.FRAME_WAITED_HEADER, dict(call.args for call in zero.send_header.call_args_list))
             started = time.monotonic()
             held = self.handler("screen=bot-one&maxWidth=640&after=" + revision, wait="50")
             held.do_GET()
@@ -738,7 +815,7 @@ class ObserveTests(unittest.TestCase):
             elapsed = time.monotonic() - started
         self.assertGreaterEqual(elapsed, 0.1)
         self.assertLess(elapsed, 1.0)
-        self.assertLessEqual(grab.call_count, 4)
+        self.assertLessEqual(grab.call_count, 6)
 
     def test_format_and_settle_are_validated_before_any_capture(self):
         with patch.object(control, "grab_screen", return_value=self.page()) as grab:
@@ -1559,6 +1636,7 @@ class PageTests(unittest.TestCase):
         self.page({"url": self.URL})
         self.open_call.assert_called_with("bot-one", self.URL, False)
         self.screen.broadcast.wake.assert_called()
+        self.screen.frames.wake.assert_called()
         self.screen.open_browser.assert_not_called()
         self.inject.assert_not_called()
 

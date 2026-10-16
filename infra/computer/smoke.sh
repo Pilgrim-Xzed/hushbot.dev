@@ -101,7 +101,7 @@ echo "$out" | grep -q '"mediaType":"image/jpeg","width":640,"height":400'; repor
 # a held request on an unchanged screen answers 204 only at its deadline; the
 # screen's own width is a tier.
 curl -fsS -D "$WORK/frame-head" -o "$WORK/frame-body" -H "Authorization: Bearer $TOKEN" \
-  -H "X-Hush-Frame-Wait: 0" "$BASE/v1/frame?maxWidth=640" 2>/dev/null
+  -H "X-Hush-Frame-Wait: 100" "$BASE/v1/frame?maxWidth=640" 2>/dev/null
 grep -a -qi '^Content-Type: image/jpeg' "$WORK/frame-head"; report "frame" $?
 grep -a -qi '^X-Hush-Frame-Waited: 1' "$WORK/frame-head"; report "frame hold honoured" $?
 rev=$(grep -a -i '^X-Hush-Frame:' "$WORK/frame-head" | sed -E 's/.*"revision":"([^"]+)".*/\1/')

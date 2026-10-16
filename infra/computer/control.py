@@ -42,8 +42,10 @@ import os
 import queue
 import secrets
 import re
+import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -156,7 +158,9 @@ OBSERVE_PNG_LEVEL = 1
 # a whole turn: on request, the grab waits until two reads agree, this long
 # at most, re-reading at this tick.
 OBSERVE_SETTLE_MAX_MS = 1_000
-OBSERVE_SETTLE_TICK_SEC = 0.05
+# About one and a half of Chromium's 60 Hz paints: a page still drawing
+# differs between two reads this far apart.
+OBSERVE_SETTLE_TICK_SEC = 0.025
 # Keep text entry responsive; human verification is handled by the owner.
 INPUT_KEY_DELAY_MS = 1
 INPUT_SCROLL_DELAY_MS = 1
@@ -170,19 +174,24 @@ STREAM_BOUNDARY = b"hushframe"
 # 1440 device pixels (the expanded pane on a retina display).
 FRAME_WIDTHS = (640, 960, 1440, 1920)
 FRAME_CACHE_REVISIONS = 3
-# Three 1920x1200 revisions at four bytes a pixel, plus the newest one's raw
-# grab, which an unchanged screen matches before any resize.
+# Three 1920x1200 revisions at four bytes a pixel. Revisions of the screen as
+# it is now share one raw grab (6.9 MB at most per screen, outside this
+# budget), which an unchanged screen matches before any resize.
 FRAME_CACHE_BYTES = 36 * 1024 * 1024
 FRAME_CACHE_TTL_SEC = 10
 # A viewer may ask /v1/frame to hold until the screen changes, this long at
 # most (Handler.timeout is 30 s). Input on the screen ends the hold at once;
 # between inputs the screen is re-read at a tick that slows the longer it
-# stays still: a page still loading is caught quickly, a quiet desktop
-# costs a few grabs a second.
+# has been since input: a page loading after a click is caught quickly, a
+# quiet desktop (a blinking caret included) costs a few grabs a second.
 FRAME_WAIT_MAX_MS = 10_000
 FRAME_WAIT_HEADER = "X-Hush-Frame-Wait"
 FRAME_WAITED_HEADER = "X-Hush-Frame-Waited"
 FRAME_WAIT_TICKS_SEC = ((1.0, 1 / 24), (10.0, 1 / 8), (None, 1 / 4))
+# Held requests per screen: one per open view is the norm. Past this, a
+# request answers at once without the waited header, and its viewer backs
+# off as from an image without holds.
+MAX_FRAME_HOLDS = 4
 # Lossless encoding is useful for cursors and small text changes, but trying
 # PNG on a large browser/video region can cost more than the frame budget.
 FRAME_PNG_MAX_PIXELS = 16_384
@@ -1196,7 +1205,9 @@ class ScreenFrames:
         # Held requests wait here, outside _lock, for input or a changed read.
         self._changed = threading.Condition()
         self._wakes = 0
+        # When input last landed on the screen; it sets the re-read tick.
         self._last_change = 0.0
+        self._holds = 0
         self.reset()
 
     def reset(self):
@@ -1227,25 +1238,43 @@ class ScreenFrames:
         return FRAME_WAIT_TICKS_SEC[-1][1]
 
     def capture(self, after, max_width, wait_sec=0.0):
+        """capture_held's answer, for a caller that need not know whether it held."""
+        return self.capture_held(after, max_width, wait_sec)[0]
+
+    def capture_held(self, after, max_width, wait_sec=0.0, alive=None):
         """The screen now, or, with a wait, the screen once it differs from
-        `after`, else 204 at the deadline. Waiting never holds the lock, so
-        other viewers and the bot's own capture go on meanwhile."""
-        deadline = time.monotonic() + wait_sec
-        with self._changed:
-            seen = self._wakes
-        while True:
-            result = self._capture_once(after, max_width)
-            if result[0] != 204:
-                return result
-            now = time.monotonic()
-            remaining = deadline - now
-            if remaining <= 0:
-                return result
+        `after`, else 204 at the deadline; and whether the request held.
+        Waiting never holds the lock, so other viewers and the bot's own
+        capture go on meanwhile. Past MAX_FRAME_HOLDS a request answers at
+        once, and a hold whose client has gone (`alive` false) ends early."""
+        held = False
+        if wait_sec > 0:
             with self._changed:
-                # A wake that landed during the read is not waited on again.
-                if self._wakes == seen:
-                    self._changed.wait(min(remaining, self._tick(now)))
+                if self._holds < MAX_FRAME_HOLDS:
+                    self._holds += 1
+                    held = True
+        if not held:
+            return self._capture_once(after, max_width), False
+        try:
+            deadline = time.monotonic() + wait_sec
+            with self._changed:
                 seen = self._wakes
+            while True:
+                result = self._capture_once(after, max_width)
+                if result[0] != 204:
+                    return result, True
+                now = time.monotonic()
+                remaining = deadline - now
+                if remaining <= 0 or (alive is not None and not alive()):
+                    return result, True
+                with self._changed:
+                    # A wake that landed during the read is not waited on again.
+                    if self._wakes == seen:
+                        self._changed.wait(min(remaining, self._tick(now)))
+                    seen = self._wakes
+        finally:
+            with self._changed:
+                self._holds -= 1
 
     def _prune(self, now):
         for revision, entry in list(self._entries.items()):
@@ -1283,15 +1312,16 @@ class ScreenFrames:
             image = grab_screen(self._display).convert("RGB")
             physical = {"width": image.width, "height": image.height}
             width = min(max_width, image.width)
+            pixels = image.tobytes()
             base = self._entries.get(after)
-            # The newest revision keeps its raw grab: an unchanged screen is
-            # told from one byte compare, before any resize or diff.
+            # A revision of the screen as it is now keeps the raw grab: an
+            # unchanged screen is told from one byte compare, before any
+            # resize or diff, whichever viewer and tier asks.
             if base and base.get("raw") is not None and base["screen"] == physical and base["image"].width == width:
-                if image.tobytes() == base["raw"]:
+                if pixels == base["raw"]:
                     base["time"] = now
                     self._entries.move_to_end(after)
                     return 204, None, {"revision": after, "width": base["image"].width, "height": base["image"].height, "screen": physical}, b""
-            raw = image.tobytes() if width < image.width else None
             if width < image.width:
                 image = image.resize((width, max(1, round(image.height * width / image.width))), Image.Resampling.LANCZOS)
             metadata = {"width": image.width, "height": image.height, "screen": physical}
@@ -1302,7 +1332,6 @@ class ScreenFrames:
                 base["time"] = now
                 self._entries.move_to_end(after)
                 return 204, None, {"revision": after, **metadata}, b""
-            self._last_change = now
 
             if bbox:
                 # One encoded pixel of context avoids interpolation seams when
@@ -1326,10 +1355,16 @@ class ScreenFrames:
             # storage conservatively rather than only their three wire channels.
             size = image.width * image.height * 4
             if size <= FRAME_CACHE_BYTES:
-                # Only the newest revision keeps its raw grab.
+                # Revisions of these same pixels (another viewer's, another
+                # tier's) share this grab; the rest show an older screen and
+                # drop theirs, so a screen holds one raw grab at most.
                 for entry in self._entries.values():
-                    entry.pop("raw", None)
-                self._entries[revision] = {"image": image, "screen": physical, "time": now, "bytes": size, "raw": raw}
+                    if entry.get("raw") is not None:
+                        if entry["raw"] == pixels:
+                            entry["raw"] = pixels
+                        else:
+                            del entry["raw"]
+                self._entries[revision] = {"image": image, "screen": physical, "time": now, "bytes": size, "raw": pixels}
                 self._bytes += size
                 while len(self._entries) > FRAME_CACHE_REVISIONS or self._bytes > FRAME_CACHE_BYTES:
                     _, expired = self._entries.popitem(last=False)
@@ -1444,6 +1479,7 @@ def handle_page(body):
                 opened = open_page(screen, url, new_tab)
         finally:
             screen.broadcast.wake()
+            screen.frames.wake()
         started = not opened and await_browser(screen.id)
     args = {"offset": offset, "limit": limit, "links": links}
     answer = BRIDGE_SERVER.page(screen.id, args)
@@ -1712,8 +1748,8 @@ class Handler(BaseHTTPRequestHandler):
                 screen_id, after, width = frame_request(query)
                 wait = frame_wait(self.headers.get(FRAME_WAIT_HEADER))
                 screen = SCREENS.get(screen_id)
-                result = screen.frames.capture(after, width, wait or 0.0)
-                self._frame_reply(*result, waited=wait is not None)
+                result, held = screen.frames.capture_held(after, width, wait or 0.0, alive=self._client_present)
+                self._frame_reply(*result, waited=held)
                 return
             screen = SCREENS.get(stream_screen_id(query))
         except RequestError as error:
@@ -1726,6 +1762,18 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(500, {"error": "internal error"})
             return
         self._stream(screen)
+
+    def _client_present(self):
+        """Whether the client still waits for this answer. It sends nothing
+        after its request, so a socket with something to read has closed."""
+        connection = getattr(self, "connection", None)
+        if connection is None:
+            return True
+        try:
+            readable, _, _ = select.select([connection], [], [], 0)
+            return not readable or connection.recv(1, socket.MSG_PEEK) != b""
+        except (OSError, ValueError):
+            return False
 
     def _frame_reply(self, status, content_type, metadata, payload, waited=False):
         try:
