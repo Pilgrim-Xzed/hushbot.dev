@@ -12,7 +12,7 @@ is for; `infra/e2b/README.md` and `infra/daytona/README.md` say how to serve it.
 | `control.py` | The control server: screens, observe and act, shell, files, the stream, egress login, restart and sign-out. |
 | `browser.py`, `cookies.py`, `cookie-host.py` | Chromium per screen, and the hush extension's native host that carries sign-ins between screens. |
 | `egress.py` | The browser egress client: on from boot with `HUSH_EGRESS=1`, otherwise after the API's login. |
-| `desktop/` | Wallpaper, icons, dock, GTK, fontconfig, Chromium policy and the extension. |
+| `desktop/` | Wallpaper, icons, dock, GTK, fontconfig, Chromium policy, the extension and `bin/hush-card`. |
 | `smoke.sh`, `test_*.py` | Host-side smoke test and unit tests; `.dockerignore` keeps them out of the image. |
 
 ## Image version
@@ -38,7 +38,7 @@ shares uid 1000 and can reach these operations with the control token, as it cou
 do by hand. Reset computer destroys the machine provider-side and is not an in-VM route.
 
 **The published v0.0.8 image still has the old site restrictions**, and it has neither
-`POST /v1/page` nor the `open` action below: v0.0.9 will carry them. It is pinned in
+`POST /v1/page`, the `open` action below nor `hush-card`: v0.0.9 will carry them. It is pinned in
 `packages/adapters/scripts/computer-image.ts` as `COMPUTER_IMAGE`, which both template
 builders read. Updating this checkout or the API does not update an existing computer.
 An existing or paused sandbox keeps its runtime, browser sign-ins and files.
@@ -120,6 +120,12 @@ a log, an error message or any store.
   persisting a recoverable password or card into the bot-readable home.
 - Tools bots use from the shell: python3 with Pillow and BeautifulSoup, curl, git, jq and
   ffmpeg.
+- `hush-card`, from v0.0.9 (the published v0.0.8 image has none): a text card PNG for an
+  original post. `hush-card --text "..." --out ~/cards/one.png [--brand "..."]
+  [--size 1080x1350|1080x1080] [--palette 1|2|3|4]` draws the words in Inter on a solid
+  background at the largest size that fits, the brand small at the bottom, and prints the
+  path. Text is at most 240 characters, the output a `.png` inside the home; emoji may
+  render as boxes.
 - Nothing per-user: the home is a bind mount, so settings live under `/etc`.
 
 ## Build and test locally
