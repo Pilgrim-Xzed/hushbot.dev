@@ -296,6 +296,9 @@ jobs:
         run: |
           set -euo pipefail
           host="$(printf '%s' "$HUSH_DEPLOY_CONFIG" | python3 -c 'import json, sys; print(json.load(sys.stdin)["render_values"]["APP_HOSTNAME"])')"
+          # During a domain move the app also learns its old address, so the
+          # signed-in session follows it there (src/session-move.ts).
+          previous="$(printf '%s' "$HUSH_DEPLOY_CONFIG" | python3 -c 'import json, sys; print(json.load(sys.stdin)["render_values"].get("PREVIOUS_APP_HOSTNAME", ""))')"
           # The version, the update feed (first-party, on the app host), the
           # channel file's release notes, and the targets from
           # electron-builder.yml (DMG and zip). forceCodeSigning: a missing
@@ -304,6 +307,7 @@ jobs:
             -c.forceCodeSigning=true \
             -c.extraMetadata.version="$VERSION" \
             -c.extraMetadata.hushWebUrl="https://$host" \
+            ${previous:+"-c.extraMetadata.hushPreviousWebUrl=https://$previous"} \
             -c.extraMetadata.hushUpdateUrl="https://$host/desktop/updates" \
             -c.publish.url="https://$host/desktop/updates" \
             -c.releaseInfo.releaseNotesFile="$RELEASE_NOTES_FILE"

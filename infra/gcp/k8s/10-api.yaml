@@ -71,8 +71,9 @@ spec:
               value: "3102"
             - name: HUSH_WEB_DIST
               value: /app/web
+            # The app's origin, and during a domain move its old one too.
             - name: HUSH_WEB_ORIGINS
-              value: https://__APP_HOSTNAME__
+              value: __WEB_ORIGINS__
             # Where account providers send the owner back after Connect.
             - name: HUSH_PUBLIC_URL
               value: https://__APP_HOSTNAME__

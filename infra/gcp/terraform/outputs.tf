@@ -91,19 +91,24 @@ output "deploy_config" {
 
     # Values deploy.sh substitutes for __NAME__ tokens in ../k8s.
     render_values = {
-      PROJECT_ID     = var.project_id
-      REGION         = var.region
-      ZONE           = var.zone
-      SITE_HOSTNAME  = var.site_hostname
-      APP_HOSTNAME   = var.app_hostname
-      STATIC_IP_NAME = google_compute_global_address.ingress.name
-      CERTMAP        = google_certificate_manager_certificate_map.app.name
-      IMAGE_REPO     = local.image_repository
-      SQL_CIDR       = local.private_services_cidr
-      NODES_CIDR     = google_compute_subnetwork.nodes.ip_cidr_range
-      EDGE_POLICY    = var.cloudflare_only ? google_compute_security_policy.edge[0].name : ""
-      NAMESPACE      = local.k8s_namespace
-      RELEASES_URL   = local.releases_url
+      PROJECT_ID    = var.project_id
+      REGION        = var.region
+      ZONE          = var.zone
+      SITE_HOSTNAME = var.site_hostname
+      APP_HOSTNAME  = var.app_hostname
+      # A domain move's old pair (empty otherwise): the landing page's redirects,
+      # the app's keeps serving, and both app origins may call the API.
+      PREVIOUS_SITE_HOSTNAME = var.previous_site_hostname
+      PREVIOUS_APP_HOSTNAME  = var.previous_app_hostname
+      WEB_ORIGINS            = join(",", [for host in compact([var.app_hostname, var.previous_app_hostname]) : "https://${host}"])
+      STATIC_IP_NAME         = google_compute_global_address.ingress.name
+      CERTMAP                = google_certificate_manager_certificate_map.app.name
+      IMAGE_REPO             = local.image_repository
+      SQL_CIDR               = local.private_services_cidr
+      NODES_CIDR             = google_compute_subnetwork.nodes.ip_cidr_range
+      EDGE_POLICY            = var.cloudflare_only ? google_compute_security_policy.edge[0].name : ""
+      NAMESPACE              = local.k8s_namespace
+      RELEASES_URL           = local.releases_url
     }
 
     secret_provider_classes_yaml = templatefile("${path.module}/templates/secret-provider-classes.yaml.tftpl", {

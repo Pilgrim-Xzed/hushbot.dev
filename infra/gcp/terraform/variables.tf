@@ -51,6 +51,28 @@ variable "app_hostname" {
   }
 }
 
+variable "previous_site_hostname" {
+  description = "During a move to a new domain: the landing page's old hostname. It answers with a permanent redirect to site_hostname. Its certificate must already be on the certificate map (lb.tf keeps the one issued before the move). Empty when nothing moved."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.previous_site_hostname == "" || can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.previous_site_hostname))
+    error_message = "previous_site_hostname must be empty or a lowercase DNS hostname without a trailing dot."
+  }
+}
+
+variable "previous_app_hostname" {
+  description = "During a move to a new domain: the app's old hostname. It keeps serving the app and API, because installed desktop apps and signed-in browsers still use it, until it is emptied. Its certificate must already be on the certificate map. Empty when nothing moved."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.previous_app_hostname == "" || can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.previous_app_hostname))
+    error_message = "previous_app_hostname must be empty or a lowercase DNS hostname without a trailing dot."
+  }
+}
+
 variable "dns_zone_domain" {
   description = "Set to a domain (for example example.com) to host it in Cloud DNS and publish the app and certificate records there. Empty: the records are printed as outputs for another DNS provider."
   type        = string

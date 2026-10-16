@@ -9,6 +9,7 @@ import {
   isSiteUrl,
   MAX_DEEP_LINK_LENGTH,
   MAX_SITE_URL_LENGTH,
+  packagedPreviousWebUrl,
   packagedUpdateUrl,
   packagedWebUrl,
   protocolClientArgs,
@@ -92,6 +93,18 @@ describe("packagedWebUrl", () => {
 });
 
 describe("packagedUpdateUrl", () => {
+  it("reads an https hushPreviousWebUrl from a package.json, and nothing else", () => {
+    expect(packagedPreviousWebUrl('{"hushPreviousWebUrl":"https://app.old.example"}')).toBe(
+      "https://app.old.example/",
+    );
+    expect(
+      packagedPreviousWebUrl('{"hushPreviousWebUrl":"http://app.old.example"}'),
+    ).toBeUndefined();
+    expect(packagedPreviousWebUrl('{"hushPreviousWebUrl":42}')).toBeUndefined();
+    expect(packagedPreviousWebUrl('{"hushWebUrl":"https://app.example"}')).toBeUndefined();
+    expect(packagedPreviousWebUrl("not json")).toBeUndefined();
+  });
+
   it("reads an https hushUpdateUrl from a package.json, and nothing else", () => {
     expect(packagedUpdateUrl('{"hushUpdateUrl":"https://app.example/desktop/updates"}')).toBe(
       "https://app.example/desktop/updates",

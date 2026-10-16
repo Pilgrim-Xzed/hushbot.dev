@@ -57,6 +57,7 @@ import {
 } from "./pet.js";
 import { createRendererHandler } from "./renderer-bundle.js";
 import { rendererBundled } from "./renderer-policy.js";
+import { moveSession } from "./session-move.js";
 import { readSmallFile, writeSmallFile } from "./small-file.js";
 import { createSubscriptions } from "./subscriptions.js";
 import { checkFromMenu, createDesktopUpdater, startUpdateChecks } from "./updater.js";
@@ -65,6 +66,7 @@ import {
   deepLinkFromArgv,
   isAllowedUrl,
   isSameOrigin,
+  packagedPreviousWebUrl,
   packagedUpdateUrl,
   packagedWebUrl,
   protocolClientArgs,
@@ -93,6 +95,9 @@ function readManifest(): string {
 const manifest = readManifest();
 const webUrl = resolveWebUrl(process.env.HUSH_WEB_URL, packagedWebUrl(manifest));
 const updateUrl = packagedUpdateUrl(manifest);
+/** During a domain move, only toward the address this build was packaged with. */
+const previousWebUrl =
+  webUrl === packagedWebUrl(manifest) ? packagedPreviousWebUrl(manifest) : undefined;
 const iconPath = appIconPath(process.platform, app.getAppPath());
 /** macOS shows the icon in the Dock; elsewhere each window carries it. */
 const windowIcon = process.platform === "darwin" ? undefined : iconPath;
@@ -720,7 +725,9 @@ function installMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function start() {
+async function start() {
+  // A domain move carries the session to the new address before anything loads it.
+  await moveSession(session.defaultSession.cookies, previousWebUrl, webUrl).catch(() => false);
   try {
     app.dock?.setIcon(iconPath);
   } catch {
