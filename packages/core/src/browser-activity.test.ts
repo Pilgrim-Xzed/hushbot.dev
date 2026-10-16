@@ -257,6 +257,7 @@ describe("browser activity journal", () => {
       ctx.call("browser_activity_begin", BEGIN),
       ctx.call("browser_activity_begin", {
         ...BEGIN,
+        content: "A different fictional reply for a second conversation.",
         targetUrl: "https://x.com/example/status/987",
       }),
       ctx.call("browser_activity_begin", {
@@ -457,7 +458,7 @@ describe("browser activity journal", () => {
     const hushed = data(
       await context.call(
         "browser_activity_begin",
-        { ...BEGIN, targetUrl: "https://x.com/i/status/777" },
+        { ...BEGIN, content: "A late fictional reply.", targetUrl: "https://x.com/i/status/777" },
         night,
       ),
     );
@@ -602,6 +603,119 @@ describe("browser activity journal", () => {
         await post("p2", "Most plans fail on Monday morning, not in the planning: keep it short."),
       ).sendAllowed,
     ).toBe(true);
+  });
+
+  it("keeps one community a day on Reddit, spaces messages in one Discord channel, and caps the day's writes", async () => {
+    const context = await setup();
+    const run = { ...RUN, timeZone: "UTC", platforms: ["reddit", "discord", "x"] };
+    const comment = (thread: string, sub = "startups") =>
+      context.call(
+        "browser_activity_begin",
+        {
+          platform: "reddit",
+          action: "comment",
+          targetUrl: `https://www.reddit.com/r/${sub}/comments/${thread}/some_title/`,
+          content: `A useful fictional answer in ${thread}. I work on Example.`,
+        },
+        run,
+      );
+    expect(data(await comment("aaa111")).sendAllowed).toBe(true);
+    const second = data(await comment("bbb222"));
+    expect(second.sendAllowed).toBe(false);
+    expect(JSON.stringify(second)).toContain("One community a day on Reddit");
+    expect(data(await comment("ccc333", "SaaS")).sendAllowed).toBe(true);
+    // Discord: twenty minutes between the bot's messages in one channel.
+    const channel = "https://discord.com/channels/100000000000000001/100000000000000002";
+    const say = (content: string, target = channel) =>
+      context.call(
+        "browser_activity_begin",
+        { platform: "discord", action: "reply", targetUrl: target, content },
+        run,
+      );
+    expect(data(await say("Welcome! Start with the desktop app.")).sendAllowed).toBe(true);
+    const crowding = data(await say("Also, the docs cover the first run."));
+    expect(crowding.sendAllowed).toBe(false);
+    expect(JSON.stringify(crowding)).toContain(
+      "Wait 20 min before another message in this Discord channel",
+    );
+    expect(
+      data(await say("Answering here instead.", `${channel.slice(0, -1)}3/100000000000000009`))
+        .sendAllowed,
+    ).toBe(true);
+    context.setNow(new Date(NOW.getTime() + 21 * 60_000));
+    expect(data(await say("Twenty-one minutes later is fine.")).sendAllowed).toBe(true);
+    // The same words to a second conversation on the platform are refused for a week;
+    // rewritten natively for another platform they are not.
+    const echo = await say(
+      "Welcome! Start with the desktop app.",
+      "https://discord.com/channels/100000000000000001/100000000000000004/100000000000000010",
+    );
+    expect(echo.isError).toBe(true);
+    expect(output(echo)).toContain("already said this in another conversation");
+    expect(
+      data(
+        await context.call(
+          "browser_activity_begin",
+          {
+            platform: "x",
+            action: "reply",
+            targetUrl: "https://x.com/i/status/5551",
+            content: "Welcome! Start with the desktop app.",
+          },
+          run,
+        ),
+      ).sendAllowed,
+    ).toBe(true);
+  });
+
+  it("stops at the campaign's daily total across platforms", async () => {
+    const context = await setup();
+    const run = { ...RUN, timeZone: "UTC", platforms: ["discord"] };
+    // Discord allows 20 replies a day; two channels, 20 minutes apart, fill the 40 total.
+    let n = 0;
+    for (let round = 0; round < 20; round += 1) {
+      context.setNow(new Date(NOW.getTime() + round * 21 * 60_000));
+      for (const channelId of ["100000000000000002", "100000000000000003"]) {
+        n += 1;
+        const result = data(
+          await context.call(
+            "browser_activity_begin",
+            {
+              platform: "discord",
+              action: round < 10 ? "reply" : "post",
+              targetUrl: `https://discord.com/channels/100000000000000001/${channelId}`,
+              content: `Fictional message number ${n}.`,
+            },
+            run,
+          ),
+        );
+        // Posts are capped at 5 a day on Discord, so the later rounds are refused there.
+        if (round >= 10 && n > 20 + 5) expect(result.sendAllowed).toBe(false);
+      }
+    }
+    const used = data(await context.call("browser_activity_list", { limit: 30 }, run)).total;
+    expect(used).toBeGreaterThanOrEqual(25);
+  });
+
+  it("filters the list by action and by time", async () => {
+    const context = await setup();
+    const first = data(await context.call("browser_activity_begin", BEGIN));
+    context.setNow(new Date(NOW.getTime() + 3_600_000));
+    await context.call("browser_activity_begin", {
+      ...BEGIN,
+      action: "reaction",
+      targetUrl: "https://x.com/i/status/8",
+      content: "Like",
+    });
+    const replies = data(await context.call("browser_activity_list", { action: "reply" }));
+    expect(replies.entries.map((entry) => entry.id)).toEqual([first.entry.id]);
+    const recent = data(
+      await context.call("browser_activity_list", {
+        since: new Date(NOW.getTime() + 60_000).toISOString(),
+      }),
+    );
+    expect(recent.total).toBe(1);
+    expect(recent.entries[0]?.id).not.toBe(first.entry.id);
   });
 
   it("lints the copy against the platform before reserving it", async () => {
@@ -828,6 +942,7 @@ describe("browser activity journal", () => {
       const { entry } = data(
         await ctx.call("browser_activity_begin", {
           ...BEGIN,
+          content: `A useful fictional reply, number ${index}.`,
           targetUrl: `https://x.com/i/status/${index + 1000}`,
         }),
       );

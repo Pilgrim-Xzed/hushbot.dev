@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  BROWSER_DAILY_TOTAL,
   CMO_BROWSER_CHANNELS,
   findSocialPlatform,
   localDateKey,
@@ -63,6 +64,10 @@ const Entry = z.strictObject({
     .optional(),
   /** A post's first words, hashed, so the next post does not open the same way. */
   openingHash: z.string().regex(SHA).optional(),
+  /** The community (a subreddit) the action went to, hashed, for the per-community cap. */
+  communityHash: z.string().regex(SHA).optional(),
+  /** The Discord channel the action went to, hashed, for the gap between messages there. */
+  channelHash: z.string().regex(SHA).optional(),
   status: Status,
   attempt: z.number().int().positive(),
   createdAt: z.number().int().nonnegative(),
@@ -83,6 +88,9 @@ const SCHEMAS = {
     platform: Platform.optional(),
     targetUrl: Url.optional(),
     status: Status.optional(),
+    action: Action.optional(),
+    /** Only entries updated at or after this instant (ISO 8601). */
+    since: z.string().datetime({ offset: true }).optional(),
     offset: z.number().int().min(0).max(BROWSER_ACTIVITY_MAX).default(0),
     limit: z.number().int().min(1).max(LIST_MAX).default(15),
   }),
@@ -158,7 +166,7 @@ export function browserActivityToolDefs(): AgentToolDef[] {
     {
       name: "browser_activity_list",
       description:
-        "Read recent browser marketing actions before working. Public content references and scoped checkpoint pages let you recover after a restart; copy and profile targets are hashes. Unresolved entries come first; use status, offset and nextOffset to inspect every page. Filter by platform and targetUrl for a conversation. Reserved or uncertain actions need inspection before anything is sent again. Completed history rolls over when full; inspect the destination for older work. This journal records observations, not API-verified publication or permission.",
+        "Read recent browser marketing actions before working. Public content references and scoped checkpoint pages let you recover after a restart; copy and profile targets are hashes. Unresolved entries come first; use status, offset and nextOffset to inspect every page. Filter by platform and targetUrl for a conversation, by action, and by since (ISO time) for what changed after a moment. Reserved or uncertain actions need inspection before anything is sent again. Completed history rolls over when full; inspect the destination for older work. This journal records observations, not API-verified publication or permission.",
       inputSchema: SCHEMAS.browser_activity_list,
     },
     {
@@ -238,6 +246,24 @@ function targetKey(platform: Platform, value: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** The subreddit an address names ("r/<name>"), lower-cased, or null. */
+function communityOf(platform: Platform, rawUrl: string): string | null {
+  if (platform !== "reddit") return null;
+  try {
+    const match = /^\/r\/([A-Za-z0-9_]+)(?:\/|$)/.exec(new URL(rawUrl).pathname);
+    return match?.[1] ? `reddit:r/${match[1].toLowerCase()}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The Discord channel a canonical key names, with or without a message, or null. */
+function channelOf(platform: Platform, key: string): string | null {
+  if (platform !== "discord") return null;
+  const match = /^discord:(\/channels\/\d+\/\d+)(?:\/\d+)?$/.exec(key);
+  return match?.[1] ? `discord:${match[1]}` : null;
 }
 
 /** Only content/object links without a person's handle are kept in the journal. */
@@ -488,13 +514,21 @@ export function inQuietHours(minute: number, quiet: { from: number; to: number }
  */
 export function cadenceRefusal(
   entries: readonly Entry[],
-  action: { platform: Platform; action: z.infer<typeof Action> },
+  action: {
+    platform: Platform;
+    action: z.infer<typeof Action>;
+    communityHash?: string;
+    channelHash?: string;
+  },
   now: Date,
   run: Pick<BrowserActivityRun, "timeZone" | "quiet">,
 ): string | null {
   const platform = findSocialPlatform(action.platform);
   if (!platform) return null;
   const zone = run.timeZone ?? "UTC";
+  const today = localDateKey(now, zone);
+  const isToday = (entry: Entry) => localDateKey(new Date(entry.createdAt), zone) === today;
+  const writes = new Set(["post", "reply", "comment"]);
   const live = entries.filter(
     (entry) => entry.platform === action.platform && entry.status !== "failed",
   );
@@ -502,14 +536,41 @@ export function cadenceRefusal(
   if (group) {
     const cap = platform.cadence[group];
     if (cap === 0) return `No ${group} on ${platform.name} under this campaign.`;
-    const today = localDateKey(now, zone);
     const used = live.filter(
-      (entry) =>
-        CADENCE_GROUP[entry.action] === group &&
-        localDateKey(new Date(entry.createdAt), zone) === today,
+      (entry) => CADENCE_GROUP[entry.action] === group && isToday(entry),
     ).length;
     if (used >= cap)
       return `${platform.name} allows ${cap} ${group} a day under this campaign; ${used} ${used === 1 ? "is" : "are"} already reserved or sent today. Do something else there, or move on.`;
+  }
+  if (writes.has(action.action)) {
+    const total = entries.filter(
+      (entry) => entry.status !== "failed" && writes.has(entry.action) && isToday(entry),
+    ).length;
+    if (total >= BROWSER_DAILY_TOTAL)
+      return `The campaign's ${BROWSER_DAILY_TOTAL} posts and replies for today are used across its platforms. Record what you did and end the run.`;
+    const perCommunity = platform.cadence.perCommunity;
+    if (perCommunity !== undefined && action.communityHash) {
+      const there = live.filter(
+        (entry) =>
+          writes.has(entry.action) &&
+          entry.communityHash === action.communityHash &&
+          isToday(entry),
+      ).length;
+      if (there >= perCommunity)
+        return `One community a day on ${platform.name}: ${there} ${there === 1 ? "post or comment" : "posts or comments"} already went to this one today. Choose another community, or wait until tomorrow.`;
+    }
+    const channelGap = platform.cadence.channelGapMinutes;
+    if (channelGap !== undefined && channelGap > 0 && action.channelHash) {
+      const last = Math.max(
+        0,
+        ...live
+          .filter((entry) => writes.has(entry.action) && entry.channelHash === action.channelHash)
+          .map((entry) => entry.createdAt),
+      );
+      const wait = last + channelGap * 60_000 - now.getTime();
+      if (last > 0 && wait > 0)
+        return `Wait ${Math.ceil(wait / 60_000)} min before another message in this ${platform.name} channel, so the room is not all you. Another channel is fine meanwhile.`;
+    }
   }
   if (action.action === "post" && platform.cadence.gapMinutes > 0) {
     const last = Math.max(
@@ -586,12 +647,15 @@ export async function executeBrowserActivityTool(
         const targetHash = key === undefined ? undefined : hash(key);
         const unresolved = (entry: Entry) =>
           entry.status === "reserved" || entry.status === "uncertain" ? 0 : 1;
+        const sinceMs = data.since ? Date.parse(data.since) : undefined;
         const entries = journal.entries
           .filter(
             (entry) =>
               (!data.platform || entry.platform === data.platform) &&
               (!targetHash || entry.targetHash === targetHash) &&
-              (!data.status || entry.status === data.status),
+              (!data.status || entry.status === data.status) &&
+              (!data.action || entry.action === data.action) &&
+              (sinceMs === undefined || entry.updatedAt >= sinceMs),
           )
           .sort(
             (a, b) =>
@@ -674,6 +738,27 @@ export async function executeBrowserActivityTool(
           });
         // The campaign's cadence paces its mandate runs; an owner's own task
         // in chat says what it wants done, and is still journaled and linted.
+        const community = communityOf(data.platform, data.targetUrl);
+        const communityHash = community ? hash(community) : undefined;
+        const channel = channelOf(data.platform, key);
+        const channelHash = channel ? hash(channel) : undefined;
+        // The same words to a second conversation read as a template, and
+        // platforms treat them as spam: one reply, one place.
+        if (data.action === "reply" || data.action === "comment") {
+          const elsewhere = journal.entries.find(
+            (entry) =>
+              entry.platform === data.platform &&
+              (entry.action === "reply" || entry.action === "comment") &&
+              entry.status !== "failed" &&
+              entry.contentHash === contentHash &&
+              entry.targetHash !== targetHash &&
+              entry.createdAt >= at - OPENING_WINDOW_MS,
+          );
+          if (elsewhere)
+            return failure(
+              "You already said this in another conversation this week. Write a reply for this one, or leave it.",
+            );
+        }
         const openingHash = data.action === "post" ? hash(opening(data.content)) : undefined;
         if (openingHash) {
           const echoed = journal.entries.find(
@@ -689,7 +774,9 @@ export async function executeBrowserActivityTool(
               `A ${data.platform} post from the last week opens with the same words. Start this one differently; a repeated opening reads as a template.`,
             );
         }
-        const paced = run.platforms ? cadenceRefusal(journal.entries, data, now, run) : null;
+        const paced = run.platforms
+          ? cadenceRefusal(journal.entries, { ...data, communityHash, channelHash }, now, run)
+          : null;
         if (paced)
           return text({
             sendAllowed: false,
@@ -809,6 +896,8 @@ export async function executeBrowserActivityTool(
               ? { checkpoint: copied }
               : {}),
           ...(openingHash ? { openingHash } : {}),
+          ...(communityHash ? { communityHash } : {}),
+          ...(channelHash ? { channelHash } : {}),
           status: "reserved",
           attempt: (previous?.attempt ?? 0) + 1,
           createdAt: previous?.createdAt ?? at,
