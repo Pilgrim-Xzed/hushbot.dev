@@ -81,6 +81,15 @@
         "API_PORT=3902 API_URL=http://127.0.0.1:3902 WEB_PORT=5985 HUSH_AGENT_RUNTIME=scripted HUSH_COMPUTER_HOST=fake pnpm dev"
       ],
       "port": 5985
+    },
+    {
+      "name": "hush-dev-growth",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "API_PORT=3602 API_URL=http://127.0.0.1:3602 WEB_PORT=5685 HUSH_AGENT_RUNTIME=scripted HUSH_COMPUTER_CLOUD=fake pnpm dev"
+      ],
+      "port": 5685
     }
   ]
 }
