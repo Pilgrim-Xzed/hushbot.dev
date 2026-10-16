@@ -1696,6 +1696,11 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
     // The Brief phase mirrors the model's tool calls as steps, by tool
     // block; repeated calls with one label fold into one step.
     let brief: BriefMirror | null = null;
+    /**
+     * The interaction's own call, when it was read only after the tool had set the
+     * interaction: the Brief phase records it; the reply keeps no block for it.
+     */
+    let lateInteractionCall: { key: string; callId?: string } | null = null;
     const mirrorCall = (block: ToolBlock): void => {
       if (!brief) return;
       startedAt.set(block.id, nowMs());
@@ -2314,7 +2319,46 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
             continue;
           reachedModel = true;
           // A runtime must stop at a terminal interaction even if it ignores endsTurn.
-          // Accept its completion event only; never stream trailing model prose.
+          // Accept its completion event only; never stream trailing model prose. In the
+          // Brief phase the interaction's call is read on to that completion, past anything
+          // else the runtime reports first, so the phase records how it went. The tool runs
+          // beside this loop, so that call can be read after it set the interaction: it is
+          // then recorded without a block.
+          if (interaction && !signal.aborted && brief) {
+            if (
+              event.type === "tool.called" &&
+              event.name === interaction &&
+              lateInteractionCall === null &&
+              !toolBlocks().some(
+                (block) => block.name === interaction && block.status === "running",
+              )
+            ) {
+              lateInteractionCall = {
+                key: randomUUID(),
+                ...(event.callId ? { callId: event.callId } : {}),
+              };
+              brief.call(lateInteractionCall.key, event.name);
+              continue;
+            }
+            if (
+              event.type === "tool.completed" &&
+              event.name === interaction &&
+              lateInteractionCall !== null &&
+              (lateInteractionCall.callId === undefined ||
+                event.callId === lateInteractionCall.callId)
+            ) {
+              brief.settle(
+                lateInteractionCall.key,
+                event.name,
+                event.outcome === "ok",
+                event.durationMs,
+              );
+              await persist();
+              publishWorkflow();
+              break;
+            }
+            if (event.type !== "tool.completed" || event.name !== interaction) continue;
+          }
           if (
             interaction &&
             !signal.aborted &&

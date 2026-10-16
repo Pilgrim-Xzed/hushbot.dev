@@ -467,6 +467,33 @@ describe("createBriefMirror", () => {
     });
   });
 
+  it("a call retried after it failed leaves its step done once a retry succeeds", () => {
+    const brief = phase();
+    const mirror = createBriefMirror(brief);
+    // The model's card fails validation, then it presents a fixed one.
+    mirror.call("p1", "present_marketing");
+    mirror.settle("p1", "present_marketing", false, 0);
+    mirror.call("p2", "present_marketing");
+    mirror.settle("p2", "present_marketing", false, 0);
+    expect(brief.steps[0]).toMatchObject({ status: "error", count: 2 });
+    mirror.call("p3", "present_marketing");
+    expect(brief.steps[0]).toMatchObject({ status: "running", count: 3 });
+    mirror.settle("p3", "present_marketing", true, 4);
+    expect(brief.steps[0]).toEqual({
+      id: "tool-1",
+      label: "Preparing the review",
+      status: "done",
+      count: 3,
+      durationMs: 4,
+    });
+    // A failure after the last success is still an error.
+    mirror.call("w1", "page_write");
+    mirror.settle("w1", "page_write", true, 5);
+    mirror.call("w2", "page_write");
+    mirror.settle("w2", "page_write", false, 5);
+    expect(brief.steps[1]).toMatchObject({ status: "error", count: 2 });
+  });
+
   it("never gives two steps one id, even after the writer drops one", () => {
     const brief = phase();
     const mirror = createBriefMirror(brief);
