@@ -107,6 +107,13 @@ export interface BrowserActivityRun {
   botId: string;
   userId: string;
   runId: string;
+  /**
+   * The platforms the run's saved mandate covers (a browser slot's
+   * instruction, read by the executor); absent for an owner's own task in
+   * chat, which carries its own instruction. A reservation elsewhere is
+   * refused: the schedule text is the authority, not the model's reading of it.
+   */
+  platforms?: readonly string[];
 }
 export interface BrowserActivityDeps {
   repos: Pick<Repos, "bots" | "teams" | "spaces" | "pages">;
@@ -433,6 +440,12 @@ export async function executeBrowserActivityTool(
       let recordedId: string | undefined;
       if (name === "browser_activity_begin") {
         const data = parsed.data as z.infer<typeof SCHEMAS.browser_activity_begin>;
+        if (run.platforms && !run.platforms.includes(data.platform))
+          return failure(
+            run.platforms.length > 0
+              ? `Your owner's campaign covers ${run.platforms.join(", ")} only; ${data.platform} is not selected. Nothing was reserved; do not submit there.`
+              : "This schedule authorizes no browser publishing. Nothing was reserved; do not submit.",
+          );
         const key = targetKey(data.platform, data.targetUrl);
         if (!key)
           return failure(

@@ -295,6 +295,29 @@ describe("browser activity journal", () => {
     expect(await ctx.page()).toBeNull();
   });
 
+  it("refuses a reservation outside the run's mandate, and none when it names no platform", async () => {
+    const context = await setup();
+    const scoped = { ...RUN, platforms: ["x", "threads"] };
+    const refused = await context.call(
+      "browser_activity_begin",
+      { ...BEGIN, platform: "reddit", targetUrl: "https://www.reddit.com/comments/abc123" },
+      scoped,
+    );
+    expect(refused.isError).toBe(true);
+    expect(output(refused)).toContain("covers x, threads only; reddit is not selected");
+    expect(await context.page()).toBeNull();
+    expect(data(await context.call("browser_activity_begin", BEGIN, scoped)).sendAllowed).toBe(
+      true,
+    );
+    const none = await context.call("browser_activity_begin", BEGIN, { ...RUN, platforms: [] });
+    expect(none.isError).toBe(true);
+    expect(output(none)).toContain("authorizes no browser publishing");
+    // The list stays open to every run, mandate or not.
+    expect(
+      data(await context.call("browser_activity_list", {}, { ...RUN, platforms: [] })).total,
+    ).toBe(1);
+  });
+
   it("refuses Discord private messages and unsupported platforms", async () => {
     const ctx = await setup();
     expect(

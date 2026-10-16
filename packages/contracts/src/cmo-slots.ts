@@ -187,6 +187,21 @@ export function cmoBrowserChannels(channels: readonly { id: string }[]): CmoBrow
   return CMO_BROWSER_CHANNELS.filter((channel) => selected.includes(channel));
 }
 
+const SCOPE_SENTENCE = /\bon these channels only: ([a-z, ]+)\./;
+
+/**
+ * The platforms a saved browser-slot instruction authorizes, read back from
+ * the sentence `slotInstruction` wrote: the schedule's text is the one place
+ * the owner's scope persists, and the executor already requires it unchanged.
+ * Empty for any other instruction, so nothing is authorized by accident.
+ */
+export function slotInstructionChannels(instruction: string): CmoBrowserChannel[] {
+  const match = SCOPE_SENTENCE.exec(instruction);
+  if (!match?.[1]) return [];
+  const named = new Set(match[1].split(",").map((channel) => channel.trim()));
+  return CMO_BROWSER_CHANNELS.filter((channel) => named.has(channel));
+}
+
 /** The channel skill a plan card's channel id maps to; null when no skill covers it. */
 export function channelSkill(channelId: string): SkillId | null {
   const key = channelId

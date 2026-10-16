@@ -28,6 +28,7 @@ import {
   productSiteHost,
   SCHEDULE_OPTION_DEFAULTS,
   SCOPE_RULES,
+  slotInstructionChannels,
   WORKFLOW_BRIEF_PHASE,
   WORKFLOW_SITE_PHASE,
   WORKFLOW_STEPS_MAX,
@@ -937,9 +938,15 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           return failure(
             "Browser activity recording is available only for separate browser tasks.",
           );
+        // A browser slot (or a child it delegated to) reserves only on the
+        // platforms its saved instruction names; an owner's own task carries
+        // its own instruction and is not narrowed here.
+        const platforms = templateSlot?.browserExecution
+          ? slotInstructionChannels(scheduleScope?.instruction ?? "")
+          : undefined;
         return executeBrowserActivityTool(
           deps,
-          { botId, userId: bot.userId, runId: run.id },
+          { botId, userId: bot.userId, runId: run.id, ...(platforms ? { platforms } : {}) },
           name,
           input,
         );

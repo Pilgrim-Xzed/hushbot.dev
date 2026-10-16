@@ -12,6 +12,7 @@ import {
   cmoBrowserChannels,
   findCmoSlot,
   slotInstruction,
+  slotInstructionChannels,
   slotMinuteOffset,
   slotTime,
 } from "./cmo-slots.js";
@@ -212,6 +213,15 @@ describe("CMO slots", () => {
       expect(instruction).toContain("never blindly retry");
       expect(instruction).not.toContain("propose_post");
       expect(instruction.length).toBeLessThanOrEqual(SCHEDULE_INSTRUCTION_MAX_LENGTH);
+      // The scope reads back exactly, in catalog order, from the saved text alone.
+      expect(slotInstructionChannels(instruction)).toEqual(["threads", "discord"]);
     }
+  });
+
+  it("reads no channels out of an instruction that grants none", () => {
+    expect(slotInstructionChannels(slotInstruction(slot("growth"), ["social_growth"]))).toEqual([]);
+    expect(slotInstructionChannels(slotInstruction(slot("social"), ["x"]))).toEqual([]);
+    expect(slotInstructionChannels("Post on these channels only: mail, x.")).toEqual(["x"]);
+    expect(slotInstructionChannels("")).toEqual([]);
   });
 });

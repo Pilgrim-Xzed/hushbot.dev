@@ -6331,6 +6331,34 @@ describe("run executor — browser campaign authority", () => {
     },
   );
 
+  it("refuses a reservation on a platform the owner's plan did not select, in the slot and its child", async () => {
+    for (const delegated of [false, true]) {
+      const results: AgentToolResult[] = [];
+      const current = await fixture(
+        scriptedRuntime(async function* (execute, _signal, request) {
+          if (delegated && request.tools.some((tool) => tool.name === "delegate")) {
+            await execute("delegate", { task: "Answer product questions on Threads." });
+          } else {
+            results.push(await execute("computer_observe", {}));
+            results.push(
+              await execute("browser_activity_begin", {
+                ...beginReply,
+                platform: "threads",
+                targetUrl: "https://www.threads.com/t/abc123",
+              }),
+            );
+            results.push(await execute("browser_activity_begin", beginReply));
+          }
+          yield { type: "done", text: "Checked scope." };
+        }),
+      );
+      await run(current);
+      expect(results.map((result) => result.isError ?? false)).toEqual([false, true, false]);
+      expect(toolResultText(results[1]!)).toContain("covers x only; threads is not selected");
+      expect(JSON.parse(toolResultText(results[2]!)).sendAllowed).toBe(true);
+    }
+  });
+
   it("keeps custom CMO proposal tools without imposing the Feed preparation instructions", async () => {
     const requests: AgentRunRequest[] = [];
     const current = await fixture(
