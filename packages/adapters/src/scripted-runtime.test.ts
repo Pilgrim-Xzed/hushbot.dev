@@ -109,6 +109,35 @@ describe("the default scripted run", () => {
     expect(await drain(runtime.run(again.request))).toBe(
       "I had already replied in that threads thread, so I left it alone this run.",
     );
+    // With the playbook inlined and a page reader offered, it reads the thread as text and skips skill_read.
+    const richer = request({
+      prompt,
+      system: "You are a bot.\n\nYour social_growth playbook:\n\n# Social growth\n…",
+      tools: [...tools, { name: "computer_read", description: "", inputSchema: z.object({}) }],
+      executeTool: async (name, input) => {
+        order.push(`2:${name}`);
+        if (name === "computer_read")
+          expect(input).toEqual({ url: expect.stringMatching(/^https:/) });
+        return name === "browser_activity_begin"
+          ? {
+              parts: [
+                {
+                  type: "text",
+                  text: JSON.stringify({ sendAllowed: true, entry: { id: "e2", attempt: 1 } }),
+                },
+              ],
+            }
+          : { parts: [{ type: "text", text: "ok" }] };
+      },
+    });
+    await drain(runtime.run(richer.request));
+    expect(order.filter((name) => name.startsWith("2:"))).toEqual([
+      "2:computer_read",
+      "2:computer_observe",
+      "2:browser_activity_begin",
+      "2:computer_act",
+      "2:browser_activity_record",
+    ]);
   });
 
   it("leaves other slots and chats to the usual run", async () => {

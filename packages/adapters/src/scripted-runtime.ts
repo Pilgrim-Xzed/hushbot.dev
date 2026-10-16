@@ -163,13 +163,24 @@ async function* growthRun(request: AgentRunRequest): AsyncGenerator<AgentRuntime
     yield* finish("None of this slot's channels has a scripted thread; nothing to do offline.");
     return;
   }
-  yield* callTool(request, "skill_read", { skillId: "social_growth" });
-  if (request.signal.aborted) return;
-  yield* callTool(request, "computer_observe", {});
-  if (request.signal.aborted) return;
+  const hasTool = (name: string) => request.tools.some((tool) => tool.name === name);
+  // The playbook is inlined in the instructions of a browser slot; an older
+  // prompt still offers skill_read, and a scripted run reads it then.
+  if (!/# Social growth/.test(request.system) && hasTool("skill_read")) {
+    yield* callTool(request, "skill_read", { skillId: "social_growth" });
+    if (request.signal.aborted) return;
+  }
   const turn = scriptedReplyTurn++;
   const targetUrl = threads[turn % threads.length] as string;
   const content = SCRIPTED_REPLIES[turn % SCRIPTED_REPLIES.length] as string;
+  // Read the thread as text where the computer can, then look at the screen
+  // once: an unattended run's first action needs a screenshot behind it.
+  if (hasTool("computer_read")) {
+    yield* callTool(request, "computer_read", { url: targetUrl });
+    if (request.signal.aborted) return;
+  }
+  yield* callTool(request, "computer_observe", {});
+  if (request.signal.aborted) return;
   const begun = yield* callTool(request, "browser_activity_begin", {
     platform,
     action: "reply",
