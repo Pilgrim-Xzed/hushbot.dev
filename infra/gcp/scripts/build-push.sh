@@ -47,8 +47,12 @@ else
   if [ -n "$(git -C "$REPO_ROOT" status --porcelain)" ]; then
     tag="${tag}-dirty-$(date -u +%Y%m%d%H%M%S)"
   fi
-  # A new release changes the page without a commit; its version is part of the tag.
-  if [ "$name" = site ] && [ -n "${published:-}" ]; then tag="${tag}-v${published}"; fi
+  # A new release or a new app address changes the page without a commit;
+  # both are part of the tag, so neither reuses a page built for the other.
+  if [ "$name" = site ]; then
+    [ -z "${published:-}" ] || tag="${tag}-v${published}"
+    tag="${tag}-$(printf '%s' "$app_origin" | shasum -a 256 | cut -c1-8)"
+  fi
 fi
 
 if [ "$name" = api ] && [ ! -d "$REPO_ROOT/packages/db/prisma/migrations" ]; then
