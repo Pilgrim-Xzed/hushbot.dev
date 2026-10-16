@@ -26,6 +26,7 @@ import type { ModelMessage, streamText } from "ai";
 import { APICallError } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
+import * as z from "zod";
 import { createGatewayRuntime } from "./gateway-runtime.js";
 import { createModelRuntime } from "./model-runtime.js";
 import type { ScriptedTurn } from "./scripted-runtime.js";
@@ -853,6 +854,119 @@ describe("gateway runtime", () => {
     }
     assertToolPairing(events);
     expect(events.at(-1)).toEqual({ type: "done", text: "", reason: "end_turn" });
+  });
+
+  describe("an object argument the model sent as JSON text", () => {
+    const usage = {
+      inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 1, text: 1, reasoning: 0 },
+    };
+    /** One step calling `toolName` with `input` as the model wrote it, then a reply that stops. */
+    const modelCalling = (toolName: string, input: string) =>
+      new MockLanguageModelV4({
+        doStream: [
+          {
+            stream: convertArrayToReadableStream([
+              { type: "tool-call" as const, toolCallId: "c1", toolName, input },
+              {
+                type: "finish" as const,
+                finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+                usage,
+              },
+            ]),
+          },
+          {
+            stream: convertArrayToReadableStream([
+              { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
+            ]),
+          },
+        ],
+      });
+
+    it("is decoded, nested strings too, and the tool runs with the object", async () => {
+      const card = {
+        type: "brief",
+        product: "Hush",
+        audience: "Indie founders",
+        promise: "Bots you can watch",
+        facts: [{ claim: "One machine per owner", evidence: "The site says so" }],
+        voice: "Plain",
+        constraints: [],
+        assumptions: [],
+      };
+      // As MiMo sends it: the card as text, and the facts inside it as text again.
+      const sent = JSON.stringify({
+        intro: "Here is the brief.",
+        card: JSON.stringify({ ...card, facts: JSON.stringify(card.facts) }),
+      });
+      const { request, calls } = makeRequest({ tools: marketingToolDefs({ enabled: true }) });
+      const events = await collect(
+        createModelRuntime({
+          model: modelCalling("present_marketing", sent),
+          inference: "standard",
+        }),
+        request,
+      );
+      expect(calls).toEqual([
+        { name: "present_marketing", input: { intro: "Here is the brief.", card, version: 1 } },
+      ]);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "tool.completed",
+          name: "present_marketing",
+          outcome: "ok",
+        }),
+      );
+    });
+
+    it("is decoded only where the schema wants an object or array", async () => {
+      const { request, calls } = makeRequest({
+        tools: [
+          {
+            name: "note",
+            description: "Keep a note",
+            inputSchema: z.object({
+              body: z.string(),
+              meta: z.object({ tags: z.array(z.string()) }),
+            }),
+          },
+        ],
+      });
+      await collect(
+        createModelRuntime({
+          model: modelCalling(
+            "note",
+            JSON.stringify({ body: '{"kept":"as text"}', meta: '{"tags":["a"]}' }),
+          ),
+          inference: "standard",
+        }),
+        request,
+      );
+      expect(calls).toEqual([
+        { name: "note", input: { body: '{"kept":"as text"}', meta: { tags: ["a"] } } },
+      ]);
+    });
+
+    it("leaves the model reading what is still wrong once decoded, not the string", async () => {
+      const model = modelCalling("note", JSON.stringify({ card: '{"product":"far too long"}' }));
+      const { request, calls } = makeRequest({
+        tools: [
+          {
+            name: "note",
+            description: "Keep a note",
+            inputSchema: z.object({ card: z.object({ product: z.string().max(5) }) }),
+          },
+        ],
+      });
+      const events = await collect(createModelRuntime({ model, inference: "standard" }), request);
+      expect(calls).toEqual([]);
+      expect(events).toContainEqual(
+        expect.objectContaining({ type: "tool.completed", name: "note", outcome: "error" }),
+      );
+      const next = JSON.stringify(model.doStreamCalls[1]?.prompt);
+      expect(next).toContain("Too big");
+      expect(next).not.toContain("received string");
+    });
   });
 
   it("reports a transient provider failure as retryable instead of throwing", async () => {

@@ -15,10 +15,11 @@ import type {
   ModelMessage,
   StopCondition,
   Tool,
+  ToolCallRepairFunction,
   ToolResultPart,
   ToolSet,
 } from "ai";
-import { APICallError, stepCountIs, streamText, tool } from "ai";
+import { APICallError, InvalidToolInputError, stepCountIs, streamText, tool } from "ai";
 
 const DEFAULT_MAX_STEPS = 40;
 /** Keep the current screen and its predecessor for before/after verification. */
@@ -103,6 +104,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
           ),
         }),
         stopWhen: endsTurn.size > 0 ? [budget, turnEnded(endsTurn)] : budget,
+        repairToolCall: repairJsonStrings(request),
         ...(request.reasoning ? { reasoning: request.reasoning } : {}),
         abortSignal: request.signal,
         maxRetries: 0,
@@ -390,6 +392,84 @@ function buildTools(
     });
   }
   return tools;
+}
+
+/** Enough for an argument nested a few objects deep; a schema rarely goes further. */
+const JSON_STRING_REPAIRS_MAX = 4;
+
+/**
+ * Some models send an object or array argument as JSON text, as in
+ * {"card": "{\"type\":\"brief\",…}"}, and send it the same way again after
+ * the error. A call that failed its schema has each string decoded where the
+ * schema wanted an object or array, and is offered again: the SDK validates
+ * it afresh, so what is still wrong (a field too long) is what the model
+ * reads next, not the string. Nothing about the call is logged.
+ */
+function repairJsonStrings(request: AgentRunRequest): ToolCallRepairFunction<ToolSet> {
+  return async ({ toolCall, error }) => {
+    if (!InvalidToolInputError.isInstance(error)) return null;
+    const def = request.tools.find((candidate) => candidate.name === toolCall.toolName);
+    if (!def) return null;
+    let input: unknown;
+    try {
+      input = JSON.parse(toolCall.input);
+    } catch {
+      return null;
+    }
+    let repaired = false;
+    for (let round = 0; round < JSON_STRING_REPAIRS_MAX; round += 1) {
+      const result = await def.inputSchema.safeParseAsync(input);
+      if (result.success) break;
+      let decodedAny = false;
+      for (const issue of result.error.issues) {
+        if (
+          issue.code !== "invalid_type" ||
+          !(issue.expected === "object" || issue.expected === "array")
+        )
+          continue;
+        const decoded = decodeJsonText(valueAt(input, issue.path));
+        if (decoded === undefined || Array.isArray(decoded) !== (issue.expected === "array"))
+          continue;
+        input = withValueAt(input, issue.path, decoded);
+        decodedAny = true;
+      }
+      if (!decodedAny) break;
+      repaired = true;
+    }
+    return repaired ? { ...toolCall, input: JSON.stringify(input) } : null;
+  };
+}
+
+/** The object or array a string holds as JSON text; undefined for anything else. */
+function decodeJsonText(value: unknown): object | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return typeof parsed === "object" && parsed !== null ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function valueAt(value: unknown, path: readonly PropertyKey[]): unknown {
+  let current = value;
+  for (const key of path) {
+    if (typeof current !== "object" || current === null) return undefined;
+    current = (current as Record<PropertyKey, unknown>)[key];
+  }
+  return current;
+}
+
+/** A copy of `value` with `path` set to `next`; the input it came from stays as it was. */
+function withValueAt(value: unknown, path: readonly PropertyKey[], next: unknown): unknown {
+  const [key, ...rest] = path;
+  if (key === undefined) return next;
+  if (Array.isArray(value)) {
+    return value.map((item, index) => (index === key ? withValueAt(item, rest, next) : item));
+  }
+  if (typeof value !== "object" || value === null) return value;
+  const record = value as Record<PropertyKey, unknown>;
+  return { ...record, [key]: withValueAt(record[key], rest, next) };
 }
 
 /**
