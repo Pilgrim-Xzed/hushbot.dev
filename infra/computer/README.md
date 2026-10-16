@@ -37,7 +37,8 @@ and empties the cookie bridge; neither route touches the home's files. A bot's s
 shares uid 1000 and can reach these operations with the control token, as it could already
 do by hand. Reset computer destroys the machine provider-side and is not an in-VM route.
 
-**The published v0.0.8 image still has the old site restrictions.** It is pinned in
+**The published v0.0.8 image still has the old site restrictions**, and it has neither
+`POST /v1/page` nor the `open` action below: v0.0.9 will carry them. It is pinned in
 `packages/adapters/scripts/computer-image.ts` as `COMPUTER_IMAGE`, which both template
 builders read. Updating this checkout or the API does not update an existing computer.
 An existing or paused sandbox keeps its runtime, browser sign-ins and files.
@@ -65,6 +66,51 @@ The command builds for `linux/amd64`, pushes, and prints the digest-pinned refer
 Use that reference for `COMPUTER_IMAGE` before running `pnpm computer:e2b-template` or
 `pnpm computer:daytona-snapshot`. This source change does not itself publish an image or
 update a live machine.
+
+## Routes
+
+Every route but `GET /healthz` takes the bearer token. `screen` in a body (or `?screen=`
+on the GETs) names a bot's screen; no screen is the default one.
+
+| Route | Does |
+| --- | --- |
+| `POST /v1/shell` | Runs a command in the home with the screen's display. |
+| `POST /v1/observe` | A PNG of the screen, with the browser's `challenge` report. |
+| `POST /v1/act` | A batch of input actions: `click`, `move`, `type`, `key`, `scroll`, `wait`, `open`. |
+| `POST /v1/page` | The page on the screen as text, after loading an address when given. |
+| `POST /v1/fs/read`, `/v1/fs/write`, `/v1/fs/list` | The machine's home, except browser profiles. |
+| `POST /v1/egress`, `/v1/egress/routes` | The browser egress login and per-screen routes. |
+| `POST /v1/restart`, `/v1/signout` | Every desktop down and back; every browser signed out. |
+| `GET /v1/stream`, `/v1/frame`, `/v1/challenge` | Live frames, one frame, the human-check report alone. |
+
+### Reading a page as text
+
+The bot's text channel goes through the hush extension over the same native-messaging
+bridge that carries sign-ins (`browser.py`), not through DevTools, which would mark the
+browser as automated. A scheduled run reads a thread or a channel in one call instead of
+several screenshots.
+
+`POST /v1/page` with `{"screen"?, "url"?, "newTab"?, "offset"?, "limit"?, "links"?}`
+answers `{"page": {...} | null, "challenge": ...}`. `page` is the active tab's
+`{"url", "title", "total", "text", "links"?}`: `text` is the body's visible text (blank
+runs folded, trimmed) from `offset` (default 0) for at most `limit` characters (1 to 20000,
+default 12000), `total` its whole length, and `links`, only when asked, the first 120 web
+links with visible text as `{"text", "href"}`. `null` means no web page is on screen (a new
+tab, a browser page, or a page from before the extension loaded). When `url` is given it is
+loaded first: in the tab on screen, or in a new tab when `newTab` is true, when the tab on
+screen is a human check, or when no web page is on screen; the call answers once the page
+is complete or 8 seconds have passed. Addresses are `http(s)`, at most 2048 characters,
+with no whitespace or control characters.
+
+The `open` action of `/v1/act`, `{"type": "open", "url": ..., "newTab"?: bool}`, loads an
+address the same way inside an input batch. Loading is input: it waits while the screen's
+browser reports a human check (409 `challenge`, `performed` as for any action), and it runs
+under the screen's input lock. Reading is not: a read under a check still answers, with the
+report beside it. A screen with no browser yet gets one started at the address, as the dock
+would (`chromium <url>` with the screen's display and profile), and `/v1/page` waits up to
+10 seconds for it to join the bridge; a screen whose browser never answers gets 503
+`{"error": "no browser"}`. Page text and addresses pass through to the caller only: never
+a log, an error message or any store.
 
 ## What is in it
 

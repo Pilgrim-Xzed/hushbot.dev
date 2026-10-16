@@ -19,6 +19,12 @@ The extension's active_origin query remains available for compatibility with
 older control services. Current input handling does not gate actions by site.
 An origin answer is returned once and dropped, never kept or logged.
 
+The channel is also the bot's way to read a page as text and to load an
+address without driving the browser from outside: page() asks the screen's
+browser what its tab shows (page.js in the extension) and open() has it load
+an address, in its tab or a new one. Both answers go to the caller only,
+like an origin: never kept, never logged.
+
 Nothing drives the browsers here: no DevTools connection, so sign-in pages
 see an ordinary browser rather than an automated one (a DevTools pipe sets
 navigator.webdriver, and Google refuses to sign such a browser in).
@@ -41,6 +47,8 @@ from cookies import from_extension, index_cookies, merge, remove_details, set_de
 # cookie-host.py carries its own copy of this path.
 BRIDGE_SOCKET = "/tmp/hush-browser/bridge.sock"
 CALL_TIMEOUT_SEC = 10
+# An open waits in the browser for the page to load (8 s at most), then answers.
+OPEN_TIMEOUT_SEC = 12
 HELLO_TIMEOUT_SEC = 5
 BRIDGE_INTERVAL_SEC = 2.0
 # Chromium refuses a native message to an extension over 1 MiB.
@@ -118,9 +126,10 @@ class Peer:
     def start(self, reader):
         threading.Thread(target=self._read, args=(reader,), daemon=True).start()
 
-    def call(self, op, cookies=None, timeout=CALL_TIMEOUT_SEC):
-        """One extension operation; its result. Raises BrowserError when the
-        browser refused it, went away, or did not answer in time."""
+    def call(self, op, cookies=None, args=None, timeout=CALL_TIMEOUT_SEC):
+        """One extension operation; its result. `args`, a dict, travels as
+        the message's "args" (page and open read it). Raises BrowserError when
+        the browser refused it, went away, or did not answer in time."""
         call_id = next(self._call_ids)
         pending = _Call()
         with self._lock:
@@ -131,6 +140,8 @@ class Peer:
             message = {"id": call_id, "op": op}
             if cookies is not None:
                 message["cookies"] = cookies
+            if isinstance(args, dict):
+                message["args"] = args
             line = json.dumps(message, separators=(",", ":")).encode("ascii") + b"\n"
             try:
                 with self._write_lock:
@@ -378,6 +389,29 @@ class BridgeServer:
         except BrowserError:
             return False, None
         return active_state(value)
+
+    def page(self, screen, args):
+        """What the tab on a screen shows as text, asked of its browser now:
+        the extension's answer, {"page": ...} (control.py shapes it). Raises
+        BrowserError for a screen without a browser and for one that refuses
+        or does not answer in time. The answer is returned only: never
+        stored and never logged."""
+        peer = self._speaker(screen)
+        if peer is None:
+            raise BrowserError("no browser")
+        return peer.call("page", args=args, timeout=CALL_TIMEOUT_SEC)
+
+    def open(self, screen, url, new_tab):
+        """Has the browser on a screen load an address, in its tab or a new
+        one (the extension decides: a new tab when asked, when the tab on
+        screen is a human check, or when no web page is on screen); its
+        answer, {"tabId", "url", "loaded"}. Raises BrowserError as page()
+        does. control.py validates the address; here it is passed on only,
+        never stored and never logged."""
+        peer = self._speaker(screen)
+        if peer is None:
+            raise BrowserError("no browser")
+        return peer.call("open", args={"url": url, "newTab": bool(new_tab)}, timeout=OPEN_TIMEOUT_SEC)
 
     def start(self):
         """False, with nothing listening, when the directory is not safely ours;
