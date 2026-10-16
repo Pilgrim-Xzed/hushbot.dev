@@ -109,6 +109,7 @@ test("a CMO's task chat previews its posts as the CMO's brand", async () => {
       revealIntro={undefined}
       onIntroRevealed={noop}
       onStop={noop}
+      onRestore={async () => {}}
       onSkills={noop}
       onConnectApps={noop}
       onOpenBot={noop}
@@ -185,6 +186,7 @@ test("the Feed's Autopilot card reads the model state and opens Connections, the
       revealIntro={undefined}
       onIntroRevealed={noop}
       onStop={noop}
+      onRestore={async () => {}}
       onSkills={noop}
       onConnectApps={noop}
       onOpenBot={noop}

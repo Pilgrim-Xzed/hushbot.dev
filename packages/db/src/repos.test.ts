@@ -59,6 +59,7 @@ interface BotRow {
   threadSourceBotId?: string | null;
   threadSourceMessageId?: string | null;
   task: string | null;
+  archivedAt?: Date | null;
   templateId?: string | null;
   templateSpaceId?: string | null;
   templateSetup?: string | null;
@@ -90,6 +91,9 @@ interface RunRow {
   tokens: number | null;
   createdAt: Date;
   finishedAt: Date | null;
+  outcome?: string | null;
+  reason?: string | null;
+  stopRequestedAt?: Date | null;
 }
 
 interface EventRow {
@@ -397,6 +401,7 @@ function createStubPrisma() {
         const row: BotRow = {
           parentBotId: null,
           task: null,
+          archivedAt: null,
           ...data,
           nextMessageSeq: 0,
           nextEventSeq: 0,
@@ -422,6 +427,7 @@ function createStubPrisma() {
         const row: BotRow = {
           parentBotId: null,
           task: null,
+          archivedAt: null,
           ...create,
           nextMessageSeq: 0,
           nextEventSeq: 0,
@@ -439,6 +445,7 @@ function createStubPrisma() {
           userId?: string;
           templateSetup?: string;
           parentBotId?: { not: null };
+          archivedAt?: null | { not: null };
           OR?: { task: string | null }[];
         };
         data: Partial<BotRow>;
@@ -450,6 +457,8 @@ function createStubPrisma() {
             (where.userId === undefined || row.userId === where.userId) &&
             (where.templateSetup === undefined || row.templateSetup === where.templateSetup) &&
             (where.parentBotId === undefined || row.parentBotId !== where.parentBotId.not) &&
+            (where.archivedAt === undefined ||
+              (where.archivedAt === null ? row.archivedAt == null : row.archivedAt != null)) &&
             (where.OR === undefined || where.OR.some((condition) => condition.task === row.task)),
         );
         for (const row of matching) Object.assign(row, data);
@@ -1200,6 +1209,42 @@ describe("createPrismaRepos", () => {
     expect(await repos.bots.listAll()).toHaveLength(4);
   });
 
+  it("archives and restores only task sessions, as compare-and-set, with the flag absent when open", async () => {
+    const { prisma, bots } = createStubPrisma();
+    const repos = createPrismaRepos(prisma);
+    const parent = createBot();
+    const child = createBot({ id: "task-session-1", parentBotId: parent.id, name: "Task" });
+    await repos.bots.create(parent);
+    await repos.bots.createTaskSession(child);
+    expect(bots.map((row) => row.archivedAt)).toEqual([null, null]);
+    expect(await repos.bots.findById(child.id)).not.toHaveProperty("archivedAt");
+    const at = new Date(CREATED_AT.getTime() + 60_000);
+
+    await repos.bots.archive(parent.id, at);
+    expect(bots[0]?.archivedAt).toBeNull();
+    expect(await repos.bots.findById(parent.id)).toEqual(parent);
+
+    await repos.bots.archive(child.id, at);
+    expect(await repos.bots.findById(child.id)).toEqual({ ...child, archivedAt: at });
+    await repos.bots.archive(child.id, new Date(at.getTime() + 60_000));
+    expect((await repos.bots.findById(child.id))?.archivedAt).toEqual(at);
+    expect(await repos.bots.listByUserId(parent.userId)).toEqual([
+      parent,
+      { ...child, archivedAt: at },
+    ]);
+    expect(await repos.bots.listAll()).toHaveLength(2);
+
+    await repos.bots.restore(child.id);
+    expect(bots[1]?.archivedAt).toBeNull();
+    const restored = await repos.bots.findById(child.id);
+    expect(restored).toEqual(child);
+    expect(restored).not.toHaveProperty("archivedAt");
+    await repos.bots.restore(child.id);
+    expect(await repos.bots.findById(child.id)).toEqual(child);
+    await repos.bots.restore(parent.id);
+    expect(await repos.bots.findById(parent.id)).toEqual(parent);
+  });
+
   it("allocates message seqs atomically and round-trips messages", async () => {
     const { prisma } = createStubPrisma();
     const repos = createPrismaRepos(prisma);
@@ -1508,13 +1553,51 @@ describe("createPrismaRepos", () => {
     const repos = createPrismaRepos(prisma);
     const run: Run = { id: "run-1", botId: "bot-1", status: "running", createdAt: CREATED_AT };
     await repos.runs.create(run);
-    expect(runs[0]).toMatchObject({ steps: null, tokens: null });
-    expect(await repos.runs.findById("run-1")).toEqual(run);
-    const settled: Run = { ...run, status: "done", steps: 7, tokens: 0, finishedAt: CREATED_AT };
+    expect(runs[0]).toMatchObject({
+      steps: null,
+      tokens: null,
+      outcome: null,
+      reason: null,
+      stopRequestedAt: null,
+    });
+    const fresh = await repos.runs.findById("run-1");
+    expect(fresh).toEqual(run);
+    for (const key of ["outcome", "reason", "stopRequestedAt"]) {
+      expect(fresh).not.toHaveProperty(key);
+    }
+    const settled: Run = {
+      ...run,
+      status: "done",
+      steps: 7,
+      tokens: 0,
+      outcome: "achieved",
+      reason: "reply",
+      stopRequestedAt: CREATED_AT,
+      finishedAt: CREATED_AT,
+    };
     await repos.runs.update(settled);
-    expect(runs[0]).toMatchObject({ steps: 7, tokens: 0 });
+    expect(runs[0]).toMatchObject({
+      steps: 7,
+      tokens: 0,
+      outcome: "achieved",
+      reason: "reply",
+      stopRequestedAt: CREATED_AT,
+    });
     expect(await repos.runs.findById("run-1")).toEqual(settled);
     expect(await repos.runs.findLatestByBot("bot-1")).toEqual(settled);
+
+    runs.push({
+      ...runs[0]!,
+      id: "run-2",
+      outcome: "nonsense",
+      reason: "made_up",
+      stopRequestedAt: null,
+    });
+    const unknown = await repos.runs.findById("run-2");
+    expect(unknown).toMatchObject({ id: "run-2", status: "done" });
+    for (const key of ["outcome", "reason", "stopRequestedAt"]) {
+      expect(unknown).not.toHaveProperty(key);
+    }
   });
 
   it("round-trips the schedule that fired a message and leaves it absent on sends", async () => {

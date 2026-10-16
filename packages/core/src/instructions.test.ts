@@ -239,9 +239,12 @@ describe("agentInstructions scheduled sub tasks and granted drafts", () => {
     const plain = agentInstructions(bot, { computer: false, delegate: true });
     expect(plain).toContain("hand a self-contained task to a sub task");
     expect(plain).not.toContain("share of your remaining steps");
+    // Either way, only an achieved sub task counts as finished.
+    expect(plain).toContain('only state="achieved" means it finished');
     const scheduled = agentInstructions(bot, { computer: false, delegate: true, scheduled: true });
     expect(scheduled).toContain("on a share of your remaining steps");
     expect(scheduled).toContain("two sub tasks at most");
+    expect(scheduled).toContain('only state="achieved" means it finished');
     // Without the tool there is no sentence, scheduled or not.
     expect(agentInstructions(bot, { computer: false, scheduled: true })).toBe(
       agentInstructions(bot, { computer: false }),

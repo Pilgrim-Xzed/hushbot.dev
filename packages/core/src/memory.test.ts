@@ -300,6 +300,43 @@ describe("createMemoryRepos", () => {
     expect((await repos.messages.findByClientNonce("b1", "n1"))?.scheduleId).toBe("s1");
   });
 
+  it("append refuses a second message under a bot's used clientNonce and keeps the seq", async () => {
+    const repos = createMemoryRepos();
+    const message = (botId: string, id: string, seq: number, clientNonce?: string): Message => ({
+      id,
+      botId,
+      seq,
+      role: "user",
+      blocks: [{ kind: "text", text: "Summarize the news." }],
+      ...(clientNonce ? { clientNonce } : {}),
+      createdAt,
+    });
+    await repos.messages.append("b1", (seq) => message("b1", "m1", seq, "n1"));
+    const seen: number[] = [];
+    await expect(
+      repos.messages.append("b1", (seq) => {
+        seen.push(seq);
+        return message("b1", "m2", seq, "n1");
+      }),
+    ).rejects.toThrow();
+    expect(seen).toEqual([2]);
+    // Nothing stored, and the refused append consumed no seq.
+    expect((await repos.messages.listByBot("b1")).map((entry) => entry.id)).toEqual(["m1"]);
+    expect(await repos.messages.findByClientNonce("b1", "n1")).toMatchObject({ id: "m1", seq: 1 });
+    expect(
+      await repos.messages.append("b1", (seq) => message("b1", "m3", seq, "n2")),
+    ).toMatchObject({ seq: 2 });
+    // Messages without a nonce never collide.
+    await repos.messages.append("b1", (seq) => message("b1", "m4", seq));
+    await repos.messages.append("b1", (seq) => message("b1", "m5", seq));
+    expect((await repos.messages.listByBot("b1")).map((entry) => entry.seq)).toEqual([1, 2, 3, 4]);
+    // The nonce is unique per bot: another bot accepts the same one.
+    expect(
+      await repos.messages.append("b2", (seq) => message("b2", "m6", seq, "n1")),
+    ).toMatchObject({ seq: 1 });
+    expect(await repos.messages.findByClientNonce("b2", "n1")).toMatchObject({ id: "m6" });
+  });
+
   it("round-trips schedules within their bot and returns copies", async () => {
     const repos = createMemoryRepos();
     const input: Schedule = { ...schedule, days: [...schedule.days] };
@@ -607,5 +644,68 @@ describe("createMemoryRepos — run metering", () => {
     expect(await repos.runs.countByBotSince("b1", since)).toBe(2);
     expect(await repos.runs.countByBotSince("b1", new Date("2026-01-03T00:00:00.000Z"))).toBe(0);
     expect(await repos.runs.countByBotSince("missing", since)).toBe(0);
+  });
+
+  it("a run keeps its outcome and stop request through update and reads none before", async () => {
+    const repos = createMemoryRepos();
+    const run = { id: "r1", botId: "b1", status: "running" as const, createdAt };
+    await repos.runs.create(run);
+    const fresh = await repos.runs.findById("r1");
+    for (const key of ["outcome", "reason", "stopRequestedAt"]) {
+      expect(fresh).not.toHaveProperty(key);
+    }
+
+    const stopRequestedAt = new Date("2026-01-01T00:00:05.000Z");
+    const stopping = {
+      ...run,
+      outcome: "stopped" as const,
+      reason: "owner_stop" as const,
+      stopRequestedAt,
+    };
+    await repos.runs.update(stopping);
+    expect(await repos.runs.findById("r1")).toEqual(stopping);
+    expect(await repos.runs.findActiveByBot("b1")).toEqual(stopping);
+    expect(await repos.runs.findLatestByBot("b1")).toEqual(stopping);
+
+    await repos.runs.update({ ...run, status: "cancelled" });
+    const cleared = await repos.runs.findById("r1");
+    expect(cleared?.status).toBe("cancelled");
+    for (const key of ["outcome", "reason", "stopRequestedAt"]) {
+      expect(cleared).not.toHaveProperty(key);
+    }
+  });
+});
+
+describe("createMemoryRepos — archived task sessions", () => {
+  it("archives and restores only task sessions, as compare-and-set, with the flag absent when open", async () => {
+    const repos = createMemoryRepos();
+    const child: Bot = { ...bot, id: "b2", name: "Task", parentBotId: "b1" };
+    await repos.bots.create(bot);
+    await repos.bots.create(child);
+    const at = new Date("2026-01-02T00:00:00.000Z");
+
+    await repos.bots.archive("b1", at);
+    expect(await repos.bots.findById("b1")).toEqual(bot);
+    expect(await repos.bots.findById("b1")).not.toHaveProperty("archivedAt");
+
+    await repos.bots.archive("b2", at);
+    expect(await repos.bots.findById("b2")).toEqual({ ...child, archivedAt: at });
+    await repos.bots.archive("b2", new Date("2026-01-03T00:00:00.000Z"));
+    expect((await repos.bots.findById("b2"))?.archivedAt).toEqual(at);
+
+    expect((await repos.bots.listByUserId("u1")).map((listed) => listed.id)).toEqual(["b1", "b2"]);
+    expect((await repos.bots.listAll()).map((listed) => listed.id).sort()).toEqual(["b1", "b2"]);
+
+    await repos.bots.restore("b2");
+    const restored = await repos.bots.findById("b2");
+    expect(restored).toEqual(child);
+    expect(restored).not.toHaveProperty("archivedAt");
+    await repos.bots.restore("b2");
+    expect(await repos.bots.findById("b2")).toEqual(child);
+    await repos.bots.restore("b1");
+    expect(await repos.bots.findById("b1")).toEqual(bot);
+    await repos.bots.archive("missing", at);
+    await repos.bots.restore("missing");
+    expect(await repos.bots.findById("missing")).toBeNull();
   });
 });

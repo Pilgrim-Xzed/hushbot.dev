@@ -154,7 +154,18 @@ describe("contextual request_app runtime lifecycle", () => {
           frame.event.block.kind === "app",
       ),
     ).toHaveLength(1);
-    expect((await f.repos.runs.findById(runId))?.status).toBe("done");
+    // The request waits on its owner: the run says so, and so does its terminal event.
+    expect(await f.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "awaiting_input",
+      reason: "app_request",
+    });
+    expect((await f.repos.events.listSince(f.bot.id, 0)).at(-1)).toMatchObject({
+      type: "run.completed",
+      runId,
+      outcome: "awaiting_input",
+      reason: "app_request",
+    });
     expect(f.computer.ensureRunning).not.toHaveBeenCalled();
   });
 

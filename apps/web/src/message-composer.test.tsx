@@ -1,9 +1,10 @@
 import { MESSAGE_TEXT_MAX_LENGTH } from "@hush/contracts";
 import { ORPCError } from "@orpc/client";
-import { fireEvent, screen } from "@solidjs/testing-library";
+import { fireEvent, screen, within } from "@solidjs/testing-library";
 import type { ComponentProps } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import { CMO_WORKFLOWS } from "./cmo-workflows";
+import { SendUnsettledError } from "./lib/pending-sends";
 import { MessageComposer } from "./MessageComposer";
 import { flush, renderWithProps } from "./test-solid";
 
@@ -188,6 +189,55 @@ test("the active run's stop button calls only onStop", () => {
 
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
 
+  expect(props.onStop).toHaveBeenCalledOnce();
+  expect(props.onSend).not.toHaveBeenCalled();
+});
+
+test("a stop in flight disables Stop and says Stopping…", () => {
+  const { props, setProps } = renderComposer({ running: true, stopPhase: "requested" });
+  const stop = screen.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+  const status = () => document.getElementById("composer-status");
+
+  expect(stop.disabled).toBe(true);
+  expect(stop.getAttribute("aria-describedby")).toBe("composer-status");
+  expect(status()?.textContent).toBe("Stopping…");
+  // The wait is announced, unlike a reply on its way.
+  expect(status()?.getAttribute("aria-live")).toBe("polite");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  fireEvent.click(stop);
+  expect(props.onStop).not.toHaveBeenCalled();
+
+  // The press is over: the run's own wait reads as before.
+  setProps({ stopPhase: undefined });
+  expect(stop.disabled).toBe(false);
+  expect(status()?.textContent).toBe("Waiting for reply…");
+  expect(status()?.getAttribute("aria-live")).toBe("off");
+});
+
+test("a stop the server marked says Stopping… and keeps Stop pressable", () => {
+  const { props } = renderComposer({ running: true, stopPhase: "stopping" });
+  const stop = screen.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+  const status = () => document.getElementById("composer-status");
+
+  expect(stop.disabled).toBe(false);
+  expect(status()?.textContent).toBe("Stopping…");
+  expect(status()?.getAttribute("aria-live")).toBe("polite");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  fireEvent.click(stop);
+  expect(props.onStop).toHaveBeenCalledOnce();
+  expect(props.onSend).not.toHaveBeenCalled();
+});
+
+test("a refused stop keeps Stop pressable and says Couldn’t stop", () => {
+  const { props } = renderComposer({ running: true, stopPhase: "failed" });
+  const stop = screen.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+  const status = () => document.getElementById("composer-status");
+
+  expect(stop.disabled).toBe(false);
+  expect(status()?.textContent).toBe("Couldn’t stop");
+  expect(status()?.classList.contains("text-danger")).toBe(true);
+  expect(status()?.getAttribute("aria-live")).toBe("polite");
+  fireEvent.click(stop);
   expect(props.onStop).toHaveBeenCalledOnce();
   expect(props.onSend).not.toHaveBeenCalled();
 });
@@ -457,4 +507,195 @@ test("a send refused because a reply was already on its way reads the same wait,
   await flush(2);
   expect(status()?.textContent).toBe("Something went wrong.");
   expect(status()?.getAttribute("aria-live")).toBe("polite");
+  // The typed busy refusal reads exactly like CONFLICT.
+  onSend.mockRejectedValueOnce(
+    new ORPCError("RUN_ACTIVE", { status: 409, message: "A run is active" }),
+  );
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(onSend).toHaveBeenCalledTimes(3);
+  expect(status()?.textContent).toBe("Waiting for reply…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  // An unsettled send is no failure: its words wait in the pending send, whose line takes over.
+  onSend.mockRejectedValueOnce(new SendUnsettledError());
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(onSend).toHaveBeenCalledTimes(4);
+  expect(status()?.textContent).toBe("");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  // A plain failure after it still says so.
+  onSend.mockRejectedValueOnce(new Error("offline"));
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(status()?.textContent).toBe("Something went wrong.");
+  expect(status()?.classList.contains("text-danger")).toBe(true);
+});
+
+test("a pending send reads Sending…, blocks the field's send, and offers Retry once it is waiting", async () => {
+  const retry = vi.fn();
+  const { input, props, setProps } = renderComposer({
+    pending: { phase: "sending", retry },
+    onPlans: vi.fn(),
+  });
+  const status = () => document.getElementById("composer-status");
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  const retryButton = () => screen.queryByRole("button", { name: "Retry" });
+  expect(status()?.textContent).toBe("Sending…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  expect(send.disabled).toBe(true);
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(props.onSend).not.toHaveBeenCalled();
+  // Drafting goes on meanwhile; an attempt on its way offers no Retry.
+  expect(input.readOnly).toBe(false);
+  expect(retryButton()).toBeNull();
+
+  // Waiting to go again: the same line, and Retry asks for the next try.
+  setProps({ pending: { phase: "unsent", retry } });
+  expect(status()?.textContent).toBe("Sending…");
+  expect(send.disabled).toBe(true);
+  (retryButton() as HTMLElement).focus();
+  fireEvent.click(retryButton() as HTMLElement);
+  expect(retry).toHaveBeenCalledOnce();
+  expect(props.onSend).not.toHaveBeenCalled();
+  // The button goes once the send is on its way again: focus stays in the composer's field.
+  expect(document.activeElement).toBe(input);
+  // The lock outranks it and hides Retry.
+  setProps({ locked: true });
+  expect(status()?.textContent).toBe("Subscribe to send messages.");
+  expect(retryButton()).toBeNull();
+  setProps({ locked: false });
+
+  // Refused for good, its words back in the field: the field sends again, and the line says why.
+  setProps({ pending: { phase: "refused", refusal: "failed", retry } });
+  expect(status()?.textContent).toBe("Something went wrong.");
+  expect(status()?.classList.contains("text-danger")).toBe(true);
+  expect(send.disabled).toBe(false);
+  expect(retryButton()).toBeNull();
+  setProps({ pending: { phase: "refused", refusal: "busy", retry } });
+  expect(status()?.textContent).toBe("Waiting for reply…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  expect(send.disabled).toBe(false);
+
+  // Settled: the line clears.
+  setProps({ pending: undefined });
+  expect(status()?.textContent).toBe("");
+  expect(send.disabled).toBe(false);
+  fireEvent.click(send);
+  await flush(2);
+  expect(props.onSend).toHaveBeenCalledOnce();
+});
+
+test("a pending send's line never takes the danger colour of an earlier failure", async () => {
+  const retry = vi.fn();
+  const { input, setProps } = renderComposer({
+    onSend: vi.fn(async () => {
+      throw new Error("offline");
+    }),
+  });
+  const status = () => document.getElementById("composer-status");
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  expect(status()?.textContent).toBe("Something went wrong.");
+  expect(status()?.classList.contains("text-danger")).toBe(true);
+  // Something else sent meanwhile (a card, the voice dialog): its progress is no failure.
+  setProps({ pending: { phase: "sending", retry } });
+  expect(status()?.textContent).toBe("Sending…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  setProps({ pending: { phase: "unsent", retry } });
+  expect(status()?.textContent).toBe("Sending…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  setProps({ pending: { phase: "refused", refusal: "busy", retry } });
+  expect(status()?.textContent).toBe("Waiting for reply…");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  // Settled, the earlier failure is what the line says again.
+  setProps({ pending: undefined });
+  expect(status()?.textContent).toBe("Something went wrong.");
+  expect(status()?.classList.contains("text-danger")).toBe(true);
+});
+
+test("the voice dialog says Sending… and sends nothing while the composer's send is pending", () => {
+  const onVoiceSend = vi.fn(async () => {});
+  renderComposer({ value: "", pending: { phase: "unsent", retry: vi.fn() }, onVoiceSend });
+  fireEvent.click(screen.getByRole("button", { name: "Start voice chat" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Voice with Hush" }));
+  expect(dialog.getByRole("status").textContent).toBe("Sending…");
+  fireEvent.input(dialog.getByRole("textbox", { name: "Voice message" }), {
+    target: { value: "Another thought" },
+  });
+  expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
+    true,
+  );
+  expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Start recording" }).disabled).toBe(
+    true,
+  );
+  expect(onVoiceSend).not.toHaveBeenCalled();
+});
+
+test("archived: the field reads only, nothing sends, settings hide, and Restore calls back", async () => {
+  const onRestore = vi.fn();
+  const retry = vi.fn();
+  const { input, props, setProps } = renderComposer({
+    archived: true,
+    onRestore,
+    onPlans: vi.fn(),
+    settings: { effort: "medium", autoApprove: false },
+    onSettings: vi.fn(),
+    models: ROW_MODELS,
+    pending: { phase: "unsent", retry },
+  });
+  const status = () => document.getElementById("composer-status");
+  expect(input.readOnly).toBe(true);
+  expect(status()?.textContent).toBe("Archived.");
+  expect(status()?.classList.contains("text-danger")).toBe(false);
+  expect(document.querySelector(".message-composer")?.hasAttribute("data-archived")).toBe(true);
+  // Nothing sends: not Enter, not the button, and no Retry of the send waiting for the restore.
+  fireEvent.keyDown(input, { key: "Enter" });
+  await flush(2);
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+  expect(send.disabled).toBe(true);
+  fireEvent.click(send);
+  await flush(2);
+  expect(props.onSend).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(retry).not.toHaveBeenCalled();
+  // The reply choices and the tools go while the task is shelved.
+  expect(screen.queryByRole("button", { name: /^Approval:/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Effort:/ })).toBeNull();
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Record voice input" }).disabled,
+  ).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Composer actions" }).disabled).toBe(
+    true,
+  );
+  // Archived outranks the plan's line.
+  setProps({ locked: true });
+  expect(status()?.textContent).toBe("Archived.");
+  setProps({ locked: false });
+
+  const restore = screen.getByRole("button", { name: "Restore" });
+  restore.focus();
+  fireEvent.click(restore);
+  expect(onRestore).toHaveBeenCalledOnce();
+  expect(props.onSend).not.toHaveBeenCalled();
+
+  // A stray run on the shelved task can still be stopped.
+  setProps({ running: true });
+  expect(status()?.textContent).toBe("Archived.");
+  const stop = screen.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+  expect(stop.disabled).toBe(false);
+  fireEvent.click(stop);
+  expect(props.onStop).toHaveBeenCalledOnce();
+  setProps({ running: false });
+
+  // Restored: the field and its choices return, and the waiting send offers Retry again. Focus,
+  // on the Restore button that went, moves on to the field.
+  restore.focus();
+  setProps({ archived: false });
+  expect(document.activeElement).toBe(input);
+  expect(input.readOnly).toBe(false);
+  expect(status()?.textContent).toBe("Sending…");
+  expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Effort: Medium" })).toBeTruthy();
 });

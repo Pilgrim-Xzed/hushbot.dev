@@ -3,6 +3,8 @@ import type {
   Inference,
   LiveEvent,
   MessageBlock,
+  SeoChange,
+  SeoCheck,
   StreamFrame,
   ToolStatus,
 } from "@hush/contracts";
@@ -14,6 +16,7 @@ import {
   introductionBlocks,
   MessageSchema,
   SCHEDULE_OPTION_DEFAULTS,
+  toolCallTally,
   WORKFLOW_BRIEF_PHASE,
   WORKFLOW_SITE_PHASE,
   workflowSummary,
@@ -29,6 +32,7 @@ import {
   getChat,
   historyText,
   introduceBot,
+  reconcileStaleRuns,
   sendMessage,
   wireMessage,
 } from "./chat.js";
@@ -42,7 +46,11 @@ import type { ComputerBoots } from "./computer-boot.js";
 import { createComputerBoots } from "./computer-boot.js";
 import type { ComputerControl } from "./computer-control.js";
 import { createComputerControl } from "./computer-control.js";
-import { beginComputerSignIn, PRIVATE_SIGN_IN_NOTICE } from "./computer-signin.js";
+import {
+  beginComputerSignIn,
+  finishComputerSignIn,
+  PRIVATE_SIGN_IN_NOTICE,
+} from "./computer-signin.js";
 import {
   CHALLENGE_ACT_REFUSAL,
   CHALLENGE_OBSERVE_NOTICE,
@@ -55,7 +63,7 @@ import { scheduledChildBudget } from "./delegate-tool.js";
 import type { Bot, MarketingItem, Schedule } from "./domain.js";
 import type { BotEvents } from "./events.js";
 import { createBotEvents } from "./events.js";
-import type { ExecutorDeps, ScheduledRunScope } from "./executor.js";
+import type { ExecutorDeps, ScheduledRunScope, StopResult } from "./executor.js";
 import {
   createRunExecutor,
   RETRY_ATTEMPTS,
@@ -479,12 +487,18 @@ describe("streaming blocks and explicit screenshots", () => {
       textBlock("Partial reply"),
       toolBlock("shell", undefined, "stopped"),
     ]);
-    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "cancelled" });
+    // The owner stopped it, and the run and its terminal event say so.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
     const stored = await fixture.events.listSince("bot-1", 0);
     expect(stored.slice(-2).map((event) => event.type)).toEqual([
       "message.updated",
       "run.cancelled",
     ]);
+    expect(stored.at(-1)).toMatchObject({ outcome: "stopped", reason: "owner_stop" });
     expect(fixture.liveRuns.get("bot-1")).toBeNull();
     expect(fixture.liveEvents().at(-1)).toMatchObject({
       type: "block.updated",
@@ -640,6 +654,12 @@ describe("streaming blocks and explicit screenshots", () => {
       toolBlock("spaces_list", 1),
       textBlock("Done."),
     ]);
+    // The model's own "Done." after a complete call and its own end of turn: achieved.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "achieved",
+      reason: "reply",
+    });
     // Nothing announced a block before the tool call, and no empty text block was ever live.
     const announced = fixture
       .liveEvents()
@@ -738,6 +758,8 @@ describe("streaming blocks and explicit screenshots", () => {
     expect(await partial.repos.runs.findById(first)).toMatchObject({
       status: "failed",
       error: "overloaded",
+      outcome: "failed",
+      reason: "provider",
     });
     expect(await latestReply(partial.repos)).toEqual([textBlock("Started")]);
 
@@ -755,6 +777,8 @@ describe("streaming blocks and explicit screenshots", () => {
     expect(await exhausted.repos.runs.findById(second)).toMatchObject({
       status: "failed",
       error: "still down",
+      outcome: "failed",
+      reason: "provider",
     });
     expect(exhausted.liveEvents().filter((event) => event.type === "run.retry")).toHaveLength(
       RETRY_ATTEMPTS,
@@ -850,7 +874,7 @@ describe("streaming blocks and explicit screenshots", () => {
       );
       const runId = await startTestRun(fixture);
       await entered.promise;
-      let stopping: Promise<boolean> | undefined;
+      let stopping: Promise<StopResult> | undefined;
       if (change === "takeover") {
         await fixture.control.takeOver("bot-1");
         await fixture.control.returnControl("bot-1");
@@ -916,6 +940,12 @@ describe("streaming blocks and explicit screenshots", () => {
       ["unfinished", "running"],
       ["unfinished", "stopped"],
     ]);
+    // "Finished." over a failed call and one left running vouches for nothing.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "unverified",
+    });
   });
 
   it("shares only explicit captures, caps attachments, and persists no image bytes or tool output", async () => {
@@ -1250,6 +1280,42 @@ async function beginSignIn(fixture: Awaited<ReturnType<typeof setup>>): Promise<
     expect(await fixture.repos.computerSignIns.findByUserId("user-1")).not.toBeNull(),
   );
   await begun;
+}
+
+/** Ends bot-1's owner's private sign-in the way their explicit Done does. */
+async function finishSignIn(fixture: Awaited<ReturnType<typeof setup>>): Promise<void> {
+  const hold = await fixture.repos.computerSignIns.findByUserId("user-1");
+  await finishComputerSignIn(
+    { ...fixture.deps, control: fixture.control },
+    { userId: "user-1", botId: "bot-1", signInId: hold?.id ?? "" },
+  );
+}
+
+/** Fires bot-1's "Check the harbour." schedule once, as its scheduler would; returns the run id. */
+async function startScheduledHarbour(fixture: Awaited<ReturnType<typeof setup>>): Promise<string> {
+  await fixture.repos.schedules.create({
+    id: "schedule-1",
+    botId: "bot-1",
+    instruction: "Check the harbour.",
+    days: ["mon"],
+    time: "09:00",
+    timeZone: "UTC",
+    enabled: true,
+    nextRunAt: null,
+    lastRunAt: now(),
+    lastOutcome: "ran",
+    ...SCHEDULE_OPTION_DEFAULTS,
+    createdAt: now(),
+    updatedAt: now(),
+  });
+  const { runId } = await enqueueUserMessage(fixture.deps, {
+    bot: fixture.bot,
+    text: "Check the harbour.",
+    clientNonce: "sched:schedule-1:1",
+    scheduleId: "schedule-1",
+  });
+  fixture.executor.start(runId);
+  return runId;
 }
 
 describe("run executor", () => {
@@ -1603,7 +1669,7 @@ describe("run executor", () => {
     executor.start(runId);
     await gate;
     const stopped = await executor.stop("bot-1");
-    expect(stopped).toBe(true);
+    expect(stopped).toEqual({ state: "stopped", runId });
 
     const run = await repos.runs.findById(runId);
     expect(run?.status).toBe("cancelled");
@@ -1863,7 +1929,12 @@ describe("run executor", () => {
         .flatMap((message) => message.blocks)
         .some((block) => block.kind === "image"),
     ).toBe(false);
-    expect((await fixture.repos.runs.findById(runId))?.status).toBe("done");
+    // The owner is here: a refused call leaves the run unverified, never waiting on them.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "unverified",
+    });
   });
 
   it("boots outside the owner lock: a scheduled run meeting a sign-in after its boot needs the owner", async () => {
@@ -1914,7 +1985,74 @@ describe("run executor", () => {
     expect((await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe(
       "needs_owner",
     );
-    expect((await fixture.repos.runs.findById(runId))?.status).toBe("done");
+    // The owner's sign-in held the computer: this occurrence waits on them, whatever it said.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "awaiting_input",
+      reason: "human_check",
+    });
+  });
+
+  it("a scheduled run that finds its owner's private sign-in in progress waits on them", async () => {
+    const computer = sharedComputer();
+    computer.observe = vi.fn(computer.observe);
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield* callTool(execute, results, "computer_observe", {});
+        yield { type: "done", text: "No look." };
+      }),
+      fakeProvider(computer),
+    );
+    // The hold stands before the occurrence starts: the call is refused before any boot.
+    await beginSignIn(fixture);
+    const runId = await startScheduledHarbour(fixture);
+    await fixture.executor.wait(runId);
+
+    expect(results.map((result) => result.isError)).toEqual([true]);
+    expect(toolResultText(results[0])).toBe(PRIVATE_SIGN_IN_NOTICE);
+    expect(computer.observe).not.toHaveBeenCalled();
+    expect((await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe(
+      "needs_owner",
+    );
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "awaiting_input",
+      reason: "human_check",
+    });
+  });
+
+  it("a scheduled run whose owner finished their sign-in mid run no longer waits on them", async () => {
+    const computer = sharedComputer();
+    computer.observe = vi.fn(computer.observe);
+    const results: AgentToolResult[] = [];
+    const ref: { fixture?: Awaited<ReturnType<typeof setup>> } = {};
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield* callTool(execute, results, "computer_observe", {});
+        if (ref.fixture) await finishSignIn(ref.fixture);
+        yield* callTool(execute, results, "computer_observe", {});
+        yield { type: "done", text: "Looked." };
+      }),
+      fakeProvider(computer),
+    );
+    ref.fixture = fixture;
+    await beginSignIn(fixture);
+    const runId = await startScheduledHarbour(fixture);
+    await fixture.executor.wait(runId);
+
+    expect(results.map((result) => result.isError ?? false)).toEqual([true, false]);
+    expect(computer.observe).toHaveBeenCalledTimes(1);
+    // The schedule row keeps that the occurrence met it; the run settled with the computer free,
+    // its refused call leaving it unverified rather than waiting on the owner.
+    expect((await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe(
+      "needs_owner",
+    );
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "unverified",
+    });
   });
 
   it("boots outside the owner lock: a takeover during the boot fails the tool", async () => {
@@ -1967,7 +2105,11 @@ describe("run executor", () => {
     expect(requestOwner).not.toHaveBeenCalled();
     expect(results[0]?.isError).toBe(true);
     expect(toolResultText(results[0])).toBe(PRIVATE_SIGN_IN_NOTICE);
-    expect((await fixture.repos.runs.findById(runId))?.status).toBe("done");
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "unverified",
+    });
   });
 
   it("runs one computer task per bot at a time, while other bots' tasks overlap", async () => {
@@ -2561,6 +2703,11 @@ describe("run executor", () => {
       expect(prompt).not.toHaveProperty("inference");
       expect(reply?.role).toBe("bot");
       expect(reply?.inference).toBe(inference);
+      // A reply handed over whole, with the runtime's own end of turn.
+      expect(await repos.runs.findById(runId)).toMatchObject({
+        outcome: "achieved",
+        reason: "reply",
+      });
 
       // The announced wire messages carry it the same way.
       const created = (await repos.events.listSince("bot-1", 0)).filter(
@@ -3247,13 +3394,14 @@ describe("run executor — scheduled runs", () => {
     for (const child of subTasks) {
       expect((await harness.repos.messages.listByBot(child.id))[0]?.scheduleId).toBe("schedule-1");
     }
+    // Each child's tools it was never offered came back as errors, so neither child is verified.
     expect(results.map((result) => [result.isError ?? false, toolResultText(result)])).toEqual([
       [true, "Unknown tool: ask"],
       [true, "Unknown tool: delegate"],
-      [false, expect.stringContaining('state="completed"')],
+      [false, expect.stringContaining('state="incomplete" reason="unverified"')],
       [true, "Unknown tool: ask"],
       [true, "Unknown tool: delegate"],
-      [false, expect.stringContaining('state="completed"')],
+      [false, expect.stringContaining('state="incomplete" reason="unverified"')],
       [true, "No more sub tasks in this scheduled run. Finish the work yourself."],
     ]);
     expect((await harness.repos.runs.findById(runId))?.status).toBe("done");
@@ -3671,7 +3819,12 @@ describe("run executor — questions", () => {
       toolBlock("ask", 1),
       question,
     ]);
-    expect((await repos.runs.findById(runId))?.status).toBe("done");
+    // The question last, the run waiting on its owner: a refused first try changes nothing.
+    expect(await repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "awaiting_input",
+      reason: "question",
+    });
     // Shown live the moment it is asked.
     expect(
       liveEvents().filter(
@@ -4878,6 +5031,8 @@ describe("run executor — proposals into the Feed", () => {
       status: "done",
       steps: 0,
       tokens: 0,
+      outcome: "achieved",
+      reason: "silent",
     });
     // Recorded, not spoken: the outcome sits on the reply, its instruction and
     // the schedule, and the sentence stays only for clients from before it.
@@ -5279,6 +5434,11 @@ describe("run executor — the research workflow", () => {
       toolBlock("ask", 1, "error"),
       textBlock("Brief drafted."),
     ]);
+    // Its words claim a brief it never presented, after a refused call: not verified.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      outcome: "incomplete",
+      reason: "unverified",
+    });
     expect(MessageSchema.parse(wireMessage(reply))).toEqual(wireMessage(reply));
 
     // The model's prompt: the instruction, then the pages as sections.
@@ -5330,6 +5490,39 @@ describe("run executor — the research workflow", () => {
     });
     expect(second?.phases).toEqual([{ ...WORKFLOW_SITE_PHASE, status: "running", steps: [] }]);
     expect(liveWorkflows(fixture, cmo.id).at(-1)).toEqual(workflow);
+  });
+
+  it("a research run that ends its turn with words but presents no brief is not achieved", async () => {
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (executeTool) {
+        yield* callTool(executeTool, results, "spaces_list", {});
+        yield { type: "text", delta: "I read the site." };
+        yield { type: "step.finished" };
+        yield { type: "done", text: "I read the site." };
+      }),
+      null,
+      { fetch: createFakeSafeFetch(siteRoutes()) },
+    );
+    const cmo = await cmoBot(fixture);
+    const runId = await research(fixture, cmo.id);
+    // Every step finished and the model ended its own turn, but the deliverable the server
+    // knows of, the brief, never came: its words cannot vouch for it.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "unverified",
+    });
+    expect((await fixture.repos.events.listSince(cmo.id, 0)).at(-1)).toMatchObject({
+      type: "run.completed",
+      runId,
+      outcome: "incomplete",
+      reason: "unverified",
+    });
+    expect((await latestReply(fixture.repos, cmo.id)).slice(1)).toEqual([
+      toolBlock("spaces_list", 1),
+      textBlock("I read the site."),
+    ]);
   });
 
   it("fails the workflow with the model's turn, keeping what it read", async () => {
@@ -6089,6 +6282,10 @@ describe("run executor — autopilot and what stops a scheduled run", () => {
     expect((await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe(
       "human_check",
     );
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      outcome: "awaiting_input",
+      reason: "human_check",
+    });
   });
 
   /** A scheduled run of bot-1 on a computer whose observe meets a human check, and its schedule. */
@@ -6145,11 +6342,12 @@ describe("run executor — autopilot and what stops a scheduled run", () => {
     return {
       results,
       outcome: (await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome,
+      run: await fixture.repos.runs.findById(runId),
     };
   }
 
   it("records a human check the computer met even when the run never asked its owner", async () => {
-    const { results, outcome } = await challengedRun(
+    const { results, outcome, run } = await challengedRun(
       async function* (executeTool, results) {
         yield* callTool(executeTool, results, "computer_observe", {});
       },
@@ -6158,6 +6356,8 @@ describe("run executor — autopilot and what stops a scheduled run", () => {
     );
     expect(toolResultText(results[0])).toContain(CHALLENGE_OBSERVE_NOTICE);
     expect(outcome).toBe("human_check");
+    // Only its owner can pass the check on screen: the run waits on them.
+    expect(run).toMatchObject({ status: "done", outcome: "awaiting_input", reason: "human_check" });
   });
 
   it("never lets needing the owner hide a human check met in the same occurrence", async () => {
@@ -6173,6 +6373,1655 @@ describe("run executor — autopilot and what stops a scheduled run", () => {
     expect(held.outcome).toBe("human_check");
     const plain = await challengedRun(ask, "ran", false);
     expect(plain.outcome).toBe("needs_owner");
+    // A refused ask with no check on screen tells the bot to decide alone: its error leaves the
+    // run unverified, never waiting on the owner.
+    for (const { run } of [held, plain]) {
+      expect(run).toMatchObject({ status: "done", outcome: "incomplete", reason: "unverified" });
+    }
+  });
+
+  it("a human check that cleared before the run settled no longer waits on the owner", async () => {
+    const base = fakeComputer({ execs: [], actions: [] });
+    let looks = 0;
+    const computer: Computer = {
+      ...base,
+      async observe(options) {
+        looks += 1;
+        // The interstitial passes on its own: only the first look meets it.
+        return {
+          ...(await base.observe(options)),
+          handsOff: true,
+          ...(looks === 1
+            ? { challenge: { kind: "cloudflare" as const, origin: "https://example.test" } }
+            : {}),
+        };
+      },
+    };
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (executeTool) {
+        yield* callTool(executeTool, results, "computer_observe", {});
+        yield* callTool(executeTool, results, "computer_observe", {});
+        yield { type: "done", text: "The harbour is calm." };
+      }),
+      fakeProvider(computer),
+    );
+    const runId = await startScheduledHarbour(fixture);
+    await fixture.executor.wait(runId);
+
+    expect(toolResultText(results[0])).toContain(CHALLENGE_OBSERVE_NOTICE);
+    expect(toolResultText(results[1])).not.toContain(CHALLENGE_OBSERVE_NOTICE);
+    // The schedule row keeps that the occurrence met a check; the run finished its work.
+    expect((await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe(
+      "human_check",
+    );
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "achieved",
+      reason: "reply",
+    });
+  });
+});
+
+describe("run executor — outcomes", () => {
+  /** The CMO bot of bot-1's owner, with its template Space ready. */
+  async function cmoBot(fixture: Awaited<ReturnType<typeof setup>>): Promise<Bot> {
+    const created = await createBot(
+      { repos: fixture.repos, now, locks: fixture.deps.locks },
+      { userId: "user-1", name: "CMO", templateId: "cmo", clientNonce: "cmo" },
+    );
+    return (await fixture.repos.bots.findById(created.id)) ?? created;
+  }
+
+  it("ends an empty reply as incomplete without a word (replaces the Done. fallback)", async () => {
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "done", text: "" };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await fixture.executor.wait(runId);
+
+    expect(await latestReply(fixture.repos)).toEqual([]);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "empty_answer",
+    });
+    const stored = await fixture.events.listSince("bot-1", 0);
+    expect(stored.at(-1)).toMatchObject({
+      type: "run.completed",
+      runId,
+      outcome: "incomplete",
+      reason: "empty_answer",
+    });
+    // Nobody puts a word in its mouth: no "Done." live, stored or streamed.
+    expect(
+      fixture
+        .liveEvents()
+        .some(
+          (event) =>
+            event.type === "block.updated" &&
+            event.block.kind === "text" &&
+            event.block.text === "Done.",
+        ),
+    ).toBe(false);
+    expect(JSON.stringify(stored)).not.toContain("Done.");
+  });
+
+  it("records a step budget cut as incomplete, keeping the partial reply", async () => {
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute) {
+        yield { type: "text", delta: "Read two of five pages." };
+        yield { type: "step.finished" };
+        yield* callTool(execute, results, "spaces_list", {});
+        yield { type: "step.finished" };
+        yield { type: "done", text: "Read two of five pages.", reason: "budget" };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await fixture.executor.wait(runId);
+
+    expect(await latestReply(fixture.repos)).toEqual([
+      textBlock("Read two of five pages."),
+      toolBlock("spaces_list", 1),
+    ]);
+    const cut = { outcome: "incomplete", reason: "budget_exhausted" } as const;
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "done", ...cut });
+    expect((await fixture.events.listSince("bot-1", 0)).at(-1)).toMatchObject({
+      type: "run.completed",
+      runId,
+      ...cut,
+    });
+    expect((await getChat(fixture.deps, { userId: "user-1", botId: "bot-1" })).run).toMatchObject({
+      id: runId,
+      status: "done",
+      ...cut,
+    });
+  });
+
+  it("a reply whose runtime never said it was done is not achieved", async () => {
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "text", delta: "Here is half an answer" };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await fixture.executor.wait(runId);
+
+    expect(await latestReply(fixture.repos)).toEqual([textBlock("Here is half an answer")]);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      outcome: "incomplete",
+      reason: "unverified",
+    });
+  });
+
+  it("an SEO review card ends by its change's structural checks, a coding card is not verified", async () => {
+    let next: { name: string; input: unknown } = { name: "present_seo", input: {} };
+    const runtime = scriptedRuntime(async function* (executeTool) {
+      yield { type: "text", delta: "Here it is." };
+      yield { type: "step.finished" };
+      yield* callTool(executeTool, [], next.name, next.input);
+      yield { type: "done", text: "Here it is." };
+    });
+    const fixture = await setup(runtime, null);
+    const bot = await cmoBot(fixture);
+    const check = (id: SeoCheck["id"], status: SeoCheck["status"]): SeoCheck => ({
+      id,
+      status,
+      label: `${id} ${status}`,
+    });
+    // As prepareSeoChange writes it: the structural checks passed, build and CI still to come.
+    const prepared = [
+      check("scope", "passed"),
+      check("size", "passed"),
+      check("html", "passed"),
+      check("build", "not_run"),
+      check("ci", "pending"),
+    ];
+    let saved = 0;
+    const saveChange = async (over: Partial<SeoChange> = {}): Promise<string> => {
+      saved += 1;
+      const id = `00000000-0000-4000-8000-${String(saved).padStart(12, "0")}`;
+      await fixture.repos.seo.createChange({
+        userId: "user-1",
+        data: {
+          id,
+          botId: bot.id,
+          repository: {
+            connectionId: "connection-1",
+            repoId: "1",
+            fullName: "fake/site",
+            baseBranch: "main",
+            siteRoot: "",
+            siteUrl: "https://example.test",
+          },
+          risk: "routine",
+          bindingVersion: 1,
+          title: "Clarify the title",
+          summary: "Name the product plainly.",
+          sourceSha: "a".repeat(40),
+          branch: `hush/seo-${saved}`,
+          files: [{ path: "index.html", before: "<title>A</title>", after: "<title>B</title>" }],
+          checks: prepared,
+          expectations: [],
+          liveBaseline: "different",
+          status: "prepared",
+          blockedReason: null,
+          pullRequest: null,
+          mergeSha: null,
+          deploymentUrl: null,
+          autopilotReservedAt: null,
+          approval: null,
+          deliveryAttempts: 0,
+          nextAttemptAt: null,
+          lastCheckedAt: null,
+          createdAt: now().toISOString(),
+          updatedAt: now().toISOString(),
+          version: 1,
+          ...over,
+        },
+      });
+      return id;
+    };
+    let sends = 0;
+    const present = async (name: string, input: unknown) => {
+      next = { name, input };
+      sends += 1;
+      const { runId } = await sendMessage(fixture.deps, {
+        userId: "user-1",
+        botId: bot.id,
+        text: "Show me the change.",
+        clientNonce: `present-${sends}`,
+      });
+      fixture.executor.start(runId, { marketingCards: true });
+      await fixture.executor.wait(runId);
+      const run = await fixture.repos.runs.findById(runId);
+      return { outcome: run?.outcome, reason: run?.reason };
+    };
+    const achieved = { outcome: "achieved", reason: "check" };
+    const unverified = { outcome: "incomplete", reason: "unverified" };
+
+    // Presented for review, or as its status once the PR is open: the server checked it.
+    expect(
+      await present("present_seo", { purpose: "review", changeId: await saveChange() }),
+    ).toEqual(achieved);
+    expect(
+      await present("present_seo", {
+        purpose: "status",
+        changeId: await saveChange({ status: "pr_open" }),
+      }),
+    ).toEqual(achieved);
+    // A structural check failed, any check failed, or the change went stale or was blocked.
+    for (const over of [
+      { checks: [check("scope", "passed"), check("size", "passed"), check("html", "failed")] },
+      { checks: [...prepared.slice(0, 4), check("ci", "failed")] },
+      { status: "stale" as const },
+      { status: "blocked" as const, blockedReason: "checks" as const },
+    ]) {
+      expect(
+        await present("present_seo", { purpose: "review", changeId: await saveChange(over) }),
+      ).toEqual(unverified);
+    }
+    // A connect card, even one naming a change that passed, or a status card without a change,
+    // vouches for nothing.
+    expect(await present("present_seo", { purpose: "connect" })).toEqual(unverified);
+    expect(
+      await present("present_seo", { purpose: "connect", changeId: await saveChange() }),
+    ).toEqual(unverified);
+    expect(await present("present_seo", { purpose: "status" })).toEqual(unverified);
+    // A coding card waits on its own task's verdict.
+    expect(
+      await present("code_task", {
+        title: "Fix the title",
+        instruction: "Fix the page title.",
+        mode: "fix",
+      }),
+    ).toEqual(unverified);
+    expect((await fixture.repos.messages.listByBot(bot.id)).at(-1)?.blocks.at(-1)).toMatchObject({
+      kind: "coding",
+    });
+    // None of them is a card the owner must answer.
+    const outcomes = (await fixture.repos.events.listSince(bot.id, 0)).flatMap((event) =>
+      event.type === "run.completed" ? [event.outcome] : [],
+    );
+    expect(outcomes).toHaveLength(sends);
+    expect(outcomes).not.toContain("awaiting_input");
+  });
+
+  it("failures say where they came from", async () => {
+    const lastEvent = async (fixture: Awaited<ReturnType<typeof setup>>) =>
+      (await fixture.events.listSince("bot-1", 0)).at(-1);
+
+    // The runtime threw, or reported an error it would not retry: the provider's.
+    for (const script of [
+      async function* (): AsyncGenerator<AgentRuntimeEvent> {
+        yield { type: "text", delta: "partial " };
+        throw new Error("gateway went away");
+      },
+      async function* (): AsyncGenerator<AgentRuntimeEvent> {
+        yield { type: "error", message: "bad request", retryable: false };
+      },
+    ]) {
+      const fixture = await setup(scriptedRuntime(script), null);
+      const runId = await startTestRun(fixture);
+      await fixture.executor.wait(runId);
+      expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+        status: "failed",
+        outcome: "failed",
+        reason: "provider",
+      });
+      expect(await lastEvent(fixture)).toMatchObject({
+        type: "run.failed",
+        runId,
+        outcome: "failed",
+        reason: "provider",
+      });
+    }
+
+    // The plan ended between the send and the claim.
+    const lapsed = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "done", text: "Should not run" };
+      }),
+      null,
+    );
+    const { runId: lapsedRun } = await sendMessage(lapsed.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "sample",
+      clientNonce: "lapsed",
+    });
+    const subscription = (await lapsed.repos.subscriptions.findByTeamId("team-user-1"))!;
+    await lapsed.repos.subscriptions.save({ ...subscription, currentPeriodEnd: now() });
+    lapsed.executor.start(lapsedRun);
+    await lapsed.executor.wait(lapsedRun);
+    expect(await lapsed.repos.runs.findById(lapsedRun)).toMatchObject({
+      status: "failed",
+      outcome: "failed",
+      reason: "entitlement",
+    });
+    expect(await lastEvent(lapsed)).toMatchObject({
+      type: "run.failed",
+      runId: lapsedRun,
+      outcome: "failed",
+      reason: "entitlement",
+    });
+
+    // Storage failed under the executor's own write: the server's.
+    const storage = { failing: false };
+    const unstored = await setup(
+      scriptedRuntime(async function* () {
+        storage.failing = true;
+        yield { type: "tool.called", name: "spaces_list", callId: "c1" };
+        yield { type: "done", text: "never" };
+      }),
+      null,
+    );
+    const update = unstored.repos.messages.update.bind(unstored.repos.messages);
+    unstored.repos.messages.update = async (message) => {
+      if (storage.failing) {
+        storage.failing = false;
+        throw new Error("storage unavailable");
+      }
+      return update(message);
+    };
+    const unstoredRun = await startTestRun(unstored);
+    await unstored.executor.wait(unstoredRun);
+    expect(await unstored.repos.runs.findById(unstoredRun)).toMatchObject({
+      status: "failed",
+      outcome: "failed",
+      reason: "internal",
+    });
+
+    // A tool handler's own storage failed and the runtime passed the throw on: still the server's.
+    const toolStorage = { failing: false };
+    const results: AgentToolResult[] = [];
+    const handler = await setup(
+      scriptedRuntime(async function* (execute) {
+        toolStorage.failing = true;
+        yield* callTool(execute, results, "ask", {
+          question: "Where should we start?",
+          options: [{ label: "Quick summary" }, { label: "Deep dive" }],
+        });
+        yield { type: "done", text: "never" };
+      }),
+      null,
+    );
+    const handlerUpdate = handler.repos.messages.update.bind(handler.repos.messages);
+    handler.repos.messages.update = async (message) => {
+      if (toolStorage.failing && message.blocks.some((block) => block.kind === "question")) {
+        toolStorage.failing = false;
+        throw new Error("storage unavailable");
+      }
+      return handlerUpdate(message);
+    };
+    const { runId: handlerRun } = await sendMessage(handler.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Plan my week.",
+      clientNonce: "handler",
+    });
+    handler.executor.start(handlerRun, { questions: true });
+    await handler.executor.wait(handlerRun);
+    // The handler threw out of the tool call itself: no result ever reached the runtime.
+    expect(results).toEqual([]);
+    expect(await handler.repos.runs.findById(handlerRun)).toMatchObject({
+      status: "failed",
+      outcome: "failed",
+      reason: "internal",
+    });
+  });
+
+  it("stops say who stopped them", async () => {
+    // A live run: a parent's stop came first, and a later press never rewrites who stopped it.
+    const ready = deferred();
+    const live = await setup(
+      scriptedRuntime(async function* (_execute, signal) {
+        yield { type: "text", delta: "Working" };
+        ready.resolve();
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) return resolve();
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        yield { type: "done", text: "never" };
+      }),
+      null,
+    );
+    const liveRun = await startTestRun(live);
+    await ready.promise;
+    await Promise.all([live.executor.stop("bot-1", "parent_stop"), live.executor.stop("bot-1")]);
+    await live.executor.wait(liveRun);
+    expect(await live.repos.runs.findById(liveRun)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "parent_stop",
+    });
+
+    // A queued run nobody drives: the owner chose to end it, and it was never a restart.
+    const queued = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "done", text: "never" };
+      }),
+      null,
+    );
+    const { runId: queuedRun } = await sendMessage(queued.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "go",
+      clientNonce: "queued",
+    });
+    expect(await queued.executor.stop("bot-1")).toEqual({ state: "stopped", runId: queuedRun });
+    expect(await queued.repos.runs.findById(queuedRun)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+    const queuedEvents = await queued.events.listSince("bot-1", 0);
+    expect(queuedEvents.at(-1)).toEqual({
+      type: "run.cancelled",
+      seq: expect.any(Number),
+      runId: queuedRun,
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+    expect(JSON.stringify(queuedEvents)).not.toContain("process_restart");
+
+    // Recurring work paused while a CMO occurrence was mid tool.
+    const results: AgentToolResult[] = [];
+    const pausing: { deps?: Awaited<ReturnType<typeof setup>>["deps"]; botId?: string } = {};
+    const cmo = await setup(
+      scriptedRuntime(async function* (executeTool, _signal, request) {
+        if (request.prompt.startsWith(SCHEDULED_PROMPT_PREFIX)) {
+          yield* callTool(executeTool, results, "spaces_list", {});
+          if (pausing.deps && pausing.botId) {
+            await pauseAutopilot(pausing.deps, {
+              userId: "user-1",
+              botId: pausing.botId,
+              work: "all",
+            });
+          }
+          yield* callTool(executeTool, results, "spaces_list", {});
+        }
+        yield { type: "done", text: "ok" };
+      }),
+      null,
+    );
+    const bot = await cmoBot(cmo);
+    pausing.deps = cmo.deps;
+    pausing.botId = bot.id;
+    if (!(await cmo.repos.schedules.findById(bot.id, "measure"))) {
+      await cmo.repos.schedules.create({
+        id: "measure",
+        botId: bot.id,
+        instruction: "Slot measure.",
+        days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+        time: "03:00",
+        timeZone: "UTC",
+        enabled: true,
+        nextRunAt: null,
+        lastRunAt: null,
+        lastOutcome: null,
+        useComputer: false,
+        freshStart: true,
+        effort: "medium",
+        slot: "measure",
+        createdAt: now(),
+        updatedAt: now(),
+      });
+    }
+    const { runId: pausedRun } = await enqueueUserMessage(cmo.deps, {
+      bot,
+      text: "Slot measure.",
+      clientNonce: "sched:measure:paused-mid-run",
+      scheduleId: "measure",
+    });
+    cmo.executor.start(pausedRun);
+    await cmo.executor.wait(pausedRun);
+    expect(results.map((result) => result.isError ?? false)).toEqual([false, true]);
+    expect(await cmo.repos.runs.findById(pausedRun)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "paused",
+    });
+    expect((await cmo.events.listSince(bot.id, 0)).at(-1)).toMatchObject({
+      type: "run.cancelled",
+      runId: pausedRun,
+      outcome: "stopped",
+      reason: "paused",
+    });
+  });
+
+  it("a scheduled sub task that meets a human check leaves it to its parent and its schedule", async () => {
+    const base = fakeComputer({ execs: [], actions: [] });
+    const computer: Computer = {
+      ...base,
+      async observe(options) {
+        return {
+          ...(await base.observe(options)),
+          handsOff: true,
+          challenge: { kind: "cloudflare" as const, origin: "https://example.test" },
+        };
+      },
+    };
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (executeTool, _signal, request) {
+        if (request.prompt === `${SCHEDULED_PROMPT_PREFIX}Check the harbour.`) {
+          yield* callTool(executeTool, results, "delegate", { task: "Look at the harbour." });
+        } else {
+          yield* callTool(executeTool, results, "computer_observe", {});
+        }
+        yield { type: "done", text: "ok" };
+      }),
+      fakeProvider(computer),
+    );
+    const runId = await startScheduledHarbour(fixture);
+    await fixture.executor.wait(runId);
+
+    const [child] = (await fixture.repos.bots.listByUserId("user-1")).filter(
+      (bot) => bot.parentBotId === "bot-1",
+    );
+    // The sub task's look came back first, then the parent's delegate call.
+    expect(toolResultText(results[0])).toContain(CHALLENGE_OBSERVE_NOTICE);
+    // Nobody returns to the sub task: it reads unverified, never waiting on the owner.
+    const unverified = { status: "done", outcome: "incomplete", reason: "unverified" };
+    expect(await fixture.repos.runs.findLatestByBot(child?.id ?? "")).toMatchObject(unverified);
+    // Its schedule row and its parent's result carry the check.
+    expect((await fixture.repos.schedules.findById("bot-1", "schedule-1"))?.lastOutcome).toBe(
+      "human_check",
+    );
+    expect(toolResultText(results[1])).toContain(
+      `<task id="${child?.id}" state="incomplete" reason="unverified">`,
+    );
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject(unverified);
+  });
+
+  it("a sub task that recurring work's pause kept from running never counts as achieved", async () => {
+    const results: AgentToolResult[] = [];
+    const prompts: string[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (executeTool, _signal, request) {
+        prompts.push(request.prompt);
+        if (request.prompt.includes("Slot measure.")) {
+          yield* callTool(executeTool, results, "delegate", { task: "Count the posts." });
+        }
+        yield { type: "text", delta: "Measured." };
+        yield { type: "done", text: "Measured." };
+      }),
+      null,
+    );
+    const bot = await cmoBot(fixture);
+    if (!(await fixture.repos.schedules.findById(bot.id, "measure"))) {
+      await fixture.repos.schedules.create({
+        id: "measure",
+        botId: bot.id,
+        instruction: "Slot measure.",
+        days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+        time: "03:00",
+        timeZone: "UTC",
+        enabled: true,
+        nextRunAt: null,
+        lastRunAt: null,
+        lastOutcome: null,
+        useComputer: false,
+        freshStart: true,
+        effort: "medium",
+        slot: "measure",
+        createdAt: now(),
+        updatedAt: now(),
+      });
+    }
+    // The owner pauses all recurring work after the parent's own check let the delegate call
+    // through, while the sub task waits to be claimed.
+    const findById = fixture.repos.runs.findById.bind(fixture.repos.runs);
+    let paused = false;
+    fixture.repos.runs.findById = async (id) => {
+      const found = await findById(id);
+      if (!paused && found?.status === "queued" && found.botId !== bot.id) {
+        paused = true;
+        await pauseAutopilot(fixture.deps, { userId: "user-1", botId: bot.id, work: "all" });
+      }
+      return found;
+    };
+    const { runId } = await enqueueUserMessage(fixture.deps, {
+      bot,
+      text: "Slot measure.",
+      clientNonce: "sched:measure:child-paused",
+      scheduleId: "measure",
+    });
+    fixture.executor.start(runId);
+    await fixture.executor.wait(runId);
+
+    expect(paused).toBe(true);
+    const [child] = (await fixture.repos.bots.listByUserId("user-1")).filter(
+      (candidate) => candidate.parentBotId === bot.id,
+    );
+    // The sub task never reached the model: its silence vouches for no work.
+    expect(prompts).toHaveLength(1);
+    expect((await fixture.repos.messages.listByBot(child?.id ?? "")).at(-1)?.outcome).toBe(
+      "paused",
+    );
+    const unverified = { status: "done", outcome: "incomplete", reason: "unverified" };
+    expect(await fixture.repos.runs.findLatestByBot(child?.id ?? "")).toMatchObject(unverified);
+    expect(results.map((result) => result.isError ?? false)).toEqual([false]);
+    expect(toolResultText(results[0])).toContain(
+      `<task id="${child?.id}" state="incomplete" reason="unverified">`,
+    );
+    // The parent's own words cannot claim the work its sub task never did.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject(unverified);
+  });
+});
+
+describe("run executor — stop phases", () => {
+  /** Event types bot-1's durable log holds, in order. */
+  async function storedTypes(fixture: Awaited<ReturnType<typeof setup>>): Promise<string[]> {
+    return (await fixture.events.listSince("bot-1", 0)).map((event) => event.type);
+  }
+
+  /** Calls `stop` under fake timers and lets its bounded wait run out. */
+  async function stopPastTheWait(
+    stops: () => Promise<StopResult | StopResult[]>,
+  ): Promise<StopResult | StopResult[]> {
+    vi.useFakeTimers();
+    try {
+      const pending = stops();
+      await vi.advanceTimersByTimeAsync(5_000);
+      return await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it("stop() says stopping while a tool call settles, then keeps the result it returned and cancels", async () => {
+    const entered = deferred();
+    const release = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        entered.resolve();
+        // The call ignores the abort and returns on its own, as the model adapter reports it.
+        await release.promise;
+        yield { type: "tool.completed", name: "shell", callId: "c1", outcome: "ok", durationMs: 7 };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await entered.promise;
+
+    expect(await stopPastTheWait(() => fixture.executor.stop("bot-1"))).toEqual({
+      state: "stopping",
+      runId,
+    });
+    // The request is durable while the call settles: a reload reads it.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "running",
+      stopRequestedAt: now(),
+    });
+    expect((await storedTypes(fixture)).at(-1)).toBe("run.stopping");
+    expect((await fixture.events.listSince("bot-1", 0)).at(-1)).toEqual({
+      type: "run.stopping",
+      seq: expect.any(Number),
+      runId,
+    });
+    expect(fixture.liveRuns.get("bot-1")).not.toBeNull();
+
+    release.resolve();
+    await fixture.executor.wait(runId);
+    // It happened: the call's own result stands, and the run still ends as stopped.
+    expect(await latestReply(fixture.repos)).toEqual([toolBlock("shell", 7, "complete")]);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+      stopRequestedAt: now(),
+    });
+    const types = await storedTypes(fixture);
+    expect(types.slice(-3)).toEqual(["run.stopping", "message.updated", "run.cancelled"]);
+    expect(types.filter((type) => type === "run.stopping")).toHaveLength(1);
+  });
+
+  it("a second start of a tracked run neither replaces its driver promise nor lets stop() report early", async () => {
+    const entered = deferred();
+    const release = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        entered.resolve();
+        // The call ignores the abort and returns on its own.
+        await release.promise;
+        yield { type: "tool.completed", name: "shell", callId: "c1", outcome: "ok", durationMs: 7 };
+      }),
+      null,
+    );
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Run the shell.",
+      clientNonce: "n1",
+    });
+    fixture.executor.start(runId);
+    // A replayed send before the claim, and a recovered chat while the driver works.
+    fixture.executor.start(runId);
+    await entered.promise;
+    fixture.executor.start(runId);
+
+    let result: StopResult | undefined;
+    const stopped = fixture.executor.stop("bot-1").then((stop) => {
+      result = stop;
+      return stop;
+    });
+    let waited = false;
+    const waiting = fixture.executor.wait(runId).then(() => {
+      waited = true;
+    });
+    await vi.waitFor(async () => expect((await storedTypes(fixture)).at(-1)).toBe("run.stopping"));
+    await sleep(20);
+    // The one driver still runs its call: neither the stop nor a wait has settled.
+    expect(result).toBeUndefined();
+    expect(waited).toBe(false);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "running" });
+
+    release.resolve();
+    expect(await stopped).toEqual({ state: "stopped", runId });
+    await waiting;
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+    const types = await storedTypes(fixture);
+    expect(types.filter((type) => type === "run.started")).toHaveLength(1);
+    expect(
+      types.filter((type) => ["run.completed", "run.failed", "run.cancelled"].includes(type)),
+    ).toEqual(["run.cancelled"]);
+    const replies = (await fixture.repos.messages.listByBot("bot-1")).filter(
+      (message) => message.role === "bot",
+    );
+    expect(replies).toHaveLength(1);
+  });
+
+  it("an error that returns after the stop stays interrupted, and a second Stop writes no second mark", async () => {
+    const entered = deferred();
+    const release = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        entered.resolve();
+        await release.promise;
+        yield {
+          type: "tool.completed",
+          name: "shell",
+          callId: "c1",
+          outcome: "error",
+          durationMs: 3,
+        };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await entered.promise;
+
+    expect(
+      await stopPastTheWait(() =>
+        Promise.all([fixture.executor.stop("bot-1"), fixture.executor.stop("bot-1")]),
+      ),
+    ).toEqual([
+      { state: "stopping", runId },
+      { state: "stopping", runId },
+    ]);
+    expect((await storedTypes(fixture)).filter((type) => type === "run.stopping")).toHaveLength(1);
+
+    release.resolve();
+    await fixture.executor.wait(runId);
+    // An error after the stop may be the stop's own doing: the call reads interrupted.
+    expect(await latestReply(fixture.repos)).toEqual([toolBlock("shell", undefined, "stopped")]);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+    expect((await storedTypes(fixture)).filter((type) => type === "run.stopping")).toHaveLength(1);
+    expect(await fixture.executor.stop("bot-1")).toEqual({ state: "idle" });
+  });
+
+  it("parallel calls after a Stop: a call that returns later still lands, an error before it is skipped, and Stop reads stopping until both settle", async () => {
+    const execEntered = deferred();
+    const execRelease = deferred();
+    const secondRelease = deferred();
+    const aborted = deferred();
+    const computer = fakeComputer({ execs: [], actions: [] });
+    computer.exec = async (command) => {
+      execEntered.resolve();
+      await execRelease.promise;
+      return { exitCode: 0, stdout: `ran: ${command}`, stderr: "" };
+    };
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute, signal) {
+        signal.addEventListener("abort", aborted.resolve, { once: true });
+        // One step, two calls running together.
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        yield { type: "tool.called", name: "shell", callId: "c2" };
+        const first = execute("shell", { command: "echo one" });
+        await aborted.promise;
+        // As the model adapter does after an abort: every call reports as it settles.
+        const result = await first;
+        results.push(result);
+        yield {
+          type: "tool.completed",
+          name: "shell",
+          callId: "c1",
+          outcome: result.isError ? "error" : "ok",
+          durationMs: 2,
+        };
+        await secondRelease.promise;
+        yield { type: "tool.completed", name: "shell", callId: "c2", outcome: "ok", durationMs: 5 };
+      }),
+      fakeProvider(computer),
+    );
+    const runId = await startTestRun(fixture);
+    await execEntered.promise;
+
+    expect(await stopPastTheWait(() => fixture.executor.stop("bot-1"))).toEqual({
+      state: "stopping",
+      runId,
+    });
+    execRelease.resolve();
+    // c1's capture came back after the stop: withheld, so its block stays running for now.
+    await vi.waitFor(() => expect(results).toHaveLength(1));
+    expect(results[0]).toEqual({ parts: [{ type: "text", text: "Run stopped." }], isError: true });
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "running" });
+
+    secondRelease.resolve();
+    await fixture.executor.wait(runId);
+    const blocks = await latestReply(fixture.repos);
+    expect(blocks).toEqual([
+      { ...toolBlock("shell", undefined, "stopped"), callId: "c1" },
+      { ...toolBlock("shell", 5, "complete"), callId: "c2" },
+    ]);
+    expect(toolCallTally(blocks)).toEqual({ finished: 1, interrupted: 1 });
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+  });
+
+  it("a failed mark write is retried by the next Stop", async () => {
+    const entered = deferred();
+    const release = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        entered.resolve();
+        await release.promise;
+        yield { type: "tool.completed", name: "shell", callId: "c1", outcome: "ok", durationMs: 4 };
+      }),
+      null,
+    );
+    const update = fixture.repos.runs.update.bind(fixture.repos.runs);
+    let refused = 0;
+    fixture.repos.runs.update = async (run) => {
+      if (refused === 0 && run.status === "running" && run.stopRequestedAt) {
+        refused += 1;
+        throw new Error("database unavailable");
+      }
+      return update(run);
+    };
+    const runId = await startTestRun(fixture);
+    await entered.promise;
+
+    // The abort lands even though its mark could not be written.
+    expect(await stopPastTheWait(() => fixture.executor.stop("bot-1"))).toEqual({
+      state: "stopping",
+      runId,
+    });
+    expect(refused).toBe(1);
+    expect(await fixture.repos.runs.findById(runId)).not.toHaveProperty("stopRequestedAt");
+    expect(await storedTypes(fixture)).not.toContain("run.stopping");
+
+    // The next press writes it.
+    expect(await stopPastTheWait(() => fixture.executor.stop("bot-1"))).toEqual({
+      state: "stopping",
+      runId,
+    });
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "running",
+      stopRequestedAt: now(),
+    });
+    expect((await storedTypes(fixture)).filter((type) => type === "run.stopping")).toHaveLength(1);
+
+    release.resolve();
+    await fixture.executor.wait(runId);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+      stopRequestedAt: now(),
+    });
+    expect((await storedTypes(fixture)).filter((type) => type === "run.stopping")).toHaveLength(1);
+  });
+
+  it("a driver that ended without its terminal write after a Stop is closed out by that Stop", async () => {
+    const ready = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* (_execute, signal) {
+        yield { type: "text", delta: "On it." };
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        ready.resolve();
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) return resolve();
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }),
+      null,
+    );
+    const updateMessage = fixture.repos.messages.update.bind(fixture.repos.messages);
+    let armed = false;
+    fixture.repos.messages.update = async (message) => {
+      if (armed) {
+        armed = false;
+        throw new Error("database unavailable");
+      }
+      return updateMessage(message);
+    };
+    const runId = await startTestRun(fixture);
+    await ready.promise;
+    // Finalize's write of the reply fails once: the driver ends with its row still running.
+    armed = true;
+
+    expect(await fixture.executor.stop("bot-1")).toEqual({ state: "stopped", runId });
+    expect(armed).toBe(false);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+      stopRequestedAt: now(),
+    });
+    const stored = await fixture.events.listSince("bot-1", 0);
+    expect(stored.filter((event) => event.type === "run.cancelled")).toEqual([
+      {
+        type: "run.cancelled",
+        seq: expect.any(Number),
+        runId,
+        outcome: "stopped",
+        reason: "owner_stop",
+      },
+    ]);
+    expect(await latestReply(fixture.repos)).toEqual([
+      textBlock("On it."),
+      toolBlock("shell", undefined, "stopped"),
+    ]);
+    await expect(
+      sendMessage(fixture.deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        text: "again",
+        clientNonce: "again",
+      }),
+    ).resolves.toMatchObject({ replayed: false });
+  });
+
+  it("a driver that ends without its terminal write long after its Stop answered stopping is still closed out", async () => {
+    const entered = deferred();
+    const release = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        entered.resolve();
+        // The call ignores the abort past the Stop's wait, then reports it was cut short.
+        await release.promise;
+        yield {
+          type: "tool.completed",
+          name: "shell",
+          callId: "c1",
+          outcome: "error",
+          durationMs: 7,
+        };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await entered.promise;
+    expect(await stopPastTheWait(() => fixture.executor.stop("bot-1"))).toEqual({
+      state: "stopping",
+      runId,
+    });
+
+    // Finalize's write of the reply fails once: the driver ends with its row still running.
+    const updateMessage = fixture.repos.messages.update.bind(fixture.repos.messages);
+    let armed = true;
+    fixture.repos.messages.update = async (message) => {
+      if (armed) {
+        armed = false;
+        throw new Error("database unavailable");
+      }
+      return updateMessage(message);
+    };
+    release.resolve();
+    await fixture.executor.wait(runId);
+    expect(armed).toBe(false);
+    // Closed out as the Stop's, with no second press: every surface sees the run end.
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+      stopRequestedAt: now(),
+    });
+    expect(
+      (await fixture.events.listSince("bot-1", 0)).filter(
+        (event) => event.type === "run.cancelled",
+      ),
+    ).toEqual([
+      {
+        type: "run.cancelled",
+        seq: expect.any(Number),
+        runId,
+        outcome: "stopped",
+        reason: "owner_stop",
+      },
+    ]);
+    expect(await latestReply(fixture.repos)).toEqual([toolBlock("shell", undefined, "stopped")]);
+    expect(await fixture.executor.stop("bot-1")).toEqual({ state: "idle" });
+    await expect(
+      sendMessage(fixture.deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        text: "again",
+        clientNonce: "again",
+      }),
+    ).resolves.toMatchObject({ replayed: false });
+  });
+
+  it("a second press while a tool call settles never rewrites who stopped the run", async () => {
+    const entered = deferred();
+    const release = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        entered.resolve();
+        await release.promise;
+        yield { type: "tool.completed", name: "shell", callId: "c1", outcome: "ok", durationMs: 4 };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await entered.promise;
+    // A parent's stop first, then the owner's press, both while the call still settles.
+    expect(await stopPastTheWait(() => fixture.executor.stop("bot-1", "parent_stop"))).toEqual({
+      state: "stopping",
+      runId,
+    });
+    expect(await stopPastTheWait(() => fixture.executor.stop("bot-1"))).toEqual({
+      state: "stopping",
+      runId,
+    });
+
+    release.resolve();
+    await fixture.executor.wait(runId);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "parent_stop",
+    });
+    expect((await fixture.events.listSince("bot-1", 0)).at(-1)).toMatchObject({
+      type: "run.cancelled",
+      reason: "parent_stop",
+    });
+  });
+
+  it("stop() with no live driver closes out the stranded run, then reports idle", async () => {
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "done", text: "never" };
+      }),
+      null,
+    );
+    // What a process that died leaves behind: a running row, a reply at its last boundary,
+    // and a cursor ghost.
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "go",
+      clientNonce: "n1",
+    });
+    const run = (await fixture.repos.runs.findById(runId))!;
+    run.status = "running";
+    await fixture.repos.runs.update(run);
+    await fixture.repos.messages.append("bot-1", (seq) => ({
+      id: "reply-1",
+      botId: "bot-1",
+      seq,
+      role: "bot",
+      blocks: [
+        { kind: "text", id: "t1", text: "On it.", status: "done" },
+        { kind: "tool", id: "x1", name: "shell", callId: "c1", status: "running" },
+      ],
+      runId,
+      createdAt: now(),
+    }));
+    await fixture.events.append("bot-1", (seq) => ({
+      type: "computer.action",
+      seq,
+      runId,
+      surface: "own",
+      kind: "move",
+      x: 1,
+      y: 2,
+    }));
+
+    expect(await fixture.executor.stop("bot-1")).toEqual({ state: "stopped", runId });
+    expect(await latestReply(fixture.repos)).toEqual([
+      textBlock("On it."),
+      toolBlock("shell", undefined, "stopped"),
+    ]);
+    const types = await storedTypes(fixture);
+    expect(types).not.toContain("computer.action");
+    expect(types).not.toContain("run.stopping");
+    expect(types.slice(-2)).toEqual(["message.updated", "run.cancelled"]);
+    // Somebody chose to end it, so it reads stopped, never a restart; no live driver, no mark.
+    const settled = await fixture.repos.runs.findById(runId);
+    expect(settled).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+    expect(settled).not.toHaveProperty("stopRequestedAt");
+
+    expect(await fixture.executor.stop("bot-1")).toEqual({ state: "idle" });
+    await expect(
+      sendMessage(fixture.deps, {
+        userId: "user-1",
+        botId: "bot-1",
+        text: "again",
+        clientNonce: "n2",
+      }),
+    ).resolves.toMatchObject({ replayed: false });
+  });
+
+  it("a mail tool that returns after the stop hands the model its real result", async () => {
+    const entered = deferred();
+    const proceed = deferred();
+    const aborted = deferred();
+    const mailbox = { id: "a".repeat(64), address: "shared@example.test" };
+    const mailProvider: AgentMailProvider = {
+      get: vi.fn(async () => mailbox),
+      list: vi.fn(async () => [mailbox]),
+      create: vi.fn(async () => mailbox),
+      threads: vi.fn(async () => ({ threads: [] })),
+      thread: vi.fn(async () => {
+        entered.resolve();
+        await proceed.promise;
+        return {
+          messages: [
+            {
+              id: "message-a",
+              from: "sender@example.test",
+              to: [mailbox.address],
+              text: "Your code arrived.",
+              createdAt: "2026-01-01T00:00:00Z",
+            },
+          ],
+        };
+      }),
+    };
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute, signal) {
+        signal.addEventListener("abort", aborted.resolve, { once: true });
+        yield* callTool(execute, results, "mail_thread", { threadId: "thread-a" });
+      }),
+      null,
+      { mailProvider },
+    );
+    await fixture.repos.agentMailBindings.claim(
+      { workspaceId: fixture.bot.userId, mailboxId: mailbox.id },
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await entered.promise;
+    const stopped = fixture.executor.stop("bot-1");
+    await aborted.promise;
+    proceed.resolve();
+
+    expect(await stopped).toEqual({ state: "stopped", runId });
+    // The provider answered once, and the model heard what it said, not "Run stopped.".
+    expect(mailProvider.thread).toHaveBeenCalledTimes(1);
+    expect(results[0]?.isError).toBeUndefined();
+    expect(toolResultText(results[0])).not.toBe("Run stopped.");
+    expect(toolResultText(results[0])).toContain("Your code arrived.");
+    expect(await latestReply(fixture.repos)).toEqual([toolBlock("mail_thread", 1)]);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+  });
+
+  it("an item tool that returns after the stop hands the model its real result", async () => {
+    const entered = deferred();
+    const proceed = deferred();
+    const aborted = deferred();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute, signal) {
+        signal.addEventListener("abort", aborted.resolve, { once: true });
+        yield* callTool(execute, results, "item_update", {
+          id: "item-1",
+          version: 1,
+          status: "published",
+          url: "https://example.test/launch",
+        });
+      }),
+      null,
+    );
+    const cmo = await createBot(
+      { repos: fixture.repos, now, locks: fixture.deps.locks },
+      { userId: "user-1", name: "CMO", templateId: "cmo", clientNonce: "cmo" },
+    );
+    const body = "Launch notes for the harbour app.";
+    await fixture.repos.marketingItems.create({
+      id: "item-1",
+      botId: cmo.id,
+      kind: "article",
+      channel: "site",
+      status: "authorized",
+      path: "browser",
+      title: "Launch notes",
+      body,
+      bodyHash: marketingBodyHash(body),
+      checks: [],
+      metrics: [],
+      version: 1,
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    // The ledger write is under way when the stop lands.
+    const update = fixture.repos.marketingItems.update.bind(fixture.repos.marketingItems);
+    let writes = 0;
+    fixture.repos.marketingItems.update = async (item) => {
+      writes += 1;
+      entered.resolve();
+      await proceed.promise;
+      return update(item);
+    };
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: cmo.id,
+      text: "Record the launch.",
+      clientNonce: "ledger",
+    });
+    fixture.executor.start(runId);
+    await entered.promise;
+    const stopped = fixture.executor.stop(cmo.id);
+    await aborted.promise;
+    proceed.resolve();
+
+    expect(await stopped).toEqual({ state: "stopped", runId });
+    // The ledger moved once, and the model heard so, not "Run stopped.".
+    expect(writes).toBe(1);
+    expect(results[0]?.isError).toBeUndefined();
+    expect(toolResultText(results[0])).toBe("Item item-1 is now published (version 2).");
+    expect(await latestReply(fixture.repos, cmo.id)).toEqual([toolBlock("item_update", 1)]);
+    expect(await fixture.repos.marketingItems.findById("item-1")).toMatchObject({
+      status: "published",
+      version: 2,
+    });
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+  });
+
+  /** Resolves once the run's signal aborts. */
+  const abortOf = (signal: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      if (signal.aborted) return resolve();
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+
+  /** Lets queued work run for a few turns of the event loop. */
+  const turns = async () => {
+    for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  it("a call that reaches the executor after the Stop still gets its block, and the run settles once the runtime ends", async () => {
+    const entered = deferred();
+    const release = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* (_execute, signal) {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        entered.resolve();
+        await abortOf(signal);
+        // What the model adapter delivers after an abort: the step's next call, already on
+        // its way, and trailing parts...
+        yield { type: "tool.called", name: "shell", callId: "c2" };
+        yield { type: "text", delta: "Trailing words." };
+        yield { type: "step.finished" };
+        // ...then each call as it settles.
+        await release.promise;
+        yield { type: "tool.completed", name: "shell", callId: "c2", outcome: "ok", durationMs: 4 };
+        yield {
+          type: "tool.completed",
+          name: "shell",
+          callId: "c1",
+          outcome: "error",
+          durationMs: 2,
+        };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await entered.promise;
+
+    expect(await stopPastTheWait(() => fixture.executor.stop("bot-1"))).toEqual({
+      state: "stopping",
+      runId,
+    });
+    expect(await latestReply(fixture.repos)).toEqual([
+      { ...toolBlock("shell", undefined, "running"), callId: "c1" },
+      { ...toolBlock("shell", undefined, "running"), callId: "c2" },
+    ]);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({ status: "running" });
+
+    release.resolve();
+    await fixture.executor.wait(runId);
+    const blocks = await latestReply(fixture.repos);
+    // No trailing words; c2 returned after the stop (it happened), c1's error reads interrupted.
+    expect(blocks).toEqual([
+      { ...toolBlock("shell", undefined, "stopped"), callId: "c1" },
+      { ...toolBlock("shell", 4, "complete"), callId: "c2" },
+    ]);
+    expect(toolCallTally(blocks)).toEqual({ finished: 1, interrupted: 1 });
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+  });
+
+  it("an error a call returned before the Stop counts as finished even when it is read after it", async () => {
+    const entered = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* (_execute, signal) {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        yield { type: "tool.called", name: "shell", callId: "c2" };
+        entered.resolve();
+        await abortOf(signal);
+        // c1 failed before the Stop, c2 was cut short by it; the adapter reads both after it.
+        yield {
+          type: "tool.completed",
+          name: "shell",
+          callId: "c1",
+          outcome: "error",
+          durationMs: 2,
+          beforeAbort: true,
+        };
+        yield {
+          type: "tool.completed",
+          name: "shell",
+          callId: "c2",
+          outcome: "error",
+          durationMs: 3,
+        };
+      }),
+      null,
+    );
+    const runId = await startTestRun(fixture);
+    await entered.promise;
+    expect(await fixture.executor.stop("bot-1")).toEqual({ state: "stopped", runId });
+    const blocks = await latestReply(fixture.repos);
+    expect(blocks).toEqual([
+      { ...toolBlock("shell", 2, "error"), callId: "c1" },
+      { ...toolBlock("shell", undefined, "stopped"), callId: "c2" },
+    ]);
+    expect(toolCallTally(blocks)).toEqual({ finished: 1, interrupted: 1 });
+  });
+
+  it("a call the runtime starts after the Stop never runs: it reads interrupted", async () => {
+    const ready = deferred();
+    const results: AgentToolResult[] = [];
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute, signal) {
+        yield { type: "text", delta: "Saving notes." };
+        ready.resolve();
+        await abortOf(signal);
+        // A call the SDK parsed just before the abort starts after it: a write with no stop
+        // check of its own.
+        yield { type: "tool.called", name: "space_create", callId: "c1" };
+        const result = await execute("space_create", { name: "Harbour log" });
+        results.push(result);
+        yield {
+          type: "tool.completed",
+          name: "space_create",
+          callId: "c1",
+          outcome: result.isError ? "error" : "ok",
+          durationMs: 1,
+        };
+      }),
+      null,
+    );
+    const create = vi.spyOn(fixture.repos.spaces, "create");
+    const runId = await startTestRun(fixture);
+    await ready.promise;
+    expect(await fixture.executor.stop("bot-1")).toEqual({ state: "stopped", runId });
+    expect(create).not.toHaveBeenCalled();
+    expect(results).toEqual([{ parts: [{ type: "text", text: "Run stopped." }], isError: true }]);
+    const blocks = await latestReply(fixture.repos);
+    expect(blocks).toEqual([
+      textBlock("Saving notes."),
+      { ...toolBlock("space_create", undefined, "stopped"), callId: "c1" },
+    ]);
+    expect(toolCallTally(blocks)).toEqual({ finished: 0, interrupted: 1 });
+  });
+
+  it("a question that completes after the Stop does not cut the reading short", async () => {
+    const asked = deferred();
+    const release = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* (execute, signal) {
+        // One step: a question and a shell call together.
+        yield { type: "tool.called", name: "ask", callId: "q1" };
+        yield { type: "tool.called", name: "shell", callId: "c2" };
+        const question = await execute("ask", {
+          question: "Which?",
+          options: [{ label: "This" }, { label: "That" }],
+        });
+        if (question.isError) throw new Error("the question was refused");
+        asked.resolve();
+        await abortOf(signal);
+        yield {
+          type: "tool.completed",
+          name: "ask",
+          callId: "q1",
+          outcome: question.isError ? "error" : "ok",
+          durationMs: 1,
+        };
+        await release.promise;
+        yield { type: "tool.completed", name: "shell", callId: "c2", outcome: "ok", durationMs: 4 };
+      }),
+      null,
+    );
+    const { runId } = await sendMessage(fixture.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      text: "Ask me.",
+      clientNonce: "ask",
+    });
+    fixture.executor.start(runId, { questions: true });
+    await asked.promise;
+
+    expect(await stopPastTheWait(() => fixture.executor.stop("bot-1"))).toEqual({
+      state: "stopping",
+      runId,
+    });
+    release.resolve();
+    await fixture.executor.wait(runId);
+    expect(await latestReply(fixture.repos)).toMatchObject([
+      { kind: "tool", name: "ask", callId: "q1", status: "complete" },
+      { kind: "tool", name: "shell", callId: "c2", status: "complete", durationMs: 4 },
+      { kind: "question" },
+    ]);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+  });
+
+  /** Holds the stop's mark (the first write carrying stopRequestedAt while the run is running). */
+  function holdMark(fixture: Awaited<ReturnType<typeof setup>>) {
+    const entered = deferred();
+    const release = deferred();
+    const update = fixture.repos.runs.update.bind(fixture.repos.runs);
+    let held = false;
+    fixture.repos.runs.update = async (run) => {
+      if (!held && run.status === "running" && run.stopRequestedAt) {
+        held = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return update(run);
+    };
+    return { entered: entered.promise, release: release.resolve };
+  }
+
+  it("a run that ends while its stop mark is still being written lets the mark land first", async () => {
+    const ready = deferred();
+    const fixture = await setup(
+      scriptedRuntime(async function* (_execute, signal) {
+        yield { type: "tool.called", name: "shell", callId: "c1" };
+        ready.resolve();
+        // Honours the abort at once: the run is over before its mark is written.
+        await abortOf(signal);
+      }),
+      null,
+    );
+    const mark = holdMark(fixture);
+    const runId = await startTestRun(fixture);
+    await ready.promise;
+
+    const stopped = fixture.executor.stop("bot-1");
+    await mark.entered;
+    await turns();
+    mark.release();
+
+    expect(await stopped).toEqual({ state: "stopped", runId });
+    expect((await storedTypes(fixture)).slice(-3)).toEqual([
+      "run.stopping",
+      "message.updated",
+      "run.cancelled",
+    ]);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+      stopRequestedAt: now(),
+    });
+  });
+
+  it("a stop that lands while the run is finishing writes its mark before the terminal event", async () => {
+    const fixture = await setup(
+      scriptedRuntime(async function* () {
+        yield { type: "text", delta: "All set." };
+        yield { type: "done", text: "All set." };
+      }),
+      null,
+    );
+    // Finalize is held past its first wait for a mark; then the stop's mark is held too.
+    const finishing = deferred();
+    const proceed = deferred();
+    const prune = fixture.events.pruneTransient.bind(fixture.events);
+    let pruned = false;
+    fixture.events.pruneTransient = async (botId, runId) => {
+      if (!pruned) {
+        pruned = true;
+        finishing.resolve();
+        await proceed.promise;
+      }
+      return prune(botId, runId);
+    };
+    const mark = holdMark(fixture);
+    const runId = await startTestRun(fixture);
+    await finishing.promise;
+
+    const stopped = fixture.executor.stop("bot-1");
+    await mark.entered;
+    proceed.resolve();
+    await turns();
+    mark.release();
+
+    expect(await stopped).toEqual({ state: "stopped", runId });
+    expect((await storedTypes(fixture)).slice(-3)).toEqual([
+      "message.updated",
+      "run.stopping",
+      "run.completed",
+    ]);
+    expect(await fixture.repos.runs.findById(runId)).toMatchObject({
+      status: "done",
+      stopRequestedAt: now(),
+    });
+  });
+});
+
+describe("run executor — archived task sessions", () => {
+  it("never claims a stray queued run on an archived task; a restart closes it incomplete, a Stop as stopped", async () => {
+    const { runtime, touched } = trackedRuntime("standard", [{ type: "done", text: "never" }]);
+    const fixture = await setup(runtime, null);
+    const child = await createBotSession(fixture.deps, {
+      userId: "user-1",
+      botId: "bot-1",
+      name: "Sample task",
+      task: "Draft a fictional plan.",
+    });
+    /** A run queued just before its task was archived: nobody starts it on purpose. */
+    const stray = async (clientNonce: string) => {
+      const { runId } = await sendMessage(fixture.deps, {
+        userId: "user-1",
+        botId: child.id,
+        text: "Draft it.",
+        clientNonce,
+      });
+      await fixture.repos.bots.archive(child.id, now());
+      fixture.executor.start(runId);
+      await fixture.executor.wait(runId);
+      return runId;
+    };
+    const types = async () =>
+      (await fixture.events.listSince(child.id, 0)).map((event) => event.type);
+
+    const restarted = await stray("first");
+    // Left as it was, and visible: no claim, no reply shell, no run.started, no model.
+    expect(await fixture.repos.runs.findById(restarted)).toMatchObject({ status: "queued" });
+    expect((await fixture.repos.messages.listByBot(child.id)).map((m) => m.role)).toEqual(["user"]);
+    expect(await types()).toEqual(["message.created"]);
+    expect(fixture.liveRuns.get(child.id)).toBeNull();
+    await reconcileStaleRuns(fixture.deps);
+    expect(await fixture.repos.runs.findById(restarted)).toMatchObject({
+      status: "cancelled",
+      outcome: "incomplete",
+      reason: "process_restart",
+    });
+
+    await fixture.repos.bots.restore(child.id);
+    const stopped = await stray("second");
+    expect(await fixture.repos.runs.findById(stopped)).toMatchObject({ status: "queued" });
+    expect(await fixture.executor.stop(child.id)).toEqual({ state: "stopped", runId: stopped });
+    expect(await fixture.repos.runs.findById(stopped)).toMatchObject({
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+    });
+    expect((await types()).filter((type) => type === "run.started")).toEqual([]);
+    expect(touched).toEqual([]);
+    expect(await fixture.executor.stop(child.id)).toEqual({ state: "idle" });
   });
 });
 

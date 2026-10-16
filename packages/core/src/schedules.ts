@@ -20,7 +20,7 @@ import {
 } from "@hush/contracts";
 import { pendingAppRequestForSchedule } from "./app-answer.js";
 import type { ChatDeps } from "./chat.js";
-import { enqueueUserMessage, RunActiveError, requireBot } from "./chat.js";
+import { BotArchivedError, enqueueUserMessage, RunActiveError, requireBot } from "./chat.js";
 import type { Schedule } from "./domain.js";
 import { requireEntitlement, SubscriptionRequiredError } from "./entitlements.js";
 import { LimitReachedError } from "./errors.js";
@@ -471,7 +471,7 @@ export type ScheduledRunStart = { runId: string };
  * options and model) and the queued run's id comes back for the executor to
  * start. Null while the bot is busy; the next occurrence is left as it is. An
  * off schedule can be run this way. Throws BotNotFoundError,
- * ScheduleNotFoundError or SubscriptionRequiredError.
+ * ScheduleNotFoundError, BotArchivedError or SubscriptionRequiredError.
  */
 export async function claimForRunNow(
   deps: ChatDeps,
@@ -480,6 +480,8 @@ export async function claimForRunNow(
   const bot = await requireBot(deps, input.userId, input.botId);
   const found = await deps.repos.schedules.findById(bot.id, input.scheduleId);
   if (!found) throw new ScheduleNotFoundError();
+  // A shelved task session runs nothing; the row is told so instead of "busy".
+  if (bot.archivedAt) throw new BotArchivedError();
   if (bot.templateId === "cmo" && (await deps.repos.marketingAutopilot.find(bot.id))?.workPausedAt)
     return null;
   if (
@@ -561,11 +563,13 @@ async function fireSchedule(
     // Keep enabled flags intact: resuming must not enable a slot the owner disabled.
     // Advance the occurrence without firing, so a long pause never catches up in a burst.
     const bot = await deps.repos.bots.findById(schedule.botId);
+    // An archived task session is shelved like paused work: its occurrences advance without firing.
     if (
-      bot?.templateId === "cmo" &&
-      ((await deps.repos.marketingAutopilot.find(bot.id))?.workPausedAt ||
-        (schedule.id === seoScheduleId(bot.id) &&
-          !(await deps.repos.seo.binding(bot.id))?.data.autopilot.enabled))
+      bot?.archivedAt ||
+      (bot?.templateId === "cmo" &&
+        ((await deps.repos.marketingAutopilot.find(bot.id))?.workPausedAt ||
+          (schedule.id === seoScheduleId(bot.id) &&
+            !(await deps.repos.seo.binding(bot.id))?.data.autopilot.enabled)))
     ) {
       await deps.repos.schedules.claim(schedule.id, dueAt, {
         nextRunAt: nextOccurrence(schedule, now),
@@ -618,6 +622,7 @@ async function fireSchedule(
   } catch (error) {
     if (error instanceof SubscriptionRequiredError) outcome = "needs_plan";
     else if (error instanceof RunActiveError) outcome = "busy";
+    else if (error instanceof BotArchivedError) outcome = "paused";
     else throw error;
   }
   await deps.repos.schedules.setOutcome(claimed.id, outcome, deps.now());

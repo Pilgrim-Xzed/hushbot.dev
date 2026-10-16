@@ -7,6 +7,7 @@ import {
 } from "@hush/contracts";
 import type { JSX } from "solid-js";
 import { createEffect, createSignal, createUniqueId, Index, on, Show } from "solid-js";
+import { SendUnsettledError } from "./lib/pending-sends";
 import type { QuestionAnswer, QuestionState } from "./lib/question";
 import { createEventListener } from "./lib/solid";
 
@@ -182,6 +183,8 @@ export function QuestionCard(props: QuestionCardProps) {
       else restore();
     } catch (error) {
       restore();
+      // The words wait in the composer's pending send, which says so and retries.
+      if (error instanceof SendUnsettledError) return;
       setFailed(error instanceof QuestionAnswerError ? error.message : SEND_FAILED);
     }
   };

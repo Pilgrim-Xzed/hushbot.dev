@@ -8,6 +8,7 @@ import {
   hasConversation,
   initialComputerSurfaces,
   isRunActive,
+  isStopping,
   reduceComputerEvent,
 } from "./chat-state";
 
@@ -369,4 +370,17 @@ test("a bot is busy while a reply streams or its run has not settled", () => {
   expect(hasConversation({ run: null, live: null, messages: [] })).toBe(false);
   expect(hasConversation({ run: null, live: null, messages: [botMessage()] })).toBe(true);
   expect(hasConversation({ run, live: null, messages: [] })).toBe(true);
+});
+
+test("isStopping needs an active run with a stop request", () => {
+  const run = { id: "run-1", status: "running" as const, createdAt: "2026-01-01T00:00:00.000Z" };
+  const marked = { ...run, stopRequestedAt: "2026-01-01T00:00:05.000Z" };
+  expect(isStopping({ run: null, live: null })).toBe(false);
+  // Running with no request: working, not stopping.
+  expect(isStopping({ run, live: null })).toBe(false);
+  expect(isStopping({ run: marked, live: null })).toBe(true);
+  expect(isStopping({ run: { ...marked, status: "queued" }, live: null })).toBe(true);
+  // Settled, the mark stays on the run but nothing is stopping any more.
+  expect(isStopping({ run: { ...marked, status: "cancelled" }, live: null })).toBe(false);
+  expect(isStopping({ run: { ...marked, status: "done" }, live: null })).toBe(false);
 });

@@ -4,9 +4,11 @@ import type {
   AgentRuntime,
   AgentToolResult,
   AgentToolResultPart,
+  DoneReason,
 } from "@hush/core";
 import { computerToolTarget } from "@hush/core";
 import type {
+  FinishReason,
   LanguageModel,
   LanguageModelUsage,
   ModelMessage,
@@ -34,6 +36,20 @@ export interface ModelRuntimeOptions {
 
 type ModelToolOutput = Awaited<ReturnType<NonNullable<Tool["toModelOutput"]>>>;
 
+/** A call the SDK started, with how it settled once it has; its tool name only, never its input. */
+interface UnreportedCall {
+  name: string;
+  settled: Promise<{ isError: boolean; durationMs: number }>;
+}
+
+/** What the runtime tracks of a run's calls: ids and names only, never inputs or results. */
+interface CallLedger {
+  /** Calls the SDK started, until their tool-result or tool-error part passes through. */
+  unreported: Map<string, UnreportedCall>;
+  /** Calls that settled before the request's signal aborted, until they are reported. */
+  settledBeforeAbort: Set<string>;
+}
+
 /**
  * Model runtime over any AI SDK language model. The SDK owns the multi-step
  * tool loop; every tool call is delegated back through `request.executeTool`,
@@ -53,13 +69,30 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
     inference: options.inference,
     async *run(request) {
       const durations = new Map<string, number>();
-      const budget = stepCountIs(request.maxSteps ?? maxSteps);
+      /**
+       * An abort can close the stream while calls still run, so each carries its own settlement;
+       * and one that settled before the abort may be read only after it.
+       */
+      const ledger: CallLedger = { unreported: new Map(), settledBeforeAbort: new Set() };
+      const { unreported } = ledger;
+      /** Calls whose tool-call part passed through: the abort can drop a part still on its way. */
+      const announced = new Set<string>();
+      /**
+       * Read after the abort, a call that settled before it says so: what it returned (an error
+       * too) is a step that finished, not one the stop cut short.
+       */
+      const settledEarly = (callId: string) =>
+        ledger.settledBeforeAbort.delete(callId) && request.signal.aborted
+          ? { beforeAbort: true as const }
+          : {};
+      const budgetSteps = request.maxSteps ?? maxSteps;
+      const budget = stepCountIs(budgetSteps);
       const endsTurn = new Set(request.tools.filter((def) => def.endsTurn).map((def) => def.name));
       const result = streamTextImpl({
         model: options.model,
         system: request.system,
         messages: buildMessages(request),
-        tools: buildTools(request, durations),
+        tools: buildTools(request, durations, ledger),
         prepareStep: ({ messages }) => ({ messages: trimComputerScreenshots(messages) }),
         stopWhen: endsTurn.size > 0 ? [budget, turnEnded(endsTurn)] : budget,
         ...(request.reasoning ? { reasoning: request.reasoning } : {}),
@@ -72,6 +105,39 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
 
       const stepTexts: string[] = [];
       let text = "";
+      // Why the loop ends: steps finished against the budget, and whether a turn-ending tool succeeded.
+      // (Not named `turnEnded`: that module function builds stopWhen above, and a `let` would shadow it.)
+      let steps = 0;
+      let endedTurn = false;
+      /**
+       * Reports every call still out, in the order they settle; the runtime ends only once all
+       * have. Each leaves `unreported` only once it settled, so a consumer that stops reading
+       * mid-drain still waits for the rest (the `finally` below).
+       */
+      const drain = async function* () {
+        while (unreported.size > 0) {
+          const [callId, result] = await Promise.race(
+            [...unreported].map(([id, call]) =>
+              call.settled.then((settled) => [id, settled] as const),
+            ),
+          );
+          const call = unreported.get(callId);
+          unreported.delete(callId);
+          durations.delete(callId);
+          if (!call) continue;
+          // Its tool-call part was dropped with the stream, but the call ran: it is announced.
+          if (!announced.has(callId))
+            yield { type: "tool.called" as const, name: call.name, callId };
+          yield {
+            type: "tool.completed" as const,
+            name: call.name,
+            callId,
+            outcome: result.isError ? ("error" as const) : ("ok" as const),
+            durationMs: result.durationMs,
+            ...settledEarly(callId),
+          };
+        }
+      };
       try {
         for await (const part of result.fullStream) {
           switch (part.type) {
@@ -87,33 +153,41 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
               // Each step's narration is its own block; the executor closes it here.
               if (text.trim().length > 0) stepTexts.push(text.trim());
               text = "";
+              steps += 1;
               yield { type: "step.finished" as const };
               break;
             }
             case "tool-call":
+              announced.add(part.toolCallId);
               yield { type: "tool.called" as const, name: part.toolName, callId: part.toolCallId };
               break;
             case "tool-result": {
+              unreported.delete(part.toolCallId);
               const output = part.output as AgentToolResult | undefined;
+              if (endsTurn.has(part.toolName) && !output?.isError) endedTurn = true;
               yield {
                 type: "tool.completed" as const,
                 name: part.toolName,
                 callId: part.toolCallId,
                 outcome: output?.isError ? ("error" as const) : ("ok" as const),
                 durationMs: takeDuration(durations, part.toolCallId),
+                ...settledEarly(part.toolCallId),
               };
               break;
             }
             case "tool-error":
+              unreported.delete(part.toolCallId);
               yield {
                 type: "tool.completed" as const,
                 name: part.toolName,
                 callId: part.toolCallId,
                 outcome: "error" as const,
                 durationMs: takeDuration(durations, part.toolCallId),
+                ...settledEarly(part.toolCallId),
               };
               break;
             case "abort":
+              yield* drain();
               return;
             case "error": {
               const error = part.error;
@@ -128,6 +202,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
               yield {
                 type: "done" as const,
                 text: [...stepTexts, ...(remainder ? [remainder] : [])].join("\n\n"),
+                reason: doneReason(part.finishReason, { steps, budget: budgetSteps, endedTurn }),
               };
               break;
             }
@@ -136,8 +211,18 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
           }
         }
       } catch (error) {
-        if (request.signal.aborted || isAbortError(error)) return;
+        if (request.signal.aborted || isAbortError(error)) {
+          yield* drain();
+          return;
+        }
         throw error;
+      } finally {
+        // A consumer that closes the runtime after an abort (it stopped reading mid-step, or a
+        // write of its own failed) still waits here, without a word, for every call the SDK left
+        // running: the runtime never ends while one of them does.
+        if (request.signal.aborted && unreported.size > 0) {
+          await Promise.all([...unreported.values()].map((call) => call.settled));
+        }
       }
     },
   };
@@ -210,7 +295,11 @@ function trimComputerScreenshots(messages: ModelMessage[]): ModelMessage[] {
     .reverse();
 }
 
-function buildTools(request: AgentRunRequest, durations: Map<string, number>): ToolSet {
+function buildTools(
+  request: AgentRunRequest,
+  durations: Map<string, number>,
+  ledger: CallLedger,
+): ToolSet {
   const tools: ToolSet = {};
   for (const def of request.tools) {
     tools[def.name] = tool({
@@ -218,8 +307,22 @@ function buildTools(request: AgentRunRequest, durations: Map<string, number>): T
       inputSchema: def.inputSchema,
       execute: async (input, { toolCallId }) => {
         const startedAt = Date.now();
+        const call = request.executeTool(def.name, input);
+        // Whether it settled before the abort, noted before the SDK reads its result.
+        const settled = (isError: boolean) => {
+          if (!request.signal.aborted) ledger.settledBeforeAbort.add(toolCallId);
+          return { isError, durationMs: Date.now() - startedAt };
+        };
+        // Noted before it settles: an abort can close the stream while this call still runs.
+        ledger.unreported.set(toolCallId, {
+          name: def.name,
+          settled: call.then(
+            (output) => settled(Boolean(output.isError)),
+            () => settled(true),
+          ),
+        });
         try {
-          return await request.executeTool(def.name, input);
+          return await call;
         } finally {
           durations.set(toolCallId, Date.now() - startedAt);
         }
@@ -243,6 +346,28 @@ function turnEnded(names: ReadonlySet<string>): StopCondition<ToolSet> {
         (result) =>
           names.has(result.toolName) && !(result.output as AgentToolResult | undefined)?.isError,
       ) ?? false;
+}
+
+/**
+ * Why the loop ended. The SDK's `finish` carries the last step's reason, so a
+ * budget stop after a tool step reads `tool-calls` like a turn-ending tool's
+ * stop does: the step count and the turn-ending flag tell them apart.
+ */
+function doneReason(
+  finishReason: FinishReason,
+  loop: { steps: number; budget: number; endedTurn: boolean },
+): DoneReason {
+  if (loop.endedTurn) return "end_turn";
+  switch (finishReason) {
+    case "stop":
+      return "end_turn";
+    case "length":
+      return "length";
+    case "tool-calls":
+      return loop.steps >= loop.budget ? "budget" : "other";
+    default:
+      return "other";
+  }
 }
 
 /** Converts a core tool result into what the model sees. */

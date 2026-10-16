@@ -153,13 +153,157 @@ test("a terminal event's metering lands on the chat's run", () => {
   const store = createWorkspaceStore();
   store.apply(streamedReply("bot-a", "run-1", "m1", 1));
   store.apply([
-    event("bot-a", { type: "run.completed", seq: 4, runId: "run-1", steps: 3, tokens: 12400 }),
+    event("bot-a", {
+      type: "run.completed",
+      seq: 4,
+      runId: "run-1",
+      steps: 3,
+      tokens: 12400,
+      outcome: "achieved",
+      reason: "reply",
+    }),
   ]);
   expect(store.state.chats["bot-a"]?.run).toMatchObject({
     id: "run-1",
     status: "done",
     steps: 3,
     tokens: 12400,
+    outcome: "achieved",
+    reason: "reply",
+  });
+});
+
+test("terminal events carry the run's outcome into chat.run and the snapshot keeps it", () => {
+  const store = createWorkspaceStore();
+  const run = () => store.state.chats["bot-a"]?.run;
+  store.apply(streamedReply("bot-a", "run-1", "m1", 1));
+  store.apply([
+    event("bot-a", {
+      type: "run.completed",
+      seq: 4,
+      runId: "run-1",
+      steps: 2,
+      outcome: "incomplete",
+      reason: "empty_answer",
+    }),
+  ]);
+  expect(run()).toMatchObject({
+    id: "run-1",
+    status: "done",
+    steps: 2,
+    outcome: "incomplete",
+    reason: "empty_answer",
+  });
+
+  store.apply([
+    event("bot-a", { type: "run.started", seq: 5, runId: "run-2" }),
+    event("bot-a", {
+      type: "run.failed",
+      seq: 6,
+      runId: "run-2",
+      error: "Sample",
+      outcome: "failed",
+      reason: "provider",
+    }),
+  ]);
+  expect(run()).toMatchObject({
+    id: "run-2",
+    status: "failed",
+    outcome: "failed",
+    reason: "provider",
+  });
+
+  // An older server's terminal event says nothing: the outcome is unknown, never
+  // the previous run's.
+  store.apply([
+    event("bot-a", { type: "run.started", seq: 7, runId: "run-3" }),
+    event("bot-a", { type: "run.completed", seq: 8, runId: "run-3" }),
+  ]);
+  expect(run()).toMatchObject({ id: "run-3", status: "done" });
+  expect(run()?.outcome).toBeUndefined();
+  expect(run()?.reason).toBeUndefined();
+  expect(run()?.steps).toBeUndefined();
+
+  // A snapshot keeps the outcome its run recorded.
+  store.loadChat("bot-a", {
+    messages: [],
+    cursor: 9,
+    run: {
+      id: "run-4",
+      status: "cancelled",
+      outcome: "stopped",
+      reason: "owner_stop",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+    live: null,
+  });
+  expect(run()).toMatchObject({
+    id: "run-4",
+    status: "cancelled",
+    outcome: "stopped",
+    reason: "owner_stop",
+  });
+});
+
+test("run.stopping marks the active run and is ignored for a settled or another run", () => {
+  const store = createWorkspaceStore();
+  const run = () => store.state.chats["bot-a"]?.run;
+  store.apply(streamedReply("bot-a", "run-1", "m1", 1));
+  expect(run()?.stopRequestedAt).toBeUndefined();
+
+  // Another run's mark never lands on this one.
+  store.apply([event("bot-a", { type: "run.stopping", seq: 3, runId: "run-other" })]);
+  expect(run()?.stopRequestedAt).toBeUndefined();
+
+  store.apply([event("bot-a", { type: "run.stopping", seq: 4, runId: "run-1" })]);
+  expect(run()).toMatchObject({ id: "run-1", status: "running" });
+  expect(typeof run()?.stopRequestedAt).toBe("string");
+  expect(isRunActive(store.state.chats["bot-a"]!)).toBe(true);
+
+  // The run settles: the mark stays on it, with the outcome beside it.
+  store.apply([
+    event("bot-a", {
+      type: "run.cancelled",
+      seq: 5,
+      runId: "run-1",
+      outcome: "stopped",
+      reason: "owner_stop",
+    }),
+  ]);
+  expect(run()).toMatchObject({ id: "run-1", status: "cancelled", outcome: "stopped" });
+  expect(typeof run()?.stopRequestedAt).toBe("string");
+
+  // A mark for a run the store knows has settled changes nothing.
+  store.apply([
+    event("bot-b", { type: "run.started", seq: 1, runId: "run-b" }),
+    event("bot-b", { type: "run.completed", seq: 2, runId: "run-b", outcome: "achieved" }),
+    event("bot-b", { type: "run.stopping", seq: 3, runId: "run-b" }),
+  ]);
+  expect(store.state.chats["bot-b"]?.run).toMatchObject({ id: "run-b", status: "done" });
+  expect(store.state.chats["bot-b"]?.run?.stopRequestedAt).toBeUndefined();
+  // A chat that never heard its run start (under way before this window loaded) takes it as
+  // running and marked: the server marks only a running driver.
+  store.apply([event("bot-c", { type: "run.stopping", seq: 1, runId: "run-c" })]);
+  expect(store.state.chats["bot-c"]?.run).toMatchObject({ id: "run-c", status: "running" });
+  expect(typeof store.state.chats["bot-c"]?.run?.stopRequestedAt).toBe("string");
+  expect(isRunActive(store.state.chats["bot-c"]!)).toBe(true);
+
+  // A snapshot keeps the mark the server recorded.
+  store.loadChat("bot-a", {
+    messages: [],
+    cursor: 9,
+    run: {
+      id: "run-2",
+      status: "running",
+      stopRequestedAt: "2026-01-01T00:00:05.000Z",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+    live: null,
+  });
+  expect(run()).toMatchObject({
+    id: "run-2",
+    status: "running",
+    stopRequestedAt: "2026-01-01T00:00:05.000Z",
   });
 });
 
@@ -832,6 +976,20 @@ test("bots reconcile by id from setBots and upsert from bot frames", () => {
   // Bot frames never open a chat; heartbeats carry nothing.
   store.apply([{ kind: "heartbeat" }]);
   expect(Object.keys(store.state.chats)).toEqual([]);
+});
+
+test("a bot frame without archivedAt clears a stored one", () => {
+  const store = createWorkspaceStore();
+  const task: Bot = { ...bot("task-a", "Ada"), parentBotId: "bot-a" };
+  store.setBots([{ ...task, archivedAt: "2026-01-02T00:00:00.000Z" }]);
+  const stored = store.state.bots["task-a"];
+  expect(stored?.archivedAt).toBe("2026-01-02T00:00:00.000Z");
+  // Restored elsewhere: the frame simply has no archivedAt, and the record follows it.
+  store.apply([{ kind: "bot", bot: { ...task } }]);
+  expect(store.state.bots["task-a"]).toBe(stored);
+  expect(store.state.bots["task-a"]?.archivedAt).toBeUndefined();
+  expect("archivedAt" in (store.state.bots["task-a"] ?? {})).toBe(false);
+  expect(store.state.bots["task-a"]?.parentBotId).toBe("bot-a");
 });
 
 test("connected follows the stream", () => {

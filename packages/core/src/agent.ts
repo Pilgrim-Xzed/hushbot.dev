@@ -65,6 +65,13 @@ export interface AgentToolResult {
   isError?: boolean;
 }
 
+/**
+ * Why a runtime's loop ended: the model ended its turn (a turn-ending tool
+ * counts), its step budget cut it off mid tool use, the provider cut its
+ * output short, or something else it reported as a finish.
+ */
+export type DoneReason = "end_turn" | "budget" | "length" | "other";
+
 export type AgentRuntimeEvent =
   | { type: "text"; delta: string }
   | { type: "tool.called"; name: string; callId?: string }
@@ -74,6 +81,11 @@ export type AgentRuntimeEvent =
       callId?: string;
       outcome: "ok" | "error";
       durationMs: number;
+      /**
+       * Read after the run's signal aborted, the call had settled before it: what it returned
+       * (an error too) is a step that finished, not one the stop cut short. Absent: not known to.
+       */
+      beforeAbort?: boolean;
     }
   /** The model finished a step: its prose so far is complete, tools follow or it is done. */
   | { type: "step.finished" }
@@ -82,8 +94,11 @@ export type AgentRuntimeEvent =
    * Optional; the latest one a run reports is what its reply records.
    */
   | { type: "usage"; contextTokens: number }
-  /** `text` is the whole reply, used only by runtimes that stream no deltas. */
-  | { type: "done"; text: string }
+  /**
+   * `text` is the whole reply, used only by runtimes that stream no deltas.
+   * `reason` is why the loop ended; absent means the runtime ended its turn.
+   */
+  | { type: "done"; text: string; reason?: DoneReason }
   /**
    * `retryable` marks a transient provider failure (rate limit, outage,
    * network) that produced no output; the executor may run again.

@@ -17,6 +17,8 @@ import {
   COMPUTER_APPS,
   INTRO_TEXT_BLOCK_ID,
   productSiteHost,
+  runOutcomeLabel,
+  toolCallTally,
   toolLabel,
 } from "@hush/contracts";
 import type { Accessor } from "solid-js";
@@ -46,7 +48,7 @@ import { isRunActive } from "./lib/chat-state";
 import { Markdown, StableMarkdown } from "./lib/markdown";
 import { isSilent, lastSpoken, narrationBoundary } from "./lib/message-content";
 import type { QuestionAnswer, QuestionState } from "./lib/question";
-import { awaitsAnswer, messageText } from "./lib/question";
+import { awaitsAnswer, messageText, pendingCard } from "./lib/question";
 import { createEventListener, createMediaQuery, Keyed } from "./lib/solid";
 import type { BotChat } from "./lib/workspace-store";
 import type { RespondToMarketing } from "./MarketingCard";
@@ -95,7 +97,7 @@ export const INTRO_TYPING_MS = 1_200;
 /** What the live status line says while the bot's words appear. */
 export const TYPING = "Typing";
 /** What it says while a question or app request stands with the owner. */
-export const WAITING = "Waiting for you";
+export const WAITING = runOutcomeLabel({ status: "done", outcome: "awaiting_input" });
 
 const isSite = (block: MessageBlock): block is SiteBlock => block.kind === "site";
 const isWorkflow = (block: MessageBlock): block is WorkflowBlock => block.kind === "workflow";
@@ -339,17 +341,47 @@ export function ChatThread(props: ChatThreadProps) {
     const previous = props.chat.messages[index - 1];
     return previous?.role === "user" ? previous.blocks.find(isSite)?.url : undefined;
   };
-  // The run's reply carries a workflow card, which says how the run ended on its own line.
-  const workflowReply = createMemo(() => {
-    const runId = props.chat.run?.id;
+  // The run's reply carries a workflow card that already says how the run ended: it failed or
+  // stopped (one still running after its run is shown stopped), or the run achieved its work or
+  // waits on its owner. A card that only ran its phases to the end says nothing of a run that
+  // ended short.
+  const workflowSays = createMemo(() => {
+    const run = props.chat.run;
+    if (!run) return false;
+    const workflow = props.chat.messages
+      .findLast((message) => message.role === "bot" && message.runId === run.id)
+      ?.blocks.find(isWorkflow);
     return (
-      runId !== undefined &&
-      props.chat.messages.some(
-        (message) =>
-          message.role === "bot" && message.runId === runId && message.blocks.some(isWorkflow),
-      )
+      workflow !== undefined &&
+      (workflow.status !== "done" || run.outcome === "achieved" || run.outcome === "awaiting_input")
     );
   });
+  // The card the latest reply ended on is the state on screen; the sr-only line says it once.
+  const cardOnScreen = createMemo(
+    () => settledWaiting() && pendingCard(lastSpoken(props.chat.messages)),
+  );
+  // How the latest run ended, in one line: nothing while it runs, nothing for a result
+  // that speaks for itself, nothing a workflow card or a card on screen already says.
+  const settledLine = createMemo(() => {
+    const run = props.chat.run;
+    if (!run || isRunActive(props.chat) || workflowSays() || cardOnScreen()) return "";
+    const reply = props.chat.messages.findLast(
+      (message) => message.role === "bot" && message.runId === run.id,
+    );
+    return runOutcomeLabel(
+      run,
+      run.outcome === "stopped" ? toolCallTally(reply?.blocks ?? []) : undefined,
+    );
+  });
+  // A settled reply with nothing to show (no blocks, or only the bot's tool calls) says nothing
+  // on its own; the settled line says how its run ended. A reply claimed before its run is
+  // announced has not settled: it stays, to fill in place.
+  const emptySettledReply = (message: Message, index: number) =>
+    message.role === "bot" &&
+    segmentsOf(message.blocks).length === 0 &&
+    message.outcome === undefined &&
+    shellId() !== message.id &&
+    (message.runId === props.chat.run?.id || index < props.chat.messages.length - 1);
   const newDay = (index: number) => {
     const previous = props.chat.messages[index - 1];
     const message = props.chat.messages[index];
@@ -386,34 +418,43 @@ export function ChatThread(props: ChatThreadProps) {
           <For each={props.chat.messages}>
             {(message, index) => (
               <Show
-                when={!isSilent(message)}
-                fallback={<QuietRow message={message} newDay={newDay(index())} />}
+                when={!emptySettledReply(message, index())}
+                fallback={
+                  <Show when={newDay(index())}>
+                    <DayLabel createdAt={message.createdAt} />
+                  </Show>
+                }
               >
-                <MessageRow
-                  bot={props.bot}
-                  chat={props.chat}
-                  message={message}
-                  newDay={newDay(index())}
-                  active={shellId() === message.id}
-                  latest={latestId() === message.id}
-                  arriving={arrival()?.messageId === message.id}
-                  typing={
-                    arrival()?.messageId === message.id &&
-                    arrival()?.typing === true &&
-                    latestId() === message.id
-                  }
-                  activityLabel={activityLabel()}
-                  reply={replyTo(index())}
-                  site={siteBefore(index())}
-                  onAnswer={props.onAnswer}
-                  onMarketingResponse={props.onMarketingResponse}
-                  onOpenApp={props.onOpenApp}
-                  onAppResponse={props.onAppResponse}
-                  onRetryResearch={props.onRetryResearch}
-                  onReplyInThread={props.onReplyInThread}
-                  hasThread={props.threadForMessage?.(message.id) !== undefined}
-                  appState={appState}
-                />
+                <Show
+                  when={!isSilent(message)}
+                  fallback={<QuietRow message={message} newDay={newDay(index())} />}
+                >
+                  <MessageRow
+                    bot={props.bot}
+                    chat={props.chat}
+                    message={message}
+                    newDay={newDay(index())}
+                    active={shellId() === message.id}
+                    latest={latestId() === message.id}
+                    arriving={arrival()?.messageId === message.id}
+                    typing={
+                      arrival()?.messageId === message.id &&
+                      arrival()?.typing === true &&
+                      latestId() === message.id
+                    }
+                    activityLabel={activityLabel()}
+                    reply={replyTo(index())}
+                    site={siteBefore(index())}
+                    onAnswer={props.onAnswer}
+                    onMarketingResponse={props.onMarketingResponse}
+                    onOpenApp={props.onOpenApp}
+                    onAppResponse={props.onAppResponse}
+                    onRetryResearch={props.onRetryResearch}
+                    onReplyInThread={props.onReplyInThread}
+                    hasThread={props.threadForMessage?.(message.id) !== undefined}
+                    appState={appState}
+                  />
+                </Show>
               </Show>
             )}
           </For>
@@ -434,20 +475,25 @@ export function ChatThread(props: ChatThreadProps) {
                 </article>
               )}
             </Match>
-            <Match when={props.chat.run?.status === "failed" && !workflowReply()}>
-              <p class="thread-failed" role="status">
-                Something went wrong.
-              </p>
-            </Match>
-            <Match when={props.chat.run?.status === "cancelled" && !workflowReply()}>
-              <p class="thread-stopped" role="status">
-                Response stopped.
-              </p>
+            <Match when={settledLine()}>
+              {(line) => (
+                <p
+                  class={
+                    props.chat.run?.outcome === "failed" || props.chat.run?.status === "failed"
+                      ? "thread-failed"
+                      : "thread-stopped"
+                  }
+                  data-outcome={props.chat.run?.outcome ?? props.chat.run?.status}
+                  role="status"
+                >
+                  {line()}
+                </p>
+              )}
             </Match>
           </Switch>
         </div>
       </div>
-      <Show when={settledWaiting()}>
+      <Show when={cardOnScreen()}>
         <span class="sr-only" role="status">
           {WAITING}
         </span>

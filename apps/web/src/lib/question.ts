@@ -43,24 +43,35 @@ export function openQuestion(
   return isRunActive(chat) ? undefined : unansweredQuestion(lastSpoken(chat.messages));
 }
 
-/**
- * A bot's preview shows it waiting on its owner's answer. A new bot's opening
- * question is an invitation, not a request: it never needs anyone. Nor does a
- * internal artifact the bot saved under the owner's autopilot setup.
- */
-export function awaitsAnswer(
-  preview: ChatPreview | Pick<ChatPreview, "run" | "message"> | undefined,
-): boolean {
-  if (!preview || isRunActive({ run: preview.run, live: null })) return false;
-  const question = unansweredQuestion(preview.message);
+/** A card on the message that still waits for the owner: a question, an app request or a marketing review. */
+export function pendingCard(message: Message | null | undefined): boolean {
+  const question = unansweredQuestion(message);
   return (
     (question !== undefined && question.id !== INTRO_QUESTION_BLOCK_ID) ||
-    preview.message?.blocks.some(
+    message?.blocks.some(
       (block) =>
         (block.kind === "app" && !block.response) ||
         (block.kind === "marketing" && !block.response && !block.auto),
     ) === true
   );
+}
+
+/**
+ * A bot's preview shows it waiting on its owner. The run that wrote the
+ * message on screen decides when it recorded how it concluded; after a later
+ * run that has not spoken (a silent scheduled occurrence) and for runs from
+ * before outcomes, the card scan decides. A new bot's opening question is an
+ * invitation, not a request: it never needs anyone. Nor does an internal
+ * artifact the bot saved under autopilot setup.
+ */
+export function awaitsAnswer(
+  preview: ChatPreview | Pick<ChatPreview, "run" | "message"> | undefined,
+): boolean {
+  if (!preview || isRunActive({ run: preview.run, live: null })) return false;
+  const run = preview.run;
+  if (run?.outcome !== undefined && run.id === preview.message?.runId)
+    return run.outcome === "awaiting_input";
+  return pendingCard(preview.message);
 }
 
 /** A new bot that has said nothing yet but its introduction, still waiting for a first word. */

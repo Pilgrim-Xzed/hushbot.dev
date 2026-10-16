@@ -19,9 +19,12 @@ import type {
 } from "@hush/contracts";
 import {
   appContract,
+  archivedErrors,
   autopilotErrors,
   computerMaintenanceErrors,
   isOpenableTarget,
+  runActiveErrors,
+  sendErrors,
   takeDownErrors,
 } from "@hush/contracts";
 import type {
@@ -54,8 +57,10 @@ import {
   addSkill,
   allowAutopilot,
   approveMarketingItem,
+  archiveBotSession,
   authenticate,
   autopilotView,
+  BotArchivedError,
   BotNotFoundError,
   beginComputerSignIn,
   botComputerFor,
@@ -152,11 +157,13 @@ import {
   requireBot,
   requireComputerStart,
   requirePendingAppRequest,
+  restoreBotSession,
   resumeAutopilot,
   retryBotTemplateSetup,
   retryMarketingItem,
   revokeTeamInvite,
   ScheduleNotFoundError,
+  SendMismatchError,
   SIGN_IN_TOUCH_MS,
   SiteUrlError,
   SkillNotFoundError,
@@ -362,10 +369,27 @@ async function serviceCall<T>(work: () => Promise<T>): Promise<T> {
     ) {
       throw new ORPCError("NOT_FOUND");
     }
-    // A busy bot, or a stale page or item: someone saved since it was read,
+    // The bot is working, or a retried nonce arrived with another payload: the
+    // composer waits, or drops the nonce; neither answer repeats what was sent.
+    if (error instanceof RunActiveError) {
+      throw new ORPCError("RUN_ACTIVE", {
+        status: 409,
+        message: runActiveErrors.RUN_ACTIVE.message,
+      });
+    }
+    if (error instanceof SendMismatchError) {
+      throw new ORPCError("SEND_MISMATCH", {
+        status: 409,
+        message: sendErrors.SEND_MISMATCH.message,
+      });
+    }
+    // A shelved task session takes no new work until restored.
+    if (error instanceof BotArchivedError) {
+      throw new ORPCError("ARCHIVED", { status: 409, message: archivedErrors.ARCHIVED.message });
+    }
+    // A stale card answer, page or item: someone saved since it was read,
     // or the item no longer stands where that receipt applies.
     if (
-      error instanceof RunActiveError ||
       error instanceof MarketingAnswerError ||
       error instanceof AppAnswerError ||
       error instanceof ComputerSignInConflictError ||
@@ -1027,6 +1051,20 @@ export function createRouter({
         // A task session shares its parent's machine: its first tool call or status read joins any boot in flight.
         return { bot: wireBot(bot) };
       }),
+      archive: authed.bots.archive.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() =>
+          archiveBotSession({ ...services, locks }, { ...input, userId: context.user.id }),
+        );
+        events.publishBot(bot);
+        return { bot: wireBot(bot) };
+      }),
+      restore: authed.bots.restore.handler(async ({ context, input }) => {
+        const bot = await serviceCall(() =>
+          restoreBotSession({ ...services, locks }, { ...input, userId: context.user.id }),
+        );
+        events.publishBot(bot);
+        return { bot: wireBot(bot) };
+      }),
       rename: authed.bots.rename.handler(async ({ context, input }) => {
         const bot = await serviceCall(() =>
           renameBot(services, { ...input, userId: context.user.id }),
@@ -1068,11 +1106,17 @@ export function createRouter({
         };
       }),
       send: authed.chat.send.handler(async ({ context, input }) => {
-        // Refused before anything is stored; the error never repeats what was sent.
-        if (input.model !== undefined && !system.models.some((model) => model.id === input.model)) {
-          throw new ORPCError("BAD_REQUEST", { message: "That model isn't available." });
+        const offered =
+          input.model === undefined || system.models.some((model) => model.id === input.model);
+        // Refused before anything is stored, never repeating the model: a model no longer offered
+        // refuses a new message only. A retry of one the server already holds (its model retired
+        // since) replays it, so its words never come back to the owner as a second assignment.
+        if (!offered) {
+          await serviceCall(() => requireBot(chat, context.user.id, input.botId));
+          if (!(await repos.messages.findByClientNonce(input.botId, input.clientNonce)))
+            throw new ORPCError("BAD_REQUEST", { message: "That model isn't available." });
         }
-        const { runId, bot } = await serviceCall(() =>
+        const { runId, messageId, replayed, bot } = await serviceCall(() =>
           sendMessage(chat, {
             userId: context.user.id,
             botId: input.botId,
@@ -1086,25 +1130,29 @@ export function createRouter({
             ...(input.appAnswer ? { appAnswer: input.appAnswer } : {}),
           }),
         );
-        // Unconditional: start() claims only queued runs, so a replayed send
-        // whose run already finished (or is running) is a no-op, while one
-        // whose driver died gets a new driver.
+        // Unconditional: start() ignores a run this process already drives and claims
+        // only queued runs, so a replay whose run finished or is running is a no-op, while one
+        // whose driver never claimed it, or died, gets a driver.
         executor.start(runId, {
           questions: input.questions === true,
           marketingCards: input.marketingCards === true,
           appRequests: input.appRequests === true,
-          ...(input.model !== undefined ? { model: input.model } : {}),
+          ...(input.model !== undefined && offered ? { model: input.model } : {}),
           ...(input.effort !== undefined ? { effort: input.effort } : {}),
           autoApprove: input.autoApprove === true,
         });
         // A sub task's first message names it; every open client hears.
         if (bot) events.publishBot(bot);
-        return { runId, ...(bot ? { bot: wireBot(bot) } : {}) };
+        return { runId, messageId, replayed, ...(bot ? { bot: wireBot(bot) } : {}) };
       }),
       stop: authed.chat.stop.handler(async ({ context, input }) => {
         await serviceCall(() => requireBot(chat, context.user.id, input.botId));
-        await executor.stop(input.botId);
-        return { ok: true as const };
+        const result = await executor.stop(input.botId);
+        return {
+          ok: true as const,
+          state: result.state,
+          ...(result.runId ? { runId: result.runId } : {}),
+        };
       }),
     },
     events: {

@@ -225,6 +225,11 @@ export function isRunActive(chat: RunActivity): boolean {
   return chat.live !== null || (chat.run !== null && ACTIVE_STATUSES.includes(chat.run.status));
 }
 
+/** The owner asked the active run to stop and it has not settled yet. */
+export function isStopping(chat: RunActivity): boolean {
+  return chat.run?.stopRequestedAt !== undefined && isRunActive(chat);
+}
+
 export function hasConversation(chat: RunActivity & { messages: readonly Message[] }): boolean {
   return chat.messages.length > 0 || isRunActive(chat);
 }

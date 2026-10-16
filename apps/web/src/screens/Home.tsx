@@ -28,7 +28,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { createStore, unwrap } from "solid-js/store";
+import { createStore, produce, unwrap } from "solid-js/store";
 import { LocalComputerDialog, WorkspaceConnectionDialog } from "../AgentPanel";
 import { AgentResources } from "../AgentResources";
 import { BotStatusViewer } from "../BotStatusViewer";
@@ -38,6 +38,7 @@ import { ChannelView } from "../ChannelView";
 import { ChatTopbar } from "../ChatTopbar";
 import { cmoReady } from "../CmoSpaceEntry";
 import { CommandPalette } from "../CommandPalette";
+import { SENDING } from "../ComposerVoiceDialog";
 import { ComputerResizeHandle, ComputerSidePanel } from "../ComputerPanel";
 import { ConnectApps } from "../ConnectApps";
 import { Gather } from "../Gather";
@@ -45,7 +46,7 @@ import { BOT_PINS_STORAGE_KEY, loadPinnedBots, storePinnedBots } from "../lib/bo
 import { createBotStatuses } from "../lib/bot-status";
 import type { StoryItem } from "../lib/bot-status-story";
 import { buildStory } from "../lib/bot-status-story";
-import { isRunActive, OWNER_CONTROL } from "../lib/chat-state";
+import { isRunActive, isStopping, OWNER_CONTROL } from "../lib/chat-state";
 import type { CmoView } from "../lib/cmo-space-view";
 import { createComposerSettings, replyOptions } from "../lib/composer-settings";
 import { COMPUTER_SHARE_DEFAULT, storedShare, storeShare } from "../lib/computer-share";
@@ -68,6 +69,15 @@ import {
   showBotNeedsYou,
   showSignInIdle,
 } from "../lib/notify";
+import type { PendingSend } from "../lib/pending-sends";
+import {
+  classifySendError,
+  loadPendingSends,
+  matchesPendingSend,
+  SEND_ATTEMPT_TIMEOUT_MS,
+  SendUnsettledError,
+  storePendingSends,
+} from "../lib/pending-sends";
 import type { QuestionAnswer } from "../lib/question";
 import { answerMessage, awaitsAnswer, messageText, openQuestion } from "../lib/question";
 import { rpc } from "../lib/rpc";
@@ -99,6 +109,7 @@ import { derivePreviews, seedPreviews } from "../lib/workspace/previews";
 import { createSeenMarks } from "../lib/workspace/seen";
 import { createWorkspaceCards } from "../lib/workspace-cards";
 import { createWorkspaceStore } from "../lib/workspace-store";
+import type { StopPhase } from "../MessageComposer";
 import type { NewBot } from "../NewBotChat";
 import { NewBotChat } from "../NewBotChat";
 import { QuestionAnswerError, siteAddress } from "../QuestionCard";
@@ -121,6 +132,9 @@ const SYSTEM_STATUS_DELAYS_MS = [0, 500, 1_000, 2_000] as const;
 /** An open library re-reads its pages on this tick, for changes from other windows. */
 const SPACES_REFRESH_MS = 20_000;
 
+/** The server waits 5 s per run and per sub task it stops; past this the client reports the lost reply and keeps Stop pressable. */
+const STOP_TIMEOUT_MS = 20_000;
+
 /** How each view's count is asked. A skill counts only while the bot uses it. */
 const COUNT_ASKS: Record<keyof ViewCounts, (botId: string) => Promise<number>> = {
   schedules: (botId) => rpc.schedules.list({ botId }).then(({ schedules }) => schedules.length),
@@ -137,6 +151,20 @@ type AppConnection = {
 
 /** What the composer invites while the bot waits for the product's website, or its description. */
 const DESCRIBE_PRODUCT_PLACEHOLDER = "Describe your product…";
+
+const SESSION_LIMIT_COPY = "This bot has reached its sub task limit. Archive a task first.";
+
+/** Task sessions under each parent: open ones (reply threads live in Threads) or shelved ones (threads included, so they stay reachable). */
+function groupSessions(bots: readonly Bot[], archived: boolean): Record<string, Bot[]> {
+  const groups: Record<string, Bot[]> = {};
+  for (const bot of bots) {
+    if (!bot.parentBotId || (bot.archivedAt !== undefined) !== archived) continue;
+    if (!archived && bot.threadSourceMessageId) continue;
+    groups[bot.parentBotId] ??= [];
+    groups[bot.parentBotId]?.push(bot);
+  }
+  return groups;
+}
 
 type HomeProps = {
   /** The signed-in account: its team names the sidebar, its plan gates creating and sending. */
@@ -172,16 +200,11 @@ export function Home(rawProps: HomeProps) {
   const companionBots = createMemo(() =>
     bots().filter((bot) => !bot.isWorkspaceAssistant && !bot.parentBotId),
   );
-  const sessionsByParent = createMemo(() => {
-    const groups: Record<string, Bot[]> = {};
-    for (const bot of bots()) {
-      if (!bot.parentBotId || bot.threadSourceMessageId) continue;
-      groups[bot.parentBotId] ??= [];
-      groups[bot.parentBotId]?.push(bot);
-    }
-    return groups;
-  });
-  const replyThreads = createMemo(() => bots().filter((bot) => bot.threadSourceMessageId));
+  const sessionsByParent = createMemo(() => groupSessions(bots(), false));
+  const archivedByParent = createMemo(() => groupSessions(bots(), true));
+  const replyThreads = createMemo(() =>
+    bots().filter((bot) => bot.threadSourceMessageId && !bot.archivedAt),
+  );
   const [sourceTarget, setSourceTarget] = createSignal<{ botId: string; messageId: string }>();
   const pendingThreads = new Map<string, Promise<Bot>>();
 
@@ -293,9 +316,21 @@ export function Home(rawProps: HomeProps) {
   const [sessionError, setSessionError] = createSignal<{
     parentId: string;
     message: string;
+    retry: () => void;
   } | null>(null);
   let sessionRequest = false;
   const sessionNonces = new Map<string, string>();
+  type StopRequest = { phase: "requested" | "failed"; runId: string | undefined };
+  /** Stop presses per bot, tied to the run they were for: waiting, or refused. Cleared when that run moves on. */
+  const [stopRequests, setStopRequests] = createSignal<Readonly<Record<string, StopRequest>>>({});
+  const dropStopRequest = (botId: string, runId: string | undefined) =>
+    setStopRequests((current) => {
+      const record = current[botId];
+      if (!record || record.runId !== runId) return current;
+      const next = { ...current };
+      delete next[botId];
+      return next;
+    });
   // A chat opened by this screen's own creation takes focus once it loads: its
   // transcript when the bot spoke first (a question is then one Tab away), else the composer.
   let focusNewSession: { botId: string; transcript: boolean } | null = null;
@@ -434,9 +469,16 @@ export function Home(rawProps: HomeProps) {
     selectedId,
     attempt: chatAttempt,
     onSnapshot: (botId, snapshot) => {
-      // A fresh sub task opens on its task, ready to send.
+      // A fresh sub task opens on its task, ready to send, unless a send of this tab's is
+      // already on its way there (kept across a reload): its words are not offered twice.
       const task = store.state.bots[botId]?.task;
-      if (task && snapshot.messages.length === 0 && !snapshot.run && drafts[botId] === undefined) {
+      if (
+        task &&
+        snapshot.messages.length === 0 &&
+        !snapshot.run &&
+        drafts[botId] === undefined &&
+        pendingSends[botId] === undefined
+      ) {
         setDrafts(botId, task);
       }
     },
@@ -469,6 +511,34 @@ export function Home(rawProps: HomeProps) {
     store,
     onFrame: (frame) => {
       seqs.note(frame);
+      if (frame.kind === "event")
+        durableSeqSeen.set(
+          frame.botId,
+          Math.max(durableSeqSeen.get(frame.botId) ?? 0, frame.event.seq),
+        );
+      // The stream is (back) up: an attempt the bound should have ended is cut short and
+      // repeated; every other unsettled send tries once more.
+      if (frame.kind === "connected") {
+        for (const botId of Object.keys(pendingSends)) {
+          const attempt = attempts.get(botId);
+          if (attempt && Date.now() - attempt.at >= SEND_ATTEMPT_TIMEOUT_MS)
+            attempt.controller.abort("reconnected");
+          else if (!attempt) retryPendingSend(botId);
+        }
+      }
+      // The server's own copy of a pending send arrived: it was accepted. A copy of a send this
+      // tab already saw accepted by its answer belongs to that send, never to a later identical one.
+      if (frame.kind === "event" && frame.event.type === "message.created") {
+        const record = pendingSends[frame.botId];
+        if (
+          record &&
+          record.phase !== "refused" &&
+          frame.event.seq > record.afterSeq &&
+          !acceptedMessageIds.has(frame.event.message.id) &&
+          matchesPendingSend(record, frame.event.message)
+        )
+          settlePendingSend(frame.botId, record.nonce);
+      }
       if (frame.kind === "event" && frame.event.type === "space.changed") {
         const { spaceId } = frame.event;
         setSpaceChanges((current) => current + 1);
@@ -480,6 +550,27 @@ export function Home(rawProps: HomeProps) {
       }
       if (frame.kind === "event" && frame.event.type === "run.completed") {
         runCompleted(frame.botId);
+      }
+      if (
+        frame.kind === "event" &&
+        (frame.event.type === "run.started" ||
+          frame.event.type === "run.completed" ||
+          frame.event.type === "run.failed" ||
+          frame.event.type === "run.cancelled")
+      ) {
+        const { botId } = frame;
+        const { type, runId } = frame.event;
+        setStopRequests((current) => {
+          const record = current[botId];
+          if (!record) return current;
+          // A new run supersedes the record; a terminal event clears only the run it was for.
+          // The asked run's own run.started (a snapshot can show it running first) is no new run.
+          const asked = record.runId !== undefined && record.runId === runId;
+          if (type === "run.started" ? asked : record.runId !== undefined && !asked) return current;
+          const next = { ...current };
+          delete next[botId];
+          return next;
+        });
       }
       // The owner's private sign-in has waited a quarter hour: one notice from the hold's
       // bot while Hush is in the background; its click opens that bot's computer.
@@ -499,7 +590,11 @@ export function Home(rawProps: HomeProps) {
         });
       }
     },
-    onReconnected: () => session.resnapshot(),
+    onReconnected: () => {
+      session.resnapshot();
+      // Bot frames are live-only: an archive or restore made elsewhere meanwhile is only in the list.
+      setListAttempt((value) => value + 1);
+    },
   });
   // The selected bot's chat is unusable: the snapshot failed or the stream died for good.
   const chatFailed = () => session.snapshotFailed() || account.failed();
@@ -530,7 +625,11 @@ export function Home(rawProps: HomeProps) {
         const key = `${botId}:${messageId}`;
         if (needsYouNoticed.has(key)) continue;
         needsYouNoticed.add(key);
-        if (!needsYouSeeded || !canNotifyNow()) continue;
+        // A card a later run left on screen (a silent occurrence since) is not news: its own run
+        // settled earlier, waiting on the owner or not.
+        const writer = preview.message?.runId;
+        const later = writer !== undefined && preview.run !== null && preview.run.id !== writer;
+        if (!needsYouSeeded || later || !canNotifyNow()) continue;
         const name = store.state.bots[botId]?.name ?? "A bot";
         showBotNeedsYou(name, botId, () => openConversation(botId));
       }
@@ -793,6 +892,9 @@ export function Home(rawProps: HomeProps) {
               ...result.bots,
               ...current.filter((bot) => !result.bots.some((saved) => saved.id === bot.id)),
             ]);
+            // Only the first answer picks a chat: a list read again (a reconnect, an archive met
+            // by a send) reconciles the bots and leaves the owner where they are, the overview too.
+            if (listed()) return;
             nav.setListed(true);
             const linked = nav.preferredBotId();
             const preferred = result.bots.some((bot) => bot.id === linked) ? linked : undefined;
@@ -802,7 +904,8 @@ export function Home(rawProps: HomeProps) {
           });
         })
         .catch(() => {
-          if (!cancelled) setFailed(true);
+          // A list read again failed: the bots on screen stand, and the next reconnect reads it.
+          if (!cancelled && !listed()) setFailed(true);
         });
     }),
   );
@@ -816,6 +919,25 @@ export function Home(rawProps: HomeProps) {
         // Each chat still fills its own entry when opened or when its events arrive.
       });
   });
+  /** Restored tasks' rows: previews leave archived tasks out, so theirs are read again. */
+  const seedRestored = (botIds: readonly string[]) => {
+    rpc.chat
+      .previews()
+      .then(({ previews: loaded }) => {
+        const fresh = seedPreviews(loaded);
+        setSeeded((current) => {
+          const next = { ...current };
+          for (const botId of botIds) {
+            const preview = fresh[botId];
+            if (preview) next[botId] = preview;
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // The row fills in when the task is opened or its events arrive.
+      });
+  };
 
   onMount(() => {
     const controller = new AbortController();
@@ -1012,8 +1134,9 @@ export function Home(rawProps: HomeProps) {
     openConversation(botId);
     setSourceTarget({ botId, messageId });
   };
+  // Archived threads included: the reply's thread opens read-only instead of a second one.
   const threadForMessage = (messageId: string) =>
-    replyThreads().find(
+    bots().find(
       (thread) =>
         thread.threadSourceBotId === selectedId() && thread.threadSourceMessageId === messageId,
     );
@@ -1147,12 +1270,75 @@ export function Home(rawProps: HomeProps) {
         parentId,
         message:
           error instanceof ORPCError && error.code === "LIMIT_REACHED"
-            ? "This bot has reached its sub task limit. Continue an existing chat."
+            ? SESSION_LIMIT_COPY
             : "Couldn’t open a sub task. Try again.",
+        retry: () => void createTask(),
       });
     } finally {
       sessionRequest = false;
       setSessionCreating(false);
+    }
+  };
+  /**
+   * A row's Archive or Restore was refused. The bar sits over the open chat of that parent, so a
+   * row under any other parent (or the overview, or another area) opens the task it acted on.
+   */
+  const refuseTaskAction = (
+    botId: string,
+    parentId: string,
+    message: string,
+    retry: () => void,
+  ) => {
+    if (area() !== "bots" || selectedParent()?.id !== parentId) openConversation(botId);
+    setSessionError({ parentId, message, retry });
+  };
+  /** A new Archive or Restore ends the earlier word about the same parent's tasks only. */
+  const clearTaskError = (parentId: string) =>
+    setSessionError((current) => (current?.parentId === parentId ? null : current));
+  /** Shelves an idle task: it leaves the open list, keeps its history, and frees a slot. */
+  const archiveTask = async (botId: string) => {
+    const parentId = store.state.bots[botId]?.parentBotId;
+    if (!parentId) return;
+    clearTaskError(parentId);
+    try {
+      const { bot } = await rpc.bots.archive({ botId });
+      store.apply([{ kind: "bot", bot }]);
+    } catch (error) {
+      refuseTaskAction(
+        botId,
+        parentId,
+        error instanceof ORPCError && error.code === "RUN_ACTIVE"
+          ? "Stop this task before archiving it."
+          : "Couldn’t archive. Try again.",
+        () => void archiveTask(botId),
+      );
+    }
+  };
+  /** Reinstates an archived task, checked like a new one; a send it deferred then goes out. */
+  const restoreTask = async (botId: string) => {
+    const parentId = store.state.bots[botId]?.parentBotId;
+    if (!parentId) return;
+    if (locked()) {
+      props.onPlans();
+      return;
+    }
+    clearTaskError(parentId);
+    try {
+      const { bot } = await rpc.bots.restore({ botId });
+      store.apply([{ kind: "bot", bot }]);
+      // A send refused while the task was archived goes out now, unchanged (unless the restore
+      // effect below already sent it when this answer cleared archivedAt).
+      retryPendingSend(botId);
+    } catch (error) {
+      if (subscriptionRefusal(error)) props.onRefreshMe();
+      refuseTaskAction(
+        botId,
+        parentId,
+        error instanceof ORPCError && error.code === "LIMIT_REACHED"
+          ? SESSION_LIMIT_COPY
+          : "Couldn’t restore. Try again.",
+        () => void restoreTask(botId),
+      );
     }
   };
   createEffect(() => {
@@ -1386,6 +1572,221 @@ export function Home(rawProps: HomeProps) {
     }
   };
 
+  type PendingSendState = PendingSend & {
+    /** sending: an attempt is out. unsent: waiting for the next try. refused: refused for good; the words are back in the field. */
+    phase: "sending" | "unsent" | "refused";
+    refusal?: "busy" | "failed";
+  };
+  // Each bot's one send on its way, kept with its nonce until the server accepts or refuses it.
+  const [pendingSends, setPendingSends] = createStore<Record<string, PendingSendState>>(
+    Object.fromEntries(
+      Object.entries(loadPendingSends(props.me.userId)).map(([botId, record]) => [
+        botId,
+        { ...record, phase: "unsent" as const },
+      ]),
+    ),
+  );
+  const attempts = new Map<string, { controller: AbortController; at: number }>();
+  // Bots restored while an attempt of theirs was out; that attempt's end tries once more.
+  const restoredMidAttempt = new Set<string>();
+  const durableSeqSeen = new Map<string, number>();
+  // Messages this tab saw accepted by an answer: their stream copy, arriving late, never settles a later send.
+  const acceptedMessageIds = new Set<string>();
+  // Home has gone (signed out, or the session ended): nothing settles into storage after this,
+  // and the stored records stay for the same owner's next sign-in.
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    for (const attempt of attempts.values()) attempt.controller.abort("disposed");
+  });
+  const mirrorPendingSends = () => {
+    if (disposed) return;
+    storePendingSends(
+      props.me.userId,
+      Object.fromEntries(
+        Object.entries(unwrap(pendingSends)).filter(([, record]) => record.phase !== "refused"),
+      ),
+    );
+  };
+  // A record is replaced whole, never merged: a newer one keeps nothing of an older one.
+  const putPendingSend = (botId: string, record: PendingSendState | undefined) =>
+    setPendingSends(
+      produce((records) => {
+        if (record) records[botId] = record;
+        else delete records[botId];
+      }),
+    );
+  const commitPendingSend = (
+    botId: string,
+    fields: { text: string; site?: string | undefined; answering?: PendingSend["answering"] },
+  ): PendingSend => {
+    const record: PendingSendState = {
+      nonce: crypto.randomUUID(),
+      text: fields.text,
+      ...(fields.site ? { site: fields.site } : {}),
+      ...(fields.answering ? { answering: fields.answering } : {}),
+      options: replySettings(botId),
+      startedAt: Date.now(),
+      afterSeq: Math.max(store.state.chats[botId]?.cursor ?? 0, durableSeqSeen.get(botId) ?? 0),
+      phase: "sending",
+    };
+    putPendingSend(botId, record);
+    mirrorPendingSends();
+    return record;
+  };
+  const settlePendingSend = (botId: string, nonce: string) => {
+    if (pendingSends[botId]?.nonce !== nonce) return;
+    putPendingSend(botId, undefined);
+    mirrorPendingSends();
+  };
+  const clearRefusedSend = (botId: string) => {
+    if (pendingSends[botId]?.phase !== "refused") return;
+    putPendingSend(botId, undefined);
+  };
+  /**
+   * One attempt at a pending send. Like every action that could start a bot, it first waits for
+   * the first-run connection decision; the request itself is bounded in time. Any answer accepts
+   * it; a refusal settles it and rethrows; anything else keeps it, unsent, and throws
+   * SendUnsettledError. `fresh`: no attempt has carried its nonce yet, so a connection decision
+   * that fails gives the words back, as a refusal does.
+   */
+  const deliverPendingSend = async (
+    botId: string,
+    record: PendingSend,
+    fresh = false,
+  ): Promise<Awaited<ReturnType<typeof rpc.chat.send>>> => {
+    const controller = new AbortController();
+    const attempt = { controller, at: Date.now() };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let requested = false;
+    attempts.set(botId, attempt);
+    if (pendingSends[botId]?.nonce === record.nonce) setPendingSends(botId, "phase", "sending");
+    try {
+      if (egressLink) await initializeEgress();
+      // Home went, or the stream's return cut the wait short: nothing goes out from here.
+      controller.signal.throwIfAborted();
+      // The bound counts from the request; the connection decision bounds its own calls.
+      attempt.at = Date.now();
+      timer = setTimeout(() => controller.abort("timeout"), SEND_ATTEMPT_TIMEOUT_MS);
+      requested = true;
+      const result = await rpc.chat.send(
+        {
+          botId,
+          text: record.text,
+          clientNonce: record.nonce,
+          ...(record.site ? { site: record.site } : {}),
+          ...(record.answering ? { answering: record.answering } : {}),
+          questions: true,
+          marketingCards: true,
+          appRequests: true,
+          ...record.options,
+        },
+        { signal: controller.signal },
+      );
+      if (result.messageId) acceptedMessageIds.add(result.messageId);
+      settlePendingSend(botId, record.nonce);
+      return result;
+    } catch (error) {
+      // The stream came back while this attempt hung past its bound: the same send goes again.
+      if (!disposed && controller.signal.aborted && controller.signal.reason === "reconnected")
+        return deliverPendingSend(botId, record);
+      // Before its request, this attempt sent nothing: a fresh send gives its words back, while
+      // a retry keeps them, since an earlier attempt may have reached the server. A retry is
+      // refused only by the API itself.
+      const outcome = requested ? classifySendError(error, !fresh) : fresh ? "refused" : "unknown";
+      if (outcome === "refused") {
+        // The stream's copy settled it meanwhile: the server has it, so nothing comes back.
+        if (pendingSends[botId]?.nonce !== record.nonce) throw new SendUnsettledError();
+        settlePendingSend(botId, record.nonce);
+        throw error;
+      }
+      if (pendingSends[botId]?.nonce === record.nonce) setPendingSends(botId, "phase", "unsent");
+      if (!disposed && outcome === "deferred" && subscriptionRefusal(error)) {
+        setSendRefused(true);
+        props.onRefreshMe();
+      } else if (
+        !disposed &&
+        outcome === "deferred" &&
+        error instanceof ORPCError &&
+        error.code === "ARCHIVED"
+      ) {
+        // Archived elsewhere: the list says so, and the composer offers Restore, which sends it.
+        setListAttempt((value) => value + 1);
+      }
+      throw new SendUnsettledError();
+    } finally {
+      clearTimeout(timer);
+      if (attempts.get(botId) === attempt) {
+        attempts.delete(botId);
+        // Restored while this attempt was out: it may have met the archive, so the send goes again.
+        if (restoredMidAttempt.delete(botId)) retryPendingSend(botId);
+      }
+    }
+  };
+  /** A task was restored: a send it deferred as archived goes out now, or after the attempt still out. */
+  const retryRestoredSend = (botId: string) => {
+    if (attempts.has(botId)) restoredMidAttempt.add(botId);
+    else retryPendingSend(botId);
+  };
+  const retryPendingSend = (botId: string) => {
+    const stored = pendingSends[botId];
+    if (disposed || locked() || !stored || stored.phase !== "unsent" || attempts.has(botId)) return;
+    const record: PendingSendState = { ...unwrap(stored) };
+    void deliverPendingSend(botId, record).catch((error: unknown) => {
+      if (error instanceof SendUnsettledError || disposed || pendingSends[botId] !== undefined)
+        return;
+      // Refused for good: the words return to the field, ahead of anything typed meanwhile.
+      const draft = drafts[botId] ?? "";
+      setDrafts(botId, draft === "" ? record.text : `${record.text}\n\n${draft}`);
+      putPendingSend(botId, {
+        ...record,
+        phase: "refused",
+        refusal:
+          error instanceof ORPCError && (error.code === "CONFLICT" || error.code === "RUN_ACTIVE")
+            ? "busy"
+            : "failed",
+      });
+    });
+  };
+  // The plan is back: every deferred send goes out unchanged.
+  createEffect(
+    on(
+      createMemo(locked),
+      (isLocked) => {
+        if (!isLocked) for (const botId of Object.keys(pendingSends)) retryPendingSend(botId);
+      },
+      { defer: true },
+    ),
+  );
+  // A restore made anywhere (here, another window's bot frame, the list read again) sends what
+  // waited for it, and reads the task's preview: the one answer at mount left archived tasks
+  // out, so its row would say nothing of how it ended until opened. Not deferred: `on` hands a
+  // deferred first change no earlier ids.
+  createEffect(
+    on(
+      createMemo(() => bots().flatMap((bot) => (bot.archivedAt === undefined ? [] : [bot.id]))),
+      (archived, before) => {
+        const restored = (before ?? []).filter(
+          (botId) => !archived.includes(botId) && store.state.bots[botId],
+        );
+        for (const botId of restored) retryRestoredSend(botId);
+        if (restored.length > 0) seedRestored(restored);
+      },
+    ),
+  );
+  /** The open chat's send on its way, waiting to retry, or refused: what its composer says. */
+  const pendingSend = () => {
+    const botId = selectedId();
+    const record = botId ? pendingSends[botId] : undefined;
+    return botId && record
+      ? {
+          phase: record.phase,
+          ...(record.refusal ? { refusal: record.refusal } : {}),
+          retry: () => retryPendingSend(botId),
+        }
+      : undefined;
+  };
+
   /**
    * Sends the composer's draft, or words given directly: a voice reply, or an
    * answer from a question's card. Anything else the owner says answers the
@@ -1415,8 +1816,29 @@ export function Home(rawProps: HomeProps) {
     ) {
       throw new Error("Chat is not ready.");
     }
+    // A send without a nonce of its own waits for the bot's pending send, and so does one that
+    // answers the question that send answers, or hands over a website while one is on its way:
+    // one answer, one message. A card says the composer's word.
+    const waiting = bot ? pendingSends[bot.id] : undefined;
+    if (
+      given !== undefined &&
+      waiting !== undefined &&
+      waiting.phase !== "refused" &&
+      (given.clientNonce === undefined ||
+        given.site !== undefined ||
+        (given.answering?.blockId !== undefined &&
+          waiting.answering?.blockId === given.answering.blockId))
+    )
+      throw new QuestionAnswerError(SENDING);
     if (!bot || locked()) return;
     const botId = bot.id;
+    // The composer sends nothing else while its pending send is on its way or waits to retry.
+    if (
+      given === undefined &&
+      pendingSends[botId] !== undefined &&
+      pendingSends[botId]?.phase !== "refused"
+    )
+      return;
     const sent = given?.text ?? drafts[botId] ?? "";
     const typed = sent.trim();
     if (!typed) return;
@@ -1437,20 +1859,32 @@ export function Home(rawProps: HomeProps) {
     // Clear before awaiting so a draft typed while the send is in flight is never wiped.
     if (given === undefined && (drafts[botId] ?? "") === sent) setDrafts(botId, "");
     try {
-      if (egressLink) await initializeEgress();
-      const result = await rpc.chat.send({
-        botId,
-        text,
-        clientNonce: given?.clientNonce ?? crypto.randomUUID(),
-        ...(site ? { site } : {}),
-        answering,
-        questions: true,
-        marketingCards: true,
-        appRequests: true,
-        ...(given?.marketingAnswer ? { marketingAnswer: given.marketingAnswer } : {}),
-        ...(given?.appAnswer ? { appAnswer: given.appAnswer } : {}),
-        ...replySettings(botId),
-      });
+      let result: Awaited<ReturnType<typeof rpc.chat.send>>;
+      if (given?.clientNonce === undefined) {
+        // The composer's, the voice dialog's and the owner's own words go out as the bot's
+        // pending send, committed before anything is awaited so nothing else sends meanwhile.
+        result = await deliverPendingSend(
+          botId,
+          commitPendingSend(botId, { text, site, answering }),
+          true,
+        );
+      } else {
+        // A card, sign-in or setup send keeps the nonce it brought.
+        if (egressLink) await initializeEgress();
+        result = await rpc.chat.send({
+          botId,
+          text,
+          clientNonce: given.clientNonce,
+          ...(site ? { site } : {}),
+          answering,
+          questions: true,
+          marketingCards: true,
+          appRequests: true,
+          ...(given.marketingAnswer ? { marketingAnswer: given.marketingAnswer } : {}),
+          ...(given.appAnswer ? { appAnswer: given.appAnswer } : {}),
+          ...replySettings(botId),
+        });
+      }
       // The accepted first message can name its sub task without another model call.
       if (result.bot) {
         store.apply([{ kind: "bot", bot: result.bot }]);
@@ -1465,12 +1899,20 @@ export function Home(rawProps: HomeProps) {
           .catch(() => {});
       }
     } catch (error) {
-      // Restore the sent text unless a newer draft was typed meanwhile.
-      if (given === undefined && (drafts[botId] ?? "") === "") setDrafts(botId, sent);
+      // The words wait in the pending send, which retries them; the field stays as it is.
+      if (error instanceof SendUnsettledError) throw error;
+      // Refused for good: the sent words return to the field, ahead of anything typed meanwhile.
+      if (given === undefined) {
+        const draft = drafts[botId] ?? "";
+        if (!draft.startsWith(sent)) setDrafts(botId, draft === "" ? sent : `${sent}\n\n${draft}`);
+      }
       if (subscriptionRefusal(error)) {
         setSendRefused(true);
         props.onRefreshMe();
       }
+      // A send with its own nonce met a task archived elsewhere: the list says so.
+      if (error instanceof ORPCError && error.code === "ARCHIVED")
+        setListAttempt((value) => value + 1);
       throw error;
     }
   };
@@ -1539,9 +1981,13 @@ export function Home(rawProps: HomeProps) {
       }).catch((error: unknown) => {
         // The server refuses an address the bot may not read without naming
         // it: the card asks for another rather than the same one again.
-        throw error instanceof ORPCError && error.code === "BAD_REQUEST"
-          ? new QuestionAnswerError()
-          : error;
+        if (error instanceof ORPCError && error.code === "BAD_REQUEST")
+          throw new QuestionAnswerError();
+        // The server already holds an earlier address for this card: the chat is read again,
+        // so the card shows what was stored; its usual failure words stand until then.
+        if (error instanceof ORPCError && error.code === "SEND_MISMATCH" && selectedId() === botId)
+          session.resnapshot();
+        throw error;
       });
       // The card is answered; the conversation goes on from the composer,
       // unless the owner went elsewhere while it was on its way.
@@ -1571,7 +2017,11 @@ export function Home(rawProps: HomeProps) {
       props.onPlans();
       return;
     }
-    await send({ text: url, site: url, answering: null });
+    // Kept as the bot's pending send, the site goes again on its own and the composer says so:
+    // the card has no failure to tell.
+    await send({ text: url, site: url, answering: null }).catch((error: unknown) => {
+      if (!(error instanceof SendUnsettledError)) throw error;
+    });
   };
 
   /**
@@ -1600,9 +2050,50 @@ export function Home(rawProps: HomeProps) {
     return undefined;
   };
 
-  const stop = () => {
+  const stop = async () => {
     const bot = selected();
-    if (bot) void rpc.chat.stop({ botId: bot.id }).catch(() => {});
+    if (!bot) return;
+    const botId = bot.id;
+    if (stopPhase() === "requested") return;
+    const runId = chat()?.run?.id;
+    setStopRequests((current) => ({ ...current, [botId]: { phase: "requested", runId } }));
+    try {
+      const result = await rpc.chat.stop(
+        { botId },
+        { signal: AbortSignal.timeout(STOP_TIMEOUT_MS) },
+      );
+      if (result.state !== "stopping") {
+        // Nothing left to wait for on the server: this press is over, and the chat is read
+        // again in case this window's stream lags.
+        dropStopRequest(botId, runId);
+        if (selectedId() === botId) session.resnapshot();
+      }
+    } catch {
+      // The abort is idempotent: Stop stays pressable, and the line says so, under the run that was asked only.
+      setStopRequests((current) => {
+        const record = current[botId];
+        if (!record || record.runId !== runId) return current;
+        const latest = store.state.chats[botId];
+        if (!latest || latest.run?.id !== runId || !isRunActive(latest)) {
+          const next = { ...current };
+          delete next[botId];
+          return next;
+        }
+        return { ...current, [botId]: { phase: "failed", runId } };
+      });
+    }
+  };
+  /** Where Stop stands for the open chat: this window's live press, then the server's mark, then a refused press. */
+  const stopPhase = (): StopPhase | undefined => {
+    const botId = selectedId();
+    const current = chat();
+    if (!botId || !current || !isRunActive(current)) return undefined;
+    const record = stopRequests()[botId];
+    const own = record && record.runId === current.run?.id ? record.phase : undefined;
+    if (own === "requested") return "requested";
+    // The server's mark outranks a press this window lost, and leaves Stop pressable.
+    if (isStopping(current)) return "stopping";
+    return own;
   };
 
   const respondToMarketing = async (
@@ -1651,7 +2142,7 @@ export function Home(rawProps: HomeProps) {
 
   const signInContinuationRefused = (error: unknown) =>
     error instanceof ORPCError &&
-    ["CONFLICT", "SUBSCRIPTION_REQUIRED", "LIMIT_REACHED"].includes(error.code);
+    ["CONFLICT", "RUN_ACTIVE", "SUBSCRIPTION_REQUIRED", "LIMIT_REACHED"].includes(error.code);
   const appAnswerHolds = new Map<string, ComputerSignInState | undefined>();
   const respondToAppRequest = async (messageId: string, answer: AppAnswer, clientNonce: string) => {
     const message = chat()?.messages.find((item) => item.id === messageId);
@@ -1947,6 +2438,9 @@ export function Home(rawProps: HomeProps) {
         orderedBots={orderedBots()}
         pins={pins()}
         sessionsByParent={sessionsByParent()}
+        archivedByParent={archivedByParent()}
+        onArchiveTask={archiveTask}
+        onRestoreTask={restoreTask}
         threads={replyThreads()}
         previews={previews()}
         liveOf={(botId) => store.state.chats[botId]?.live ?? null}
@@ -2232,7 +2726,7 @@ export function Home(rawProps: HomeProps) {
                             type="button"
                             class="text-btn"
                             disabled={sessionCreating()}
-                            onClick={() => void createTask()}
+                            onClick={() => error().retry()}
                           >
                             Try again
                           </button>
@@ -2256,7 +2750,11 @@ export function Home(rawProps: HomeProps) {
                 locked={locked()}
                 counts={counts()}
                 draftOf={(botId) => drafts[botId]}
-                onDraft={setDrafts}
+                onDraft={(botId, value) => {
+                  // Editing the field ends a refusal's line; the words are the owner's again.
+                  clearRefusedSend(botId);
+                  setDrafts(botId, value);
+                }}
                 composerPlaceholder={composerPlaceholder()}
                 composerSettingsOf={composerSettings.of}
                 onComposerSettings={composerSettings.update}
@@ -2295,6 +2793,7 @@ export function Home(rawProps: HomeProps) {
                 connectionRequest={connectionTask()}
                 onConnectionReturn={returnFromConnections}
                 setupRequest={cmoSetupRequest()}
+                pendingSend={pendingSend()}
                 onRetryTemplateSetup={retryTemplateSetup}
                 onOpenReview={closeComputer}
                 reviewActive={props.active && area() === "bots" && !panelOpen()}
@@ -2309,7 +2808,9 @@ export function Home(rawProps: HomeProps) {
                 onRetryResearch={retryResearch}
                 revealIntro={revealIntro()}
                 onIntroRevealed={() => setRevealIntro(undefined)}
-                onStop={stop}
+                onStop={() => void stop()}
+                stopPhase={stopPhase()}
+                onRestore={restoreTask}
                 onSubTask={selectedParent() ? () => void createTask() : undefined}
                 subTaskBusy={sessionCreating()}
                 onReplyInThread={openReplyThread}
@@ -2486,7 +2987,8 @@ export function Home(rawProps: HomeProps) {
                           : computerButton,
                       )
                     }
-                    onStop={stop}
+                    onStop={() => void stop()}
+                    stopPhase={stopPhase()}
                     locked={locked()}
                     onPlans={() => props.onPlans()}
                     onStart={() => {

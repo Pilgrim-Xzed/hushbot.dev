@@ -239,7 +239,11 @@ describe("what an owner's decision sets in motion", () => {
       status: "waiting",
       path: "handoff",
     });
-    expect(await f.send(authorize)).toEqual({ runId: first.runId, replayed: true });
+    expect(await f.send(authorize)).toEqual({
+      runId: first.runId,
+      messageId: expect.any(String),
+      replayed: true,
+    });
     expect(await f.repos.marketingItems.listByBot("bot")).toHaveLength(3);
     // No Space: nothing to learn into, and no schedule either.
     expect(await f.repos.schedules.listByBot("bot")).toEqual([]);
@@ -487,7 +491,11 @@ describe("what an owner's decision sets in motion", () => {
     expect(receipt?.kind === "text" && receipt.marketingReceipt?.response.executionMode).toBe(
       "publish_and_reply",
     );
-    expect(await f.send(answer)).toEqual({ runId: sent.runId, replayed: true });
+    expect(await f.send(answer)).toEqual({
+      runId: sent.runId,
+      messageId: sent.messageId,
+      replayed: true,
+    });
     expect(await f.repos.schedules.listByBot("bot")).toEqual(schedules);
     await expect(f.send({ ...answer, executionMode: "review" })).rejects.toThrow(
       "This marketing card cannot accept that response",
@@ -831,6 +839,7 @@ describe("api items, their delivery and standing grants", () => {
       await f.send({ blockId: "api-card", version: 1, action: "authorize", selectedIds: all }),
     ).toEqual({
       runId: first.runId,
+      messageId: expect.any(String),
       replayed: true,
     });
     expect(Object.keys(await itemsById(f.repos))).toHaveLength(3);

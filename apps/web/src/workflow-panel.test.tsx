@@ -164,7 +164,12 @@ test("tallies, tokens and the passing activity follow their rules", () => {
 });
 
 test("the tiles say how the run stands, how long, and what it got through; then what the workflow does", () => {
-  const view = renderWithProps(WorkflowPanel, { ...baseProps, block: writing, elapsed: "24s" });
+  const view = renderWithProps(WorkflowPanel, {
+    ...baseProps,
+    run: null as Run | null,
+    block: writing,
+    elapsed: "24s",
+  });
   expect(tiles()).toEqual([
     ["Status", "Running"],
     ["Time", "24s"],
@@ -188,6 +193,17 @@ test("the tiles say how the run stands, how long, and what it got through; then 
     ["Time", "1m 12s"],
   ]);
   expect(screen.getByRole("status").textContent).toBe("Done");
+  // Phases that ran to their end for a run that ended short (no brief) never read Done.
+  view.setProps({ run: run("done", { outcome: "incomplete", reason: "unverified" }) });
+  expect(screen.getByRole("status").textContent).toBe("Incomplete");
+  // Another run's conclusion is not this reply's.
+  view.setProps({
+    run: run("done", { id: "later-run", outcome: "incomplete", reason: "unverified" }),
+  });
+  expect(screen.getByRole("status").textContent).toBe("Done");
+  view.setProps({ run: run("done", { outcome: "achieved", reason: "check" }) });
+  expect(screen.getByRole("status").textContent).toBe("Done");
+  view.setProps({ run: null });
   view.setProps({ block: { ...writing, status: "failed" }, elapsed: "40s" });
   expect(screen.getByRole("status").textContent).toBe("Failed");
   expect(styles).toMatch(

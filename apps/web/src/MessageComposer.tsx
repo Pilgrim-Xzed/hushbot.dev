@@ -17,9 +17,16 @@ import {
 import type { ComposerWorkflow } from "./ComposerAddMenu";
 import { ComposerAddMenu } from "./ComposerAddMenu";
 import { ComposerControls } from "./ComposerControls";
-import { ComposerVoiceDialog, WAITING_FOR_REPLY } from "./ComposerVoiceDialog";
+import { ComposerVoiceDialog, SENDING, WAITING_FOR_REPLY } from "./ComposerVoiceDialog";
 import type { ComposerSettings } from "./lib/composer-settings";
 import { startLocalDictation } from "./lib/local-speech";
+import { SendUnsettledError } from "./lib/pending-sends";
+
+/**
+ * Where Stop stands for the open run: this window asked and waits (Stop waits too), the server
+ * marked the run as stopping (Stop stays pressable: a press is idempotent), or this window's press failed.
+ */
+export type StopPhase = "requested" | "stopping" | "failed";
 
 type MessageComposerProps = {
   botName: string;
@@ -33,9 +40,19 @@ type MessageComposerProps = {
   disabled?: boolean;
   /** The team's plan does not cover sending; drafting stays possible. */
   locked?: boolean;
+  /** The task is archived: the field reads only, and Restore reopens it. */
+  archived?: boolean;
+  onRestore?: () => void;
   onPlans?: () => void;
   onSend: () => Promise<void>;
   onStop: () => void;
+  stopPhase?: StopPhase;
+  /** The bot's send on its way or waiting to retry (nothing else sends meanwhile), or refused with its words back in the field. */
+  pending?: {
+    phase: "sending" | "unsent" | "refused";
+    refusal?: "busy" | "failed";
+    retry: () => void;
+  };
   onSkills?: () => void;
   onConnectApps?: () => void;
   onSubTask?: () => void;
@@ -56,7 +73,7 @@ type MessageComposerProps = {
 };
 
 export function MessageComposer(rawProps: MessageComposerProps) {
-  const props = mergeProps({ disabled: false, locked: false }, rawProps);
+  const props = mergeProps({ disabled: false, locked: false, archived: false }, rawProps);
   let input!: HTMLTextAreaElement;
   let sending = false;
   let composing = false;
@@ -73,7 +90,29 @@ export function MessageComposer(rawProps: MessageComposerProps) {
       },
     ),
   );
-  const waiting = () => !props.locked && (props.running || conflict());
+  // Restore takes its own button away: focus, left on the page, moves on to the field it reopened.
+  let restoring = false;
+  createEffect(
+    on(
+      () => props.archived,
+      (archived) => {
+        if (archived || !restoring) return;
+        restoring = false;
+        if (!document.activeElement || document.activeElement === document.body) input.focus();
+      },
+      { defer: true },
+    ),
+  );
+  const waiting = () => !props.locked && !props.archived && (props.running || conflict());
+  const blocked = () => props.pending !== undefined && props.pending.phase !== "refused";
+  // In the danger colour only while the line says something failed: it follows the words' order.
+  const danger = () =>
+    (!props.archived && props.stopPhase === "failed") ||
+    (!props.archived &&
+      !blocked() &&
+      props.pending?.refusal !== "busy" &&
+      (failed() || props.pending?.refusal === "failed") &&
+      !waiting());
   const [notice, setNotice] = createSignal("");
   const [dictating, setDictating] = createSignal(false);
   const [checkingMic, setCheckingMic] = createSignal(false);
@@ -82,16 +121,22 @@ export function MessageComposer(rawProps: MessageComposerProps) {
   let speechRequest: AbortController | null = null;
   let dictationBase = "";
   // A memo, so the teardown effect below runs when this flips, not on every input to it.
-  const toolsDisabled = createMemo(() => props.disabled || props.locked || props.running || busy());
+  const toolsDisabled = createMemo(
+    () => props.disabled || props.locked || props.archived || props.running || busy(),
+  );
   const textLength = () => props.value.trim().length;
-  // Choices about replies mean nothing while the plan or a missing model stops them.
+  // Choices about replies mean nothing while the plan, an archive or a missing model stops them.
   const settings = () =>
-    props.locked || !props.modelConnected || !props.onSettings ? undefined : props.settings;
+    props.locked || props.archived || !props.modelConnected || !props.onSettings
+      ? undefined
+      : props.settings;
   const canSend = createMemo(
     () =>
       !props.disabled &&
       !props.locked &&
+      !props.archived &&
       !props.running &&
+      !blocked() &&
       !busy() &&
       !dictating() &&
       !checkingMic() &&
@@ -204,8 +249,11 @@ export function MessageComposer(rawProps: MessageComposerProps) {
     try {
       await props.onSend();
     } catch (error) {
+      // The words sit in the pending send; the line under the field says so until it settles.
+      if (error instanceof SendUnsettledError) return;
       // The draft stays; only the line under the field changes.
-      if (error instanceof ORPCError && error.code === "CONFLICT") setConflict(true);
+      if (error instanceof ORPCError && (error.code === "CONFLICT" || error.code === "RUN_ACTIVE"))
+        setConflict(true);
       else setFailed(true);
     } finally {
       sending = false;
@@ -219,11 +267,12 @@ export function MessageComposer(rawProps: MessageComposerProps) {
       aria-label="Message composer"
       data-running={props.running || undefined}
       data-locked={props.locked || undefined}
+      data-archived={props.archived || undefined}
     >
       {props.mascot}
       <div class="message-composer-field">
         <ComposerAddMenu
-          disabled={busy() || dictating() || checkingMic()}
+          disabled={props.archived || busy() || dictating() || checkingMic()}
           onSkills={props.onSkills}
           onConnectApps={props.onConnectApps}
           onSubTask={props.onSubTask}
@@ -256,7 +305,7 @@ export function MessageComposer(rawProps: MessageComposerProps) {
           rows={1}
           maxlength={MESSAGE_TEXT_MAX_LENGTH}
           value={props.value}
-          readonly={dictating() || checkingMic()}
+          readonly={props.archived || dictating() || checkingMic()}
           onCompositionStart={() => {
             composing = true;
           }}
@@ -329,6 +378,8 @@ export function MessageComposer(rawProps: MessageComposerProps) {
               type="button"
               class="btn message-composer-send"
               aria-label="Stop"
+              aria-describedby="composer-status"
+              disabled={props.stopPhase === "requested"}
               onClick={() => props.onStop()}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -379,22 +430,26 @@ export function MessageComposer(rawProps: MessageComposerProps) {
         {/* The reply row already announces the wait; the line here only shows it. */}
         <span
           id="composer-status"
-          aria-live={waiting() ? "off" : "polite"}
-          class={
-            failed() && !waiting()
-              ? "message-composer-status text-danger"
-              : "message-composer-status"
-          }
+          aria-live={waiting() && !props.stopPhase ? "off" : "polite"}
+          class={danger() ? "message-composer-status text-danger" : "message-composer-status"}
         >
-          {props.locked
-            ? "Subscribe to send messages."
-            : waiting()
-              ? WAITING_FOR_REPLY
-              : failed()
-                ? "Something went wrong."
-                : props.modelConnected
-                  ? ""
-                  : "No model connected"}
+          {props.archived
+            ? "Archived."
+            : props.locked
+              ? "Subscribe to send messages."
+              : props.stopPhase === "requested" || props.stopPhase === "stopping"
+                ? "Stopping…"
+                : props.stopPhase === "failed"
+                  ? "Couldn’t stop"
+                  : blocked()
+                    ? SENDING
+                    : props.pending?.refusal === "busy" || waiting()
+                      ? WAITING_FOR_REPLY
+                      : props.pending?.refusal === "failed" || failed()
+                        ? "Something went wrong."
+                        : props.modelConnected
+                          ? ""
+                          : "No model connected"}
         </span>
         <Show when={props.locked && props.onPlans}>
           <button
@@ -403,6 +458,31 @@ export function MessageComposer(rawProps: MessageComposerProps) {
             onClick={() => props.onPlans?.()}
           >
             See plans
+          </button>
+        </Show>
+        <Show when={props.archived && props.onRestore}>
+          <button
+            type="button"
+            class="text-btn message-composer-plans"
+            onClick={() => {
+              restoring = true;
+              props.onRestore?.();
+            }}
+          >
+            Restore
+          </button>
+        </Show>
+        <Show when={props.pending?.phase === "unsent" && !props.locked && !props.archived}>
+          <button
+            type="button"
+            class="text-btn"
+            onClick={() => {
+              props.pending?.retry();
+              // The button goes once the send is on its way again; focus stays in the composer.
+              input.focus();
+            }}
+          >
+            Retry
           </button>
         </Show>
         <Show when={settings()}>
@@ -420,9 +500,10 @@ export function MessageComposer(rawProps: MessageComposerProps) {
         <ComposerVoiceDialog
           botName={props.botName}
           locked={props.locked}
-          disabled={props.disabled || !props.onVoiceSend}
+          disabled={props.disabled || props.archived || !props.onVoiceSend}
           running={props.running}
           modelConnected={props.modelConnected}
+          pending={blocked()}
           onSend={props.onVoiceSend ?? (async () => {})}
           reply={props.reply}
           onClose={() => setVoiceOpen(false)}

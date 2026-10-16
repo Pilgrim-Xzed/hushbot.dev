@@ -468,39 +468,269 @@ test("queued and active work use only a compact accessible indicator until a rep
   expect(screen.queryByText("Read")).toBeNull();
 });
 
-test("a cancelled run shows its status once without message delivery labels", () => {
-  render(() => (
-    <ChatThread
-      bot={bot}
-      chat={chatWith({
-        messages: [user],
-        run: { id: "sample-run", status: "cancelled", createdAt: user.createdAt },
-      })}
-    />
-  ));
-
+test("settled runs say how they ended from their outcome", () => {
+  const settled = (fields: Partial<Run>): Run => ({
+    id: "sample-run",
+    status: "done",
+    createdAt: user.createdAt,
+    ...fields,
+  });
+  const view = renderWithProps(ChatThread, {
+    bot,
+    chat: chatWith({
+      messages: [user],
+      run: settled({ status: "cancelled", outcome: "stopped", reason: "owner_stop" }),
+    }),
+  });
+  const status = () => screen.getByRole("status");
+  // One line for the run, never a delivery label on the owner's message.
+  expect(status().textContent).toBe("Stopped");
+  expect(status().getAttribute("data-outcome")).toBe("stopped");
   expect(screen.queryByText("Sent")).toBeNull();
-  expect(screen.queryByText("Stopped")).toBeNull();
-  expect(screen.getByRole("status").textContent).toBe("Response stopped.");
   expect(screen.queryByText("Read")).toBeNull();
   expect(screen.queryByRole("article", { name: "Archive's response" })).toBeNull();
+
+  view.setProps({
+    chat: chatWith({
+      messages: [user],
+      run: settled({ status: "failed", error: "Sample", outcome: "failed", reason: "provider" }),
+    }),
+  });
+  expect(status().textContent).toBe("Something went wrong");
+  expect(status().classList.contains("thread-failed")).toBe(true);
+  expect(screen.queryByText("Sample")).toBeNull();
+  expect(screen.queryByText("Reply failed")).toBeNull();
+
+  view.setProps({
+    chat: chatWith({
+      messages: [user, reply],
+      run: settled({ outcome: "incomplete", reason: "budget_exhausted" }),
+    }),
+  });
+  expect(status().textContent).toBe("Step limit reached");
+  expect(screen.getByText("The sample notes are sorted.")).toBeTruthy();
+
+  // A reply that said nothing leaves no bubble: the run's line says how it ended.
+  view.setProps({
+    chat: chatWith({
+      messages: [user, { ...reply, blocks: [] }],
+      run: settled({ outcome: "incomplete", reason: "empty_answer" }),
+    }),
+  });
+  expect(status().textContent).toBe("Ended without a reply");
+  expect(screen.queryByRole("article", { name: "Archive's message" })).toBeNull();
+  expect(screen.queryByText(/Checked/)).toBeNull();
+
+  // Nor does one that holds only the bot's tool calls: no empty bubble above the run's line.
+  view.setProps({
+    chat: chatWith({
+      messages: [
+        user,
+        {
+          ...reply,
+          blocks: [
+            { kind: "tool", id: "tool-read", name: "page_read", callId: "c1", status: "stopped" },
+          ],
+        },
+      ],
+      run: settled({ status: "failed", outcome: "failed", reason: "provider" }),
+    }),
+  });
+  expect(status().textContent).toBe("Something went wrong");
+  expect(screen.queryByRole("article", { name: "Archive's message" })).toBeNull();
+
+  // A result that speaks for itself, or a run from before outcomes, adds nothing.
+  view.setProps({
+    chat: chatWith({
+      messages: [user, reply],
+      run: settled({ outcome: "achieved", reason: "reply" }),
+    }),
+  });
+  expect(screen.queryByRole("status")).toBeNull();
+  view.setProps({ chat: chatWith({ messages: [user, reply], run: settled({}) }) });
+  expect(screen.queryByRole("status")).toBeNull();
+
+  // A question on screen is the state: only readers who cannot see it hear the wait.
+  const asks: Message = {
+    ...reply,
+    blocks: [
+      {
+        kind: "question",
+        id: "question-sample",
+        question: "Which notes first?",
+        options: [{ label: "Oldest" }, { label: "Newest" }],
+      },
+    ],
+  };
+  view.setProps({
+    chat: chatWith({
+      messages: [user, asks],
+      run: settled({ outcome: "awaiting_input", reason: "question" }),
+    }),
+  });
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  expect(status().textContent).toBe("Waiting for you");
+  expect(status().classList.contains("sr-only")).toBe(true);
+
+  // A human check leaves no card: the wait is the run's own visible line.
+  view.setProps({
+    chat: chatWith({
+      messages: [user, reply],
+      run: settled({ outcome: "awaiting_input", reason: "human_check" }),
+    }),
+  });
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  expect(status().textContent).toBe("Waiting for you");
+  expect(status().classList.contains("sr-only")).toBe(false);
+
+  // A workflow card says how its run ended on its own line.
+  view.setProps({
+    chat: chatWith({
+      messages: [
+        user,
+        {
+          ...reply,
+          blocks: [
+            {
+              kind: "workflow",
+              id: "research",
+              title: "acme.example",
+              status: "stopped",
+              phases: [],
+            },
+          ],
+        },
+      ],
+      run: settled({ outcome: "incomplete", reason: "unverified" }),
+    }),
+  });
+  expect(screen.queryByText("Not verified")).toBeNull();
+  expect(document.querySelector(".thread-stopped, .thread-failed")).toBeNull();
+
+  // A reply after a failed call is not a success: its line says so where everyone sees it.
+  view.setProps({
+    chat: chatWith({
+      messages: [
+        user,
+        {
+          ...reply,
+          blocks: [
+            { kind: "tool", id: "tool-shell", name: "shell", callId: "c1", status: "error" },
+            { kind: "text", id: "t-after", text: "The sample notes are sorted." },
+          ],
+        },
+      ],
+      run: settled({ outcome: "incomplete", reason: "unverified" }),
+    }),
+  });
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  expect(status().textContent).toBe("Not verified");
+  expect(status().classList.contains("sr-only")).toBe(false);
+  expect(screen.queryByText("Done")).toBeNull();
+
+  // A card whose phases ran to their end says nothing of a run that ended short (no brief
+  // presented, or the step limit): the run's line does, and the card never says done.
+  const ranThrough = (outcome: Pick<Run, "outcome" | "reason">) =>
+    chatWith({
+      messages: [
+        user,
+        {
+          ...reply,
+          blocks: [
+            {
+              kind: "workflow",
+              id: "research",
+              title: "acme.example",
+              status: "done",
+              phases: [],
+            },
+            { kind: "text", id: "t-after", text: "I read the site." },
+          ],
+        },
+      ],
+      run: settled(outcome),
+    });
+  view.setProps({ chat: ranThrough({ outcome: "incomplete", reason: "unverified" }) });
+  expect(status().textContent).toBe("Not verified");
+  expect(screen.getByRole("button", { name: /, workflow, incomplete/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /, workflow, done/ })).toBeNull();
+  view.setProps({ chat: ranThrough({ outcome: "incomplete", reason: "budget_exhausted" }) });
+  expect(status().textContent).toBe("Step limit reached");
+  // An achieved run's card speaks for it.
+  view.setProps({ chat: ranThrough({ outcome: "achieved", reason: "check" }) });
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.getByRole("button", { name: /, workflow, done/ })).toBeTruthy();
 });
 
-test("a failed run says so once it has settled", () => {
-  render(() => (
-    <ChatThread
-      bot={bot}
-      chat={chatWith({
-        messages: [user],
-        run: { id: "sample-run", status: "failed", error: "Sample", createdAt: user.createdAt },
-      })}
-    />
-  ));
-  expect(screen.getByRole("status").textContent).toBe("Something went wrong.");
-  expect(screen.queryByText("Reply failed")).toBeNull();
-  expect(screen.queryByText("Sent")).toBeNull();
-  expect(screen.queryByText("Read")).toBeNull();
-  expect(screen.queryByText("Sample")).toBeNull();
+test("a stopped reply counts the actions that finished and were interrupted", () => {
+  const stopped: Run = {
+    id: "sample-run",
+    status: "cancelled",
+    outcome: "stopped",
+    reason: "owner_stop",
+    stopRequestedAt: user.createdAt,
+    createdAt: user.createdAt,
+  };
+  const tool = (id: string, status: "complete" | "error" | "stopped"): MessageBlock => ({
+    kind: "tool",
+    id,
+    name: "shell",
+    callId: `call-${id}`,
+    status,
+  });
+  const view = renderWithProps(ChatThread, {
+    bot,
+    chat: chatWith({
+      messages: [
+        user,
+        {
+          ...reply,
+          blocks: [
+            ...reply.blocks,
+            tool("t1", "complete"),
+            tool("t2", "error"),
+            tool("t3", "stopped"),
+          ],
+        },
+      ],
+      run: stopped,
+    }),
+  });
+  const status = () => screen.getByRole("status");
+  expect(status().textContent).toBe("Stopped · 2 finished, 1 interrupted");
+  expect(status().getAttribute("data-outcome")).toBe("stopped");
+  // A stopped run is over: nothing offers to pick it up again.
+  expect(screen.queryByRole("button", { name: /Resume|Continue/ })).toBeNull();
+  expect(screen.queryByText(/Resume|Continue/)).toBeNull();
+
+  view.setProps({
+    chat: chatWith({
+      messages: [user, { ...reply, blocks: [...reply.blocks, tool("t3", "stopped")] }],
+      run: stopped,
+    }),
+  });
+  expect(status().textContent).toBe("Stopped · 1 interrupted");
+
+  view.setProps({
+    chat: chatWith({
+      messages: [user, { ...reply, blocks: [...reply.blocks, tool("t1", "complete")] }],
+      run: stopped,
+    }),
+  });
+  expect(status().textContent).toBe("Stopped · 1 finished");
+
+  // Counts come only from this run's own reply; with no tool calls the line is the bare word.
+  view.setProps({
+    chat: chatWith({
+      messages: [
+        user,
+        { ...reply, runId: "older-run", blocks: [...reply.blocks, tool("t1", "complete")] },
+      ],
+      run: stopped,
+    }),
+  });
+  expect(status().textContent).toBe("Stopped");
+  expect(screen.queryByRole("button", { name: /Resume|Continue/ })).toBeNull();
 });
 
 test("a schedule's instruction reads Scheduled with its time, never as sent or read by the owner", () => {
@@ -530,7 +760,7 @@ test("a schedule's instruction reads Scheduled with its time, never as sent or r
   expect(screen.getByRole("article", { name: "Archive's message" })).toBeTruthy();
   expect(screen.queryByText("Read")).toBeNull();
   expect(screen.queryByText("Sent")).toBeNull();
-  expect(screen.queryByText("Stopped")).toBeNull();
+  expect(within(instruction).queryByText("Stopped")).toBeNull();
 });
 
 test("a scheduled check with nothing to say leaves one muted line, no bubbles, and the last word where it was", () => {
@@ -1438,7 +1668,7 @@ test("a research run that failed or stopped says so on its card alone, and Try a
     }),
     onRetryResearch,
   });
-  expect(screen.queryByText("Something went wrong.")).toBeNull();
+  expect(screen.queryByText("Something went wrong")).toBeNull();
   expect(screen.queryByText("Sample")).toBeNull();
   // The workflow card carries its failure; the owner's chip has no delivery or run labels.
   const chip = within(screen.getByRole("article", { name: "Your message" }));
@@ -1455,7 +1685,7 @@ test("a research run that failed or stopped says so on its card alone, and Try a
       run: researchRun("cancelled"),
     }),
   });
-  expect(screen.queryByText("Response stopped.")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
   expect(screen.getByRole("button", { name: "Stopped, workflow, stopped" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
 
@@ -1468,7 +1698,7 @@ test("a research run that failed or stopped says so on its card alone, and Try a
       run: { id: "sample-run", status: "failed", createdAt: user.createdAt },
     }),
   });
-  expect(screen.getByText("Something went wrong.")).toBeTruthy();
+  expect(screen.getByText("Something went wrong")).toBeTruthy();
 });
 
 test("a card still running after its run ended renders as stopped", () => {
@@ -1485,7 +1715,7 @@ test("a card still running after its run ended renders as stopped", () => {
   expect(card?.dataset.status).toBe("stopped");
   expect(screen.getByRole("button", { name: "Stopped, workflow, stopped" })).toBeTruthy();
   expect(screen.queryByRole("status")).toBeNull();
-  expect(screen.queryByText("Something went wrong.")).toBeNull();
+  expect(screen.queryByText("Something went wrong")).toBeNull();
 });
 
 test("Try again belongs to the latest reply while nothing runs, and says when its send failed", async () => {

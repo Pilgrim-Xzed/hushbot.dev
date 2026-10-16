@@ -239,6 +239,7 @@ describe("native marketing owner responses", () => {
       expect((snapshot.messages[0]!.blocks[0] as MarketingBlock).response).toEqual(response);
       expect(await f.send({ marketingAnswer: decision })).toEqual({
         runId: "legacy-run",
+        messageId: expect.any(String),
         replayed: true,
       });
       await expect(
@@ -358,6 +359,7 @@ describe("native marketing owner responses", () => {
     const first = await f.send();
     expect(await f.send({ text: "This caller text is ignored" })).toEqual({
       runId: first.runId,
+      messageId: expect.any(String),
       replayed: true,
     });
     await expect(
@@ -386,7 +388,11 @@ describe("native marketing owner responses", () => {
       version: response.version,
     };
     await f.repos.messages.update(stored);
-    expect(await f.send()).toEqual({ runId: first.runId, replayed: true });
+    expect(await f.send()).toEqual({
+      runId: first.runId,
+      messageId: expect.any(String),
+      replayed: true,
+    });
   });
 
   it("cannot upgrade an ordinary typed message into a structured approval by nonce reuse", async () => {

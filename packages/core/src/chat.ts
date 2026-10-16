@@ -6,6 +6,7 @@ import type {
   MarketingAnswer,
   MessageBlock,
   QuestionBlock,
+  RunReason,
   ToolStatus,
   Bot as WireBot,
   Message as WireMessage,
@@ -79,6 +80,25 @@ export class RunActiveError extends Error {
 }
 
 /**
+ * Thrown when a retried send reuses a nonce with other words, another site or
+ * another card: the stored message stands, and nothing of either is repeated.
+ */
+export class SendMismatchError extends Error {
+  constructor() {
+    super("That retry doesn't match the message it repeats");
+    this.name = "SendMismatchError";
+  }
+}
+
+/** Thrown when a send, a run or a schedule targets an archived task session. */
+export class BotArchivedError extends Error {
+  constructor() {
+    super("This task is archived");
+    this.name = "BotArchivedError";
+  }
+}
+
+/**
  * Thrown when a site message carries no public website address a root CMO
  * bot may read. The message never names the address.
  */
@@ -124,8 +144,11 @@ export function wireRun(run: Run): WireRun {
     id: run.id,
     status: run.status,
     ...(run.error ? { error: run.error } : {}),
+    ...(run.outcome ? { outcome: run.outcome } : {}),
+    ...(run.reason ? { reason: run.reason } : {}),
     ...(run.steps !== undefined ? { steps: run.steps } : {}),
     ...(run.tokens !== undefined ? { tokens: run.tokens } : {}),
+    ...(run.stopRequestedAt ? { stopRequestedAt: run.stopRequestedAt.toISOString() } : {}),
     createdAt: run.createdAt.toISOString(),
   };
 }
@@ -145,6 +168,7 @@ export function wireBot(bot: Bot): WireBot {
     ...(bot.threadSourceBotId ? { threadSourceBotId: bot.threadSourceBotId } : {}),
     ...(bot.threadSourceMessageId ? { threadSourceMessageId: bot.threadSourceMessageId } : {}),
     ...(bot.task !== undefined ? { task: bot.task } : {}),
+    ...(bot.archivedAt ? { archivedAt: bot.archivedAt.toISOString() } : {}),
     createdAt: bot.createdAt.toISOString(),
     ...(isWorkspaceAssistant(bot) ? { isWorkspaceAssistant: true } : {}),
   };
@@ -301,6 +325,8 @@ async function recoverInteractiveSend(
   botId: string,
 ): Promise<string | null> {
   return deps.locks.withLock(botId, async () => {
+    // Under the lock: a shelved task replays no owner decision into a new run.
+    if ((await deps.repos.bots.findById(botId))?.archivedAt) return null;
     const latest = await deps.repos.messages.findLatestByBot(botId);
     if (latest?.role !== "user" || !latest.runId) return null;
     const marketing = await storedMarketingAnswer(deps, botId, latest);
@@ -342,7 +368,8 @@ export async function listChatPreviews(
   deps: ChatDeps,
   userId: string,
 ): Promise<{ botId: string; message: Message | null; seq?: number; run: Run | null }[]> {
-  const bots = await deps.repos.bots.listByUserId(userId);
+  // Archived task sessions are shelved: nothing about them needs the owner's attention.
+  const bots = (await deps.repos.bots.listByUserId(userId)).filter((bot) => !bot.archivedAt);
   return Promise.all(
     bots.map(async (bot) => {
       const [latest, active] = await Promise.all([
@@ -362,7 +389,8 @@ export async function listChatPreviews(
 /**
  * Stores the user message, creates the queued run, and announces both.
  * Retried sends (same clientNonce) return the original run without
- * duplicating anything. The caller starts the executor.
+ * duplicating anything. The caller starts the executor. `messageId` is the
+ * stored user message, the same on a replay.
  */
 export async function sendMessage(
   deps: ChatDeps,
@@ -378,7 +406,7 @@ export async function sendMessage(
     marketingAnswer?: MarketingAnswer;
     appAnswer?: AppAnswer;
   },
-): Promise<{ runId: string; replayed: boolean; bot?: Bot }> {
+): Promise<{ runId: string; messageId: string; replayed: boolean; bot?: Bot }> {
   // Ownership first, so someone else's bot stays indistinguishable from a missing one.
   const bot = await requireBot(deps, input.userId, input.botId);
   const result = await enqueueUserMessage(deps, {
@@ -509,10 +537,11 @@ function acceptedSiteUrl(bot: Bot, site: string, scheduled: boolean): string {
  * The one path a user-role message takes into a bot's chat, whether its owner
  * sent it (`sendMessage`) or a schedule fired it (`scheduleId` set). Callers
  * resolve the bot first; ownership is theirs to check. Throws
- * SubscriptionRequiredError, RunActiveError or SiteUrlError. The caller
- * starts the executor. `answering` marks the open question the message
- * answers; it never makes the send fail. `site` makes the message a site
- * block (the address, never the text) and the run a research run.
+ * BotArchivedError, SubscriptionRequiredError, RunActiveError,
+ * SendMismatchError or SiteUrlError. The caller starts the executor.
+ * `answering` marks the open question the message answers; it never makes
+ * the send fail. `site` makes the message a site block (the address, never
+ * the text) and the run a research run.
  */
 export async function enqueueUserMessage(
   deps: ChatDeps,
@@ -527,12 +556,15 @@ export async function enqueueUserMessage(
     marketingAnswer?: MarketingAnswer;
     appAnswer?: AppAnswer;
   },
-): Promise<{ runId: string; replayed: boolean }> {
+): Promise<{ runId: string; messageId: string; replayed: boolean }> {
   const { bot } = input;
   // Gated on the bot owner's plan before anything is written, replays and heals included.
   // The lock makes the nonce/active checks and the creates one atomic step
   // against concurrent sends and the executor's claim.
   return deps.locks.withLock(bot.id, async () => {
+    // Read again under the lock: an archive that landed since the caller's read closes the chat,
+    // replays and heals included.
+    if ((await deps.repos.bots.findById(bot.id))?.archivedAt) throw new BotArchivedError();
     await requireEntitlement(deps, bot.userId, { kind: "send" });
     if (
       input.setupIntent !== undefined &&
@@ -580,6 +612,16 @@ export async function enqueueUserMessage(
       }
       const marketing = await replayMarketingAnswer(deps, bot.id, existing, input.marketingAnswer);
       const app = await replayAppAnswer(deps, bot.id, existing, input.appAnswer);
+      // A nonce reused with other words or another site is a bug, never a quiet
+      // replay. Card answers were checked above, block for block; here the
+      // stored first block must be the retry's text, or its site.
+      if (!marketing && !app) {
+        const original = existing.blocks[0];
+        const same = site
+          ? original?.kind === "site" && original.url === site
+          : original?.kind === "text" && original.text === input.text;
+        if (!same) throw new SendMismatchError();
+      }
       await initializeSessionFromMessage(deps, bot, existing);
       // Heal a send that crashed between message and run creation: recreate
       // the run the stored message already points at, and let it start. Never
@@ -612,7 +654,7 @@ export async function enqueueUserMessage(
           message: wireMessage(existing),
         }));
       }
-      return { runId: existing.runId, replayed: run !== null };
+      return { runId: existing.runId, messageId: existing.id, replayed: run !== null };
     }
     if (await deps.repos.runs.findActiveByBot(bot.id)) throw new RunActiveError();
     if (
@@ -697,7 +739,7 @@ export async function enqueueUserMessage(
       seq,
       message: wireMessage(message),
     }));
-    return { runId, replayed: false };
+    return { runId, messageId: message.id, replayed: false };
   });
 }
 
@@ -733,47 +775,68 @@ export async function introduceBot(deps: ChatDeps, bot: Bot): Promise<Message | 
 const leftRunning = (block: MessageBlock): boolean =>
   (block.kind === "tool" || block.kind === "workflow") && block.status === "running";
 
+/** Why a run with no driver in this process is closed out: somebody's Stop (the owner, a parent, paused work) or a restart. Codes only. */
+export type StrandedCause = Extract<
+  RunReason,
+  "owner_stop" | "parent_stop" | "paused" | "process_restart"
+>;
+
 /**
- * Closes out runs left queued/running by a previous process (crash or kill):
- * their transient events are pruned, a reply left mid-way keeps the blocks it
- * reached with any running tool marked stopped and any running workflow
- * settled as stopped, and a terminal event is appended so clients and the
- * active-run guard recover. Called once at API startup.
+ * Closes out a run that has no driver in this process. The caller holds the
+ * bot lock and has checked the run is still queued/running. Its transient
+ * events are pruned, a reply left mid-way keeps the blocks it reached with any
+ * running tool marked stopped (nobody knows whether it finished) and any
+ * running workflow settled as stopped, and the run is cancelled with its
+ * terminal event: stopped/<cause> when somebody chose to end it,
+ * incomplete/process_restart when a restart found it.
  */
+export async function closeStrandedRun(
+  deps: ChatDeps,
+  run: Run,
+  cause: StrandedCause,
+): Promise<void> {
+  await deps.events.pruneTransient(run.botId, run.id);
+  const reply = (await deps.repos.messages.listByBot(run.botId)).findLast(
+    (message) => message.role === "bot" && message.runId === run.id,
+  );
+  if (reply?.blocks.some(leftRunning)) {
+    reply.blocks = reply.blocks.map((block) => {
+      if (block.kind === "tool" && block.status === "running")
+        return { ...block, status: "stopped" };
+      if (block.kind !== "workflow" || block.status !== "running") return block;
+      const stopped = structuredClone(block);
+      settleWorkflow(stopped, "stopped");
+      return stopped;
+    });
+    await deps.repos.messages.update(reply);
+    await deps.events.append(run.botId, (seq) => ({
+      type: "message.updated",
+      seq,
+      message: wireMessage(reply),
+    }));
+  }
+  const outcome = cause === "process_restart" ? "incomplete" : "stopped";
+  run.status = "cancelled";
+  run.outcome = outcome;
+  run.reason = cause;
+  run.finishedAt = deps.now();
+  await deps.repos.runs.update(run);
+  await deps.events.append(run.botId, (seq) => ({
+    type: "run.cancelled",
+    seq,
+    runId: run.id,
+    outcome,
+    reason: cause,
+  }));
+}
+
+/** Closes out runs left queued/running by a previous process (crash or kill). Called once at API startup. */
 export async function reconcileStaleRuns(deps: ChatDeps): Promise<void> {
   for (const run of await deps.repos.runs.listActive()) {
     await deps.locks.withLock(run.botId, async () => {
       const fresh = await deps.repos.runs.findById(run.id);
       if (!fresh || (fresh.status !== "queued" && fresh.status !== "running")) return;
-      await deps.events.pruneTransient(run.botId, run.id);
-      const reply = (await deps.repos.messages.listByBot(run.botId)).findLast(
-        (message) => message.role === "bot" && message.runId === run.id,
-      );
-      if (reply?.blocks.some(leftRunning)) {
-        reply.blocks = reply.blocks.map((block) => {
-          if (block.kind === "tool" && block.status === "running") {
-            return { ...block, status: "stopped" };
-          }
-          if (block.kind !== "workflow" || block.status !== "running") return block;
-          const stopped = structuredClone(block);
-          settleWorkflow(stopped, "stopped");
-          return stopped;
-        });
-        await deps.repos.messages.update(reply);
-        await deps.events.append(run.botId, (seq) => ({
-          type: "message.updated",
-          seq,
-          message: wireMessage(reply),
-        }));
-      }
-      fresh.status = "cancelled";
-      fresh.finishedAt = deps.now();
-      await deps.repos.runs.update(fresh);
-      await deps.events.append(run.botId, (seq) => ({
-        type: "run.cancelled",
-        seq,
-        runId: run.id,
-      }));
+      await closeStrandedRun(deps, fresh, "process_restart");
     });
   }
 }
