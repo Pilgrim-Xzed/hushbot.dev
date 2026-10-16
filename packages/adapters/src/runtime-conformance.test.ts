@@ -359,6 +359,7 @@ interface CapturedArgs {
   tools?: Record<string, FakeTool>;
   abortSignal?: AbortSignal;
   stopWhen?: unknown;
+  prepareStep?: (options: { messages: ModelMessage[] }) => { messages: ModelMessage[] };
   maxRetries?: number;
   reasoning?: string;
 }
@@ -642,6 +643,163 @@ describe("gateway runtime", () => {
         output: { parts: [{ type: "text", text: "boom" }], isError: true },
       }),
     ).toEqual({ type: "error-text", value: "boom" });
+  });
+
+  it("keeps two screenshots per computer without losing tool outcomes or unrelated images", async () => {
+    const { impl, captured } = fakeStreamText(async function* () {
+      yield { type: "finish", finishReason: "stop" };
+    });
+    await collect(gatewayRuntime(impl), makeRequest().request);
+    const screenshot = (id: string, toolName: string, target?: "own" | "local"): ModelMessage[] => [
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", toolCallId: id, toolName, input: target ? { target } : {} }],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: id,
+            toolName,
+            output: {
+              type: "content",
+              value: [
+                { type: "text", text: `${id}: Screenshot 1280x800. Human check notice.` },
+                { type: "file", mediaType: "image/png", data: { type: "data", data: id } },
+                { type: "text", text: `${id}: Performed 2 actions.` },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+    const messages: ModelMessage[] = [
+      { role: "user", content: [{ type: "image", image: "user-image" }] },
+      ...screenshot("own-1", "computer_observe"),
+      ...screenshot("local-1", "computer_observe", "local"),
+      ...screenshot("own-2", "computer_act", "own"),
+      ...screenshot("other-image", "read_file"),
+      ...screenshot("local-2", "computer_act", "local"),
+      ...screenshot("own-3", "computer_act"),
+      ...screenshot("local-3", "computer_observe", "local"),
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "failed",
+            toolName: "computer_act",
+            output: { type: "error-text", value: "Observe before acting." },
+          },
+        ],
+      },
+    ];
+    const original = structuredClone(messages);
+    const prepared = captured.args?.prepareStep?.({ messages }).messages;
+    expect(prepared).toBeDefined();
+    expect(messages).toEqual(original);
+    const imageData = prepared?.flatMap((message) =>
+      message.role === "tool"
+        ? message.content.flatMap((part) =>
+            part.type === "tool-result" && part.output.type === "content"
+              ? part.output.value.flatMap((value) => (value.type === "file" ? [value.data] : []))
+              : [],
+          )
+        : [],
+    );
+    expect(imageData).toEqual(
+      ["own-2", "other-image", "local-2", "own-3", "local-3"].map((data) => ({
+        type: "data",
+        data,
+      })),
+    );
+    expect(prepared?.[0]).toEqual(original[0]);
+    expect(prepared?.at(-1)).toEqual(original.at(-1));
+    for (const [index, message] of original.entries()) {
+      if (message.role === "assistant") expect(prepared?.[index]).toEqual(message);
+      if (message.role !== "tool") continue;
+      for (const part of message.content) {
+        if (part.type !== "tool-result" || part.output.type !== "content") continue;
+        for (const value of part.output.value) {
+          if (value.type === "text")
+            expect(JSON.stringify(prepared?.[index])).toContain(value.text);
+        }
+      }
+    }
+    // The SDK carries prepared messages into later steps: trimming is stable.
+    expect(captured.args?.prepareStep?.({ messages: prepared ?? [] }).messages).toEqual(prepared);
+  });
+
+  it("bounds screenshot context through the real SDK across successive desktop steps", async () => {
+    const usage = {
+      inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 1, text: 1, reasoning: 0 },
+    };
+    const model = new MockLanguageModelV4({
+      doStream: [
+        ...[1, 2, 3, 4].map((index) => ({
+          stream: convertArrayToReadableStream([
+            {
+              type: "tool-call" as const,
+              toolCallId: `screen-${index}`,
+              toolName: "computer_observe",
+              input: "{}",
+            },
+            {
+              type: "finish" as const,
+              finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+              usage,
+            },
+          ]),
+        })),
+        {
+          stream: convertArrayToReadableStream([
+            { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
+          ]),
+        },
+      ],
+    });
+    let screenshotCount = 0;
+    const events = await collect(
+      createModelRuntime({ model, inference: "standard" }),
+      makeRequest({
+        async executeTool() {
+          screenshotCount += 1;
+          return {
+            parts: [
+              {
+                type: "image",
+                mediaType: "image/png",
+                base64: Buffer.from(`screen-${screenshotCount}`).toString("base64"),
+              },
+              { type: "text", text: `Verified screenshot ${screenshotCount}.` },
+            ],
+          };
+        },
+      }).request,
+    );
+    expect(model.doStreamCalls).toHaveLength(5);
+    const imageCounts = model.doStreamCalls.map(
+      ({ prompt }) =>
+        prompt.flatMap((message) =>
+          message.role === "tool"
+            ? message.content.flatMap((part) =>
+                part.type === "tool-result" && part.output.type === "content"
+                  ? part.output.value.filter((value) => value.type === "file")
+                  : [],
+              )
+            : [],
+        ).length,
+    );
+    expect(imageCounts).toEqual([0, 1, 2, 2, 2]);
+    for (const index of [1, 2, 3, 4]) {
+      expect(JSON.stringify(model.doStreamCalls.at(-1)?.prompt)).toContain(
+        `Verified screenshot ${index}.`,
+      );
+    }
+    assertToolPairing(events);
+    expect(events.at(-1)).toEqual({ type: "done", text: "", reason: "end_turn" });
   });
 
   it("reports a transient provider failure as retryable instead of throwing", async () => {

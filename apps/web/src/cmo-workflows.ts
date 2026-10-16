@@ -1,6 +1,12 @@
 /** The CMO's entry points: starters in an empty chat, Start work in the composer's + menu. */
 export const CMO_WORKFLOWS = [
   {
+    id: "growth",
+    label: "Grow our audience",
+    text: "Use social_growth to execute our approved campaign across authorized connected social accounts and Discord. Research relevant communities and their current rules, publish useful native posts, reply to comments, and help interested people try the product. Follow our saved publishing scope without repeating approvals already granted. Prioritize actual users, keep action receipts, and report verified outcomes and the next experiment.",
+    path: "M4 20V10h5v10M10 20V6h5v14M16 20V2h5v18M2 20h21",
+  },
+  {
     id: "queue",
     label: "Review today's queue",
     text: "Review today's queue. Call items_list for what waits on me (proposed and waiting) and tell me, per channel, what is ready in the Feed. Then read ## Proposals on each Space page and present anything not yet in the Feed as publish or fixes cards, newest first. Skip anything already authorized, skipped or expired.",
@@ -15,7 +21,7 @@ export const CMO_WORKFLOWS = [
   {
     id: "shipped",
     label: "What shipped",
-    text: "Tell me what shipped. Call items_list for published, draft, removed and failed items, read the Results page, and summarize what is live, what was removed, and what still waits on me. Claim nothing a receipt does not confirm.",
+    text: "Tell me what shipped. Call items_list for published, draft, removed and failed items and browser_activity_list for browser work. Read the Results page and summarize what is confirmed live, what was removed, what is uncertain, and what still waits on me. Claim nothing a receipt does not confirm.",
     path: "M4 4v16h16M8 16v-5M13 16V7M18 16v-8M3 20l4-4 4 2 5-6",
   },
   {
@@ -63,4 +69,4 @@ export const CMO_WORKFLOWS = [
 ] as const;
 
 /** The workflow ids offered as chips in an empty CMO chat, in order. */
-export const CMO_STARTER_IDS = ["campaign", "queue", "shipped"] as const;
+export const CMO_STARTER_IDS = ["campaign", "growth", "shipped"] as const;

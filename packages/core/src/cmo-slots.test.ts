@@ -9,6 +9,7 @@ import { setSkillEnabled } from "./skills.js";
 import { seedEntitlement } from "./test-support.js";
 
 const NOW = new Date("2026-10-11T12:00:00.000Z");
+const PREPARATION_SLOTS = CMO_SLOTS.filter((slot) => !slot.browserExecution);
 const bot: Bot = {
   id: "bot",
   userId: "owner",
@@ -70,8 +71,8 @@ describe("ensureCmoSlots", () => {
       ["content", false],
     ]);
     const stored = await repos.schedules.listByBot("bot");
-    expect(stored).toHaveLength(CMO_SLOTS.length);
-    for (const slot of CMO_SLOTS) {
+    expect(stored).toHaveLength(PREPARATION_SLOTS.length);
+    for (const slot of PREPARATION_SLOTS) {
       const schedule = stored.find((candidate) => candidate.slot === slot.id)!;
       expect(schedule).toMatchObject({
         instruction: slotInstruction(slot, ["x", "reddit"]),
@@ -110,7 +111,7 @@ describe("ensureCmoSlots", () => {
     });
     expect(after.find((schedule) => schedule.slot === "social")).toMatchObject({ enabled: true });
     expect(await repos.skills.find("bot", "reddit")).toMatchObject({ enabled: true });
-    expect(await repos.schedules.listByBot("bot")).toHaveLength(CMO_SLOTS.length);
+    expect(await repos.schedules.listByBot("bot")).toHaveLength(PREPARATION_SLOTS.length);
   });
 
   it("retries partial initial setup without overwriting the owner's skill or slot changes", async () => {
@@ -153,7 +154,7 @@ describe("ensureCmoSlots", () => {
     });
     const unchangedReddit = await repos.skills.find(bot.id, "reddit");
     const recovered = await ensureCmoSlots(deps, bot, ["x", "reddit"], "UTC", initial);
-    expect(recovered).toHaveLength(CMO_SLOTS.length);
+    expect(recovered).toHaveLength(PREPARATION_SLOTS.length);
     expect(recovered.find((schedule) => schedule.id === first!.id)).toEqual(ownerSlot);
     expect(await repos.skills.find(bot.id, "x")).toEqual(ownerSkill);
     expect(await repos.skills.find(bot.id, "reddit")).toEqual(unchangedReddit);
@@ -177,6 +178,98 @@ describe("ensureCmoSlots", () => {
     expect(confirmed.find((schedule) => schedule.slot === "communities")).toMatchObject({
       enabled: false,
     });
+  });
+
+  it("creates browser work only for the explicitly granted platforms, separate from Feed preparation", async () => {
+    const { repos, deps } = await setup();
+    const browserChannels = ["x", "threads", "discord"] as const;
+    const schedules = await ensureCmoSlots(deps, bot, ["x", "social_growth"], "Africa/Lagos", {
+      browserChannels,
+    });
+    expect(schedules).toHaveLength(CMO_SLOTS.length);
+    const browserSlots = CMO_SLOTS.filter((slot) => slot.browserExecution);
+    for (const slot of browserSlots) {
+      const schedule = schedules.find((candidate) => candidate.slot === slot.id)!;
+      expect(schedule).toMatchObject({
+        enabled: true,
+        instruction: slotInstruction(slot, ["x", "social_growth"], browserChannels),
+        time: slotTime(slot, bot.userId),
+        timeZone: "Africa/Lagos",
+        useComputer: true,
+        freshStart: true,
+        effort: "high",
+      });
+      expect(schedule.nextRunAt).not.toBeNull();
+      expect(schedule.instruction).toContain("these channels only: x, threads, discord.");
+      expect(schedule.instruction).not.toContain("propose_post");
+      expect(schedule.instruction).toContain("never bypass its approvals or resend a queued item");
+      expect(schedule.instruction).toContain("browser_activity_begin");
+      expect(schedule.instruction).toContain("browser_activity_record");
+    }
+    expect(schedules.find((schedule) => schedule.slot === "social")).toMatchObject({
+      enabled: true,
+      useComputer: false,
+    });
+    expect(schedules.find((schedule) => schedule.slot === "social")?.instruction).toContain(
+      "propose_post",
+    );
+    expect(schedules.find((schedule) => schedule.slot === "engagement")?.instruction).toContain(
+      "Resume pending conversations",
+    );
+    expect(await repos.skills.find(bot.id, "social_growth")).toMatchObject({ enabled: true });
+    expect(await repos.marketingItems.listByBot(bot.id)).toEqual([]);
+    expect(await repos.standingGrants.listByBot(bot.id)).toEqual([]);
+  });
+
+  it("does not infer publishing authority from channel skills or delegated setup", async () => {
+    for (const options of [{}, { preserveExisting: true }, { browserChannels: [] }] as const) {
+      const { repos, deps } = await setup();
+      const schedules = await ensureCmoSlots(
+        deps,
+        bot,
+        ["x", "reddit", "social_growth"],
+        "UTC",
+        options,
+      );
+      expect(schedules).toHaveLength(PREPARATION_SLOTS.length);
+      expect(
+        schedules.some((schedule) => ["growth", "engagement"].includes(schedule.slot ?? "")),
+      ).toBe(false);
+      expect(await repos.skills.find(bot.id, "social_growth")).toMatchObject({ enabled: true });
+    }
+  });
+
+  it("narrows the saved browser mandate and disables it when a later plan returns to review", async () => {
+    const { repos, deps } = await setup();
+    const first = await ensureCmoSlots(deps, bot, ["x"], "UTC", {
+      browserChannels: ["x", "threads", "discord"],
+    });
+    const ids = first.map((schedule) => schedule.id).sort();
+    const narrowed = await ensureCmoSlots(deps, bot, ["social_growth"], "UTC", {
+      browserChannels: ["threads"],
+    });
+    for (const schedule of narrowed.filter((entry) =>
+      ["growth", "engagement"].includes(entry.slot ?? ""),
+    )) {
+      expect(schedule.enabled).toBe(true);
+      expect(schedule.instruction).toContain("these channels only: threads.");
+      expect(schedule.instruction).not.toContain("these channels only: x");
+    }
+    const review = await ensureCmoSlots(deps, bot, ["social_growth"], "UTC", {
+      browserChannels: [],
+    });
+    expect(review.map((schedule) => schedule.id).sort()).toEqual(ids);
+    for (const schedule of review.filter((entry) =>
+      ["growth", "engagement"].includes(entry.slot ?? ""),
+    )) {
+      expect(schedule).toMatchObject({ enabled: false, nextRunAt: null });
+      expect(schedule.instruction).toContain("No browser publishing is authorized");
+    }
+    // A retry of delegated initial setup cannot restore revoked owner authority.
+    await ensureCmoSlots(deps, bot, ["x", "social_growth"], "UTC", { preserveExisting: true });
+    expect(
+      (await repos.schedules.listByBot(bot.id)).sort((a, b) => a.id.localeCompare(b.id)),
+    ).toEqual(review.toSorted((a, b) => a.id.localeCompare(b.id)));
   });
 
   it("falls back to UTC for an unknown zone, and slots sit outside the owner's cap", async () => {
@@ -223,6 +316,6 @@ describe("cmoTimeZone", () => {
     const kept = await ensureCmoSlots(deps, bot, ["x"]);
     expect(kept.every((schedule) => schedule.timeZone === "America/New_York")).toBe(true);
     expect(await cmoTimeZone(deps, "other-bot")).toBe("UTC");
-    expect((await repos.schedules.listByBot("bot")).length).toBe(CMO_SLOTS.length + 1);
+    expect((await repos.schedules.listByBot("bot")).length).toBe(PREPARATION_SLOTS.length + 1);
   });
 });

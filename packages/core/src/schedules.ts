@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  CmoBrowserChannel,
   CreateScheduleInput as ScheduleCreationInput,
   ScheduleDay,
   ScheduleOutcome,
@@ -320,6 +321,7 @@ export async function upsertCmoSlotSchedules(
     enabledSkills: readonly SkillId[];
     timeZone?: string;
     preserveExisting?: boolean;
+    browserChannels?: readonly CmoBrowserChannel[];
   },
 ): Promise<Schedule[]> {
   const bot = await requireBot(deps, input.userId, input.botId);
@@ -328,12 +330,18 @@ export async function upsertCmoSlotSchedules(
   );
   return deps.locks.withLock(scheduleLock(bot.id), async () => {
     const existing = await deps.repos.schedules.listByBot(bot.id);
-    const planned = CMO_SLOTS.map((slot) => ({
+    const planned = CMO_SLOTS.filter(
+      (slot) =>
+        !slot.browserExecution ||
+        input.browserChannels?.length ||
+        existing.some((schedule) => schedule.slot === slot.id),
+    ).map((slot) => ({
       slot,
       current: existing.find((schedule) => schedule.slot === slot.id) ?? null,
-      enabled:
-        slot.skills.length === 0 ||
-        slot.skills.some((skill) => input.enabledSkills.includes(skill)),
+      enabled: slot.browserExecution
+        ? Boolean(input.browserChannels?.length)
+        : slot.skills.length === 0 ||
+          slot.skills.some((skill) => input.enabledSkills.includes(skill)),
     }));
     if (planned.some((entry) => entry.enabled && (!input.preserveExisting || !entry.current))) {
       await requireEntitlement(deps, input.userId, { kind: "send" });
@@ -347,7 +355,7 @@ export async function upsertCmoSlotSchedules(
       }
       const rule = { days: [...slot.days], time: slotTime(slot, bot.userId), timeZone };
       const fields = {
-        instruction: slotInstruction(slot, input.enabledSkills),
+        instruction: slotInstruction(slot, input.enabledSkills, input.browserChannels),
         ...rule,
         enabled,
         useComputer: slot.useComputer,
@@ -420,6 +428,9 @@ export function refreshedSlotFields(
 ): Pick<Schedule, "instruction" | "effort"> | null {
   const slot = schedule.slot ? findCmoSlot(schedule.slot) : null;
   if (!slot) return null;
+  // These instructions carry the exact owner-selected platform scope. Never
+  // rewrite it from mutable Space content or enable publishing in an upgrade.
+  if (slot.browserExecution) return null;
   let skills: SkillId[];
   if (slot.skills.length === 0) skills = [];
   else {

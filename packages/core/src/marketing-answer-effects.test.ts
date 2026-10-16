@@ -15,6 +15,7 @@ import { createMemoryVault } from "./secret-vault.js";
 import { seedEntitlement } from "./test-support.js";
 
 const NOW = new Date("2026-10-11T12:00:00.000Z");
+const PREPARATION_SLOTS = CMO_SLOTS.filter((slot) => !slot.browserExecution);
 const now = () => NOW;
 /** The template Space's Voice page: code finds it by this id, its role's. */
 const VOICE_ID = cmoPageId("space", "voice");
@@ -118,6 +119,19 @@ const planBlock: MarketingBlock = {
     ],
     metric: "Qualified replies",
     budget: "No spend",
+  },
+};
+
+const browserPlanBlock: MarketingBlock = {
+  ...planBlock,
+  card: {
+    ...(planBlock.card as Extract<MarketingBlock["card"], { type: "plan" }>),
+    channels: [
+      ...(planBlock.card as Extract<MarketingBlock["card"], { type: "plan" }>).channels,
+      { id: "threads", label: "Threads", rationale: "Product discussions", deliverable: "Posts" },
+      { id: "instagram", label: "Instagram", rationale: "Product demos", deliverable: "Videos" },
+      { id: "discord", label: "Discord", rationale: "Customer support", deliverable: "Replies" },
+    ],
   },
 };
 
@@ -357,7 +371,7 @@ describe("what an owner's decision sets in motion", () => {
       content: false,
     });
     expect(schedules.every((schedule) => schedule.timeZone === "Europe/London")).toBe(true);
-    expect(schedules).toHaveLength(CMO_SLOTS.length);
+    expect(schedules).toHaveLength(PREPARATION_SLOTS.length);
     expect(
       (await f.repos.skills.listByBot("bot")).map((skill) => [skill.skillId, skill.enabled]),
     ).toEqual([
@@ -425,6 +439,159 @@ describe("what an owner's decision sets in motion", () => {
     expect(await f.repos.schedules.listByBot("bot")).toEqual([]);
   });
 
+  it("grants publishing only to owner-selected platforms and cannot replay an old grant over review", async () => {
+    const f = await setup(browserPlanBlock);
+    const answer: MarketingAnswer = {
+      blockId: "plan-card",
+      version: 1,
+      action: "confirm",
+      workMode: "recurring",
+      executionMode: "publish_and_reply",
+      selectedIds: ["x", "threads", "discord"],
+      timeZone: "Africa/Lagos",
+    };
+    const sent = await f.send(answer);
+    const schedules = await f.repos.schedules.listByBot("bot");
+    expect(slotsOf(schedules)).toEqual({
+      measure: true,
+      search: false,
+      communities: false,
+      social: true,
+      content: false,
+      growth: true,
+      engagement: true,
+    });
+    for (const schedule of schedules.filter((entry) =>
+      ["growth", "engagement"].includes(entry.slot ?? ""),
+    )) {
+      expect(schedule).toMatchObject({
+        useComputer: true,
+        freshStart: true,
+        timeZone: "Africa/Lagos",
+      });
+      expect(schedule.instruction).toContain("these channels only: x, threads, discord.");
+    }
+    const stored = (await f.repos.messages.listByBot("bot"))[0]?.blocks[0] as MarketingBlock;
+    expect(stored.response).toMatchObject({
+      workMode: "recurring",
+      executionMode: "publish_and_reply",
+      selectedIds: ["x", "threads", "discord"],
+    });
+    expect(stored.response?.snapshot.type).toBe("plan");
+    if (stored.response?.snapshot.type === "plan") {
+      expect(stored.response.snapshot.channels.map((channel) => channel.id)).toEqual([
+        "x",
+        "threads",
+        "discord",
+      ]);
+    }
+    const ownerMessage = (await f.repos.messages.listByBot("bot"))[1];
+    const receipt = ownerMessage?.blocks[0];
+    expect(ownerMessage?.role).toBe("user");
+    expect(receipt?.kind === "text" && receipt.marketingReceipt?.response.executionMode).toBe(
+      "publish_and_reply",
+    );
+    expect(await f.send(answer)).toEqual({
+      runId: sent.runId,
+      messageId: sent.messageId,
+      replayed: true,
+    });
+    expect(await f.repos.schedules.listByBot("bot")).toEqual(schedules);
+    await expect(f.send({ ...answer, executionMode: "review" })).rejects.toThrow(
+      "This marketing card cannot accept that response",
+    );
+    expect(await f.repos.marketingItems.listByBot("bot")).toEqual([]);
+    expect(await f.repos.standingGrants.listByBot("bot")).toEqual([]);
+
+    const run = (await f.repos.runs.findLatestByBot("bot"))!;
+    await f.repos.runs.update({ ...run, status: "done", finishedAt: NOW });
+    await f.propose({ ...structuredClone(browserPlanBlock), id: "review-plan" });
+    await f.send(
+      {
+        ...answer,
+        blockId: "review-plan",
+        executionMode: "review",
+      },
+      "review-decision",
+    );
+    const reviewed = await f.repos.schedules.listByBot("bot");
+    expect(slotsOf(reviewed)).toMatchObject({ growth: false, engagement: false, social: true });
+    for (const schedule of reviewed.filter((entry) =>
+      ["growth", "engagement"].includes(entry.slot ?? ""),
+    )) {
+      expect(schedule.nextRunAt).toBeNull();
+      expect(schedule.instruction).toContain("No browser publishing is authorized");
+    }
+    await f.send(answer);
+    expect(await f.repos.schedules.listByBot("bot")).toEqual(reviewed);
+  });
+
+  it("recovers browser authority from the durable owner receipt after a lost response write", async () => {
+    const f = await setup(browserPlanBlock);
+    const answer: MarketingAnswer = {
+      blockId: "plan-card",
+      version: 1,
+      action: "confirm",
+      workMode: "recurring",
+      executionMode: "publish_and_reply",
+      selectedIds: ["threads"],
+      timeZone: "Africa/Lagos",
+    };
+    const update = f.repos.messages.update.bind(f.repos.messages);
+    let failOnce = true;
+    f.repos.messages.update = async (message) => {
+      if (!failOnce) return update(message);
+      failOnce = false;
+      throw new Error("response write lost");
+    };
+    await expect(f.send(answer)).rejects.toThrow("response write lost");
+    const created = await f.repos.schedules.listByBot("bot");
+    expect(created).toHaveLength(CMO_SLOTS.length);
+    const chat = await getChat(f.deps, { userId: "owner", botId: "bot" });
+    expect(chat.recoveredRunId).toBeDefined();
+    const recovered = await f.repos.schedules.listByBot("bot");
+    expect(recovered.map((schedule) => schedule.id)).toEqual(
+      created.map((schedule) => schedule.id),
+    );
+    for (const schedule of recovered.filter((entry) =>
+      ["growth", "engagement"].includes(entry.slot ?? ""),
+    )) {
+      expect(schedule).toMatchObject({ enabled: true, timeZone: "Africa/Lagos" });
+      expect(schedule.instruction).toContain("these channels only: threads.");
+    }
+    const stored = (await f.repos.messages.listByBot("bot"))[0]?.blocks[0] as MarketingBlock;
+    expect(stored.response).toMatchObject({
+      executionMode: "publish_and_reply",
+      selectedIds: ["threads"],
+    });
+    await expect(f.send({ ...answer, selectedIds: ["threads", "instagram"] })).rejects.toThrow(
+      "This marketing card cannot accept that response",
+    );
+    expect(await f.repos.schedules.listByBot("bot")).toEqual(recovered);
+  });
+
+  it.each([
+    { workMode: "once" as const, selectedIds: ["threads"] },
+    { selectedIds: ["threads"] },
+    { workMode: "recurring" as const, selectedIds: ["newsletter"] },
+  ])(
+    "rejects browser authority without a recurring plan and selected supported channel: %j",
+    async (choice) => {
+      const f = await setup(browserPlanBlock);
+      await expect(
+        f.send({
+          blockId: "plan-card",
+          version: 1,
+          action: "confirm",
+          executionMode: "publish_and_reply",
+          ...choice,
+        }),
+      ).rejects.toThrow("This marketing card cannot accept that response");
+      expect(await f.repos.schedules.listByBot("bot")).toEqual([]);
+      expect(await f.repos.messages.listByBot("bot")).toHaveLength(1);
+    },
+  );
+
   it("heals a decision whose response write was lost, without doubling its effects", async () => {
     const f = await setup(publishBlock);
     const update = f.repos.messages.update.bind(f.repos.messages);
@@ -468,7 +635,7 @@ describe("what an owner's decision sets in motion", () => {
     await expect(f.send(confirm)).rejects.toThrow("storage lost");
     await getChat(f.deps, { userId: "owner", botId: "bot" });
     const recovered = await f.repos.schedules.listByBot("bot");
-    expect(recovered).toHaveLength(CMO_SLOTS.length);
+    expect(recovered).toHaveLength(PREPARATION_SLOTS.length);
     expect(recovered.every((schedule) => schedule.timeZone === "Europe/London")).toBe(true);
     expect(slotsOf(recovered)).toMatchObject({ measure: true, social: true });
 
@@ -485,7 +652,7 @@ describe("what an owner's decision sets in motion", () => {
     expect(await g.repos.schedules.listByBot("bot")).toEqual([]);
     expect(await g.send(confirm)).toMatchObject({ replayed: false });
     const replayed = await g.repos.schedules.listByBot("bot");
-    expect(replayed).toHaveLength(CMO_SLOTS.length);
+    expect(replayed).toHaveLength(PREPARATION_SLOTS.length);
     expect(replayed.every((schedule) => schedule.timeZone === "Europe/London")).toBe(true);
   });
 

@@ -56,8 +56,8 @@ const PLAYBOOK_SECTIONS = [
 ];
 
 describe("skill library", () => {
-  it("lists all twenty-one skills once, in library order", () => {
-    expect(SKILL_IDS).toHaveLength(21);
+  it("lists all twenty-two skills once, in library order", () => {
+    expect(SKILL_IDS).toHaveLength(22);
     expect(SKILLS.map((skill) => skill.id)).toEqual([...SKILL_IDS]);
     expect(new Set(SKILLS.map((skill) => skill.name)).size).toBe(SKILLS.length);
   });
@@ -177,6 +177,7 @@ describe("skill library", () => {
       "site_fixes",
       "ugc_video",
       "influencer",
+      "social_growth",
     ]);
     for (const skill of channel) {
       expect(skill.starter).toEqual({ tasks: [], space: null });
@@ -185,10 +186,13 @@ describe("skill library", () => {
       expect(skill.playbook.length).toBeGreaterThanOrEqual(1500);
       expect(skill.playbook).toContain("## Summary");
       expect(skill.playbook).toContain("**Voice**");
-      // Step 1 follows the digest code appends to a slot run, not the page's own heading.
+      // Preparation follows the Feed digest; browser growth uses its own checkpoint.
       const [stepOne = ""] = skill.playbook.split("\n").filter((line) => line.startsWith("1. "));
       expect(stepOne).toMatch(/: ## Instructions[.,]/);
-      expect(stepOne.endsWith(STEP_ONE_DUE)).toBe(true);
+      if (skill.id === "social_growth") {
+        expect(stepOne).toContain("checkpoint");
+        expect(stepOne).not.toContain("Since your last run");
+      } else expect(stepOne.endsWith(STEP_ONE_DUE)).toBe(true);
       expect(skill.playbook).not.toContain("If ## Changed since last run is empty");
       expect(skill.playbook).toContain("only after a tool confirmed it");
       expect(skill.playbook).toMatch(/publish|fixes/);
@@ -225,7 +229,7 @@ describe("skill library", () => {
   it("proposes posts and articles into the Feed, going out after the owner's tap or under their autopilot", () => {
     const playbook = (id: string) => findSkill(id)?.playbook ?? "";
     expect(playbook("product_marketing")).toContain(
-      "Carry out browser actions your owner requests using their ready session. Feed items go through an owner-approved item, standing grant or autopilot. In a scheduled Feed run, propose posts with propose_post and articles with propose_article; they wait in your owner’s Feed or go out under their autopilot. Never write posts as page text. Draft approval is not execution permission. Changed facts/goals/content make affected items stale: review again. Slots come from the owner’s plan confirmation, never from you.",
+      "Carry out browser actions your owner requests using their ready session. Feed items go through an owner-approved item, standing grant or autopilot. In a scheduled Feed run, propose posts with propose_post and articles with propose_article; they wait in your owner’s Feed or go out under their autopilot. Never write Feed proposals as page text. Draft approval is not execution permission. Changed facts/goals/content make affected items stale: review again. Slots come from the owner’s plan confirmation, never from you.",
     );
     expect(playbook("product_marketing")).not.toContain("authorized publish or fixes item");
     expect(playbook("x")).toContain(
@@ -280,6 +284,36 @@ describe("skill library", () => {
       expect(skill.playbook, skill.id).not.toMatch(
         /Never post, (reply|comment|vote).*from the browser/,
       );
+  });
+
+  it("routes growth through authorized browser work with durable action receipts", () => {
+    const growth = findSkill("social_growth");
+    expect(growth?.uses).toContain("computer");
+    const playbook = growth?.playbook ?? "";
+    for (const platform of ["X", "Threads", "Instagram", "Reddit", "LinkedIn", "Discord"])
+      expect(playbook).toContain(platform);
+    for (const tool of [
+      "items_list",
+      "browser_activity_list",
+      "browser_activity_begin",
+      "browser_activity_record",
+    ])
+      expect(playbook).toContain(tool);
+    expect(playbook).toContain("Submit only when sendAllowed is true");
+    expect(playbook).toContain("Save each original post's exact copy");
+    expect(playbook).toContain("checkpointPageId");
+    expect(playbook).toContain("including scheduled runs; never repeat a pending request");
+    expect(playbook).toContain("Resume pending work from its saved checkpoint");
+    expect(playbook).toContain("never resend blindly");
+    expect(playbook).toContain("Verify a permalink or visible posted result");
+    expect(playbook).toContain("without asking again per action");
+    expect(playbook).toContain("selected channels");
+    expect(playbook).toContain("actual product adoption");
+    expect(playbook).toContain("remaining time and tool steps");
+    expect(playbook).toContain("No personal details");
+    expect(playbook).toContain("never impersonate a human");
+    expect(findSkill("product_marketing")?.playbook).toContain("social_growth");
+    expect(findSkill("product_marketing")?.playbook).toContain("Use platform channel ids");
   });
 
   it("preserves Reddit Feed handoff and disclosure while supporting requested browser tasks", () => {

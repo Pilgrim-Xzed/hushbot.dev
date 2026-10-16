@@ -38,7 +38,7 @@ test("a new bot starts with a type choice, a labeled name and its appearance opt
   expect(screen.queryByRole("textbox", { name: /^Message / })).toBeNull();
   expect(screen.getAllByRole("textbox")).toEqual([nameField()]);
   expect(typeRows().map((row) => row.textContent)).toEqual([
-    "1Run my marketingResearches your product and prepares marketing for review",
+    "1Run my marketingPlans campaigns, publishes, and follows up with your community",
     "2Help with anythingResearch, documents, inbox and calendar",
   ]);
   expect(typeRows().every((row) => row.getAttribute("aria-checked") === "false")).toBe(true);
@@ -68,7 +68,7 @@ test("a pick stays on this screen: the card folds and nothing is created", async
   expect(props.onCreate).not.toHaveBeenCalled();
   expect(typeCard()?.dataset.state).toBe("answered");
   expect(typeRows().map((row) => row.textContent)).toEqual([
-    "1Run my marketingResearches your product and prepares marketing for review",
+    "1Run my marketingPlans campaigns, publishes, and follows up with your community",
   ]);
   const kept = typeRow("Run my marketing");
   expect(kept.getAttribute("aria-checked")).toBe("true");

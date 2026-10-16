@@ -582,10 +582,12 @@ describe("upsertCmoSlotSchedules", () => {
       enabledSkills: ["reddit", "x"],
       timeZone: "europe/london",
     });
-    expect(first.map((schedule) => schedule.slot)).toEqual(CMO_SLOTS.map((slot) => slot.id));
+    expect(first.map((schedule) => schedule.slot)).toEqual(
+      CMO_SLOTS.filter((slot) => !slot.browserExecution).map((slot) => slot.id),
+    );
     expect(first.map((schedule) => schedule.enabled)).toEqual([true, false, true, true, false]);
     const offset = slotMinuteOffset("user-1");
-    for (const slot of CMO_SLOTS) {
+    for (const slot of CMO_SLOTS.filter((slot) => !slot.browserExecution)) {
       const schedule = slotOf(first, slot.id);
       expect(schedule).toMatchObject({
         botId: "bot-1",
@@ -609,7 +611,9 @@ describe("upsertCmoSlotSchedules", () => {
     expect(slotOf(first, "search").instruction).toContain("end the run");
     // Stored as given; the list orders by id, so compare by slot.
     const stored = await listSchedules(deps, target);
-    expect(CMO_SLOTS.map((slot) => slotOf(stored, slot.id))).toEqual(first);
+    expect(
+      CMO_SLOTS.filter((slot) => !slot.browserExecution).map((slot) => slotOf(stored, slot.id)),
+    ).toEqual(first);
 
     // A second confirmation refreshes in place: same ids, a deselected channel's slot goes quiet.
     // The owner's model and effort on a slot survive the new plan.
@@ -828,8 +832,10 @@ describe("claimForRunNow", () => {
       { ...target, scheduleId: schedule.id },
     );
     expect(claimed).toEqual({ runId: expect.any(String) });
-    expect(await decision).toHaveLength(CMO_SLOTS.length);
-    expect(await listSchedules(deps, target)).toHaveLength(CMO_SLOTS.length + 1);
+    expect(await decision).toHaveLength(CMO_SLOTS.filter((slot) => !slot.browserExecution).length);
+    expect(await listSchedules(deps, target)).toHaveLength(
+      CMO_SLOTS.filter((slot) => !slot.browserExecution).length + 1,
+    );
   });
 });
 

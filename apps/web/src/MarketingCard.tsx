@@ -12,6 +12,7 @@ import type {
 import {
   CMO_SLOTS,
   channelSkill,
+  cmoBrowserChannels,
   connectionProviderLabel,
   isOwnerPostedChannel,
   MARKETING_DRAFT_MAX_LENGTH,
@@ -284,6 +285,7 @@ export function MarketingCard(props: MarketingCardProps) {
     workMode: createSignal<"once" | "recurring">(
       review?.identity().setupIntent ? "recurring" : "once",
     ),
+    executionMode: createSignal<"review" | "publish_and_reply">("review"),
     /** The owner's destination per publish item: an id, or null for handoff; absent keeps the card's. */
     picks: createSignal<Record<string, string | null>>({}),
     /** The publish item whose destination gets a standing grant. */
@@ -303,6 +305,9 @@ export function MarketingCard(props: MarketingCardProps) {
   const [revising, setRevising] = local.revising;
   const [note, setNote] = local.note;
   const [workMode, setWorkMode] = local.workMode;
+  const [executionMode, setExecutionMode] = local.executionMode;
+  const chosenExecutionMode = () =>
+    props.block.response ? (props.block.response.executionMode ?? "review") : executionMode();
   const chosenWorkMode = () =>
     props.block.response?.workMode ?? (props.block.response ? "recurring" : workMode());
   const [picks, setPicks] = local.picks;
@@ -356,13 +361,21 @@ export function MarketingCard(props: MarketingCardProps) {
   );
   const planCadence = () => {
     const skills = new Set((props.block.response?.selectedIds ?? selected()).map(channelSkill));
-    const slots = CMO_SLOTS.filter(
-      (slot) => slot.id === "measure" || slot.skills.some((skill) => skills.has(skill)),
+    const slots = CMO_SLOTS.filter((slot) =>
+      slot.browserExecution
+        ? chosenExecutionMode() === "publish_and_reply" && browserChannels().length > 0
+        : slot.id === "measure" || slot.skills.some((skill) => skills.has(skill)),
     );
     return slots
       .map((slot) => `${slot.name}: ${slot.days.length === 7 ? "daily" : "Tue, Thu, Sat"}`)
       .join(" · ");
   };
+  const browserChannels = () =>
+    cmoBrowserChannels(
+      (plan()?.channels ?? []).filter((channel) =>
+        (props.block.response?.selectedIds ?? selected()).includes(channel.id),
+      ),
+    );
   const modeChoice = () => {
     const name = createUniqueId();
     return (
@@ -388,6 +401,30 @@ export function MarketingCard(props: MarketingCardProps) {
             Keep working
           </label>
         </div>
+        <Show
+          when={
+            chosenWorkMode() === "recurring" &&
+            browserChannels().length > 0 &&
+            (!locked() || chosenExecutionMode() === "publish_and_reply")
+          }
+        >
+          <label>
+            <input
+              type="checkbox"
+              checked={chosenExecutionMode() === "publish_and_reply"}
+              onChange={(event) =>
+                setExecutionMode(event.currentTarget.checked ? "publish_and_reply" : "review")
+              }
+            />
+            Publish and reply
+          </label>
+          <Show when={chosenExecutionMode() === "publish_and_reply"}>
+            <p>
+              Runs the campaign on {browserChannels().join(", ")} using your signed-in accounts. No
+              approval for each post or reply. No paid spend.
+            </p>
+          </Show>
+        </Show>
         <p>
           {chosenWorkMode() === "recurring"
             ? planCadence()
@@ -395,7 +432,9 @@ export function MarketingCard(props: MarketingCardProps) {
         </p>
         <p>
           {chosenWorkMode() === "recurring"
-            ? "Use plan sets recurring preparation. Paused work stays paused. Publishing still needs your permission."
+            ? chosenExecutionMode() === "publish_and_reply" && browserChannels().length > 0
+              ? "Use plan starts daily Growth and Follow-up. You can pause work at any time."
+              : "Use plan sets recurring preparation. Paused work stays paused. Publishing still needs your permission."
             : "Publishing still needs your permission."}
         </p>
       </fieldset>
@@ -529,7 +568,15 @@ export function MarketingCard(props: MarketingCardProps) {
       ...(action === "authorize" && grantRequest() ? { standingGrant: grantRequest() } : {}),
       ...(note().trim() ? { note: note().trim() } : {}),
       ...(action === "confirm" && plan()
-        ? { timeZone: effectiveTimeZone(), workMode: workMode() }
+        ? {
+            timeZone: effectiveTimeZone(),
+            workMode: workMode(),
+            ...(workMode() === "recurring" &&
+            executionMode() === "publish_and_reply" &&
+            browserChannels().length > 0
+              ? { executionMode: executionMode() }
+              : {}),
+          }
         : {}),
     };
     void send({ answer, nonce: crypto.randomUUID() });

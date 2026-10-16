@@ -1,4 +1,4 @@
-import type { Inference } from "@hush/contracts";
+import type { ComputerSurface, Inference } from "@hush/contracts";
 import type {
   AgentRunRequest,
   AgentRuntime,
@@ -6,6 +6,7 @@ import type {
   AgentToolResultPart,
   DoneReason,
 } from "@hush/core";
+import { computerToolTarget } from "@hush/core";
 import type {
   FinishReason,
   LanguageModel,
@@ -13,11 +14,14 @@ import type {
   ModelMessage,
   StopCondition,
   Tool,
+  ToolResultPart,
   ToolSet,
 } from "ai";
 import { APICallError, stepCountIs, streamText, tool } from "ai";
 
 const DEFAULT_MAX_STEPS = 40;
+/** Keep the current screen and its predecessor for before/after verification. */
+const COMPUTER_SCREENSHOTS_PER_SURFACE = 2;
 
 export interface ModelRuntimeOptions {
   /** The AI SDK model this runtime drives; providers construct it. */
@@ -89,6 +93,7 @@ export function createModelRuntime(options: ModelRuntimeOptions): AgentRuntime {
         system: request.system,
         messages: buildMessages(request),
         tools: buildTools(request, durations, ledger),
+        prepareStep: ({ messages }) => ({ messages: trimComputerScreenshots(messages) }),
         stopWhen: endsTurn.size > 0 ? [budget, turnEnded(endsTurn)] : budget,
         ...(request.reasoning ? { reasoning: request.reasoning } : {}),
         abortSignal: request.signal,
@@ -230,6 +235,64 @@ function buildMessages(request: AgentRunRequest): ModelMessage[] {
     ),
     { role: "user", content: request.prompt },
   ];
+}
+
+/**
+ * Desktop loops otherwise resend every screen on every model call. Retain
+ * two views per computer, replacing only older screenshot bytes; tool calls,
+ * outcomes, verification notices, and images from other tools stay intact.
+ * Never mutate the SDK's history or a result that the owner may still view.
+ */
+function trimComputerScreenshots(messages: ModelMessage[]): ModelMessage[] {
+  const targets = new Map<string, { name: string; surface: ComputerSurface }>();
+  for (const message of messages) {
+    if (message.role !== "assistant" || typeof message.content === "string") continue;
+    for (const part of message.content) {
+      if (
+        part.type === "tool-call" &&
+        (part.toolName === "computer_observe" || part.toolName === "computer_act")
+      ) {
+        targets.set(part.toolCallId, {
+          name: part.toolName,
+          surface: computerToolTarget(part.input),
+        });
+      }
+    }
+  }
+  const counts: Record<ComputerSurface, number> = { own: 0, local: 0 };
+  const trimResult = (part: ToolResultPart): ToolResultPart => {
+    const target = targets.get(part.toolCallId);
+    if (!target || target.name !== part.toolName || part.output.type !== "content") return part;
+    let changed = false;
+    const value = part.output.value
+      .toReversed()
+      .map((content) => {
+        if (content.type !== "file" || !content.mediaType.startsWith("image/")) return content;
+        counts[target.surface] += 1;
+        if (counts[target.surface] <= COMPUTER_SCREENSHOTS_PER_SURFACE) return content;
+        changed = true;
+        return {
+          type: "text" as const,
+          text: "Earlier screenshot omitted; use the latest screenshots of this computer.",
+        };
+      })
+      .reverse();
+    return changed ? { ...part, output: { ...part.output, value } } : part;
+  };
+  return messages
+    .toReversed()
+    .map((message): ModelMessage => {
+      if (message.role !== "tool" && message.role !== "assistant") return message;
+      if (typeof message.content === "string") return message;
+      return {
+        ...message,
+        content: message.content
+          .toReversed()
+          .map((part) => (part.type === "tool-result" ? trimResult(part) : part))
+          .reverse(),
+      } as ModelMessage;
+    })
+    .reverse();
 }
 
 function buildTools(

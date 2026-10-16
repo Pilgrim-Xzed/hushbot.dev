@@ -37,7 +37,7 @@ describe("first-party bot templates", () => {
     const template = findBotTemplate("cmo")!;
     expect(template).toMatchObject({ name: "CMO", defaultName: "CMO" });
     expect(template.skillIds[0]).toBe("product_marketing");
-    expect(template.skillIds).toHaveLength(11);
+    expect(template.skillIds).toHaveLength(12);
     expect(new Set(template.skillIds).size).toBe(template.skillIds.length);
     for (const id of template.skillIds) {
       const skill = findSkill(id)!;
@@ -183,7 +183,7 @@ describe("first-party bot templates", () => {
     expect(BOT_TYPE_QUESTION.length).toBeLessThanOrEqual(QUESTION_TEXT_MAX_LENGTH);
     expect(findBotTemplate("cmo")).toMatchObject({
       offer: "Run my marketing",
-      pitch: "Researches your product and prepares marketing for review",
+      pitch: "Plans campaigns, publishes, and follows up with your community",
     });
     expect(BLANK_BOT_OPTION).toEqual({
       label: "Help with anything",
@@ -193,7 +193,7 @@ describe("first-party bot templates", () => {
     expect(options).toEqual([
       {
         label: "Run my marketing",
-        description: "Researches your product and prepares marketing for review",
+        description: "Plans campaigns, publishes, and follows up with your community",
       },
       BLANK_BOT_OPTION,
     ]);

@@ -1,4 +1,4 @@
-import type { SkillId } from "@hush/contracts";
+import type { CmoBrowserChannel, SkillId } from "@hush/contracts";
 import { channelSkill } from "@hush/contracts";
 import type { Bot, Schedule } from "./domain.js";
 import type { Repos } from "./repos.js";
@@ -20,7 +20,7 @@ export function planChannelSkills(channels: readonly { id: string }[]): SkillId[
  * The owner's recurring plan confirmation or delegated initial setup, applied:
  * the named skills go on the bot
  * (turned on, no starter kits; a skill already there stays as it is) and the
- * five slot schedules are created or refreshed, each on only while one of
+ * preparation schedules are created or refreshed, each on only while one of
  * its skills is enabled by this plan (Measure always). The model never
  * creates schedules directly; this does, from the owner's decision or saved setup. Without a zone (a
  * decision recovered after a crash) the slots stay where they already sit,
@@ -34,11 +34,16 @@ export async function ensureCmoSlots(
   bot: Bot,
   enabledSkillIds: readonly SkillId[],
   timeZone?: string,
-  options: { preserveExisting?: boolean } = {},
+  options: { preserveExisting?: boolean; browserChannels?: readonly CmoBrowserChannel[] } = {},
 ): Promise<Schedule[]> {
   return deps.locks.withLock(skillsLock(bot.id), async () => {
     const now = deps.now();
-    const skills = [...new Set(enabledSkillIds)];
+    const skills = [
+      ...new Set([
+        ...enabledSkillIds,
+        ...(options.browserChannels?.length ? ["social_growth" as const] : []),
+      ]),
+    ];
     const active: SkillId[] = [];
     for (const skillId of skills) {
       const current = await deps.repos.skills.find(bot.id, skillId);
@@ -55,13 +60,14 @@ export async function ensureCmoSlots(
       }
       if (!current || current.enabled || !options.preserveExisting) active.push(skillId);
     }
-    // Slot schedules sit outside the owner's cap: there are five and the template owns them.
+    // Template-owned schedules sit outside the owner's custom schedule cap.
     return upsertCmoSlotSchedules(deps, {
       userId: bot.userId,
       botId: bot.id,
       enabledSkills: active,
       timeZone: timeZone ?? (await cmoTimeZone(deps, bot.id)),
       ...(options.preserveExisting ? { preserveExisting: true } : {}),
+      ...(options.browserChannels ? { browserChannels: options.browserChannels } : {}),
     });
   });
 }

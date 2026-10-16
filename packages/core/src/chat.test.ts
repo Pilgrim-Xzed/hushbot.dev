@@ -3,6 +3,7 @@ import type {
   BotEvent,
   MarketingAnswer,
   MarketingBlock,
+  MessageBlock,
   QuestionBlock,
   WorkflowBlock,
 } from "@hush/contracts";
@@ -30,6 +31,7 @@ import {
   listChatPreviews,
   MarketingAnswerError,
   messageText,
+  modelHistoryText,
   RunActiveError,
   reconcileStaleRuns,
   requireComputerStart,
@@ -53,6 +55,99 @@ import { seedEntitlement } from "./test-support.js";
 import { ensureWorkspaceAssistant } from "./workspace-assistant.js";
 
 const now = () => new Date("2026-01-02T03:04:05.000Z");
+
+describe("model conversation history", () => {
+  it("keeps the visible answer and recorded call statuses without replaying process narration", () => {
+    const observation: MessageBlock = {
+      kind: "tool",
+      id: "observation-block",
+      callId: "observation-call",
+      name: "computer_observe",
+      status: "complete",
+      durationMs: 17,
+    };
+    const blocks: MessageBlock[] = [
+      { kind: "text", text: "Let me check the screen." },
+      observation,
+      { kind: "text", text: "Now I will try the button." },
+      { ...observation, id: "second-observation", callId: "second-call" },
+      { ...observation, name: "computer_act", status: "error" },
+      { kind: "text", text: "The button did not work." },
+    ];
+    const original = structuredClone(blocks);
+    const history = modelHistoryText({ role: "bot", blocks });
+    expect(history).toContain("The button did not work.");
+    expect(history).not.toContain("Let me check");
+    expect(history).not.toContain("Now I will try");
+    expect(history).toContain('{"name":"computer_observe","status":"complete","count":2}');
+    expect(history).toContain('{"name":"computer_act","status":"error","count":1}');
+    expect(history).toContain("not that an external outcome was verified");
+    expect(history).toContain("inputs, results and screenshots are not retained");
+    expect(history).toContain("absence does not show that past work was invented");
+    expect(history).not.toContain("observation-block");
+    expect(history).not.toContain("observation-call");
+    expect(history).not.toContain("durationMs");
+    expect(blocks).toEqual(original);
+    // Display consumers never inherit the model-only activity record.
+    expect(historyText({ blocks })).not.toContain("Recorded tool activity");
+  });
+
+  it.each(["ask", "present_marketing", "request_app", "present_seo", "present_coding"])(
+    "preserves the final lead-in before %s and structured question context",
+    (name) => {
+      const question: QuestionBlock = {
+        kind: "question",
+        id: "choice",
+        question: "Which version?",
+        options: [{ label: "Short" }, { label: "Detailed" }],
+      };
+      const history = modelHistoryText({
+        role: "bot",
+        blocks: [
+          { kind: "text", text: "Reading the draft." },
+          { kind: "tool", id: "read", callId: "read-call", name: "read_file", status: "complete" },
+          { kind: "text", text: "The draft has two versions." },
+          { kind: "tool", id: "review", callId: "review-call", name, status: "complete" },
+          question,
+        ],
+      });
+      expect(history).not.toContain("Reading the draft");
+      expect(history).toContain(`The draft has two versions.\n\n${questionText(question)}`);
+      expect(history).toContain(`"name":"${name}"`);
+    },
+  );
+
+  it.each(["error", "stopped", "running"] as const)(
+    "retains %s without inventing an answer when work had no final prose",
+    (status) => {
+      const history = modelHistoryText({
+        role: "bot",
+        blocks: [
+          { kind: "text", text: "I will check." },
+          { kind: "tool", id: "read", callId: "read-call", name: "read_file", status },
+        ],
+      });
+      expect(history).toMatch(/^Recorded tool activity:/);
+      expect(history).toContain(`"status":"${status}"`);
+      expect(history).not.toContain("I will check");
+      expect(history).not.toContain('"status":"complete"');
+    },
+  );
+
+  it("leaves user content and replies without exact tool records unchanged", () => {
+    const blocks: MessageBlock[] = [
+      { kind: "text", text: "Please explain the options." },
+      { kind: "tool", id: "read", callId: "read-call", name: "read_file", status: "complete" },
+      { kind: "text", text: "Keep both examples." },
+    ];
+    expect(modelHistoryText({ role: "user", blocks })).toBe(historyText({ blocks }));
+    const legacy: MessageBlock[] = [
+      { kind: "text", text: "Here are the options." },
+      { kind: "steps", steps: [{ label: "Read files", count: 3 }] },
+    ];
+    expect(modelHistoryText({ role: "bot", blocks: legacy })).toBe("Here are the options.");
+  });
+});
 
 async function setup(): Promise<{ repos: Repos; deps: Parameters<typeof getChat>[0] }> {
   const repos = createMemoryRepos();

@@ -46,6 +46,67 @@ const plan: MarketingCard = {
   metric: "Owner-supplied aggregate trial starts",
   budget: "Two hours; no external spend",
 };
+
+describe("campaign browser publishing authority", () => {
+  const block: MarketingBlock = {
+    kind: "marketing",
+    id: "growth-plan",
+    version: 1,
+    card: {
+      ...plan,
+      type: "plan",
+      channels: [
+        {
+          id: "threads",
+          label: "Threads",
+          rationale: "Useful conversations",
+          deliverable: "Posts and replies",
+        },
+        {
+          id: "discord",
+          label: "Discord",
+          rationale: "Product support",
+          deliverable: "Community care",
+        },
+      ],
+    },
+  };
+  const answer: MarketingAnswer = {
+    blockId: block.id,
+    version: 1,
+    action: "confirm",
+    selectedIds: ["threads"],
+    workMode: "recurring",
+    executionMode: "publish_and_reply",
+  };
+
+  it("keeps explicit execution authority on the owner's selected snapshot and durable message", () => {
+    const response = validateMarketingAnswer(block, answer);
+    expect(response?.executionMode).toBe("publish_and_reply");
+    expect(
+      response?.snapshot.type === "plan" && response.snapshot.channels.map((channel) => channel.id),
+    ).toEqual(["threads"]);
+    expect(marketingAnswerText(block, answer)).toContain("without per-action approval");
+    expect(
+      validateMarketingAnswer(block, { ...answer, executionMode: undefined })?.executionMode,
+    ).toBeUndefined();
+  });
+
+  it("cannot attach execution authority to a one-off plan, revision, brief, or unsupported channel", () => {
+    expect(validateMarketingAnswer(block, { ...answer, workMode: "once" })).toBeNull();
+    expect(validateMarketingAnswer(block, { ...answer, workMode: undefined })).toBeNull();
+    expect(
+      validateMarketingAnswer(block, { ...answer, action: "revise", note: "Change it" }),
+    ).toBeNull();
+    expect(validateMarketingAnswer({ ...block, card: brief }, answer)).toBeNull();
+    expect(
+      validateMarketingAnswer({ ...block, card: plan }, { ...answer, selectedIds: ["site"] }),
+    ).toBeNull();
+    expect(
+      MarketingCardSchema.parse({ ...block.card, executionMode: "publish_and_reply" }),
+    ).not.toHaveProperty("executionMode");
+  });
+});
 const drafts: MarketingCard = {
   type: "drafts",
   objective: "Test the product promise",

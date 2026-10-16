@@ -7,6 +7,7 @@ import type {
   MessageBlock,
   QuestionBlock,
   RunReason,
+  ToolStatus,
   Bot as WireBot,
   Message as WireMessage,
   Run as WireRun,
@@ -21,6 +22,7 @@ import {
   introductionBlocks,
   marketingSummary,
   marketingText,
+  narrationBoundary,
   normalizeProductUrl,
   questionText,
 } from "@hush/contracts";
@@ -200,8 +202,8 @@ export function messageText(message: Pick<Message, "blocks">): string {
 }
 
 /**
- * A message as the model reads it in later turns: its prose and any question
- * it asked, in order, so a reply that was only a question still counts.
+ * A message's prose and structured context, including any question it asked,
+ * in order, so a reply that was only a question still counts.
  */
 export function historyText(message: Pick<Message, "blocks">): string {
   return message.blocks
@@ -228,6 +230,35 @@ export function historyText(message: Pick<Message, "blocks">): string {
     )
     .join("\n\n")
     .trim();
+}
+
+/**
+ * Model history keeps the final answer, with call statuses separate from the
+ * bot's claims. No tool input or result is reconstructed.
+ * Display summaries keep using historyText, so this record never becomes a
+ * thread title or makes a tool-only reply count as visible conversation.
+ */
+export function modelHistoryText(message: Pick<Message, "role" | "blocks">): string {
+  if (message.role === "user") return historyText(message);
+  const boundary = narrationBoundary(message.blocks);
+  const answer = historyText({
+    blocks: message.blocks.filter((block, index) => block.kind !== "text" || index > boundary),
+  });
+  const activity = new Map<string, { name: string; status: ToolStatus; count: number }>();
+  for (const block of message.blocks) {
+    if (block.kind !== "tool") continue;
+    const key = JSON.stringify([block.name, block.status]);
+    const recorded = activity.get(key);
+    if (recorded) recorded.count += 1;
+    else activity.set(key, { name: block.name, status: block.status, count: 1 });
+  }
+  if (activity.size === 0) return answer;
+  return [
+    answer,
+    `Recorded tool activity: ${JSON.stringify([...activity.values()])}. A complete status means the tool returned without a reported error, not that an external outcome was verified. Tool inputs, results and screenshots are not retained in this history; their absence does not show that past work was invented.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 export async function requireBot(

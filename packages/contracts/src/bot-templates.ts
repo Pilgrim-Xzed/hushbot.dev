@@ -151,7 +151,7 @@ Choose one change and a success measure after reviewing the results.
   {
     title: CMO_PAGE_TITLES.communities,
     body: skillPage(
-      "Reddit and Hacker News: where to take part, the rules there, and when to stay quiet.",
+      "Reddit, Discord and other approved communities: useful conversations, local rules, support and follow-up. Hacker News preparation follows its own skill.",
       "## Watchlist",
       "## Rules",
       "## Cooldowns",
@@ -159,7 +159,11 @@ Choose one change and a success measure after reviewing the results.
   },
   {
     title: CMO_PAGE_TITLES.social,
-    body: skillPage("X and LinkedIn: what to say, in whose voice, and how often."),
+    body: skillPage(
+      "Social channels: native posts, product demonstrations, comments and follow-up across the owner's approved platforms.",
+      "## Channels",
+      "## Next actions",
+    ),
   },
   {
     title: CMO_PAGE_TITLES.fixes,
@@ -291,15 +295,16 @@ export const CMO_CHANNEL_SKILL_IDS = [
   "site_fixes",
   "ugc_video",
   "influencer",
+  "social_growth",
 ] as const satisfies readonly SkillId[];
 
 export const BOT_TEMPLATES: readonly BotTemplate[] = [
   {
     id: "cmo",
     name: "CMO",
-    description: "Understand your product, plan campaigns, and shape the work together.",
+    description: "Research your market, run campaigns, and build your community.",
     offer: "Run my marketing",
-    pitch: "Researches your product and prepares marketing for review",
+    pitch: "Plans campaigns, publishes, and follows up with your community",
     defaultName: "CMO",
     skillIds: ["product_marketing", ...CMO_CHANNEL_SKILL_IDS],
     pages: CMO_PAGES,

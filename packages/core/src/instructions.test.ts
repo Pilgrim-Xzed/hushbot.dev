@@ -15,12 +15,58 @@ const RULES_HEADING =
   "Your owner set these rules. Follow them; built-in safety rules still apply and ask_owner is still required for passwords, codes and payment details:";
 
 describe("agentInstructions register", () => {
-  it("asks for messages as to a person, with one line before any card", () => {
-    const system = agentInstructions(bot, { computer: false });
-    expect(system).toContain("Write as you would message a person");
-    expect(system).toContain("one thought each, no headings");
-    expect(system).toContain("anything long goes on a Space page you link");
-    expect(system).toContain("Before a card or a question, one line on what you did first.");
+  it.each([
+    { computer: false },
+    { computer: true, ask: true },
+    { computer: true, autoApprove: true },
+    { computer: true, scheduled: true },
+  ])("keeps conversation natural without compulsory narration (%o)", (options) => {
+    const system = agentInstructions(bot, options);
+    expect(system).toContain("Talk with your owner like a familiar teammate");
+    expect(system).toContain("match their tone naturally");
+    expect(system).toContain("without forced slang or pretending to be human");
+    expect(system).toContain("it does not need a plan, a tool call or a saved document");
+    expect(system).toContain("Routine clicks, retries, counts and tool choices belong in activity");
+    expect(system).toContain("Ask a question only when the answer is needed");
+    expect(system).toContain("Length alone is not a reason to create a Space page");
+    expect(system).not.toContain("say what you did first");
+    expect(system).not.toContain("anything long goes on a Space page");
+  });
+
+  it.each(["hush", "lens", "scout", "patch"] as const)(
+    "keeps %s personable without a reasoning monologue",
+    (character) => {
+      const system = agentInstructions({ ...bot, character }, { computer: false });
+      expect(system).toContain("Talk with your owner like a familiar teammate");
+      expect(system).not.toContain("show your reasoning");
+    },
+  );
+});
+
+describe("agentInstructions grounded conversation", () => {
+  it.each([{ computer: false }, { computer: true, local: true, ask: true }])(
+    "requires evidence for both success and limitations (%o)",
+    (options) => {
+      const system = agentInstructions(bot, options);
+      expect(system).toContain("Ground claims about actions and observations in tool results");
+      expect(system).toContain(
+        "A successful input call does not prove the intended change happened",
+      );
+      expect(system).toContain("An unchanged screen does not prove input is blocked");
+      expect(system).toContain("never invent a restriction, screenshot, confirmation or cause");
+    },
+  );
+
+  it("rechecks uncertainty without inventing a confession or repeating destructive work", () => {
+    const system = agentInstructions(bot, { computer: true });
+    expect(system).toContain("Earlier assistant replies and saved notes are context");
+    expect(system).toContain("Past tool results and screenshots may be absent from later context");
+    expect(system).toContain(
+      "that absence proves neither that an action succeeded nor that it never happened",
+    );
+    expect(system).toContain("check current state safely without repeating an irreversible action");
+    expect(system).toContain("Correct the specific error briefly when evidence establishes it");
+    expect(system).toContain("Do not invent a confession or motive");
   });
 });
 

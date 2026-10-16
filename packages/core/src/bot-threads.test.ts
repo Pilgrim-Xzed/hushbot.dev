@@ -55,7 +55,12 @@ describe("bot reply threads", () => {
         { kind: "text", text: "The launch plan is ready.\n\nStart with a small preview." },
       ],
     });
-    expect((await createBotSession(deps, input)).name).toBe("The launch plan is ready.");
+    const thread = await createBotSession(deps, input);
+    expect(thread.name).toBe("The launch plan is ready.");
+    const history = (await threadContext(deps, thread)).history;
+    expect(history.at(-1)?.text).toContain("The launch plan is ready.");
+    expect(history.at(-1)?.text).not.toContain("I will inspect some files.");
+    expect(history.at(-1)?.text).toContain('{"name":"shell","status":"complete","count":1}');
   });
   it("opens one durable thread per reply across retries without copying source messages", async () => {
     const { deps, repos, parent, input } = await setup();

@@ -1,0 +1,636 @@
+import { createHash } from "node:crypto";
+import { CMO_BROWSER_CHANNELS, PAGE_BODY_MAX_LENGTH, PAGES_PER_SPACE_MAX } from "@hush/contracts";
+import * as z from "zod";
+import type { AgentToolDef, AgentToolResult } from "./agent.js";
+import { cmoPageId } from "./cmo-structure.js";
+import type { Bot, Page } from "./domain.js";
+import type { BotLocks } from "./locks.js";
+import type { Repos } from "./repos.js";
+import { spacesLock } from "./spaces.js";
+
+/** Browser observations are separate from the API delivery ledger and grant no authority. */
+export const BROWSER_ACTIVITY_PLATFORMS = CMO_BROWSER_CHANNELS;
+export const BROWSER_ACTIVITY_MAX = 128;
+export const BROWSER_ACTIVITY_RETENTION_MS = 30 * 86_400_000;
+const LIST_MAX = 30;
+const FORMAT = "hush-browser-activity-v1";
+const HEADER =
+  "Browser observations, not independently verified publication receipts. Copy and profile details are hashes; public content links support recovery.\n\n";
+const SHA = /^[a-f0-9]{64}$/;
+const hash = (value: unknown): string =>
+  createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const Platform = z.enum(BROWSER_ACTIVITY_PLATFORMS);
+type Platform = z.infer<typeof Platform>;
+const Action = z.enum(["post", "reply", "comment", "reaction", "follow", "moderation"]);
+const Status = z.enum(["reserved", "confirmed", "uncertain", "failed"]);
+const Observation = z.enum(["visible", "not_found", "not_submitted", "unknown"]);
+const Url = z.string().trim().min(1).max(500);
+const RecoveryReference = z.strictObject({
+  url: Url,
+  /** Some networks expose a useful object id even when their permalink names its author. */
+  objectId: z.string().min(1).max(100).optional(),
+});
+const Entry = z.strictObject({
+  id: z.string().regex(SHA),
+  platform: Platform,
+  action: Action,
+  contentHash: z.string().regex(SHA),
+  targetHash: z.string().regex(SHA),
+  runHash: z.string().regex(SHA),
+  target: RecoveryReference.optional(),
+  checkpoint: z
+    .strictObject({ pageId: z.string().min(1).max(64), revision: z.number().int().positive() })
+    .optional(),
+  status: Status,
+  attempt: z.number().int().positive(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+  observation: Observation.optional(),
+  referenceHash: z.string().regex(SHA).optional(),
+  reference: RecoveryReference.optional(),
+});
+type Entry = z.infer<typeof Entry>;
+const Journal = z.strictObject({
+  format: z.literal(FORMAT),
+  entries: z.array(Entry).max(BROWSER_ACTIVITY_MAX),
+});
+type Journal = z.infer<typeof Journal>;
+
+const SCHEMAS = {
+  browser_activity_list: z.strictObject({
+    platform: Platform.optional(),
+    targetUrl: Url.optional(),
+    status: Status.optional(),
+    offset: z.number().int().min(0).max(BROWSER_ACTIVITY_MAX).default(0),
+    limit: z.number().int().min(1).max(LIST_MAX).default(15),
+  }),
+  browser_activity_begin: z.strictObject({
+    platform: Platform,
+    action: Action,
+    targetUrl: Url.describe(
+      "Exact platform destination, without query or fragment; never credentials or a private message",
+    ),
+    content: z
+      .string()
+      .trim()
+      .min(1)
+      .max(8_000)
+      .describe("Exact proposed copy, or a short action description. Hashed, never saved as text"),
+    checkpointPageId: z
+      .string()
+      .min(1)
+      .max(64)
+      .optional()
+      .describe(
+        "Saved draft/checkpoint in this product Space, containing the exact content and recovery context. Required for original posts and destinations without an author-free public content link",
+      ),
+    retryFailed: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Only after a recorded failure confirms no submission; never for an uncertain action",
+      ),
+  }),
+  browser_activity_record: z.strictObject({
+    id: z.string().regex(SHA),
+    attempt: z.number().int().positive(),
+    status: z.enum(["confirmed", "uncertain", "failed"]),
+    observation: Observation,
+    referenceUrl: Url.optional().describe(
+      "Platform page you actually observed; required for visible or not_found evidence. Public content links are retained without author handles; other references are hashed",
+    ),
+  }),
+} as const;
+export type BrowserActivityToolName = keyof typeof SCHEMAS;
+
+export interface BrowserActivityRun {
+  botId: string;
+  userId: string;
+  runId: string;
+}
+export interface BrowserActivityDeps {
+  repos: Pick<Repos, "bots" | "teams" | "spaces" | "pages">;
+  locks: BotLocks;
+  now: () => Date;
+}
+
+export function isBrowserActivityToolName(name: string): name is BrowserActivityToolName {
+  return Object.hasOwn(SCHEMAS, name);
+}
+
+export function browserActivityToolDefs(): AgentToolDef[] {
+  return [
+    {
+      name: "browser_activity_list",
+      description:
+        "Read recent browser marketing actions before working. Public content references and scoped checkpoint pages let you recover after a restart; copy and profile targets are hashes. Unresolved entries come first; use status, offset and nextOffset to inspect every page. Filter by platform and targetUrl for a conversation. Reserved or uncertain actions need inspection before anything is sent again. Completed history rolls over when full; inspect the destination for older work. This journal records observations, not API-verified publication or permission.",
+      inputSchema: SCHEMAS.browser_activity_list,
+    },
+    {
+      name: "browser_activity_begin",
+      description:
+        "Reserve one already owner-authorized browser action before submitting it. Act only on sendAllowed:true from this call. An existing reservation, uncertain action or confirmed action returns sendAllowed:false: inspect and reconcile it, never resubmit. Rewriting a reply does not allow another reply to the same target. A lost tool response is also uncertain; call list. Save original post copy and recovery context to a product checkpoint page first and provide checkpointPageId. Keeps a rolling bounded history of completed work for at most 30 days and retains every unresolved reservation. Use youtu.be or shorts links for YouTube. This does not authorize posting or bypass Feed approvals.",
+      inputSchema: SCHEMAS.browser_activity_begin,
+    },
+    {
+      name: "browser_activity_record",
+      description:
+        "Record the outcome for an existing reservation and its exact attempt. confirmed requires visible evidence on a platform page and means browser-observed, not independently API verified. uncertain means submission may have happened: inspect before retrying. failed requires evidence it did not submit or was not found after inspection. Never guess. A later run may reconcile an unresolved action with fresh evidence; record does not send anything.",
+      inputSchema: SCHEMAS.browser_activity_record,
+    },
+  ];
+}
+
+const HOSTS: Record<Platform, readonly string[]> = {
+  x: ["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"],
+  linkedin: ["www.linkedin.com", "linkedin.com"],
+  reddit: ["www.reddit.com", "reddit.com", "old.reddit.com", "new.reddit.com"],
+  threads: ["www.threads.com", "threads.com", "www.threads.net", "threads.net"],
+  instagram: ["www.instagram.com", "instagram.com"],
+  discord: ["discord.com", "www.discord.com"],
+  facebook: ["www.facebook.com", "facebook.com", "m.facebook.com"],
+  tiktok: ["www.tiktok.com", "tiktok.com"],
+  youtube: ["www.youtube.com", "youtube.com", "m.youtube.com", "youtu.be"],
+};
+
+/** Canonical input for hashing only; never displayed as a navigable link. */
+function targetKey(platform: Platform, value: string): string | null {
+  try {
+    const controls = (text: string) =>
+      [...text].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+    if (/[\\\s?#]/.test(value) || controls(value)) return null;
+    const url = new URL(value);
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.port ||
+      url.search ||
+      url.hash
+    )
+      return null;
+    if (!HOSTS[platform].includes(url.hostname)) return null;
+    let path = decodeURIComponent(url.pathname).replace(/\/+$/, "") || "/";
+    if (/[\\?#]/.test(path) || controls(path)) return null;
+    // These are sign-in, private-message or account settings destinations, not public marketing work.
+    if (/^\/(?:login|signin|oauth|settings|accounts|messages|direct|inbox)(?:\/|$)/i.test(path))
+      return null;
+    if (platform === "discord" && /^\/channels\/@me(?:\/|$)/.test(path)) return null;
+    if (platform === "x") {
+      const post = /^\/(?:[^/]+\/status|i\/status)\/(\d+)(?:\/.*)?$/.exec(path);
+      if (post) path = `/i/status/${post[1]}`;
+    }
+    if (platform === "reddit") {
+      const thread =
+        /^\/(?:r\/[^/]+\/)?comments\/([a-z0-9]+)(?:\/[^/]+(?:\/(?:comment\/)?([a-z0-9]+))?)?$/i.exec(
+          path,
+        );
+      if (thread)
+        path = `/comments/${thread[1]?.toLowerCase()}${thread[2] ? `/_/${thread[2].toLowerCase()}` : ""}`;
+    }
+    if (platform === "threads") {
+      const post = /^\/(?:@[^/]+\/post|t|post)\/([a-zA-Z0-9_-]+)$/.exec(path);
+      if (post) path = `/post/${post[1]}`;
+    }
+    if (platform === "facebook") {
+      const post = /^\/[^/]+\/posts\/(\d+)$/.exec(path);
+      if (post) path = `/${post[1]}`;
+    }
+    if (platform === "tiktok") {
+      const video = /^\/(?:@[^/]+\/video|player\/v1)\/(\d+)$/.exec(path);
+      if (video) path = `/video/${video[1]}`;
+    }
+    if (platform === "youtube") {
+      if (url.hostname === "youtu.be") path = `/video${path}`;
+      else path = path.replace(/^\/shorts\//, "/video/");
+    }
+    return `${platform}:${path}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Only content/object links without a person's handle are kept in the journal. */
+function contentReference(
+  platform: Platform,
+  key: string,
+): z.infer<typeof RecoveryReference> | undefined {
+  const path = key.slice(platform.length + 1);
+  if (platform === "x" && /^\/i\/status\/\d+$/.test(path)) return { url: `https://x.com${path}` };
+  if (platform === "reddit" && /^\/comments\/[a-z0-9]+(?:\/_\/[a-z0-9]+)?$/.test(path))
+    return { url: `https://www.reddit.com${path}` };
+  if (platform === "threads" && /^\/post\/[A-Za-z0-9_-]+$/.test(path))
+    return { url: `https://www.threads.com/t/${path.split("/")[2]}` };
+  if (platform === "instagram" && /^\/(?:p|reel|reels)\/[A-Za-z0-9_-]+$/.test(path))
+    return { url: `https://www.instagram.com${path}/` };
+  if (
+    platform === "linkedin" &&
+    /^\/feed\/update\/urn:li:(?:activity|share|ugcPost):\d+$/.test(path)
+  )
+    return { url: `https://www.linkedin.com${path}/` };
+  if (platform === "discord" && /^\/channels\/\d+\/\d+(?:\/\d+)?$/.test(path))
+    return { url: `https://discord.com${path}` };
+  if (platform === "facebook") {
+    if (/^\/groups\/\d+(?:\/posts\/\d+)?$/.test(path))
+      return { url: `https://www.facebook.com${path}` };
+    const post = /^\/(\d+)$/.exec(path);
+    if (post) return { url: `https://www.facebook.com/${post[1]}`, objectId: post[1] };
+  }
+  if (platform === "tiktok") {
+    const video = /^\/video\/(\d+)$/.exec(path);
+    if (video) return { url: `https://www.tiktok.com/player/v1/${video[1]}`, objectId: video[1] };
+  }
+  if (platform === "youtube") {
+    const video = /^\/(?:video|shorts)\/([A-Za-z0-9_-]+)$/.exec(path);
+    if (video) return { url: `https://youtu.be/${video[1]}` };
+  }
+  return undefined;
+}
+
+function recoveryReference(
+  platform: Platform,
+  key: string,
+): z.infer<typeof RecoveryReference> | undefined {
+  const reference = contentReference(platform, key);
+  return reference &&
+    reference.url.length <= 180 &&
+    (!reference.objectId || reference.objectId.length <= 80)
+    ? reference
+    : undefined;
+}
+
+export function browserActivityPageId(spaceId: string): string {
+  return hash([FORMAT, spaceId]);
+}
+
+function text(value: unknown): AgentToolResult {
+  return {
+    parts: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }],
+  };
+}
+function failure(message: string): AgentToolResult {
+  return { ...text(message), isError: true };
+}
+
+function readJournal(page: Page | null): Journal | null {
+  if (!page) return { format: FORMAT, entries: [] };
+  if (page.body.length > PAGE_BODY_MAX_LENGTH || !page.body.startsWith(HEADER)) return null;
+  const match = /^```json\n([\s\S]*)\n```\n?$/.exec(page.body.slice(HEADER.length));
+  if (!match?.[1]) return null;
+  try {
+    const parsed = Journal.safeParse(JSON.parse(match[1]));
+    if (
+      !parsed.success ||
+      new Set(parsed.data.entries.map((entry) => entry.id)).size !== parsed.data.entries.length
+    )
+      return null;
+    for (const entry of parsed.data.entries) {
+      if (entry.updatedAt < entry.createdAt) return null;
+      if (entry.status === "confirmed" && (entry.observation !== "visible" || !entry.referenceHash))
+        return null;
+      if (
+        entry.status === "failed" &&
+        entry.observation !== "not_found" &&
+        entry.observation !== "not_submitted"
+      )
+        return null;
+      if (entry.observation === "not_found" && !entry.referenceHash) return null;
+      for (const reference of [entry.target, entry.reference]) {
+        if (!reference) continue;
+        const key = targetKey(entry.platform, reference.url);
+        if (!key || recoveryReference(entry.platform, key)?.url !== reference.url) return null;
+      }
+    }
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+function bodyFor(journal: Journal): string {
+  return `${HEADER}\`\`\`json\n${JSON.stringify(journal)}\n\`\`\`\n`;
+}
+
+function rollCompleted(journal: Journal, keepId?: string): boolean {
+  const oldest = journal.entries
+    .filter(
+      (entry) => entry.id !== keepId && (entry.status === "confirmed" || entry.status === "failed"),
+    )
+    .sort((a, b) => a.updatedAt - b.updatedAt || a.id.localeCompare(b.id))[0];
+  if (!oldest) return false;
+  journal.entries = journal.entries.filter((entry) => entry.id !== oldest.id);
+  return true;
+}
+
+/** Only the current owned CMO root determines the product journal, including for child tasks. */
+async function scope(deps: BrowserActivityDeps, run: BrowserActivityRun): Promise<Bot | null> {
+  const bot = await deps.repos.bots.findById(run.botId);
+  if (!bot || bot.userId !== run.userId) return null;
+  const root = bot.parentBotId ? await deps.repos.bots.findById(bot.parentBotId) : bot;
+  if (
+    !root ||
+    root.userId !== run.userId ||
+    root.parentBotId ||
+    root.templateId !== "cmo" ||
+    root.templateSetup !== "ready" ||
+    !root.templateSpaceId
+  )
+    return null;
+  return root;
+}
+
+/** Validates every mutation, serializes with page edits, and uses the page revision CAS. Never logs or calls a provider. */
+export async function executeBrowserActivityTool(
+  deps: BrowserActivityDeps,
+  run: BrowserActivityRun,
+  name: BrowserActivityToolName,
+  input: unknown,
+): Promise<AgentToolResult> {
+  if (!isBrowserActivityToolName(name)) return failure("Unknown browser activity tool.");
+  const parsed = SCHEMAS[name].safeParse(input ?? {});
+  if (!parsed.success) return failure("Invalid browser activity input.");
+  try {
+    const root = await scope(deps, run);
+    if (!root?.templateSpaceId) return failure("The product workspace is unavailable.");
+    const team = await deps.repos.teams.findByOwnerId(run.userId);
+    if (!team || team.ownerId !== run.userId)
+      return failure("The product workspace is unavailable.");
+    const spaceId = root.templateSpaceId;
+    return await deps.locks.withLock(spacesLock(team.id), async () => {
+      const currentRoot = await scope(deps, run);
+      if (currentRoot?.id !== root.id || currentRoot.templateSpaceId !== spaceId)
+        return failure("The product workspace changed. Read it again.");
+      const space = await deps.repos.spaces.findById(team.id, spaceId);
+      const parentId = cmoPageId(spaceId, "social");
+      const parent = await deps.repos.pages.findById(team.id, parentId);
+      if (
+        !space ||
+        space.teamId !== team.id ||
+        !parent ||
+        parent.spaceId !== spaceId ||
+        parent.teamId !== team.id
+      )
+        return failure(
+          "The product Social page is unavailable. Restore the workspace before acting.",
+        );
+      const pageId = browserActivityPageId(spaceId);
+      const page = await deps.repos.pages.findById(team.id, pageId);
+      if (
+        page &&
+        (page.spaceId !== spaceId || page.teamId !== team.id || page.parentId !== parentId)
+      )
+        return failure("The browser activity page changed location. Restore it before acting.");
+      const journal = readJournal(page);
+      if (!journal)
+        return failure(
+          "The browser activity journal was changed or is unreadable. Reconcile it before sending anything; it was not overwritten.",
+        );
+      if (name === "browser_activity_list") {
+        const data = parsed.data as z.infer<typeof SCHEMAS.browser_activity_list>;
+        if (data.targetUrl && !data.platform) return failure("A target filter needs its platform.");
+        const key =
+          data.targetUrl && data.platform ? targetKey(data.platform, data.targetUrl) : undefined;
+        if (key === null)
+          return failure(
+            "Use an https platform URL without credentials, query, fragment or a private-message destination.",
+          );
+        const targetHash = key === undefined ? undefined : hash(key);
+        const unresolved = (entry: Entry) =>
+          entry.status === "reserved" || entry.status === "uncertain" ? 0 : 1;
+        const entries = journal.entries
+          .filter(
+            (entry) =>
+              (!data.platform || entry.platform === data.platform) &&
+              (!targetHash || entry.targetHash === targetHash) &&
+              (!data.status || entry.status === data.status),
+          )
+          .sort(
+            (a, b) =>
+              unresolved(a) - unresolved(b) ||
+              b.updatedAt - a.updatedAt ||
+              a.id.localeCompare(b.id),
+          );
+        const completed = journal.entries.filter(
+          (entry) => entry.status === "confirmed" || entry.status === "failed",
+        );
+        return text({
+          evidence: "browser_observed_not_api_verified",
+          entries: entries.slice(data.offset, data.offset + data.limit),
+          total: entries.length,
+          completedHistorySince: completed.length
+            ? new Date(Math.min(...completed.map((entry) => entry.createdAt))).toISOString()
+            : null,
+          history:
+            "Completed history is bounded and may omit older work. Inspect the destination before a new action; unresolved reservations never expire.",
+          ...(data.offset + data.limit < entries.length
+            ? { nextOffset: data.offset + data.limit }
+            : {}),
+        });
+      }
+      const now = deps.now();
+      const at = now.getTime();
+      let result: unknown;
+      let recordedId: string | undefined;
+      if (name === "browser_activity_begin") {
+        const data = parsed.data as z.infer<typeof SCHEMAS.browser_activity_begin>;
+        const key = targetKey(data.platform, data.targetUrl);
+        if (!key)
+          return failure(
+            "Use an https platform URL without credentials, query, fragment or a private-message destination.",
+          );
+        const targetHash = hash(key);
+        const contentHash = hash(
+          data.content.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase(),
+        );
+        const id = hash([
+          data.platform,
+          data.action,
+          targetHash,
+          data.action === "post" || data.action === "moderation" ? contentHash : null,
+        ]);
+        const previous = journal.entries.find((entry) => entry.id === id);
+        if (previous && (previous.status !== "failed" || !data.retryFailed))
+          return text({
+            sendAllowed: false,
+            entry: previous,
+            next:
+              previous.status === "failed"
+                ? "Inspect the destination; retryFailed is allowed only when the recorded failure proves nothing was submitted."
+                : "Do not send again. Inspect the destination and reconcile this reservation with browser_activity_record.",
+          });
+        const target = recoveryReference(data.platform, key);
+        const checkpointPage = data.checkpointPageId
+          ? await deps.repos.pages.findById(team.id, data.checkpointPageId)
+          : null;
+        if (
+          data.checkpointPageId &&
+          (!checkpointPage ||
+            checkpointPage.spaceId !== spaceId ||
+            checkpointPage.id === pageId ||
+            !checkpointPage.body.includes(data.content))
+        )
+          return failure(
+            "The checkpoint must be a saved page in this product Space containing the exact proposed content. Read or save it before acting.",
+          );
+        if ((data.action === "post" || !target) && !checkpointPage)
+          return failure(
+            "Save the exact copy and destination recovery context to a product checkpoint page first, then provide checkpointPageId. Do not submit without a recoverable reservation.",
+          );
+        // Unresolved submissions never age out. Completed history has an explicit 30-day horizon.
+        journal.entries = journal.entries.filter(
+          (entry) =>
+            entry.status === "reserved" ||
+            entry.status === "uncertain" ||
+            entry.updatedAt >= at - BROWSER_ACTIVITY_RETENTION_MS ||
+            entry.id === id,
+        );
+        if (!previous && journal.entries.length >= BROWSER_ACTIVITY_MAX) {
+          if (!rollCompleted(journal))
+            return failure(
+              "The browser activity journal is full of unresolved actions. Reconcile them before sending anything new.",
+            );
+        }
+        const entry: Entry = {
+          id,
+          platform: data.platform,
+          action: data.action,
+          targetHash,
+          contentHash,
+          runHash: hash(run.runId),
+          ...(target ? { target } : {}),
+          ...(checkpointPage
+            ? { checkpoint: { pageId: checkpointPage.id, revision: checkpointPage.revision } }
+            : {}),
+          status: "reserved",
+          attempt: (previous?.attempt ?? 0) + 1,
+          createdAt: previous?.createdAt ?? at,
+          updatedAt: at,
+        };
+        journal.entries = [...journal.entries.filter((row) => row.id !== id), entry];
+        result = {
+          sendAllowed: true,
+          entry,
+          next: "Submit once within the owner's task, then record the observed outcome for this exact attempt. If submission is uncertain, inspect instead of retrying.",
+        };
+      } else {
+        const data = parsed.data as z.infer<typeof SCHEMAS.browser_activity_record>;
+        const entry = journal.entries.find((row) => row.id === data.id);
+        if (!entry)
+          return failure("Reservation not found. Do not invent a receipt or submit again.");
+        if (entry.attempt !== data.attempt)
+          return failure("That reservation attempt changed. Read the journal before acting.");
+        const key = data.referenceUrl ? targetKey(entry.platform, data.referenceUrl) : undefined;
+        if (key === null)
+          return failure(
+            "The observed reference must be an https URL on the same platform without credentials, query or fragment.",
+          );
+        if (data.status === "confirmed" && (data.observation !== "visible" || !key))
+          return failure(
+            "Confirmation needs visible browser evidence and the platform page actually observed.",
+          );
+        if (data.status === "uncertain" && data.observation !== "unknown")
+          return failure("Use unknown for an uncertain submission.");
+        if (
+          data.status === "failed" &&
+          data.observation !== "not_found" &&
+          data.observation !== "not_submitted"
+        )
+          return failure(
+            "Failure requires evidence that the action was not submitted or was not found after inspection.",
+          );
+        if (data.observation === "not_found" && !key)
+          return failure("A not-found observation needs the platform page inspected.");
+        if (
+          entry.status === "uncertain" &&
+          data.status === "failed" &&
+          data.observation !== "not_found"
+        )
+          return failure(
+            "Inspect the destination before resolving an uncertain submission as failed.",
+          );
+        if (
+          entry.status === "reserved" &&
+          entry.runHash !== hash(run.runId) &&
+          data.status === "failed" &&
+          data.observation !== "not_found"
+        )
+          return failure(
+            "This reservation survived an earlier run. Inspect the destination and record not_found evidence before resolving it as failed.",
+          );
+        const referenceHash = key ? hash(key) : undefined;
+        const reference = key ? recoveryReference(entry.platform, key) : undefined;
+        if (
+          data.status === "confirmed" &&
+          ["post", "reply", "comment"].includes(entry.action) &&
+          !reference
+        )
+          return failure(
+            "Confirmation needs the public content permalink or the Discord channel/message actually observed, not a platform home or profile page.",
+          );
+        if (entry.status === "confirmed" || entry.status === "failed") {
+          if (
+            entry.status === data.status &&
+            entry.observation === data.observation &&
+            entry.referenceHash === referenceHash
+          )
+            return text({ entry, evidence: "browser_observed_not_api_verified" });
+          return failure("That attempt already has a completed outcome. It cannot be rewritten.");
+        }
+        const { referenceHash: _oldReference, reference: _oldRecovery, ...rest } = entry;
+        const updated: Entry = {
+          ...rest,
+          status: data.status,
+          observation: data.observation,
+          ...(referenceHash ? { referenceHash } : {}),
+          ...(reference ? { reference } : {}),
+          updatedAt: at,
+        };
+        journal.entries = journal.entries.map((row) => (row.id === data.id ? updated : row));
+        recordedId = updated.id;
+        result = { entry: updated, evidence: "browser_observed_not_api_verified" };
+      }
+      let body = bodyFor(journal);
+      while (body.length > PAGE_BODY_MAX_LENGTH) {
+        if (!rollCompleted(journal, recordedId))
+          return failure(
+            "The browser activity journal is full of unresolved actions. Reconcile them before sending anything new.",
+          );
+        body = bodyFor(journal);
+      }
+      if (page) {
+        const saved = await deps.repos.pages.update(
+          { ...page, body, revision: page.revision + 1, updatedBy: "bot", updatedAt: now },
+          page.revision,
+        );
+        if (!saved)
+          return failure(
+            "The browser activity journal changed during the save. Read it again; do not send.",
+          );
+      } else {
+        if ((await deps.repos.pages.countBySpace(team.id, spaceId)) >= PAGES_PER_SPACE_MAX)
+          return failure("The product workspace is full. Do not send.");
+        const siblings = (await deps.repos.pages.listBySpace(team.id, spaceId)).filter(
+          (candidate) => candidate.parentId === parentId,
+        );
+        await deps.repos.pages.create({
+          id: pageId,
+          teamId: team.id,
+          spaceId,
+          parentId,
+          title: "Browser activity",
+          body,
+          position: Math.max(-1, ...siblings.map((candidate) => candidate.position)) + 1,
+          revision: 1,
+          updatedBy: "bot",
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      return text(result);
+    });
+  } catch {
+    return failure(
+      "Browser activity could not be saved. Do not send or retry a submission; read the journal and inspect the destination first.",
+    );
+  }
+}

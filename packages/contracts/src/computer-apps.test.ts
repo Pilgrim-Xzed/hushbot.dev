@@ -8,6 +8,7 @@ describe("computer app destinations", () => {
       "google-calendar",
       "google-drive",
       "slack",
+      "discord",
       "notion",
       "github",
       "linkedin",
