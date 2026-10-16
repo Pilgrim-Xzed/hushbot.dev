@@ -28,7 +28,12 @@ import {
   pauseAutopilot,
   regateReturned,
 } from "./autopilot-service.js";
-import { browserActivityBlocks, browserActivityPageId } from "./browser-activity.js";
+import {
+  browserActivityBlocks,
+  browserActivityEntries,
+  browserActivityPageId,
+  browserCopyPageId,
+} from "./browser-activity.js";
 import {
   enqueueUserMessage,
   getChat,
@@ -221,6 +226,8 @@ async function setup(
     jobs?: ExecutorDeps["jobs"];
     critic?: ExecutorDeps["critic"];
     fetch?: ExecutorDeps["fetch"];
+    /** The run's clock; the fixed instant unless a test moves time. */
+    now?: () => Date;
   } = {},
 ) {
   const repos = createMemoryRepos();
@@ -245,7 +252,7 @@ async function setup(
     localComputers: options.localComputers ?? null,
     boots,
     control,
-    now,
+    now: options.now ?? now,
     locks,
     secrets: ["super-secret-key-value"],
     retryBaseMs: options.retryBaseMs ?? 0,
@@ -256,7 +263,7 @@ async function setup(
     ...(options.critic ? { critic: options.critic } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
-  const deps = { repos, events, now, locks, liveRuns };
+  const deps = { repos, events, now: options.now ?? now, locks, liveRuns };
   /** Every frame bot-1's owner's stream carries from now on. */
   const frames: StreamFrame[] = [];
   events.subscribeAccount("user-1", (frame) => frames.push(frame));
@@ -6235,10 +6242,11 @@ describe("run executor — browser campaign authority", () => {
     runtime: AgentRuntime,
     slot = "growth",
     quietHours: "off" | "default" = "off",
+    clock?: () => Date,
   ) {
     const log = { execs: [] as string[], actions: [] as ComputerAction[][] };
     const computer = fakeComputer(log);
-    const base = await setup(runtime, fakeProvider(computer));
+    const base = await setup(runtime, fakeProvider(computer), clock ? { now: clock } : {});
     const created = await createBot(base.deps, {
       userId: "user-1",
       name: "CMO",
@@ -6494,6 +6502,119 @@ describe("run executor — browser campaign authority", () => {
     expect(
       (await current.repos.schedules.findById(current.cmo.id, current.schedule.id))?.lastOutcome,
     ).toBe("runtime_outdated");
+  });
+
+  it("runs day after day: Growth posts, Follow-up replies, the next Growth starts from yesterday", async () => {
+    // Daytime in the owner's zone (UTC): quiet hours never apply here.
+    let at = new Date("2026-01-05T10:07:00.000Z");
+    const clock = () => at;
+    const prompts: string[] = [];
+    const current = await fixture(
+      scriptedRuntime(async function* (execute, _signal, request) {
+        prompts.push(request.prompt);
+        const day = prompts.length;
+        if (day === 2) {
+          // Follow-up: a reply in a thread the digest can later list.
+          const begun = JSON.parse(
+            toolResultText(
+              await execute("browser_activity_begin", {
+                platform: "x",
+                action: "reply",
+                targetUrl: "https://x.com/i/status/777",
+                content: "A fictional answer to the question under the launch post.",
+              }),
+            ),
+          );
+          expect(begun.sendAllowed).toBe(true);
+          await execute("computer_observe", {});
+          await execute("computer_act", { actions: [{ type: "key", keys: "Return" }] });
+          await execute("browser_activity_record", {
+            id: begun.entry.id,
+            attempt: begun.entry.attempt,
+            status: "confirmed",
+            observation: "visible",
+            referenceUrl: "https://x.com/i/status/777",
+          });
+        } else {
+          // Growth: one original post, its copy kept by the journal.
+          const begun = JSON.parse(
+            toolResultText(
+              await execute("browser_activity_begin", {
+                platform: "x",
+                action: "post",
+                targetUrl: "https://x.com/compose/post",
+                content: `Fictional launch note for day ${day}: one idea, one detail.`,
+              }),
+            ),
+          );
+          expect(begun.sendAllowed).toBe(true);
+          await execute("computer_observe", {});
+          await execute("computer_act", {
+            actions: [{ type: "open", url: "https://x.com/compose/post" }],
+          });
+          await execute("browser_activity_record", {
+            id: begun.entry.id,
+            attempt: begun.entry.attempt,
+            status: "confirmed",
+            observation: "visible",
+            referenceUrl: `https://x.com/i/status/90${day}`,
+          });
+        }
+        yield { type: "done", text: "Done for this run." };
+      }),
+      "growth",
+      "off",
+      clock,
+    );
+    const slotOf = async (id: "growth" | "engagement") =>
+      (await current.repos.schedules.listByBot(current.cmo.id)).find(
+        (schedule) => schedule.slot === id,
+      )!;
+    const fire = async (slot: "growth" | "engagement") => {
+      const schedule = await slotOf(slot);
+      await current.repos.schedules.update({ ...schedule, nextRunAt: at });
+      await fireDueSchedules({ ...current.deps, executor: current.executor });
+      const active = await current.repos.runs.findActiveByBot(current.cmo.id);
+      if (active) await current.executor.wait(active.id);
+    };
+    // Day 1, 10:07: Growth posts.
+    await fire("growth");
+    // Day 1, 16:07: Follow-up replies.
+    at = new Date("2026-01-05T16:07:00.000Z");
+    await fire("engagement");
+    // Day 2, 10:07: Growth again, from yesterday's state.
+    at = new Date("2026-01-06T10:07:00.000Z");
+    await fire("growth");
+
+    expect(prompts).toHaveLength(3);
+    const third = prompts[2]!;
+    expect(third).toContain("Since your last run:");
+    // Yesterday's work is there to follow up, and today's caps start fresh.
+    expect(third).toContain("x post https://x.com/i/status/901");
+    expect(third).toContain("x reply https://x.com/i/status/777");
+    expect(third).toContain("today 0/2 posts · 0/8 replies");
+    // The journal holds the three actions, confirmed; the copy page holds the words once each.
+    const entries = (await browserActivityEntries(current.deps, current.cmo.id)) ?? [];
+    expect(entries.map((entry) => [entry.action, entry.status])).toEqual([
+      ["post", "confirmed"],
+      ["reply", "confirmed"],
+      ["post", "confirmed"],
+    ]);
+    const team = (await current.repos.teams.findByOwnerId(current.cmo.userId))!;
+    const copy = await current.repos.pages.findById(
+      team.id,
+      browserCopyPageId(current.cmo.templateSpaceId!),
+    );
+    expect(copy?.body).toContain("Fictional launch note for day 1");
+    expect(copy?.body).toContain("Fictional launch note for day 3");
+    expect(copy?.body).toContain("A fictional answer to the question");
+    // Nothing touched the Feed ledger; every run ended as ran; the schedules moved on a day.
+    expect(await current.repos.marketingItems.listByBot(current.cmo.id)).toEqual([]);
+    for (const slot of ["growth", "engagement"] as const) {
+      const schedule = await slotOf(slot);
+      expect(schedule.lastOutcome).toBe("ran");
+      expect(schedule.nextRunAt?.getTime()).toBeGreaterThan(at.getTime());
+    }
   });
 
   it("refuses a reservation on a platform the owner's plan did not select, in the slot and its child", async () => {
