@@ -16,13 +16,19 @@ import type { Repos } from "./repos.js";
  * its last checkpoint. Counts, public content links and the bot's own
  * checkpoint words only; never copy, handles or anything from the audience.
  */
-export const GROWTH_DIGEST_MAX_LENGTH = 1600;
+export const GROWTH_DIGEST_MAX_LENGTH = 2400;
 /** Confirmed work this recent is worth revisiting for replies. */
 export const GROWTH_FOLLOW_UP_WINDOW_MS = 72 * 3_600_000;
 const FOLLOW_UP_PER_PLATFORM = 2;
 const RECONCILE_MAX = 4;
 const CHECKPOINT_MAX_LENGTH = 320;
 const NEXT_ACTIONS_MAX_LENGTH = 240;
+/** Lines of Campaign ## Next, Communities ## Watchlist and ## Discord the digest carries, and their length. */
+const STATE_LINES_MAX = 6;
+const STATE_LINE_MAX_LENGTH = 160;
+/** A Blocked line dated this recently still holds; older ones are stale and read as cleared. */
+const BLOCKED_WINDOW_MS = 24 * 3_600_000;
+const DATE_IN_LINE = /\b(20\d{2}-\d{2}-\d{2})\b/;
 const PAGE_ROLES = ["campaign", "voice", "social", "communities", "results"] as const;
 const PAGE_NAMES: Record<(typeof PAGE_ROLES)[number], string> = {
   campaign: "Campaign",
@@ -232,10 +238,34 @@ export async function growthDigest(deps: Deps, input: GrowthDigestInput): Promis
     );
   if (followUps.length > 0) optional.push(`Follow up: ${followUps.join(" · ")}`);
 
+  // The campaign's own state, in the bot's words: what to revisit, what is
+  // blocked today, the communities it watches and the Discord scope.
+  const stateLines = (body: string | undefined, heading: string): string[] =>
+    body
+      ? sectionLines(body, heading)
+          .slice(0, STATE_LINES_MAX)
+          .map((line) => clip(line, STATE_LINE_MAX_LENGTH))
+      : [];
+  const blocked = stateLines(campaign?.body, "## Blocked").filter((line) => {
+    const dated = DATE_IN_LINE.exec(line)?.[1];
+    if (!dated) return false;
+    const at = Date.parse(`${dated}T00:00:00Z`);
+    return Number.isFinite(at) && now - at <= BLOCKED_WINDOW_MS + 86_400_000;
+  });
+  if (blocked.length > 0) optional.splice(0, 0, `Blocked (skip today): ${blocked.join(" · ")}`);
+  const next = stateLines(campaign?.body, "## Next");
+  if (next.length > 0) optional.push(`Next: ${next.join(" · ")}`);
+  const communities = pages.find((entry) => entry.role === "communities")?.page;
+  const watch = stateLines(communities?.body, "## Watchlist");
+  if (watch.length > 0) optional.push(`Watch: ${watch.join(" · ")}`);
+  if ((input.platforms as readonly string[]).includes("discord")) {
+    const discord = stateLines(communities?.body, "## Discord");
+    if (discord.length > 0) optional.push(`Discord: ${discord.join(" · ")}`);
+  }
   const social = pages.find((entry) => entry.role === "social")?.page;
   if (social) {
-    const next = sectionLines(social.body, "## Next actions").join(" ");
-    if (next) optional.push(`Next actions: ${clip(next, NEXT_ACTIONS_MAX_LENGTH)}`);
+    const nextActions = sectionLines(social.body, "## Next actions").join(" ");
+    if (nextActions) optional.push(`Next actions: ${clip(nextActions, NEXT_ACTIONS_MAX_LENGTH)}`);
   }
 
   const render = (lines: readonly string[]) =>

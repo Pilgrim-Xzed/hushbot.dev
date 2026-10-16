@@ -1,3 +1,4 @@
+import type { CmoBrowserChannel } from "@hush/contracts";
 import { describe, expect, it } from "vitest";
 import type { AgentToolResult } from "./agent.js";
 import { browserActivityPageId, executeBrowserActivityTool } from "./browser-activity.js";
@@ -66,12 +67,16 @@ async function setup() {
     });
     if (result.isError) throw new Error(`record refused: ${text(result)}`);
   };
-  const setSection = async (role: "campaign" | "social", heading: string, lines: string[]) => {
+  const setSection = async (
+    role: "campaign" | "social" | "communities",
+    heading: string,
+    lines: string[],
+  ) => {
     const page = (await repos.pages.findById("team-a", cmoPageId("space-a", role)))!;
     const body = replaceSection(page.body, heading, lines);
     await repos.pages.update({ ...page, body, revision: page.revision + 1 }, page.revision);
   };
-  const digest = (platforms: ("x" | "threads" | "reddit")[], sinceHoursAgo = 24) =>
+  const digest = (platforms: CmoBrowserChannel[], sinceHoursAgo = 24) =>
     growthDigest(deps, {
       bot: BOT,
       platforms,
@@ -171,6 +176,38 @@ describe("growth digest", () => {
     expect(digest).toContain("- Checkpoint: Posted the launch thread; answer its comments next.");
     expect(digest).toContain("- Next actions: Reply in the Threads launch thread.");
     expect(digest).not.toContain("A fictional");
+    expect(digest.length).toBeLessThanOrEqual(GROWTH_DIGEST_MAX_LENGTH);
+  });
+
+  it("carries the campaign's own state: Next, a dated Blocked line, the Watchlist and the Discord scope", async () => {
+    const context = await setup();
+    await context.setSection("campaign", "## Next", [
+      "x https://x.com/i/status/5 · two questions in the replies",
+      "threads https://www.threads.com/t/zzz · ask what they tried",
+    ]);
+    await context.setSection("campaign", "## Blocked", [
+      "instagram · human check · 2026-10-15",
+      "reddit · signed out · 2026-09-01",
+    ]);
+    await context.setSection("communities", "## Watchlist", [
+      "r/startups · no self-promotion · read 2026-10-14",
+      'search "replying to customers at night" (x, threads)',
+    ]);
+    await context.setSection("communities", "## Discord", [
+      "server https://discord.com/channels/100000000000000001 · post in #help #general · announcements #announcements · moderation: none",
+    ]);
+    const digest = await context.digest(["x", "threads", "instagram", "discord"]);
+    expect(digest).toContain("- Blocked (skip today): instagram · human check · 2026-10-15");
+    expect(digest).not.toContain("reddit · signed out");
+    expect(digest).toContain(
+      "- Next: x https://x.com/i/status/5 · two questions in the replies · threads https://www.threads.com/t/zzz · ask what they tried",
+    );
+    expect(digest).toContain("- Watch: r/startups · no self-promotion · read 2026-10-14 · search");
+    expect(digest).toContain(
+      "- Discord: server https://discord.com/channels/100000000000000001 · post in #help",
+    );
+    // Without Discord among the platforms, its scope stays out.
+    expect(await context.digest(["x"])).not.toContain("- Discord:");
     expect(digest.length).toBeLessThanOrEqual(GROWTH_DIGEST_MAX_LENGTH);
   });
 

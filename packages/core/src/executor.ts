@@ -1991,6 +1991,9 @@ export function createRunExecutor(deps: ExecutorDeps): RunExecutor {
           delegate: delegation,
           ...(scheduled ? { scheduled } : {}),
           ...(scheduled && budget !== undefined ? { stepBudget: budget } : {}),
+          ...(templateSlot?.browserExecution && scheduleScope
+            ? { browserExecution: { channels: slotInstructionChannels(scheduleScope.instruction) } }
+            : {}),
           ...(drafts.length > 0 ? { drafts } : {}),
           ...(propose && feedPreparation ? { propose: true } : {}),
           ...(propose && autopilot ? { autopilot } : {}),
