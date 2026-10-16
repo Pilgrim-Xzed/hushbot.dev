@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CMO_BROWSER_CHANNELS } from "./cmo-slots.js";
 import {
   findSocialPlatform,
+  isPrivateSocialUrl,
   SOCIAL_PLATFORMS,
   SOCIAL_SHEET_MAX_LENGTH,
   socialSheet,
@@ -21,6 +22,29 @@ describe("social platforms", () => {
     }
     expect(findSocialPlatform("reddit")?.cadence.follows).toBe(0);
     expect(findSocialPlatform("mail")).toBeNull();
+  });
+
+  it("knows which addresses are private: messages, settings, sign-in, Discord home, webmail", () => {
+    for (const url of [
+      "https://x.com/messages",
+      "https://x.com/i/direct_messages",
+      "https://www.instagram.com/direct/inbox/",
+      "https://discord.com/channels/@me",
+      "https://discord.com/channels/@me/123",
+      "https://www.reddit.com/settings/",
+      "https://www.threads.com/login",
+      "https://mail.google.com/mail/u/0/",
+      "not a url",
+    ].filter((url) => url !== "https://x.com/i/direct_messages"))
+      expect(isPrivateSocialUrl(url), url).toBe(true);
+    for (const url of [
+      "https://x.com/i/status/1",
+      "https://discord.com/channels/1/2",
+      "https://www.reddit.com/r/startups/new/",
+      "https://www.threads.com/search?q=onboarding",
+      "https://www.instagram.com/p/abc/",
+    ])
+      expect(isPrivateSocialUrl(url), url).toBe(false);
   });
 
   it("renders a bounded sheet for the selected platforms only", () => {

@@ -1,5 +1,11 @@
 import type { ComputerState } from "@hush/contracts";
-import type { Computer, ComputerAction, ComputerProvider, FileEntry } from "@hush/core";
+import type {
+  Computer,
+  ComputerAction,
+  ComputerPage,
+  ComputerProvider,
+  FileEntry,
+} from "@hush/core";
 
 /**
  * In-memory computer for tests and offline development. Semantics mirror the
@@ -19,12 +25,18 @@ export interface FakeScreenInspection {
   actions: ComputerAction[][];
   /** Live views opened so far. */
   streams: number;
+  /** Addresses opened on this screen, by an open action or a page read with a url. */
+  opens: string[];
+  /** The page this screen's browser shows; null before any open. */
+  currentUrl: string | null;
 }
 
 export interface FakeComputerInspection extends FakeScreenInspection {
   state: ComputerState;
   /** The machine's one home, shared by every screen. */
   files: Map<string, string>;
+  /** Pages the fake browser shows by address; an unknown address gets a plain page naming its host. */
+  pages: Map<string, Omit<ComputerPage, "challenge">>;
   /** ensureRunning calls so far, and whether each one listened for progress. */
   boots: { onProgress: boolean }[];
   /** Desktop restarts so far; files and profiles stayed through each. */
@@ -191,6 +203,47 @@ function createFakeComputer(
       assertRunning();
       record.actions.push(actions.map((action) => ({ ...action })));
       screen.actions.push(actions.map((action) => ({ ...action })));
+      for (const action of actions) {
+        if (action.type === "open") {
+          screen.currentUrl = action.url;
+          screen.opens.push(action.url);
+        }
+      }
+    },
+    async readPage(options) {
+      assertRunning();
+      if (options.url) {
+        screen.currentUrl = options.url;
+        screen.opens.push(options.url);
+      }
+      const url = screen.currentUrl;
+      if (url === null) return null;
+      const known = record.pages.get(url);
+      const host = (() => {
+        try {
+          return new URL(url).hostname;
+        } catch {
+          return url;
+        }
+      })();
+      const whole = known ?? {
+        url,
+        title: host,
+        total: 0,
+        text: `Scripted page for ${host}.`,
+        links: [],
+      };
+      const full = whole.text;
+      const offset = Math.min(options.offset ?? 0, full.length);
+      const limit = options.limit ?? full.length;
+      return {
+        url: whole.url,
+        title: whole.title,
+        total: full.length,
+        text: full.slice(offset, offset + limit),
+        ...(options.links ? { links: [...(whole.links ?? [])] } : {}),
+        challenge: null,
+      };
     },
     async readFile(path) {
       assertRunning();
@@ -232,9 +285,12 @@ export function createFakeComputerProvider(): FakeComputerProvider {
       record = {
         state: "off",
         files: new Map(),
+        pages: new Map(),
         execs: [],
         actions: [],
         streams: 0,
+        opens: [],
+        currentUrl: null,
         boots: [],
         restarts: 0,
         signOuts: 0,
@@ -248,7 +304,7 @@ export function createFakeComputerProvider(): FakeComputerProvider {
   const screenOf = (record: FakeComputerInspection, screenId: string | null) => {
     let screen = record.screens.get(screenId);
     if (!screen) {
-      screen = { execs: [], actions: [], streams: 0 };
+      screen = { execs: [], actions: [], streams: 0, opens: [], currentUrl: null };
       record.screens.set(screenId, screen);
     }
     return screen;

@@ -465,16 +465,26 @@ describe("fake computer bookkeeping", () => {
     expect(inspected.execs).toEqual(["echo hi", "echo default"]);
     expect(inspected.actions).toEqual([[{ type: "move", x: 1, y: 2 }]]);
     expect(inspected.streams).toBe(1);
-    expect(inspected.screens.get("s1")).toEqual({ execs: ["echo hi"], actions: [], streams: 0 });
+    expect(inspected.screens.get("s1")).toEqual({
+      execs: ["echo hi"],
+      actions: [],
+      streams: 0,
+      opens: [],
+      currentUrl: null,
+    });
     expect(inspected.screens.get("s2")).toEqual({
       execs: [],
       actions: [[{ type: "move", x: 1, y: 2 }]],
       streams: 1,
+      opens: [],
+      currentUrl: null,
     });
     expect(inspected.screens.get(null)).toEqual({
       execs: ["echo default"],
       actions: [],
       streams: 0,
+      opens: [],
+      currentUrl: null,
     });
     expect(provider.inspect("other").execs).toEqual([]);
   });
@@ -559,6 +569,44 @@ describe("fake computer bookkeeping", () => {
     await computer.ensureRunning();
     await computer.stop();
     expect(await computer.status()).toBe("off");
+  });
+});
+
+describe("fake computer pages", () => {
+  it("reads the page its screen shows, after an open action or a read with a url, per screen", async () => {
+    const provider = createFakeComputerProvider();
+    const first = provider.computer({ machineId: "m1", screenId: "s1" });
+    const second = provider.computer({ machineId: "m1", screenId: "s2" });
+    await first.ensureRunning();
+    expect(await first.readPage?.({})).toBeNull();
+    provider.inspect("m1").pages.set("https://x.com/i/status/1", {
+      url: "https://x.com/i/status/1",
+      title: "A thread",
+      total: 0,
+      text: "First post. Second post. Third post.",
+      links: [{ text: "reply", href: "https://x.com/i/status/2" }],
+    });
+    await first.act([{ type: "open", url: "https://x.com/i/status/1", newTab: false }]);
+    const page = await first.readPage?.({ offset: 12, limit: 12, links: true });
+    expect(page).toEqual({
+      url: "https://x.com/i/status/1",
+      title: "A thread",
+      total: 36,
+      text: "Second post.",
+      links: [{ text: "reply", href: "https://x.com/i/status/2" }],
+      challenge: null,
+    });
+    // A read with a url opens it; an unknown address gets a plain page naming its host.
+    const other = await second.readPage?.({ url: "https://www.threads.com/search?q=hush" });
+    expect(other).toMatchObject({
+      url: "https://www.threads.com/search?q=hush",
+      title: "www.threads.com",
+    });
+    expect(other?.links).toBeUndefined();
+    const inspected = provider.inspect("m1");
+    expect(inspected.screens.get("s1")?.opens).toEqual(["https://x.com/i/status/1"]);
+    expect(inspected.screens.get("s2")?.currentUrl).toBe("https://www.threads.com/search?q=hush");
+    expect(inspected.screens.get("s1")?.currentUrl).toBe("https://x.com/i/status/1");
   });
 });
 

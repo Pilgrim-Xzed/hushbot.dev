@@ -10,6 +10,8 @@ import type {
   ComputerActOptions,
   ComputerExecOptions,
   ComputerFrame,
+  ComputerPage,
+  ComputerPageOptions,
   ComputerStream,
   EgressRoute,
   ScreenRef,
@@ -19,6 +21,7 @@ import {
   ComputerChallengeSchema,
   ComputerFrameUnsupportedError,
   ComputerHandsOffError,
+  ComputerPageUnsupportedError,
 } from "@hush/core";
 import * as z from "zod";
 
@@ -87,7 +90,14 @@ export const SCREEN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
  * Routes that act on one screen. Files live in the machine's shared home,
  * so the file routes never name one.
  */
-const SCREEN_ROUTES: ReadonlySet<string> = new Set(["/v1/shell", "/v1/observe", "/v1/act"]);
+const SCREEN_ROUTES: ReadonlySet<string> = new Set([
+  "/v1/shell",
+  "/v1/observe",
+  "/v1/act",
+  "/v1/page",
+]);
+/** A page read may open an address and wait for it to load first. */
+export const PAGE_REQUEST_TIMEOUT_MS = 45_000;
 
 export const DEFAULT_EXEC_TIMEOUT_MS = 60_000;
 export const EXEC_REQUEST_SLACK_MS = 10_000;
@@ -153,6 +163,19 @@ export function shellRequestBody(
 ): { command: string; timeoutMs: number; unattended?: true } {
   return { command, timeoutMs, ...(options?.unattended ? { unattended: true as const } : {}) };
 }
+/** /v1/page's answer: the extension's page (null when no web page is open) and the screen's human check. */
+export const PageResponseSchema = z.object({
+  page: z
+    .object({
+      url: z.string(),
+      title: z.string().default(""),
+      total: z.number().int().min(0),
+      text: z.string(),
+      links: z.array(z.object({ text: z.string(), href: z.string() })).optional(),
+    })
+    .nullable(),
+  challenge: ComputerChallengeSchema.nullable().optional(),
+});
 export const ReadFileResponseSchema = z.object({ content: z.string() });
 export const ListFilesResponseSchema = z.object({
   entries: z.array(
@@ -195,6 +218,12 @@ export interface ComputerControlClient {
   /** Live multipart stream; the caller's signal ends it. */
   stream(signal: AbortSignal): Promise<ComputerStream>;
   frame(options: ComputerFrameRequest, signal: AbortSignal): Promise<ComputerFrame | null>;
+  /**
+   * The screen's page as text through POST /v1/page; a control server from
+   * before the route throws ComputerPageUnsupportedError, and a human check
+   * on the screen ComputerChallengeError, as /v1/act would.
+   */
+  page(options: ComputerPageOptions): Promise<ComputerPage | null>;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -461,7 +490,30 @@ export function createComputerControlClient(
     return safe.slice(0, 500);
   }
 
-  return {
+  const client: ComputerControlClient = {
+    async page(pageOptions): Promise<ComputerPage | null> {
+      const body = {
+        ...(pageOptions.url ? { url: pageOptions.url, newTab: pageOptions.newTab ?? false } : {}),
+        ...(pageOptions.offset !== undefined ? { offset: pageOptions.offset } : {}),
+        ...(pageOptions.limit !== undefined ? { limit: pageOptions.limit } : {}),
+        ...(pageOptions.links !== undefined ? { links: pageOptions.links } : {}),
+      };
+      let answer: z.infer<typeof PageResponseSchema>;
+      try {
+        answer = await client.request(PageResponseSchema, "/v1/page", body, {
+          timeoutMs: PAGE_REQUEST_TIMEOUT_MS,
+          maxBytes: MAX_RESPONSE_BYTES,
+        });
+      } catch (error) {
+        if (error instanceof ComputerControlStatusError && error.status === 404)
+          throw new ComputerPageUnsupportedError();
+        if (error instanceof ComputerControlStatusError && error.status === 503)
+          throw new Error("The screen's browser did not answer. Open it and try again.");
+        throw error;
+      }
+      return answer.page ? { ...answer.page, challenge: answer.challenge ?? null } : null;
+    },
+
     async request<T extends z.ZodType>(
       schema: T,
       pathname: string,
@@ -621,4 +673,5 @@ export function createComputerControlClient(
       };
     },
   };
+  return client;
 }

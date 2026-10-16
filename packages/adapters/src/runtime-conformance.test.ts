@@ -313,7 +313,9 @@ interface CapturedArgs {
   tools?: Record<string, FakeTool>;
   abortSignal?: AbortSignal;
   stopWhen?: unknown;
-  prepareStep?: (options: { messages: ModelMessage[] }) => { messages: ModelMessage[] };
+  prepareStep?: (options: { messages: ModelMessage[]; stepNumber?: number }) => {
+    messages: ModelMessage[];
+  };
   maxRetries?: number;
   reasoning?: string;
 }

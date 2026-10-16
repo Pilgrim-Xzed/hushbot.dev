@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Computer, ComputerAction, ComputerChallenge } from "./computer.js";
-import { ComputerHandsOffError } from "./computer.js";
+import type { Computer, ComputerAction, ComputerChallenge, ComputerPage } from "./computer.js";
+import { ComputerHandsOffError, ComputerPageUnsupportedError } from "./computer.js";
 import {
   ASK_OWNER_TOOL,
   AskOwnerDuringChallengeInput,
@@ -425,6 +425,175 @@ describe("computer tools", () => {
     expect(isComputerToolName(ASK_OWNER_TOOL)).toBe(false);
     expect(isComputerToolName("computer_act")).toBe(true);
     expect(defs.find((def) => def.name === "computer_act")?.description).toContain("screenshot");
+  });
+});
+
+describe("computer tools: reading pages as text", () => {
+  function readable(
+    log: { reads: unknown[] },
+    page: Partial<ComputerPage> | null | Error = {},
+  ): Computer {
+    const base = fakeComputer({ observes: [], actions: [] });
+    return {
+      ...base,
+      async readPage(options) {
+        log.reads.push(options);
+        if (page instanceof Error) throw page;
+        if (page === null) return null;
+        return {
+          url: "https://x.com/i/status/1",
+          title: "A thread",
+          total: 36,
+          text: "First post. Second post. Third post.",
+          ...page,
+        };
+      },
+    };
+  }
+
+  it("offers computer_read beside observe and act", () => {
+    expect(computerToolDefs({ local: false }).map((tool) => tool.name)).toContain("computer_read");
+    expect(isComputerToolName("computer_read")).toBe(true);
+  });
+
+  it("reads the page on screen, or opens an address first, and lists links on request", async () => {
+    const log = { reads: [] as unknown[] };
+    const session = createComputerToolSession();
+    const computer = readable(log, {
+      links: [{ text: "reply", href: "https://x.com/i/status/2" }],
+    });
+    const current = await executeComputerTool(computer, "computer_read", {}, session);
+    expect(current.isError).not.toBe(true);
+    const text = current.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
+    expect(text).toContain("URL: https://x.com/i/status/1");
+    expect(text).toContain("Title: A thread");
+    expect(text).toContain("Text, characters 0–36 of 36:");
+    expect(text).toContain("First post. Second post. Third post.");
+    expect(text).toContain("- reply — https://x.com/i/status/2");
+    expect(log.reads[0]).toEqual({ offset: 0, limit: 8000, links: false });
+    await executeComputerTool(
+      computer,
+      "computer_read",
+      {
+        url: "https://www.threads.com/search?q=hush",
+        newTab: true,
+        offset: 100,
+        limit: 500,
+        links: true,
+      },
+      session,
+    );
+    expect(log.reads[1]).toEqual({
+      url: "https://www.threads.com/search?q=hush",
+      newTab: true,
+      offset: 100,
+      limit: 500,
+      links: true,
+    });
+    // Reading never counts as having seen the screen: coordinates still need a screenshot.
+    expect(session.observed).toBe(false);
+  });
+
+  it("says where the slice ends when more text follows", async () => {
+    const log = { reads: [] as unknown[] };
+    const result = await executeComputerTool(
+      readable(log, { total: 9000, text: "x".repeat(200) }),
+      "computer_read",
+      { offset: 100, limit: 200 },
+      createComputerToolSession(),
+    );
+    expect(result.parts[0]).toMatchObject({
+      text: expect.stringContaining("characters 100–300 of 9000 (more: offset 300)"),
+    });
+  });
+
+  it("never reads private messaging, settings or sign-in pages, requested or landed on", async () => {
+    const log = { reads: [] as unknown[] };
+    const session = createComputerToolSession();
+    const refused = await executeComputerTool(
+      readable(log),
+      "computer_read",
+      { url: "https://x.com/messages" },
+      session,
+    );
+    expect(refused.isError).toBe(true);
+    expect(log.reads).toEqual([]);
+    const landed = await executeComputerTool(
+      readable(log, { url: "https://discord.com/channels/@me/1", text: "a private message" }),
+      "computer_read",
+      {},
+      session,
+    );
+    expect(landed.isError).toBe(true);
+    expect(JSON.stringify(landed)).not.toContain("a private message");
+  });
+
+  it("explains an older runtime, a computer that cannot read, and an empty screen", async () => {
+    const log = { reads: [] as unknown[] };
+    const session = createComputerToolSession();
+    const outdated = await executeComputerTool(
+      readable(log, new ComputerPageUnsupportedError()),
+      "computer_read",
+      {},
+      session,
+    );
+    expect(outdated.isError).toBe(true);
+    expect(JSON.stringify(outdated)).toContain("older Hush runtime");
+    const host = await executeComputerTool(
+      fakeComputer({ observes: [], actions: [] }),
+      "computer_read",
+      {},
+      session,
+    );
+    expect(host.isError).toBe(true);
+    expect(JSON.stringify(host)).toContain("cannot read pages as text");
+    const empty = await executeComputerTool(readable(log, null), "computer_read", {}, session);
+    expect(empty.isError).not.toBe(true);
+    expect(JSON.stringify(empty)).toContain("No web page is open");
+  });
+
+  it("stops at a human check: one on screen refuses the read, one the page reports is remembered", async () => {
+    const log = { reads: [] as unknown[] };
+    const session = createComputerToolSession();
+    session.challenge = { kind: "cloudflare", origin: "https://x.com" };
+    const held = await executeComputerTool(
+      readable(log),
+      "computer_read",
+      { url: "https://x.com/i/status/1" },
+      session,
+    );
+    expect(held.isError).toBe(true);
+    expect(log.reads).toEqual([]);
+    const fresh = createComputerToolSession();
+    const reported = await executeComputerTool(
+      readable(log, { challenge: { kind: "hcaptcha", origin: "https://www.reddit.com" } }),
+      "computer_read",
+      {},
+      fresh,
+    );
+    expect(reported.isError).toBe(true);
+    expect(fresh.challenge).toEqual({ kind: "hcaptcha", origin: "https://www.reddit.com" });
+    expect(JSON.stringify(reported)).not.toContain("First post");
+  });
+
+  it("tells an older runtime apart when an open action is refused", async () => {
+    const log = { observes: [] as unknown[], actions: [] as ComputerAction[][] };
+    const computer: Computer = {
+      ...fakeComputer(log),
+      async act() {
+        throw new Error("Computer control /v1/act failed (400): invalid action");
+      },
+    };
+    const session = createComputerToolSession();
+    session.observed = true;
+    const result = await executeComputerTool(
+      computer,
+      "computer_act",
+      { actions: [{ type: "open", url: "https://x.com/home" }] },
+      session,
+    );
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).toContain("cannot read pages as text or open addresses");
   });
 });
 

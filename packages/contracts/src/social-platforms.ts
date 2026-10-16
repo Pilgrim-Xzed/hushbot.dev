@@ -173,3 +173,26 @@ export function socialSheet(ids: readonly CmoBrowserChannel[]): string {
     })
     .join("\n");
 }
+
+/** Paths that are someone's private messages, account settings or sign-in, on any site. */
+const PRIVATE_PATH =
+  /^\/(?:login|signin|oauth|settings|accounts?|messages|direct|inbox|dm|dms|notifications\/messages)(?:\/|$)/i;
+
+/**
+ * Whether an address is private messaging, account settings or a sign-in
+ * page: the bot neither reads nor writes there, whatever the task. Discord's
+ * home (`/channels/@me`) is its direct messages.
+ */
+export function isPrivateSocialUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const path = decodeURIComponent(url.pathname);
+    if (PRIVATE_PATH.test(path)) return true;
+    if (/(^|\.)discord\.com$/i.test(url.hostname) && /^\/channels\/@me(?:\/|$)/i.test(path))
+      return true;
+    if (/(^|\.)mail\.google\.com$/i.test(url.hostname)) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}

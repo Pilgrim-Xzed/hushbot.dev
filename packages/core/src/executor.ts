@@ -2233,6 +2233,8 @@ function actionEvent(action: ComputerAction): ActionEvent | null {
     case "key":
       return { type: "computer.action", kind: action.type };
     case "wait":
+    // A navigation points nowhere; the live view sees the page change itself.
+    case "open":
       return null;
   }
 }
